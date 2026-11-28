@@ -1,6 +1,7 @@
 """Closed failure categories at the model transport/application boundary."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import asyncio
@@ -50,10 +51,18 @@ class ModelOutputError(ValueError):
 class ProviderError(RuntimeError):
     """An identified transport failure, not an arbitrary application exception."""
 
-    def __init__(self, message: str, *, retryable: bool = False, code: str = "provider_failure") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool = False,
+        code: str = "provider_failure",
+        policy_detail: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.code = code
+        self.policy_detail = dict(policy_detail) if policy_detail is not None else None
 
 
 class ModelTimeout(TimeoutError):

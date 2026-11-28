@@ -1,0 +1,492 @@
+"""Central exception filter and exact-prompt logger for model cybersecurity/policy rejections.
+
+Every live model dispatch flows through ``appsec_review.inference.infer``. When any provider
+rejects a call due to cybersecurity or content-policy flagging (HTTP 400/422 content filters,
+Copilot ``policy_blocked`` warnings, or model ``refusal`` stops), this module records the exact
+wire prompt(s), request metadata, and scrubbed upstream error details under the run's private log
+directory (``runs/<run-id>/data/logs/cyber-filter-rejections/``) and emits a compact, content-free
+``MODEL_CYBER_FILTER_REJECTED`` event to ``pipeline.jsonl``.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from appsec_review.runtime import execution_safety as safety
+from appsec_review.storage import FileLock, LockUnavailable, canonical_json
+
+from .errors import ModelOutputError, ProviderError
+from .request import ModelRequest, ReviewModelRequest, plan_prompt, review_user_text
+
+if TYPE_CHECKING:
+    from .execution import CallContext
+
+LOG_DIR_ENV = "APPSEC_REVIEW_CYBER_FILTER_LOG_DIR"
+RECORD_SCHEMA = "appsec-review/cyber-filter-rejection/1"
+INDEX_SCHEMA = "appsec-review/cyber-filter-rejection-index/1"
+EVENT_TYPE = "MODEL_CYBER_FILTER_REJECTED"
+
+CYBER_FILTER_CODES = frozenset({
+    "content_filter",
+    "content_policy_violation",
+    "policy_blocked",
+    "cyber_policy_violation",
+    "cybersecurity_policy_violation",
+    "safety",
+    "safety_refusal",
+    "usage_policy_violation",
+})
+
+CYBER_FILTER_MARKERS = (
+    "flagged for possible cybersecurity risk",
+    "cybersecurity risk",
+    "cybersecurity policy",
+    "cybersecurity safeguard",
+    "cybersecurity",
+    "cyber security",
+    "cyber-security",
+    "cyber risk",
+    "offensive cyber",
+    "content_filter",
+    "content filtering policy",
+    "content management policy",
+    "blocked by content filter",
+    "content policy",
+    "safety system",
+    "policy_blocked",
+    "blocked by policy",
+    "violates our usage policy",
+    "flagged as potentially harmful",
+)
+
+_REFUSAL_SAFETY_MARKERS = (
+    *CYBER_FILTER_MARKERS,
+    "cannot assist with",
+    "can't assist with",
+    "will not assist with",
+    "cannot help with",
+    "can't help with",
+    "unable to assist with",
+    "cannot fulfill this request",
+    "cannot provide exploit",
+    "harmful or malicious",
+)
+
+_REQUEST_ID_RE = re.compile(r"\bRequest ID:\s*([A-Za-z0-9:._-]{4,128})", re.IGNORECASE)
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"\b(sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,})\b"),
+    re.compile(r"\b(gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b"),
+    re.compile(r"(?i)((?:api[_-]?key|x-api-key|authorization|token|password|secret)\s*[:=]\s*)([^\s,;\"']+)"),
+)
+_SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveDispatch:
+    context: CallContext | None
+    execution_id: str
+    invocation_id: str
+    sequence: int
+    request_sha256: str
+    guidance_sha256: str
+    retry_count: int
+    retry_reason: str | None = None
+
+
+_ACTIVE_DISPATCH: ContextVar[ActiveDispatch | None] = ContextVar("appsec_cyber_filter_dispatch", default=None)
+
+
+@contextmanager
+def active_dispatch_scope(dispatch: ActiveDispatch) -> Iterator[None]:
+    token = _ACTIVE_DISPATCH.set(dispatch)
+    try:
+        yield
+    finally:
+        _ACTIVE_DISPATCH.reset(token)
+
+
+def scrub_provider_text(text: str, *, max_chars: int = 4096) -> str:
+    cleaned = text or ""
+    for pattern in _SECRET_PATTERNS:
+        if pattern.groups >= 2:
+            cleaned = pattern.sub(r"\1<redacted>", cleaned)
+        else:
+            cleaned = pattern.sub("<redacted>", cleaned)
+    return cleaned[:max_chars]
+
+
+def extract_request_id(text: str) -> str | None:
+    match = _REQUEST_ID_RE.search(text or "")
+    return match.group(1) if match else None
+
+
+def is_cyber_policy_rejection(
+    *,
+    status_code: int | None = None,
+    error_code: str | None = None,
+    provider_error_type: str | None = None,
+    message: str = "",
+) -> bool:
+    norm_code = (error_code or "").strip().lower()
+    norm_type = (provider_error_type or "").strip().lower()
+    lowered = (message or "").lower()
+    if norm_code in CYBER_FILTER_CODES or norm_type in CYBER_FILTER_CODES:
+        return True
+    if any(marker in lowered for marker in CYBER_FILTER_MARKERS):
+        return True
+    if status_code == 422 and any(
+        word in lowered for word in ("flagged", "cybersecurity", "safeguards", "policy", "safety", "harmful")
+    ):
+        return True
+    return False
+
+
+def build_policy_detail(
+    *,
+    provider: str,
+    status_code: int | None = None,
+    error_code: str | None = None,
+    error_type: str | None = None,
+    provider_error_type: str | None = None,
+    request_id: str | None = None,
+    raw_message: str = "",
+) -> dict[str, Any]:
+    resolved_request_id = (request_id or "").strip() or extract_request_id(raw_message)
+    return {
+        "provider": provider,
+        "status_code": status_code if isinstance(status_code, int) and not isinstance(status_code, bool) else None,
+        "provider_error_code": (error_code or "").strip()[:128] or None,
+        "provider_error_type": (provider_error_type or error_type or "").strip()[:128] or None,
+        "provider_request_id": resolved_request_id[:128] if resolved_request_id else None,
+        "provider_message": scrub_provider_text(raw_message) or None,
+    }
+
+
+def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]] | None:
+    if isinstance(error, ProviderError):
+        if error.code != "content_filter" and error.policy_detail is None:
+            return None
+        detail = dict(error.policy_detail) if isinstance(error.policy_detail, Mapping) else {}
+        return "provider_content_filter", error.code, detail
+    if isinstance(error, ModelOutputError):
+        combined = f"{error.rejected_output or ''}\n{error.raw_response or ''}"
+        lowered = combined.lower()
+        is_flagged_refusal = (
+            error.stop_reason == "refusal"
+            or is_cyber_policy_rejection(message=combined)
+            or (error.failure_class == "refusal" and any(marker in lowered for marker in _REFUSAL_SAFETY_MARKERS))
+        )
+        if not is_flagged_refusal:
+            return None
+        detail = {
+            "status_code": None,
+            "provider_error_code": error.stop_reason or error.failure_class or "refusal",
+            "provider_error_type": error.failure_class,
+            "provider_request_id": extract_request_id(combined),
+            "provider_message": scrub_provider_text(error.rejected_output or error.raw_response or str(error)) or None,
+        }
+        return "model_refusal", error.failure_class or "refusal", detail
+    return None
+
+
+def render_wire_prompts(request: ModelRequest | ReviewModelRequest) -> tuple[str, str | None, str]:
+    """Return ``(wire_format, system_prompt, user_prompt)`` matching the exact provider wire payload."""
+    if isinstance(request, ReviewModelRequest):
+        user_prompt = review_user_text(request)
+        if request.provider == "anthropic-api":
+            return "anthropic_messages", request.guidance_text or None, user_prompt
+        if request.provider == "claude-cli":
+            return "claude_cli_stdin", None, user_prompt
+        return "copilot_user_prompt", None, user_prompt
+    if request.provider == "anthropic-api":
+        system_prompt = "\n\n".join(part for part in (request.persona, request.role) if part) or None
+        user_prompt = json.dumps(plan_prompt(request, include_persona=False), sort_keys=True)
+        return "anthropic_messages", system_prompt, user_prompt
+    user_prompt = json.dumps(plan_prompt(request, include_persona=True), sort_keys=True)
+    wire_format = "claude_cli_stdin" if request.provider == "claude-cli" else "copilot_user_prompt"
+    return wire_format, None, user_prompt
+
+
+def _write_private_bytes(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            pass
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _append_jsonl_locked(index_path: Path, row: Mapping[str, Any]) -> None:
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(index_path.parent, 0o700)
+    except OSError:
+        pass
+    line = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+    lock = FileLock(index_path.with_suffix(".lock"))
+    import time
+    deadline = time.monotonic() + 10.0
+    while True:
+        try:
+            lock.__enter__()
+            break
+        except LockUnavailable:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.005)
+    try:
+        fd = os.open(str(index_path), os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _slug(value: str, *, fallback: str = "unknown") -> str:
+    cleaned = _SAFE_SLUG_RE.sub("_", (value or "").strip()).strip("._-")
+    return cleaned[:48] or fallback
+
+
+def _resolve_destination(dispatch: ActiveDispatch | None) -> tuple[Path | None, CallContext | None]:
+    from .execution import CallContext
+
+    context = dispatch.context if dispatch is not None and dispatch.context is not None else CallContext.current()
+    env_override = os.environ.get(LOG_DIR_ENV, "").strip()
+    if context is not None:
+        return Path(context.run_root) / "data" / "logs" / "cyber-filter-rejections", context
+    if env_override:
+        return Path(env_override), None
+    return None, None
+
+
+def record_cyber_filter_rejection(
+    request: ModelRequest | ReviewModelRequest,
+    error: BaseException,
+) -> Path | None:
+    """Persist exact wire prompts and metadata when a model call is rejected by a cyber/policy filter."""
+    classified = _classify_exception(error)
+    if classified is None:
+        return None
+    rejection_kind, failure_code, policy_detail = classified
+    dispatch = _ACTIVE_DISPATCH.get()
+    log_dir, context = _resolve_destination(dispatch)
+    if log_dir is None:
+        return None
+
+    now = datetime.now(timezone.utc)
+    timestamp = now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    compact_ts = now.strftime("%Y%m%dT%H%M%SZ")
+    wire_format, system_prompt, user_prompt = render_wire_prompts(request)
+    user_bytes = user_prompt.encode("utf-8")
+    system_bytes = system_prompt.encode("utf-8") if system_prompt is not None else None
+    prompt_sha256 = hashlib.sha256(
+        canonical_json({"system_prompt": system_prompt, "user_prompt": user_prompt, "wire_format": wire_format})
+    ).hexdigest()
+    request_sha256 = (
+        dispatch.request_sha256
+        if dispatch is not None
+        else hashlib.sha256(canonical_json(asdict(request))).hexdigest()
+    )
+    guidance_sha256 = (
+        dispatch.guidance_sha256
+        if dispatch is not None
+        else (
+            request.guidance_bundle_sha256
+            if isinstance(request, ReviewModelRequest)
+            else str(request.summary.get("guidance_bundle_sha256") or "")
+        )
+    )
+    invocation_id = dispatch.invocation_id if dispatch is not None else uuid4().hex
+    job_id = context.job_id if context is not None else "standalone"
+    rejection_id = f"{compact_ts}-{_slug(job_id)}-{invocation_id[:12]}"
+
+    events_dir = log_dir / "events"
+    record_rel = f"events/{rejection_id}.json"
+    prompt_rel = f"events/{rejection_id}.prompt.txt"
+    system_rel = f"events/{rejection_id}.system.txt" if system_bytes is not None else None
+
+    _write_private_bytes(log_dir / prompt_rel, user_bytes)
+    if system_bytes is not None and system_rel is not None:
+        _write_private_bytes(log_dir / system_rel, system_bytes)
+
+    cell_id = request.cell_id if isinstance(request, ReviewModelRequest) and request.cell_id else None
+    stack_profile = request.stack_profile if isinstance(request, ReviewModelRequest) else None
+    record: dict[str, Any] = {
+        "schema": RECORD_SCHEMA,
+        "rejection_id": rejection_id,
+        "timestamp": timestamp,
+        "rejection_kind": rejection_kind,
+        "error_class": type(error).__name__,
+        "failure_code": failure_code,
+        "stop_reason": getattr(error, "stop_reason", None),
+        "run_id": context.run_id if context is not None else None,
+        "job_id": context.job_id if context is not None else None,
+        "attempt_id": context.attempt_id if context is not None else None,
+        "step_id": context.step_id if context is not None else None,
+        "task_id": context.task_id if context is not None else None,
+        "package_id": context.package_id if context is not None else None,
+        "lane": context.lane if context is not None else None,
+        "batch_id": context.batch_id if context is not None else None,
+        "build_unit_id": context.build_unit_id if context is not None else None,
+        "case_id": context.case_id if context is not None else None,
+        "cell_id": cell_id,
+        "execution_id": dispatch.execution_id if dispatch is not None else None,
+        "invocation_id": invocation_id,
+        "sequence": dispatch.sequence if dispatch is not None else None,
+        "retry_count": dispatch.retry_count if dispatch is not None else 0,
+        "retry_reason": dispatch.retry_reason if dispatch is not None else None,
+        "provider": request.provider,
+        "model": request.model,
+        "reasoning": request.reasoning,
+        "response_schema": request.schema,
+        "role": request.role,
+        "persona": request.persona,
+        "stack_profile": stack_profile,
+        "request_sha256": request_sha256,
+        "guidance_bundle_sha256": guidance_sha256 or None,
+        "prompt_sha256": prompt_sha256,
+        "wire_format": wire_format,
+        "user_prompt_bytes": len(user_bytes),
+        "system_prompt_bytes": len(system_bytes) if system_bytes is not None else 0,
+        "policy_detail": {
+            "status_code": policy_detail.get("status_code"),
+            "provider_error_code": policy_detail.get("provider_error_code"),
+            "provider_error_type": policy_detail.get("provider_error_type"),
+            "provider_request_id": policy_detail.get("provider_request_id"),
+            "provider_message": policy_detail.get("provider_message"),
+        },
+        "files": {
+            "prompt_path": prompt_rel,
+            "system_prompt_path": system_rel,
+        },
+        "exact_prompt": {
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+        },
+    }
+    record_path = log_dir / record_rel
+    _write_private_bytes(record_path, json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n")
+
+    index_entry: dict[str, Any] = {
+        "schema": INDEX_SCHEMA,
+        "rejection_id": rejection_id,
+        "timestamp": timestamp,
+        "rejection_kind": rejection_kind,
+        "failure_code": failure_code,
+        "run_id": record["run_id"],
+        "job_id": record["job_id"],
+        "attempt_id": record["attempt_id"],
+        "step_id": record["step_id"],
+        "task_id": record["task_id"],
+        "cell_id": cell_id,
+        "package_id": record["package_id"],
+        "lane": record["lane"],
+        "invocation_id": invocation_id,
+        "provider": request.provider,
+        "model": request.model,
+        "reasoning": request.reasoning,
+        "role": request.role,
+        "persona": request.persona,
+        "response_schema": request.schema,
+        "status_code": record["policy_detail"]["status_code"],
+        "provider_error_code": record["policy_detail"]["provider_error_code"],
+        "provider_request_id": record["policy_detail"]["provider_request_id"],
+        "provider_message": record["policy_detail"]["provider_message"],
+        "request_sha256": request_sha256,
+        "guidance_bundle_sha256": record["guidance_bundle_sha256"],
+        "prompt_sha256": prompt_sha256,
+        "user_prompt_bytes": record["user_prompt_bytes"],
+        "system_prompt_bytes": record["system_prompt_bytes"],
+        "record_path": record_rel,
+        "prompt_path": prompt_rel,
+        "system_prompt_path": system_rel,
+    }
+    _append_jsonl_locked(log_dir / "index.jsonl", index_entry)
+
+    if context is not None:
+        from appsec_review.observability.events import PipelineLog
+
+        rel_base = "data/logs/cyber-filter-rejections"
+        PipelineLog(context.run_root).write(
+            EVENT_TYPE,
+            run_id=context.run_id,
+            job_id=context.job_id,
+            attempt_id=context.attempt_id,
+            step_id=None if context.step_id == "-" else context.step_id,
+            task_id=None if context.task_id == "-" else context.task_id,
+            level="WARNING",
+            message="model call rejected by provider cybersecurity or content policy filter",
+            details={
+                "rejection_id": rejection_id,
+                "rejection_kind": rejection_kind,
+                "failure_code": failure_code,
+                "provider": request.provider,
+                "model": request.model,
+                "reasoning_level": request.reasoning,
+                "role": request.role,
+                "persona": request.persona,
+                "response_schema": request.schema,
+                "cell_id": cell_id,
+                "package_id": context.package_id,
+                "lane": context.lane,
+                "execution_id": record["execution_id"],
+                "invocation_id": invocation_id,
+                "status_code": record["policy_detail"]["status_code"],
+                "provider_error_code": record["policy_detail"]["provider_error_code"],
+                "provider_request_id": record["policy_detail"]["provider_request_id"],
+                "request_sha256": request_sha256,
+                "guidance_bundle_sha256": record["guidance_bundle_sha256"],
+                "prompt_sha256": prompt_sha256,
+                "user_prompt_bytes": record["user_prompt_bytes"],
+                "system_prompt_bytes": record["system_prompt_bytes"],
+                "record_path": f"{rel_base}/{record_rel}",
+                "prompt_path": f"{rel_base}/{prompt_rel}",
+                "system_prompt_path": f"{rel_base}/{system_rel}" if system_rel is not None else None,
+            },
+        )
+    return record_path
+
+
+def observe_inference_exception(
+    request: ModelRequest | ReviewModelRequest,
+    error: BaseException,
+) -> Path | None:
+    """Fail-safe central hook invoked by ``appsec_review.inference.infer`` on failed calls."""
+    try:
+        return record_cyber_filter_rejection(request, error)
+    except Exception as log_error:
+        safety.retain_failure(
+            "inference.cyber_filter",
+            log_error,
+            provider=request.provider,
+            model=request.model,
+        )
+        return None

@@ -22,6 +22,7 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
 
+from .cyber_filter import ActiveDispatch, active_dispatch_scope
 from .errors import (
     ExecutionContractError, ExecutionLimit, ModelTokenCapExceeded, FailureCategory, ModelOutputError, ProviderError,
     failure_category,
@@ -298,7 +299,19 @@ class Execution:
                 self.calls += 1
                 call_started = self.deadline.clock()
                 try:
-                    result = infer(request, timeout_seconds=timeout)
+                    with active_dispatch_scope(
+                        ActiveDispatch(
+                            context=self.context,
+                            execution_id=self.execution_id,
+                            invocation_id=invocation,
+                            sequence=len(self.receipts) + 1,
+                            request_sha256=request_hash,
+                            guidance_sha256=guidance_hash,
+                            retry_count=retry_count,
+                            retry_reason=retry_reason,
+                        )
+                    ):
+                        result = infer(request, timeout_seconds=timeout)
                 finally:
                     call_latency_ms = max(0, int((self.deadline.clock() - call_started) * 1000))
             usage = Usage.from_result(result)

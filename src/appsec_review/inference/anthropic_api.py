@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .claude_cli import ModelOutputError, parse_model_payload
+from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
 from .errors import ExecutionContractError, ModelTimeout, ProviderError
 from .usage import Usage, reported_cache_write
@@ -79,13 +80,20 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
                 for item in content)):
         raise ModelOutputError("Anthropic API returned invalid content blocks")
     text = "\n".join(item["text"] for item in content if item.get("type") == "text")
+    stop_reason = envelope.get("stop_reason")
+    stop_reason_str = stop_reason[:256] if isinstance(stop_reason, str) and stop_reason else None
     try:
         proposal = parse_model_payload(text, schema)
     except ModelOutputError as exc:
+        failure_class = ("truncated_output" if stop_reason_str == "max_tokens"
+                         else "refusal" if stop_reason_str == "refusal"
+                         else exc.failure_class)
         raise ModelOutputError(
             "Anthropic response was not a complete schema object",
             raw_response=raw_text,
             rejected_output=text.encode("utf-8")[:131072].decode("utf-8", "ignore"),
+            failure_class=failure_class,
+            stop_reason=stop_reason_str,
         ) from exc
     usage = envelope.get("usage", {}) if isinstance(envelope.get("usage"), Mapping) else {}
     if envelope.get("model") is not None and not isinstance(envelope["model"], str):
@@ -131,7 +139,31 @@ def _read_response(request: Request, timeout_seconds: int, limit: int) -> bytes:
                     break
             raw = bytes(chunks)
     except HTTPError as exc:
-        exc.close()
+        err_bytes = b""
+        req_id: str | None = None
+        try:
+            headers = getattr(exc, "headers", None)
+            if headers is not None and hasattr(headers, "get"):
+                req_id = headers.get("request-id") or headers.get("x-request-id")
+            err_bytes = exc.read(8192)
+        except Exception:
+            pass
+        finally:
+            exc.close()
+        err_type, err_msg = _http_error_fields(err_bytes)
+        if is_cyber_policy_rejection(status_code=exc.code, error_code=err_type, message=err_msg):
+            raise ProviderError(
+                "Anthropic API blocked the request under content policy",
+                code="content_filter",
+                retryable=False,
+                policy_detail=build_policy_detail(
+                    provider="anthropic-api",
+                    status_code=exc.code,
+                    error_code=err_type,
+                    request_id=req_id,
+                    raw_message=err_msg,
+                ),
+            ) from None
         raise ProviderError(f"Anthropic API returned HTTP {exc.code}", code=f"http_{exc.code}",
                             retryable=exc.code in {408, 425, 429, 500, 502, 503, 504, 529}) from None
     except URLError as exc:
@@ -156,6 +188,23 @@ def _read_response(request: Request, timeout_seconds: int, limit: int) -> bytes:
     if time.monotonic() >= deadline:
         raise ModelTimeout("Anthropic API call timed out")
     return raw
+
+
+def _http_error_fields(raw: bytes) -> tuple[str | None, str]:
+    text = raw.decode("utf-8", "replace").strip() if raw else ""
+    if not text:
+        return None, ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None, text
+    if isinstance(parsed, Mapping):
+        err = parsed.get("error")
+        if isinstance(err, Mapping):
+            err_type = str(err.get("type") or "").strip() or None
+            err_msg = str(err.get("message") or "").strip() or text
+            return err_type, err_msg
+    return None, text
 
 
 MODELS_ENDPOINT = "https://api.anthropic.com/v1/models"
