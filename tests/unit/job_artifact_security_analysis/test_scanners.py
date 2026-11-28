@@ -485,8 +485,27 @@ def test_cve_bin_tool_adapter_is_offline_and_mounts_the_verified_snapshot(tmp_pa
     monkeypatch.setattr(runner.executor, "resolve_image", lambda tool: "sha256:" + "1" * 64)
     tool = runner.catalog.tool("tool-cve-bin-tool")
     assert tool.executable == "/opt/tool/bin/scan-cve-bin-tool"
+    import sqlite3
+    import time
+    from datetime import datetime
+
     snapshot = tmp_path / "snapshot"
     snapshot.mkdir()
+    source_cve_db = snapshot / "cve.db"
+    with sqlite3.connect(source_cve_db) as conn:
+        conn.execute("CREATE TABLE cve_severity (cve_number TEXT PRIMARY KEY, severity TEXT)")
+    source_version_map = snapshot / "version_map.db"
+    expired_datestamp = time.time() - (45 * 86400)
+    expected_sqlite_rows = [("3.45.1", "abc123def456"), ("3.46.0", "fedcba987654")]
+    with sqlite3.connect(source_version_map) as conn:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("CREATE TABLE sqlite(version TEXT, sourceId TEXT PRIMARY KEY)")
+        conn.execute("CREATE TABLE latest_update_sqlite (datestamp DATETIME PRIMARY KEY)")
+        conn.execute("INSERT INTO latest_update_sqlite VALUES (?)", (expired_datestamp,))
+        conn.executemany("INSERT INTO sqlite (version, sourceId) VALUES (?, ?)", expected_sqlite_rows)
+    source_cve_bytes = source_cve_db.read_bytes()
+    source_version_map_bytes = source_version_map.read_bytes()
+
     verified_for: list[str] = []
     monkeypatch.setattr(scanners_module.cve_bin_tool_feed, "consumer_settings", lambda repo, run: "settings")
 
@@ -510,6 +529,8 @@ def test_cve_bin_tool_adapter_is_offline_and_mounts_the_verified_snapshot(tmp_pa
         pass
 
     def execute(self, request):
+        # Validate against real ContainerExecutor mount-target rules before short-circuiting docker run.
+        self._validate(request, self.catalog.tool(request.tool_id))
         requests.append(request)
         raise Captured
 
@@ -522,8 +543,35 @@ def test_cve_bin_tool_adapter_is_offline_and_mounts_the_verified_snapshot(tmp_pa
     [request] = requests
     assert request.tool_id == "tool-cve-bin-tool" and request.argv[0] == tool.executable
     assert request.argv[-1] == "/target/smoke_server" and request.target_root == binary.parent
-    assert [(mount.source, mount.target, mount.read_only) for mount in request.extra_mounts] == [
-        (snapshot, "/database", True)]
+    assert len(request.extra_mounts) == 2
+    cve_mount, version_map_mount = request.extra_mounts
+    assert (cve_mount.source, cve_mount.target, cve_mount.read_only) == (
+        source_cve_db, "/database/cve.db", True
+    )
+    staged_version_map = version_map_mount.source
+    assert (version_map_mount.target, version_map_mount.read_only) == ("/database/version_map.db", True)
+    assert runner.scratch_root in staged_version_map.parents
+    assert request.scratch_root not in staged_version_map.parents
+    assert staged_version_map != source_version_map
+    assert not (staged_version_map.parent / "version_map.db-wal").exists()
+    assert not (staged_version_map.parent / "version_map.db-shm").exists()
+    assert not (staged_version_map.parent / "version_map.db-journal").exists()
+    # Immutable feed snapshot files remain byte-identical on disk.
+    assert source_cve_db.read_bytes() == source_cve_bytes
+    assert source_version_map.read_bytes() == source_version_map_bytes
+    # Read-only open mimicking cve_bin_tool/version_signature.py at import time succeeds without write.
+    ro_conn = sqlite3.connect(f"file:{staged_version_map}?mode=ro", uri=True)
+    try:
+        ro_cur = ro_conn.cursor()
+        ro_cur.execute("CREATE TABLE IF NOT EXISTS sqlite(version TEXT , sourceId TEXT PRIMARY KEY)")
+        ro_cur.execute("CREATE TABLE IF NOT EXISTS latest_update_sqlite (datestamp DATETIME PRIMARY KEY)")
+        (refreshed_ts,) = ro_cur.execute("SELECT * FROM latest_update_sqlite").fetchone()
+        assert refreshed_ts > expired_datestamp
+        assert (datetime.now() - datetime.fromtimestamp(refreshed_ts)).days == 0 < 30
+        assert sorted(ro_cur.execute("SELECT version, sourceId FROM sqlite").fetchall()) == expected_sqlite_rows
+        ro_conn.commit()
+    finally:
+        ro_conn.close()
     assert request.environment == {"CVE_BIN_TOOL_DATABASE": "/database"}
     assert request.accepted_exit_codes == frozenset({0, 1})
 
