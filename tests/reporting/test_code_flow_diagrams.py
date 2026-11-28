@@ -525,3 +525,36 @@ def test_export_exe_viewer_flow_cli_contract(tmp_path: Path) -> None:
         fmt="json",
     )
     assert json.loads(json_out.read_text(encoding="utf-8"))["kind"] == "cfg"
+
+
+
+
+def test_flow_diagram_and_dossier_html_are_byte_identical_across_pythonhashseed_subprocesses() -> None:
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    code = (
+        "import sys; "
+        "from tests.reporting.test_code_flow_diagrams import _minimal_dossier, _sample_diagram; "
+        "from appsec_review.reporting.dossier_render import render_dossier_html; "
+        "from appsec_review.reporting.html import render_flow_svg; "
+        "sys.stdout.write(render_flow_svg(_sample_diagram()) + '\\n===\\n' + render_dossier_html(_minimal_dossier()))"
+    )
+    outputs = []
+    for seed in ("1", "2"):
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            env={
+                "PATH": "/usr/bin:/bin",
+                "PYTHONPATH": f"{repo_root / 'src'}:{repo_root}",
+                "PYTHONHASHSEED": seed,
+            },
+        )
+        outputs.append(proc.stdout)
+    assert outputs[0] == outputs[1]
+    assert 'marker id="flow-' in outputs[0]

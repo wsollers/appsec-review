@@ -7,6 +7,8 @@ Every string from the run is HTML-escaped; there is no raw HTML in the document 
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 
 from .code_flow import role_box_kind, role_title
@@ -434,7 +436,18 @@ def render_flow_svg(block: FlowDiagram, *, standalone: bool = False) -> str:
         y = pad_y + r * (card_h + gap_y)
         coords[node.node_id] = (r, c, float(x), float(y))
 
-    marker_prefix = f"flow-{abs(hash((tuple(n.node_id for n in nodes), block.orientation))) % 100000}"
+    digest = hashlib.sha256(
+        json.dumps(
+            {
+                "nodes": [n.node_id for n in nodes],
+                "edges": [(e.source, e.target, e.label, e.style) for e in block.edges],
+                "orientation": block.orientation,
+            },
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
+    ).hexdigest()[:10]
+    marker_prefix = f"flow-{digest}"
     aria = _clip_svg_text(block.caption or "Source-to-sink code flow diagram", 120)
     xmlns = ' xmlns="http://www.w3.org/2000/svg"'
     font_sans = "Inter,ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif"
