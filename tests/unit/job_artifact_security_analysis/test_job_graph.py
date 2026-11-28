@@ -1029,3 +1029,123 @@ def test_index_unit_shard_reuse_and_load_accepted_artifact_security_analysis(
     )
     with pytest.raises(security.FrameworkIntegrityError, match="not bound to its handoff"):
         load_accepted_artifact_security_analysis(consumer_root)
+
+
+
+def test_cve_bin_tool_exit_one_missing_output_file_surfaces_crash_stderr_not_json_decode_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression for run 2026-11-28-0001: cve-bin-tool exit_code=1 without creating /scratch/output.json
+    must surface the scanner crash diagnostic from stderr rather than falling back to stdout warnings
+    and misclassifying as JSONDecodeError, while exit_code=1 with /scratch/output.json still parses findings."""
+    from appsec_review.container_runtime import ContainerExecutor
+    from appsec_review.container_runtime.executor import CommandOutcome
+    from appsec_review.jobs.job_artifact_security_analysis import scanners as scanners_module
+    from appsec_review.jobs.job_artifact_security_analysis.findings import scan_records
+    from appsec_review.jobs.job_artifact_security_analysis.scanners import ContainerScannerRunner
+    from appsec_review.provenance import validate_observation_provenance
+
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    with sqlite3.connect(snapshot / "cve.db") as conn:
+        conn.execute("CREATE TABLE cve_severity (cve_number TEXT PRIMARY KEY, severity TEXT)")
+    with sqlite3.connect(snapshot / "version_map.db") as conn:
+        conn.execute("CREATE TABLE sqlite(version TEXT, sourceId TEXT PRIMARY KEY)")
+        conn.execute("CREATE TABLE latest_update_sqlite (datestamp DATETIME PRIMARY KEY)")
+        conn.execute("INSERT INTO latest_update_sqlite VALUES (?)", (1793232302.6119838,))
+
+    monkeypatch.setattr(scanners_module.cve_bin_tool_feed, "consumer_settings", lambda repo, run: "settings")
+    monkeypatch.setattr(
+        scanners_module.cve_bin_tool_feed,
+        "verify_consumer",
+        lambda settings, *, tool_version: {
+            "snapshot_id": "sha256-59ed178233787d7407fdd63d",
+            "manifest_sha256": "5" * 64,
+            "directory": str(snapshot),
+            "nvd_snapshot_id": "sha256-nvd",
+            "cve_count": 3,
+        },
+    )
+
+    image = "sha256:" + "1" * 64
+    mode = {"write_output": False}
+
+    def run_process(argv, timeout):
+        if tuple(argv[:3]) == ("docker", "image", "inspect"):
+            return CommandOutcome(0, image.encode(), b"")
+        assert tuple(argv[:2]) == ("docker", "run")
+        db_mounts = [item for item in argv if item.startswith("type=bind,") and "dst=/database/" in item]
+        assert len(db_mounts) == 2
+        assert all(item.endswith(",readonly") for item in db_mounts)
+        [scratch_mount] = [item for item in argv if item.startswith("type=bind,") and "dst=/scratch" in item]
+        mount = dict(part.split("=", 1) for part in scratch_mount.split(","))
+        stdout = b"WARNING - cve_bin_tool - Cannot verify signature\n"
+        if mode["write_output"]:
+            (Path(mount["src"]) / "output.json").write_bytes(
+                b'[{"vendor":"sqlite","product":"sqlite","version":"3.45.1","cve_number":"CVE-2024-0232","severity":"HIGH"}]'
+            )
+            return CommandOutcome(1, stdout, b"")
+        stderr = (
+            b"Traceback (most recent call last):\n"
+            b'  File "/opt/tool/lib/python3.12/site-packages/cve_bin_tool/version_signature.py", line 91, in get_mapping_data\n'
+            b'    self.cursor.execute(f"DELETE FROM {self.table_name}")\n'
+            b"sqlite3.OperationalError: attempt to write a readonly database\n"
+        )
+        return CommandOutcome(1, stdout, stderr)
+
+    runner = ContainerScannerRunner(ROOT, run_root, run_root / "scratch")
+    runner.executor = ContainerExecutor(
+        runner.catalog,
+        run_root,
+        runner=run_process,
+        image_verifier=SimpleNamespace(verify=lambda *_a, **_k: None),
+    )
+    resolved_identity = runner.identity("cve_bin_tool", {})
+
+    ctx, _ = _unit_context(
+        run_root,
+        unit_id="analyze.cve_bin_tool",
+        settings_override={"scanner_identities": {"cve_bin_tool": resolved_identity}},
+    )
+    elf_row = _seed_artifact(run_root)
+    artifact = {
+        **elf_row,
+        **scope_fields(elf_row),
+        "producer": {"build_unit_id": "build-unit-fixture", "family": "cmake"},
+        "artifact_id": "artifact-elf-01",
+        "canonical_identity": canonical_artifact_identity("a" * 64, "build-unit-fixture", elf_row).value,
+    }
+
+    with publication_scope_for_owner(SharedArtifacts.for_job(ctx.job)):
+        crash_scan = security._scan_one(ctx, artifact, "cve_bin_tool", runner)
+        crash_summary, crash_findings = scan_records(crash_scan)
+        validate_observation_provenance(
+            run_root,
+            [record.payload for record in (crash_summary, *crash_findings)],
+            parser_identity=security.PARSER_IDENTITY,
+        )
+
+        assert not any("JSONDecodeError" in gap or "could not be parsed" in gap for gap in crash_scan["gaps"])
+        assert any(
+            "cve_bin_tool scanner exited 1 without producing /scratch/output.json" in gap
+            and "sqlite3.OperationalError: attempt to write a readonly database" in gap
+            for gap in crash_scan["gaps"]
+        )
+        assert crash_summary.payload["scan_outcome"] == "not_completed"
+        assert crash_findings == ()
+        assert crash_scan["native_output"] is None
+
+        # When cve-bin-tool exits 1 AND writes /scratch/output.json, findings still parse cleanly.
+        mode["write_output"] = True
+        matched_scan = security._scan_one(ctx, artifact, "cve_bin_tool", runner)
+        matched_summary, matched_findings = scan_records(matched_scan)
+        validate_observation_provenance(
+            run_root,
+            [record.payload for record in (matched_summary, *matched_findings)],
+            parser_identity=security.PARSER_IDENTITY,
+        )
+        assert matched_scan["gaps"] == []
+        assert matched_summary.payload["scan_outcome"] == "completed"
+        assert len(matched_findings) == 1

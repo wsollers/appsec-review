@@ -384,6 +384,7 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
     stderr = b""
     exit_code: int | None = 0
     timed_out = False
+    output_file_missing = False
     parser_payload: bytes | None = None
     not_applicable: Mapping[str, Any] | None = None
     execution_receipt: Mapping[str, Any] | None = None
@@ -417,7 +418,12 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
             raw = runner(capability, path, artifact, int(settings["timeout_seconds"]), int(settings["stream_limit_bytes"]))
             stdout, stderr = bytes(raw.get("stdout", b"")), bytes(raw.get("stderr", b""))
             exit_code, timed_out = raw.get("exit_code"), bool(raw.get("timed_out", False))
-            parser_payload = bytes(raw["payload"]) if "payload" in raw else None
+            output_file_missing = bool(raw.get("output_file_missing", False))
+            parser_payload = (
+                bytes(raw["payload"])
+                if "payload" in raw and raw["payload"] is not None
+                else None
+            )
             native_report_paths = raw.get("native_reports", {})
             receipt_value = raw.get("execution_receipt")
             execution_receipt = receipt_value if isinstance(receipt_value, Mapping) else None
@@ -426,7 +432,8 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                 gaps.append(f"{capability} native parser input was truncated at its byte bound")
             if raw.get("file_size_limit_reached"):
                 gaps.append(f"{capability} scanner report file size limit was reached")
-            if parser_payload is None and not isinstance(raw.get("observation"), Mapping):
+            if (parser_payload is None and not output_file_missing
+                    and not isinstance(raw.get("observation"), Mapping)):
                 parser_payload = stdout
             if parser_payload is not None and len(parser_payload) > parser_limit:
                 parser_complete = False
@@ -434,7 +441,8 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
             supplied = raw.get("observation")
             if isinstance(supplied, Mapping):
                 observation = supplied
-            elif not timed_out and exit_code in ADAPTERS[capability].accepted_exit_codes and parser_complete:
+            elif (not timed_out and not output_file_missing
+                    and exit_code in ADAPTERS[capability].accepted_exit_codes and parser_complete):
                 try:
                     observation = ADAPTERS[capability].parse(
                         parser_payload if parser_payload is not None else stdout)
@@ -472,6 +480,21 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                 else:
                     detail = bounded_diagnostic(stderr)
                     gaps.append(f"{capability} scanner exited {exit_code}" + (f": {detail}" if detail else ""))
+            elif output_file_missing:
+                output_file = ADAPTERS[capability].output_file
+                stop(
+                    f"{capability} scanner exited {exit_code} without producing {output_file}",
+                    action="artifact.scan",
+                )
+                missing = osv_missing_ecosystems(stderr) if capability == "osv" else ()
+                if missing:
+                    gaps.append(osv_missing_ecosystem_gap(missing, "this produced lockfile"))
+                else:
+                    detail = bounded_diagnostic(stderr) or bounded_diagnostic(stdout)
+                    gaps.append(
+                        f"{capability} scanner exited {exit_code} without producing {output_file}"
+                        + (f": {detail}" if detail else "")
+                    )
             elif capability == "blint" and observation and not observation.get("analyzed"):
                 stop("blint omitted its required analysis output", action="artifact.parse")
                 # blint writes a per-binary metadata report for every binary it analyzes; none

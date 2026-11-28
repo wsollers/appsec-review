@@ -12,11 +12,15 @@ import hashlib
 from itertools import islice
 import json
 from pathlib import Path, PurePosixPath
+import shutil
+import sqlite3
+import time
 from typing import Any, Mapping
 import uuid
 import xml.etree.ElementTree as ET
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount, load_catalog
+from appsec_review.container_runtime.identity import application_runtime_user, grant_runtime_user
 from appsec_review import blint_report
 from appsec_review.jobs.job_third_party_data_sync.steps.osv_sync import feed as osv_feed
 from appsec_review.jobs.job_third_party_data_sync.steps.cve_bin_tool_db_build import (
@@ -302,6 +306,53 @@ def _prepare_blint_report(scratch: Path, output: Path, limit: int) -> tuple[byte
     return read_bounded(output, limit)
 
 
+def _stage_cve_bin_tool_database(
+    snapshot_directory: Path,
+    scratch_root: Path,
+    token: str,
+    invocation_id: str,
+    *,
+    runtime_user: str,
+    now_epoch: float | None = None,
+) -> tuple[Mount, ...]:
+    """Stage a verified copy of ``version_map.db`` with a fresh SQLite checker TTL stamp.
+
+    ``cve-bin-tool`` 3.4 instantiates ``VersionSignatureDb("sqlite", ..., 30)`` at ``checkers.sqlite``
+    import time regardless of ``--offline --update never``; once ``latest_update_sqlite`` is >= 30 days
+    old it runs ``DELETE FROM sqlite`` against ``/database/version_map.db``. Refreshing ``latest_update_sqlite``
+    in an invocation-owned copy under ``scratch_root`` keeps the immutable feed snapshot untouched while
+    mounting ``/database/cve.db`` and ``/database/version_map.db`` strictly read-only.
+    """
+    source_cve_db = snapshot_directory / "cve.db"
+    source_version_map = snapshot_directory / "version_map.db"
+    if not source_cve_db.is_file():
+        raise FileNotFoundError(f"cve-bin-tool snapshot missing cve.db: {source_cve_db}")
+    if not source_version_map.is_file():
+        raise FileNotFoundError(f"cve-bin-tool snapshot missing version_map.db: {source_version_map}")
+    staged_root = scratch_root / "cve-bin-tool-databases" / token / invocation_id
+    staged_root.mkdir(parents=True, exist_ok=False)
+    staged_version_map = staged_root / "version_map.db"
+    shutil.copyfile(source_version_map, staged_version_map)
+    refreshed_at = float(time.time() if now_epoch is None else now_epoch)
+    connection = sqlite3.connect(staged_version_map)
+    try:
+        connection.execute("PRAGMA journal_mode = DELETE")
+        connection.execute("PRAGMA synchronous = FULL")
+        with connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS latest_update_sqlite (datestamp DATETIME PRIMARY KEY)"
+            )
+            connection.execute("DELETE FROM latest_update_sqlite")
+            connection.execute("INSERT INTO latest_update_sqlite VALUES (?)", (refreshed_at,))
+    finally:
+        connection.close()
+    grant_runtime_user(staged_root, runtime_user, recursive=True)
+    return (
+        Mount(source_cve_db, f"{CVE_BIN_TOOL_DATABASE_MOUNT}/cve.db", True),
+        Mount(staged_version_map, f"{CVE_BIN_TOOL_DATABASE_MOUNT}/version_map.db", True),
+    )
+
+
 class ContainerScannerRunner:
     """Run pinned scanners with one produced artifact mounted read-only as data."""
 
@@ -375,8 +426,10 @@ class ContainerScannerRunner:
         identity = self.identity(capability, artifact)
         if identity.get("unavailable"):
             raise RuntimeError(str(identity["unavailable"]))
+        tool = self.catalog.tool(adapter.tool_id)
         token = _execution_token(capability, artifact)
-        scratch = self.scratch_root / "containers" / token / uuid.uuid4().hex
+        invocation_id = uuid.uuid4().hex
+        scratch = self.scratch_root / "containers" / token / invocation_id
         scratch.mkdir(parents=True, exist_ok=False)
         mounts: list[Mount] = []
         input_name, target_root = path.name, path.parent
@@ -403,7 +456,15 @@ class ContainerScannerRunner:
             environment["GRYPE_DB_CACHE_DIR"] = "/database"
         elif capability == "cve_bin_tool":
             snapshot = self._feeds[capability]
-            mounts.append(Mount(Path(str(snapshot["directory"])), CVE_BIN_TOOL_DATABASE_MOUNT, True))
+            mounts.extend(
+                _stage_cve_bin_tool_database(
+                    Path(str(snapshot["directory"])),
+                    self.scratch_root,
+                    token,
+                    invocation_id,
+                    runtime_user=application_runtime_user(tool.user),
+                )
+            )
             environment[CVE_BIN_TOOL_DATABASE_ENVIRONMENT] = CVE_BIN_TOOL_DATABASE_MOUNT
         elif capability == "osv":
             ecosystem = osv_ecosystem(input_name)
@@ -418,7 +479,6 @@ class ContainerScannerRunner:
                 self._osv_ecosystems, () if ecosystem is None else (ecosystem,)))
             environment[OSV_DB_ENVIRONMENT] = OSV_DATABASE_ROOT
             memory = self.osv_memory
-        tool = self.catalog.tool(adapter.tool_id)
         tool = replace(tool, timeout_seconds=min(timeout, tool.timeout_seconds),
                        output_bytes=min(limit, tool.output_bytes))
         # Invocation-local policy: concurrent scans never mutate the shared catalog or widen it.
@@ -436,23 +496,48 @@ class ContainerScannerRunner:
         stderr, stderr_truncated = read_bounded(self.run_root / result.stderr_path, tool.output_bytes)
         stdout_truncated |= result.stdout_truncated
         stderr_truncated |= result.stderr_truncated
-        output = scratch / PurePosixPath(adapter.output_file).name
+        output = scratch / PurePosixPath(adapter.output_file).name if adapter.output_file else None
+        expected_no_sources = capability == "osv" and osv_reported_no_package_sources(
+            result.exit_code, stdout + b"\n" + stderr
+        )
+        output_file_missing = (
+            output is not None
+            and not result.timed_out
+            and result.exit_code != 0
+            and not expected_no_sources
+            and not output.is_file()
+        )
+        payload: bytes | None
         if (capability == "blint" and not result.timed_out
                 and result.exit_code in adapter.accepted_exit_codes):
+            assert output is not None
             payload, payload_truncated = _prepare_blint_report(scratch, output, parser_limit)
-        elif output.is_file():
+        elif output is not None and output.is_file():
             payload, payload_truncated = read_bounded(output, parser_limit)
+        elif output_file_missing:
+            payload, payload_truncated = None, False
         else:
             payload = stdout[:parser_limit]
             payload_truncated = stdout_truncated or len(stdout) > parser_limit
         file_limit_reached = bool(getattr(result, "file_size_limit_reached", False))
-        payload_truncated |= file_limit_reached
-        return {"stdout": stdout, "stderr": stderr, "exit_code": result.exit_code,
-            "timed_out": result.timed_out, "truncated": stdout_truncated or stderr_truncated,
-            "payload": payload, "tool_identity": identity,
-            "payload_truncated": payload_truncated, "file_size_limit_reached": file_limit_reached,
+        if not output_file_missing:
+            payload_truncated |= file_limit_reached
+        response: dict[str, Any] = {
+            "stdout": stdout,
+            "stderr": stderr,
+            "exit_code": result.exit_code,
+            "timed_out": result.timed_out,
+            "truncated": stdout_truncated or stderr_truncated,
+            "output_file_missing": output_file_missing,
+            "tool_identity": identity,
+            "payload_truncated": payload_truncated,
+            "file_size_limit_reached": file_limit_reached,
             "native_reports": ({"findings.json": (scratch / "findings.json").relative_to(self.run_root).as_posix()}
                                if capability == "blint" and not payload_truncated
                                and (scratch / "findings.json").is_file() else {}),
             "execution_receipt": {"path": result.receipt_path,
-                                  "sha256": file_sha256(self.run_root / result.receipt_path)}}
+                                  "sha256": file_sha256(self.run_root / result.receipt_path)},
+        }
+        if payload is not None:
+            response["payload"] = payload
+        return response
