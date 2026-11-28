@@ -22,6 +22,14 @@ def unpack(fmt: str, data: bytes, offset: int):
     return struct.unpack(fmt, take(data, offset, struct.calcsize(fmt)))
 
 
+_DEBUG_OR_LINK_PREFIXES = (".debug", ".zdebug")
+_DEBUG_OR_LINK_SECTIONS = frozenset({".gnu_debuglink", ".gnu_debugaltlink"})
+
+
+def _is_debug_or_link_section(name: str) -> bool:
+    return name.startswith(_DEBUG_OR_LINK_PREFIXES) or name in _DEBUG_OR_LINK_SECTIONS
+
+
 @dataclass(frozen=True)
 class Elf:
     sections: dict[str, bytes]
@@ -73,9 +81,12 @@ def elf(data: bytes, max_rows: int) -> Elf:
         if content_bytes > len(data):
             raise ReaderFailure("malformed_input")
         contents = take(data, header[4], header[5])
-        if name in sections:
-            raise ReaderFailure("ambiguous_elf_sections")
-        sections[name] = contents
+        if kind == 17:  # SHT_GROUP carries COMDAT membership indices, not debug/link payloads.
+            continue
+        if _is_debug_or_link_section(name):
+            if name in sections:
+                raise ReaderFailure("ambiguous_elf_sections")
+            sections[name] = contents
         if kind == 7:
             pos = 0
             while pos < len(contents):

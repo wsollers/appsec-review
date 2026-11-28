@@ -181,6 +181,7 @@ def extract_symbols(
             output = exporter(name, args, exporter_input.resolve(),
                               timeout_seconds=limits["timeout_seconds"],
                               max_output_bytes=limits["max_output_bytes"])
+            started = time.monotonic()
         else:
             executable = _tool(settings, name)
             output = (runner or _run)(

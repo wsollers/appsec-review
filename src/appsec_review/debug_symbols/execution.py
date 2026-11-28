@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 import hashlib
 import math
 from pathlib import Path
@@ -34,6 +35,20 @@ _GAPS = {42: "tool_unavailable", 43: "tool_failed", 44: "tool_timeout",
          45: "output_limit", 46: "export_configuration_invalid", 125: "image_incompatible",
          126: "tool_unavailable", 127: "tool_unavailable"}
 _COMPATIBLE = {"tool_unavailable", "image_unavailable", "image_incompatible"}
+
+
+def _execution_seconds(result: Any) -> float:
+    started_at = getattr(result, "started_at", None)
+    completed_at = getattr(result, "completed_at", None)
+    if isinstance(started_at, str) and isinstance(completed_at, str):
+        try:
+            return max(
+                0.0,
+                (datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds(),
+            )
+        except ValueError:
+            return 0.0
+    return 0.0
 
 
 def build_image_identity(image: object) -> dict[str, str]:
@@ -120,14 +135,14 @@ class ContainerExporter:
             raise SymbolIntegrityError("unapproved debug-symbol export command")
         if self.launcher.read_bytes() != self.payload:
             raise SymbolIntegrityError("debug-symbol launcher identity changed")
-        started = time.monotonic()
+        execution_elapsed = 0.0
         candidates: list[tuple[str, Mapping[str, Any]]] = []
         if self.build_image is not None:
             candidates.append(("build", self.build_image))
         if self.build_image != self.plan["fallback"]:
             candidates.append(("catalog", self.plan["fallback"]))
         for environment, image in candidates:
-            remaining = timeout_seconds - (time.monotonic() - started)
+            remaining = timeout_seconds - execution_elapsed
             if remaining <= 0:
                 raise ReaderFailure("tool_timeout")
             template = self.catalog.tool(_TOOL_ID)
@@ -170,6 +185,7 @@ class ContainerExporter:
                 if scratch.is_dir():
                     scratch.chmod(0o700)
             if result is not None:
+                execution_elapsed += _execution_seconds(result)
                 if result.image_id != image["image_id"]:
                     raise SymbolIntegrityError("debug-symbol executed image differs from accepted image")
                 receipt = safe_path(self.unit.job.run_root, result.receipt_path)
