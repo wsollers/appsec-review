@@ -816,3 +816,234 @@ def test_macho_binary_remains_unsupported_binary_format(tmp_path):
     macho.write_bytes(b"\xcf\xfa\xed\xfe" + bytes(60))
     result = extract_symbols(macho, None, target=CompilerTarget.CLANG, settings=settings(tmp_path))
     assert result.records == () and "unsupported_binary_format" in result.gaps
+
+
+def _build_elf64_rel(section_specs: list[tuple[str, int, bytes]], *, extra_raw_header: bytes | None = None) -> bytes:
+    """Build a minimal 64-bit little-endian ET_REL ELF with the requested sections."""
+    strtab = bytearray(b"\x00")
+    name_offsets: list[int] = []
+    for sec_name, _, _ in section_specs:
+        name_offsets.append(len(strtab))
+        strtab.extend(sec_name.encode("ascii") + b"\x00")
+    shstr_name_off = len(strtab)
+    strtab.extend(b".shstrtab\x00")
+
+    body = bytearray(64)  # Reserve ELF64 header.
+    shdrs = bytearray(64)  # Section 0: SHT_NULL.
+    for (sec_name, kind, payload), name_off in zip(section_specs, name_offsets, strict=True):
+        offset = len(body)
+        if kind != 8:
+            body.extend(payload)
+        shdrs.extend(struct.pack("<IIQQQQIIQQ", name_off, kind, 0, 0, offset, len(payload), 0, 0, 1, 0))
+    if extra_raw_header is not None:
+        shdrs.extend(extra_raw_header)
+    shstr_offset = len(body)
+    body.extend(strtab)
+    shstr_index = 1 + len(section_specs) + (1 if extra_raw_header is not None else 0)
+    shdrs.extend(struct.pack("<IIQQQQIIQQ", shstr_name_off, 3, 0, 0, shstr_offset, len(strtab), 0, 0, 1, 0))
+
+    shoff = len(body)
+    body.extend(shdrs)
+    shnum = shstr_index + 1
+    e_ident = b"\x7fELF\x02\x01\x01" + bytes(9)
+    body[:64] = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        e_ident,
+        1,        # ET_REL
+        62,       # EM_X86_64
+        1,        # EV_CURRENT
+        0,        # e_entry
+        0,        # e_phoff
+        shoff,    # e_shoff
+        0,        # e_flags
+        64,       # e_ehsize
+        0,        # e_phentsize
+        0,        # e_phnum
+        64,       # e_shentsize
+        shnum,    # e_shnum
+        shstr_index,
+    )
+    return bytes(body)
+
+
+def test_elf_comdat_groups_and_duplicate_non_debug_sections_are_accepted(tmp_path):
+    from appsec_review.debug_symbols._reader_binary import ReaderFailure, elf, verify_elf
+
+    note_desc = bytes.fromhex("0123456789abcdef0123456789abcdef01234567")
+    gnu_note = struct.pack("<III", 4, len(note_desc), 3) + b"GNU\x00" + note_desc
+    comdat_obj = _build_elf64_rel([
+        (".group", 17, struct.pack("<II", 1, 3)),
+        (".group", 17, struct.pack("<II", 1, 4)),
+        (".group", 17, struct.pack("<II", 1, 5)),
+        (".text", 1, b"\x90\xc3"),
+        (".text", 1, b"\x31\xc0\xc3"),
+        (".rodata", 1, b"const-a\x00"),
+        (".rodata", 1, b"const-b\x00"),
+        (".rela.debug_info", 4, bytes(24)),
+        (".rela.debug_info", 4, bytes(24)),
+        (".note.gnu.build-id", 7, gnu_note),
+        (".debug_info", 1, b"info"),
+        (".debug_abbrev", 1, b"abbrev"),
+        (".debug_line", 1, b"line"),
+        (".debug_str", 1, b"str\x00"),
+    ])
+    parsed = elf(comdat_obj, 10_000)
+    assert parsed.build_ids == (note_desc,)
+    assert sorted(parsed.sections) == [".debug_abbrev", ".debug_info", ".debug_line", ".debug_str"]
+    assert verify_elf(comdat_obj, None, 10_000) == parsed
+
+    obj_path = tmp_path / "request.cpp.o"
+    obj_path.write_bytes(comdat_obj)
+    result = extract_symbols(
+        obj_path, None, target=CompilerTarget.CLANG,
+        settings=settings(tmp_path), runner=fixture_runner("tiny.dwarf.txt"),
+    )
+    assert result.records
+    assert "ambiguous_elf_sections" not in result.gaps
+
+    # SHT_GROUP section headers must still enforce file bounds.
+    bad_group_hdr = struct.pack("<IIQQQQIIQQ", 1, 17, 0, 0, 1_000_000, 16, 0, 0, 1, 0)
+    truncated_group_obj = _build_elf64_rel([(".debug_info", 1, b"info")], extra_raw_header=bad_group_hdr)
+    with pytest.raises(ReaderFailure, match="malformed_input"):
+        elf(truncated_group_obj, 10_000)
+
+
+@pytest.mark.parametrize("section_name", [
+    ".debug_info",
+    ".zdebug_info",
+    ".gnu_debuglink",
+    ".gnu_debugaltlink",
+])
+def test_elf_duplicate_debug_or_link_sections_still_raise_ambiguous_elf_sections(tmp_path, section_name):
+    from appsec_review.debug_symbols._reader_binary import ReaderFailure, elf
+
+    payload = b"target.debug\x00\x00\x00\x00\x12\x34\x56\x78" if section_name == ".gnu_debuglink" else b"debug-bytes"
+    specs = [(section_name, 1, payload), (section_name, 1, payload)]
+    if section_name != ".debug_info":
+        specs.append((".debug_info", 1, b"info"))
+    dup_obj = _build_elf64_rel(specs)
+    with pytest.raises(ReaderFailure, match="ambiguous_elf_sections"):
+        elf(dup_obj, 10_000)
+
+    obj_path = tmp_path / "dup.o"
+    obj_path.write_bytes(dup_obj)
+    result = extract_symbols(
+        obj_path, None, target=CompilerTarget.CLANG,
+        settings=settings(tmp_path), runner=lambda *a, **k: pytest.fail("duplicate debug section reached tool"),
+    )
+    assert result.records == ()
+    assert result.gaps == ("ambiguous_elf_sections",)
+
+
+def test_exporter_queue_wait_is_excluded_from_post_export_timeout(tmp_path, monkeypatch):
+    import time
+    from appsec_review.debug_symbols import _reader_dwarf
+    from appsec_review.debug_symbols._reader_binary import ReaderFailure
+
+    dwarf_bytes = (FIXTURES / "tiny.dwarf.txt").read_bytes()
+
+    class QueuedExporter:
+        identity = "llvm_dwarfdump@sha256:fixture:2.0.0"
+
+        def __call__(self, name, arguments, source, *, timeout_seconds, max_output_bytes):
+            assert name == "llvm_dwarfdump"
+            assert timeout_seconds == pytest.approx(0.15)
+            time.sleep(0.22)  # Simulates host reserve_execution semaphore wait > timeout_seconds.
+            return dwarf_bytes
+
+    ok = extract_symbols(
+        FIXTURES / "tiny.elf", None, target=CompilerTarget.CLANG,
+        settings=settings(tmp_path, timeout_seconds=0.15), exporter=QueuedExporter(),
+    )
+    assert ok.records
+    assert "tool_timeout" not in ok.gaps
+    assert ok.producer == QueuedExporter.identity
+
+    class TimedOutExporter:
+        identity = "llvm_dwarfdump@sha256:fixture:2.0.0"
+
+        def __call__(self, name, arguments, source, *, timeout_seconds, max_output_bytes):
+            raise ReaderFailure("tool_timeout")
+
+    timed_out = extract_symbols(
+        FIXTURES / "tiny.elf", None, target=CompilerTarget.CLANG,
+        settings=settings(tmp_path, timeout_seconds=0.15), exporter=TimedOutExporter(),
+    )
+    assert timed_out.records == ()
+    assert timed_out.gaps == ("tool_timeout",)
+
+    real_parse_dwarf = _reader_dwarf.parse_dwarf
+
+    def slow_parse_dwarf(text, limits):
+        records, gaps = real_parse_dwarf(text, limits)
+        time.sleep(0.12)
+        return records, gaps
+
+    monkeypatch.setattr(_reader_dwarf, "parse_dwarf", slow_parse_dwarf)
+
+    class FastExporter:
+        identity = "llvm_dwarfdump@sha256:fixture:2.0.0"
+
+        def __call__(self, name, arguments, source, *, timeout_seconds, max_output_bytes):
+            return dwarf_bytes
+
+    parse_timed_out = extract_symbols(
+        FIXTURES / "tiny.elf", None, target=CompilerTarget.CLANG,
+        settings=settings(tmp_path, timeout_seconds=0.05), exporter=FastExporter(),
+    )
+    assert parse_timed_out.records == ()
+    assert parse_timed_out.gaps == ("tool_timeout",)
+
+
+def test_dwarf_type_name_memoization_preserves_signatures_and_depth_bounds():
+    from appsec_review.debug_symbols._reader_binary import ReaderFailure
+    from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
+
+    dwarf_text = """file format elf64-x86-64
+
+.debug_info contents:
+0x00000000: Compile Unit: length = 0x00000080, format = DWARF32, version = 0x0005, unit_type = DW_UT_compile, abbr_offset = 0x0000, addr_size = 0x08
+
+0x0000000c: DW_TAG_compile_unit
+              DW_AT_name	("types.cpp")
+
+0x00000010:   DW_TAG_pointer_type
+                DW_AT_type	(0x00000011)
+
+0x00000011:   DW_TAG_const_type
+                DW_AT_type	(0x00000012)
+
+0x00000012:   DW_TAG_reference_type
+                DW_AT_type	(0x00000013)
+
+0x00000013:   DW_TAG_base_type
+                DW_AT_name	("int")
+                DW_AT_byte_size	(0x04)
+
+0x00000020:   DW_TAG_rvalue_reference_type
+                DW_AT_type	(0x00000010)
+
+0x00000030:   DW_TAG_subprogram
+                DW_AT_name	("first")
+                DW_AT_type	(0x00000010)
+
+0x00000040:   DW_TAG_subprogram
+                DW_AT_name	("second")
+                DW_AT_type	(0x00000020)
+
+0x00000050:   NULL
+
+.debug_line contents:
+
+.debug_ranges contents:
+
+.debug_rnglists contents:
+"""
+    records, _ = parse_dwarf(dwarf_text, {"max_records": 1000, "max_depth": 5})
+    by_name = {r.name: r.data["signature"] for r in records if r.kind is RecordKind.SYMBOL}
+    assert by_name["first"] == {"return_type": "const int & *", "parameter_types": [], "variadic": False}
+    assert by_name["second"] == {"return_type": "const int & * &&", "parameter_types": [], "variadic": False}
+
+    # Even after 0x10 is memoized at top level for "first", "second" reaches depth 4 via 0x20 -> 0x10 -> 0x11 -> 0x12 -> 0x13.
+    with pytest.raises(ReaderFailure, match="depth_limit"):
+        parse_dwarf(dwarf_text, {"max_records": 1000, "max_depth": 4})

@@ -183,3 +183,96 @@ def test_managed_image_and_declared_release_are_resume_inputs(tmp_path, releases
     assert execution_plan(ROOT, other_root) != plan
     job = build_job()
     assert job.probe_input_identity(None, other_root) != job.probe_input_identity(None, run_root)
+
+
+def test_container_exporter_fallback_excludes_queue_wait_from_remaining_timeout(frozen_run, tmp_path):
+    from types import SimpleNamespace
+    import time
+    from appsec_review.debug_symbols._reader_binary import ReaderFailure
+    from appsec_review.debug_symbols.execution import ARGUMENTS, ContainerExporter
+    from tests.unit.job_debug_symbol_indexing.support import job_context, unit as make_unit
+
+    _, run_root = frozen_run
+    plan = execution_plan(ROOT, run_root)
+    build_image = {"image_id": "sha256:" + "b" * 64, "user": "65532:65532"}
+    source = tmp_path / "binary.elf"
+    source.write_bytes(b"\x7fELF")
+
+    context = job_context(run_root.parent, run_id=run_root.name, repository_root=ROOT)
+    unit_ctx = make_unit(context, "extract.clang_dwarf")
+
+    observed_remaining: list[tuple[str, float]] = []
+
+    def queue_delayed_factory(_catalog, bound_run_root):
+        class FakeExecutor:
+            def execute(self, request):
+                env_name = request.scratch_root.name
+                observed_remaining.append((env_name, float(request.argv[-1])))
+                request.scratch_root.mkdir(parents=True, exist_ok=True)
+                receipt = bound_run_root / "data/jobs/job_debug_symbol_indexing" / f"receipt-{env_name}.json"
+                receipt.parent.mkdir(parents=True, exist_ok=True)
+                receipt.write_text("{}", encoding="utf-8")
+                if env_name == "build":
+                    # Simulate reserve_execution waiting longer than timeout_seconds while container runs 0.03s.
+                    time.sleep(0.20)
+                    return SimpleNamespace(
+                        image_id=build_image["image_id"],
+                        receipt_path=receipt.relative_to(bound_run_root).as_posix(),
+                        timed_out=False,
+                        oom_killed=False,
+                        file_size_limit_reached=False,
+                        exit_code=42,  # tool_unavailable -> fallback to catalog
+                        started_at="2026-11-28T13:11:36.000000+00:00",
+                        completed_at="2026-11-28T13:11:36.030000+00:00",
+                    )
+                (request.scratch_root / "export.bin").write_bytes(b"exported-dwarf")
+                return SimpleNamespace(
+                    image_id=plan["fallback"]["image_id"],
+                    receipt_path=receipt.relative_to(bound_run_root).as_posix(),
+                    timed_out=False,
+                    oom_killed=False,
+                    file_size_limit_reached=False,
+                    exit_code=0,
+                    started_at="2026-11-28T13:11:37.000000+00:00",
+                    completed_at="2026-11-28T13:11:37.020000+00:00",
+                )
+
+        return FakeExecutor()
+
+    exporter = ContainerExporter(unit_ctx, plan, build_image, "queue-wait-case",
+                                 executor_factory=queue_delayed_factory)
+    payload = exporter("llvm_dwarfdump", ARGUMENTS["llvm_dwarfdump"], source,
+                       timeout_seconds=0.15, max_output_bytes=4096)
+    assert payload == b"exported-dwarf"
+    assert len(observed_remaining) == 2
+    assert observed_remaining[0][0] == "build" and observed_remaining[0][1] == pytest.approx(0.15)
+    assert observed_remaining[1][0] == "catalog" and observed_remaining[1][1] == pytest.approx(0.12)
+    assert [a["outcome"] for a in exporter.attempts] == ["tool_unavailable", "succeeded"]
+
+    def exhausted_execution_factory(_catalog, bound_run_root):
+        class FakeExecutor:
+            def execute(self, request):
+                env_name = request.scratch_root.name
+                assert env_name == "build"
+                request.scratch_root.mkdir(parents=True, exist_ok=True)
+                receipt = bound_run_root / "data/jobs/job_debug_symbol_indexing" / "receipt-exhausted.json"
+                receipt.parent.mkdir(parents=True, exist_ok=True)
+                receipt.write_text("{}", encoding="utf-8")
+                return SimpleNamespace(
+                    image_id=build_image["image_id"],
+                    receipt_path=receipt.relative_to(bound_run_root).as_posix(),
+                    timed_out=False,
+                    oom_killed=False,
+                    file_size_limit_reached=False,
+                    exit_code=42,
+                    started_at="2026-11-28T13:11:36.000000+00:00",
+                    completed_at="2026-11-28T13:11:36.250000+00:00",
+                )
+
+        return FakeExecutor()
+
+    exhausted_exporter = ContainerExporter(unit_ctx, plan, build_image, "exhausted-case",
+                                           executor_factory=exhausted_execution_factory)
+    with pytest.raises(ReaderFailure, match="tool_timeout"):
+        exhausted_exporter("llvm_dwarfdump", ARGUMENTS["llvm_dwarfdump"], source,
+                           timeout_seconds=0.15, max_output_bytes=4096)

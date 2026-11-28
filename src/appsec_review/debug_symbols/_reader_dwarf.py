@@ -271,9 +271,13 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             return None
         return SourceSpan(path, line, _number(inherited(die, prefix + "_column"), 0))
 
+    type_cache: dict[int, str] = {}
+
     def type_name(reference, seen=()):
         if reference is None or reference == 0:
             return "void"
+        if not seen and reference in type_cache:
+            return type_cache[reference]
         if reference in seen:
             gaps.add("types_recursive_reference")
             return f"<type@{reference:x}>"
@@ -284,16 +288,18 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             gaps.add("types_reference_unavailable")
             return f"<type@{reference:x}>"
         result = name(die)
-        if result:
-            return result
-        inner = _number(inherited(die, "type"))
-        wrapped = type_name(inner, (*seen, reference))
-        return {
-            "pointer_type": wrapped + " *", "reference_type": wrapped + " &",
-            "rvalue_reference_type": wrapped + " &&", "const_type": "const " + wrapped,
-            "volatile_type": "volatile " + wrapped, "restrict_type": "restrict " + wrapped,
-            "array_type": wrapped + "[]",
-        }.get(die.tag, f"<{die.tag}@{reference:x}>")
+        if not result:
+            inner = _number(inherited(die, "type"))
+            wrapped = type_name(inner, (*seen, reference))
+            result = {
+                "pointer_type": wrapped + " *", "reference_type": wrapped + " &",
+                "rvalue_reference_type": wrapped + " &&", "const_type": "const " + wrapped,
+                "volatile_type": "volatile " + wrapped, "restrict_type": "restrict " + wrapped,
+                "array_type": wrapped + "[]",
+            }.get(die.tag, f"<{die.tag}@{reference:x}>")
+        if not seen:
+            type_cache[reference] = result
+        return result
 
     def intervals(die):
         ranges = die.attrs.get("ranges", "")
