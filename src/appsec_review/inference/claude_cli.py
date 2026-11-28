@@ -11,6 +11,7 @@ import sys
 import time
 from typing import Any, Mapping, Sequence
 
+from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
 from .errors import (
     ExecutionContractError, FailureCategory, ModelOutputError, ModelTimeout, ProviderError, failure_category,
@@ -208,6 +209,20 @@ def _run(executable: str, prompt: str, schema: str, *, model: str, reasoning: st
     completed = _invoke(argv, input=prompt, environment=environment,
                         timeout_seconds=timeout_seconds)
     if completed.returncode != 0:
+        combined_err = "\n".join(
+            part for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip()) if part
+        )
+        if is_cyber_policy_rejection(message=combined_err):
+            raise ProviderError(
+                "Claude CLI blocked the request under content policy",
+                code="content_filter",
+                retryable=False,
+                policy_detail=build_policy_detail(
+                    provider="claude-cli",
+                    error_code="cli_policy_exit",
+                    raw_message=combined_err,
+                ),
+            )
         raise ProviderError("Claude CLI exited with a nonzero status", code="cli_exit")
     try:
         proposal = parse_model_payload(completed.stdout, schema)

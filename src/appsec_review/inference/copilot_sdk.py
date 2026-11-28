@@ -13,6 +13,7 @@ import shutil
 from typing import Any, Sequence
 
 from .claude_cli import ModelOutputError, parse_model_payload
+from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .errors import ProviderError
 from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _run, auth_home
@@ -161,17 +162,32 @@ def _classify_session_error(error_data: Any | None, raw_message: str) -> Provide
     error_code = str(getattr(error_data, "error_code", None) or "").strip().lower()
     error_type = str(getattr(error_data, "error_type", None) or "").strip().lower()
     provider_error_type = str(getattr(error_data, "provider_error_type", None) or "").strip().lower()
-    combined_msg = f"{getattr(error_data, 'message', None) or ''}\n{raw_message}".lower()
+    data_msg = str(getattr(error_data, "message", None) or "").strip()
+    caller_msg = (raw_message or "").strip()
+    raw_combined = data_msg if not caller_msg or caller_msg == data_msg else (
+        f"{data_msg}\n{caller_msg}" if data_msg else caller_msg
+    )
+    combined_msg = raw_combined.lower()
 
-    if (error_code in _CONTENT_FILTER_CODES
-            or provider_error_type in _CONTENT_FILTER_CODES
-            or any(marker in combined_msg for marker in _CONTENT_FILTER_MARKERS)
-            or (status_code == 422 and any(word in combined_msg for word in (
-                "flagged", "cybersecurity", "safeguards", "policy", "safety")))):
+    if is_cyber_policy_rejection(
+        status_code=status_code,
+        error_code=error_code,
+        provider_error_type=provider_error_type,
+        message=raw_combined,
+    ):
         return ProviderError(
             "Copilot provider blocked the request under content policy",
             retryable=False,
             code="content_filter",
+            policy_detail=build_policy_detail(
+                provider="copilot-sdk",
+                status_code=status_code,
+                error_code=error_code or None,
+                error_type=error_type or None,
+                provider_error_type=provider_error_type or None,
+                request_id=str(getattr(error_data, "request_id", None) or "") or None,
+                raw_message=raw_combined,
+            ),
         )
     if (status_code == 429
             or error_code in _RATE_LIMIT_CODES
@@ -229,10 +245,9 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
         prompt = _prompt_text(request)
         usage: list[AssistantUsageData] = []
         session_errors: list[Any] = []
-        policy_blocked = False
+        policy_warnings: list[Any] = []
 
         def observe(event):
-            nonlocal policy_blocked
             if event.agent_id:
                 return
             if isinstance(event.data, AssistantUsageData):
@@ -241,7 +256,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 session_errors.append(event.data)
             elif session_warning_cls is not None and isinstance(event.data, session_warning_cls):
                 if getattr(event.data, "warning_type", None) == "policy_blocked":
-                    policy_blocked = True
+                    policy_warnings.append(event.data)
 
         session = await client.create_session(
             model=request.model, reasoning_effort=request.reasoning,
@@ -283,11 +298,17 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                             session_errors[-1],
                             str(getattr(session_errors[-1], "message", "") or str(exc)),
                         ) from None
-                    if policy_blocked:
+                    if policy_warnings:
                         raise ProviderError(
                             "Copilot provider blocked the request under content policy",
                             retryable=False,
                             code="content_filter",
+                            policy_detail=build_policy_detail(
+                                provider="copilot-sdk",
+                                error_code="policy_blocked",
+                                error_type="warning",
+                                raw_message=str(getattr(policy_warnings[-1], "message", "") or "policy_blocked"),
+                            ),
                         ) from None
                     raise ProviderError(
                         "Copilot session disconnected before response completed",
@@ -308,11 +329,17 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                         session_errors[-1],
                         str(getattr(session_errors[-1], "message", "") or ""),
                     )
-                if policy_blocked:
+                if policy_warnings:
                     raise ProviderError(
                         "Copilot provider blocked the request under content policy",
                         retryable=False,
                         code="content_filter",
+                        policy_detail=build_policy_detail(
+                            provider="copilot-sdk",
+                            error_code="policy_blocked",
+                            error_type="warning",
+                            raw_message=str(getattr(policy_warnings[-1], "message", "") or "policy_blocked"),
+                        ),
                     )
                 raise ModelOutputError("Copilot returned no final assistant message")
             data = response.data

@@ -41,6 +41,13 @@ Lifecycle families are:
   Registered model settings alone do not prove a call: project-build image repair retains a
   dormant helper but the current job units do not invoke it. See
   [worker dispatch](worker-prompt-contracts.md#dispatch-inventory).
+- `MODEL_CYBER_FILTER_REJECTED` when any model provider rejects a dispatch under cybersecurity or
+  content-policy filtering (`content_filter`, `policy_blocked`, or safety `refusal`). The central
+  event carries only bounded identities, status/request IDs, byte counts, hashes, and relative paths
+  under `runs/<run-id>/data/logs/cyber-filter-rejections/` (`index.jsonl`, `events/<id>.json`,
+  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`), where the exact wire prompt(s)
+  and scrubbed upstream diagnostic metadata are retained with private run permissions for vendor
+  escalation and prompt remediation.
 - `DAGSTER_QUEUE_DELAY`, written by the Dagster adapter when it claims a job attempt, with the
   Dagster run id and the delay in milliseconds since that Dagster run was created.
 - `PROJECT_IMAGE_BUILD_STARTED`, `PROJECT_IMAGE_BUILT|REUSED|BUILD_FAILED`, and

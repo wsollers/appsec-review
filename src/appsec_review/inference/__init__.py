@@ -20,6 +20,7 @@ from appsec_review.runtime import execution_safety as safety
 from . import anthropic_api, claude_cli, copilot_sdk, openai_api
 from ._copilot_worker import worker_scope
 from .claude_cli import ModelOutputError, parse_model_payload
+from .cyber_filter import observe_inference_exception
 from .errors import ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .usage import Usage
@@ -49,6 +50,8 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
             result = send(request, timeout_seconds=timeout_seconds)
             result = Usage.from_result(result).normalize(result)
         except (ModelOutputError, TimeoutError) as exc:
+            if isinstance(exc, ModelOutputError):
+                observe_inference_exception(request, exc)
             if not planning:
                 safety.retain_failure("inference", exc, provider=request.provider, model=request.model)
                 raise
@@ -58,6 +61,7 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
                        ModelTimeout("planning model call timed out",
                                     code=getattr(exc, "code", "provider_timeout")))
         except ProviderError as exc:
+            observe_inference_exception(request, exc)
             if not planning:
                 safety.retain_failure("inference", exc, provider=request.provider, model=request.model)
                 raise
