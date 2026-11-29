@@ -136,6 +136,14 @@ def runtime_claims(job_steps: Mapping[str, Sequence[str]], *,
                      f"{root}/tasks/fetch/scorecard-cache/locks/*.lock"),
                     "raw upstream HTTP cache entries and lockfiles are operational fetch state; only validated "
                     "dependency records are indexed", sensitivity="sensitive", disposition="protected")))
+            if (job_id, step) == ("job_artifact_security_analysis", "analyze"):
+                claims.append(Claim(job_id, step, "cve_bin_tool_staged_databases", _runtime_declaration(
+                    "cve_bin_tool_staged_databases", step, "execution_receipts",
+                    "appsec-review/container-execution/1",
+                    "Per-invocation cve-bin-tool version_map.db copies staged with refreshed SQLite TTL metadata.",
+                    (f"{root}/tasks/cve_bin_tool/cve-bin-tool-databases/*/*/version_map.db",),
+                    "staged offline vulnerability database copies are operational container state; only validated "
+                    "artifact observations are indexed", sensitivity="sensitive", disposition="protected")))
     run_level = (
         ("recovery_records", "execution_receipts", "application/json",
          "Implementation bindings, release snapshots, worker registration, repair admission and parent re-execution plans.",

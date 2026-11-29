@@ -994,3 +994,169 @@ def test_config_snapshot_consumers_resolve_operational_revision(tmp_path: Path) 
 
     view = IndexEvidenceView(run_root, resolved_config_sha256=rev_sha)
     assert view._disabled("job_code_graph_index") is False
+
+
+def test_cve_bin_tool_staged_databases_claimed_narrowly_under_pinned_attempt_contract(tmp_path: Path) -> None:
+    from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
+    from appsec_review.jobs.job_artifact_security_analysis.datasets import (
+        CONTRACT as ASA_CONTRACT,
+        DATASETS as ASA_DATASETS,
+    )
+    from appsec_review.runtime.datasets import RUNTIME_SHARED_NAMESPACES, dataset_contract
+
+    job_id = "job_artifact_security_analysis"
+    steps = ["acceptance", "analyze", "index", "load"]
+    pinned_contract = dataset_contract(job_id, steps, ASA_DATASETS, job_contract=ASA_CONTRACT.document())
+    assert pinned_contract["sha256"] == "808d0302493e513b73155e497659714c06feadeb67dcb8827a50b6645e834534"
+
+    run_id = "2026-11-28-0002"
+    attempt_rel = f"data/jobs/{job_id}/attempts/attempt_0001"
+    attempt = tmp_path / attempt_rel
+    attempt.mkdir(parents=True, exist_ok=True)
+    (attempt / "claim.json").write_text(
+        json.dumps({
+            "run_id": run_id,
+            "job_id": job_id,
+            "attempt_id": "attempt_0001",
+            "attempt_path": attempt_rel,
+            "source_fingerprint": SNAPSHOT,
+            "dataset_contract": pinned_contract,
+        }),
+        encoding="utf-8",
+    )
+
+    staged_paths = [
+        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/version_map.db",
+        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/c0a5a59829dd2853/8379587c9b6644fbb06b75c2e6404232/version_map.db",
+    ]
+    unclaimed_paths = [
+        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/unexpected.db",
+        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/unexpected.txt",
+        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/other.db",
+        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/nested/version_map.db",
+        f"{attempt_rel}/steps/analyze/tasks/blint/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/version_map.db",
+    ]
+    for rel in [*staged_paths, *unclaimed_paths]:
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"sqlite-staged")
+
+    claims = FileClaims([
+        *runtime_claims({job_id: steps}, shared_namespaces=RUNTIME_SHARED_NAMESPACES),
+        *(Claim(job_id, item.step, item.output_kind, item) for item in ASA_DATASETS),
+    ])
+    tree = scan_run_tree(tmp_path, claims, max_files=200, run_id=run_id, target_snapshot=SNAPSHOT)
+
+    assert tree.claim_errors == []
+    assert tree.attempts[(job_id, "attempt_0001")]["contract_basis"] == "pinned_attempt_contract"
+    assert tree.attempts[(job_id, "attempt_0001")]["dataset_contract_sha256"] == pinned_contract["sha256"]
+    assert tree.groups[(job_id, "analyze", "cve_bin_tool_staged_databases")].count == 2
+    assert tree.unaccounted_count == len(unclaimed_paths)
+    assert tree.unaccounted == sorted(unclaimed_paths)
+
+
+@pytest.mark.parametrize("staged", (False, True), ids=("unemitted", "staged"))
+def test_build_inventory_audits_cve_bin_tool_staged_databases_under_pinned_contract(
+    tmp_path: Path, staged: bool
+) -> None:
+    from appsec_review.jobs.job_artifact_security_analysis.datasets import (
+        CONTRACT as ASA_CONTRACT,
+        DATASETS as ASA_DATASETS,
+    )
+    from appsec_review.runtime.datasets import dataset_contract
+
+    job_id = "job_artifact_security_analysis"
+    steps = ["acceptance", "analyze", "index", "load"]
+    run_id = "2026-11-28-0002"
+    run_root = tmp_path / run_id
+    attempt_rel = f"data/jobs/{job_id}/attempts/attempt_0001"
+    attempt = run_root / attempt_rel
+    attempt.mkdir(parents=True, exist_ok=True)
+    pinned_contract = dataset_contract(job_id, steps, ASA_DATASETS, job_contract=ASA_CONTRACT.document())
+    (attempt / "claim.json").write_text(
+        json.dumps({
+            "run_id": run_id,
+            "job_id": job_id,
+            "attempt_id": "attempt_0001",
+            "attempt_path": attempt_rel,
+            "source_fingerprint": SNAPSHOT,
+            "dataset_contract": pinned_contract,
+        }),
+        encoding="utf-8",
+    )
+    handoff_path = attempt / "handoff.json"
+    handoff_doc = {
+        "run_id": run_id,
+        "job_id": job_id,
+        "attempt_id": "attempt_0001",
+        "completion_status": "SUCCEEDED",
+        "source_fingerprint": SNAPSHOT,
+        "artifacts": [],
+    }
+    handoff_path.write_text(json.dumps(handoff_doc), encoding="utf-8")
+    handoff = AcceptedHandoff(job_id, handoff_doc, file_sha256(handoff_path), f"{attempt_rel}/handoff.json")
+
+    if staged:
+        for token, inv in (
+            ("4eb8ef59496717a9", "dbf25f957e7442bdb2bbf110dc08faaf"),
+            ("c0a5a59829dd2853", "8379587c9b6644fbb06b75c2e6404232"),
+        ):
+            db_path = (
+                attempt / "steps" / "analyze" / "tasks" / "cve_bin_tool"
+                / "cve-bin-tool-databases" / token / inv / "version_map.db"
+            )
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            db_path.write_bytes(b"sqlite-staged")
+
+    inputs = inventory.InventoryInputs(
+        run_root=run_root,
+        run_id=run_id,
+        target_snapshot=SNAPSHOT,
+        job_steps={job_id: steps},
+        declarations={job_id: ASA_DATASETS},
+        consumes={job_id: ()},
+        handoffs={job_id: handoff},
+        unit_statuses={job_id: {"analyze.cve_bin_tool": "SUCCEEDED"}},
+        shards=(),
+    )
+    result = inventory.build_inventory(inputs)
+
+    assert result["audit"]["status"] == "PASSED", result["audit"]["violations"]
+    assert len(result["audit"]["violations"]) == 0
+    assert result["run_tree"]["unaccounted_count"] == 0
+    row = next(
+        item for item in result["rows"]
+        if item["job_id"] == job_id and item["output_kind"] == "cve_bin_tool_staged_databases"
+    )
+    assert row["step"] == "analyze"
+    assert row["family"] == "execution_receipts"
+    assert row["dataset_schema"] == "appsec-review/container-execution/1"
+    assert row["sensitivity"] == "sensitive"
+    assert row["declared_disposition"] == "protected"
+    assert row["exception_reason"]
+    assert row["index"] is None
+    if staged:
+        assert row["disposition"] == "protected"
+        assert row["artifacts"]["file_count"] == 2
+        assert row["coverage"]["state"] == "complete"
+        owned = next(
+            item for item in result["file_ownership"]
+            if item["job_id"] == job_id and item["output_kind"] == "cve_bin_tool_staged_databases"
+        )
+        assert owned["contract_basis"] == "pinned_attempt_contract"
+        assert owned["dataset_contract_sha256"] == pinned_contract["sha256"]
+        assert owned["file_count"] == 2
+
+        stray_rel = f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/unexpected.txt"
+        stray = run_root / stray_rel
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_text("stray", encoding="utf-8")
+        failed = inventory.build_inventory(inputs)
+        assert failed["audit"]["status"] == "FAILED"
+        assert failed["run_tree"]["unaccounted_count"] == 1
+        assert [item["subject"] for item in failed["audit"]["violations"]] == [stray_rel]
+    else:
+        assert row["disposition"] == "unavailable"
+        assert row["artifacts"] is None
+        assert row["coverage"]["state"] == "unavailable"
+        assert row["coverage"]["status_class"] == "not_emitted"
