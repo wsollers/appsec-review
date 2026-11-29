@@ -72,10 +72,15 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
                             policy="enabled", reasoning=["low"], delay=0, tools=None,
                             models=["claude-haiku-5.5"], input_tokens=10, output_tokens=20,
                             cache_read_tokens=3, write_usage={}, extra_usage=[], usage=True, failure=None,
+                            session_events=(), exit_events=(), event_agent_id=None,
                             abort_error=None, exit_error=None, exit_delay=0, abort_delay=0,
                             exit_started=False, client_closed=False, raw_prompt=None,
                             starts=0, stops=0, listings=0, session_count=0, sends=0, loops=[],
                             working_dirs=[], deleted=[], stop_error=None, delete_error=None, ping_error=None)
+
+    def emit(events):
+        for data in events:
+            state.options["on_event"](SimpleNamespace(agent_id=state.event_agent_id, data=data))
 
     class Session:
         def __init__(self, number):
@@ -87,6 +92,7 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
         async def __aexit__(self, *_):
             state.exit_started = True
             await asyncio.sleep(state.exit_delay)
+            emit(state.exit_events)
             state.closed = True
             if state.exit_error:
                 raise state.exit_error
@@ -101,9 +107,8 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
             state.sends += 1
             state.raw_prompt = prompt
             state.prompt = json.loads(prompt)
+            emit(state.session_events)
             await asyncio.sleep(state.delay)
-            for event_data in getattr(state, "session_events", ()):
-                state.options["on_event"](SimpleNamespace(agent_id=None, data=event_data))
             if state.failure:
                 raise state.failure
             if getattr(state, "no_response", False):
@@ -981,6 +986,83 @@ def test_sdk_policy_blocked_warning_without_assistant_message_is_content_filter(
         copilot_sdk.send(request(), timeout_seconds=5)
     assert raised.value.code == "content_filter" and raised.value.retryable is False
     assert "raw policy" not in str(raised.value)
+
+
+@pytest.mark.parametrize(("signal", "failure"), [
+    pytest.param("warning", None, id="warning-then-final"),
+    pytest.param("error", None, id="error-then-final"),
+    pytest.param("error", RuntimeError("Session is disconnected"), id="disconnect"),
+    pytest.param("warning", Exception("Session error: unavailable"), id="session-error"),
+    pytest.param("error", EOFError("stream closed"), id="transport-eof"),
+    pytest.param("warning", TimeoutError("send timeout"), id="sdk-timeout"),
+])
+def test_sdk_refusal_survives_later_transient_session_error(sdk, signal, failure):
+    from copilot.session_events import SessionErrorData, SessionWarningData
+
+    diagnostic = "token=synthetic-secret"
+    refusal = (
+        SessionWarningData(warning_type="policy_blocked", message=diagnostic) if signal == "warning"
+        else SessionErrorData(status_code=422, error_code="content_filter", message=diagnostic)
+    )
+    sdk.session_events = [refusal, SessionErrorData(status_code=503, message="later transport detail")]
+    sdk.failure = failure
+    with pytest.raises(ProviderError) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+
+    error = raised.value
+    assert error.code == "content_filter" and error.retryable is False
+    assert error.policy_detail is not None
+    assert error.policy_detail["provider_message"] == "token=<redacted>"
+    assert "synthetic-secret" not in str(error) and "transport detail" not in str(error)
+    assert sdk.sends == 1 and sdk.closed
+    assert sdk.aborted is isinstance(failure, TimeoutError)
+
+
+def test_sdk_refusal_delivered_during_disconnect_prevents_success(sdk):
+    from copilot.session_events import SessionWarningData
+
+    sdk.exit_events = [SessionWarningData(warning_type="policy_blocked")]
+    with pytest.raises(ProviderError) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert raised.value.code == "content_filter" and not raised.value.retryable
+    assert sdk.sends == 1 and sdk.closed
+
+
+def test_sdk_worker_deadline_after_refusal_aborts_without_becoming_retryable(sdk, monkeypatch):
+    from copilot.session_events import SessionWarningData
+
+    sdk.session_events = [SessionWarningData(warning_type="policy_blocked")]
+    sdk.delay = 10
+    monkeypatch.setattr(_copilot_worker, "time", SimpleNamespace(monotonic=lambda: 10.0 if sdk.sends else 0.0))
+    with pytest.raises(ProviderError) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert raised.value.code == "content_filter" and not raised.value.retryable
+    assert sdk.aborted and sdk.closed and sdk.sends == 1
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError(), RuntimeError("adapter bug")],
+                         ids=["cancelled", "programming-error"])
+def test_sdk_refusal_does_not_mask_cancellation_or_programming_errors(sdk, failure):
+    from copilot.session_events import SessionWarningData
+
+    sdk.session_events = [SessionWarningData(warning_type="policy_blocked")]
+    sdk.failure = failure
+    with pytest.raises(type(failure)) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert raised.value is failure
+    assert sdk.closed and sdk.aborted is isinstance(failure, asyncio.CancelledError)
+
+
+@pytest.mark.parametrize(("warning_type", "agent_id"), [("policy_blocked", "child"), ("notice", None)])
+def test_sdk_other_warnings_do_not_reject_valid_reply(sdk, warning_type, agent_id):
+    from copilot.session_events import SessionErrorData, SessionWarningData
+
+    sdk.event_agent_id = agent_id
+    sdk.session_events = [
+        SessionWarningData(warning_type=warning_type, message="content policy"),
+        SessionErrorData(status_code=503, message="temporarily unavailable"),
+    ]
+    assert copilot_sdk.send(request(), timeout_seconds=5).proposal == VALUE
 
 
 @pytest.mark.parametrize(("status_code", "error_code", "message", "expected_code", "expected_retryable"), [

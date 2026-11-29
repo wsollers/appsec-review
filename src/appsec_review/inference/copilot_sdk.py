@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ from typing import Any, Sequence
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
-from .errors import ProviderError
+from .errors import ModelTimeout, ProviderError
 from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _run, auth_home
 from .usage import Usage, reported_cache_write, token_count, total_reported
 
@@ -152,7 +152,10 @@ _TRANSIENT_MARKERS = (
 _EXECUTION_STATUS_RE = re.compile(r"(?:^|\bExecution failed:\s*)([1-5]\d\d)\b")
 
 
-def _classify_session_error(error_data: Any | None, raw_message: str) -> ProviderError:
+def _classify_session_error(error_data: Any | None, raw_message: str | None = None) -> ProviderError:
+    event_message = str(getattr(error_data, "message", None) or "")
+    if raw_message is None:
+        raw_message = event_message
     raw_status = getattr(error_data, "status_code", None)
     if isinstance(raw_status, int) and not isinstance(raw_status, bool):
         status_code: int | None = raw_status
@@ -162,8 +165,8 @@ def _classify_session_error(error_data: Any | None, raw_message: str) -> Provide
     error_code = str(getattr(error_data, "error_code", None) or "").strip().lower()
     error_type = str(getattr(error_data, "error_type", None) or "").strip().lower()
     provider_error_type = str(getattr(error_data, "provider_error_type", None) or "").strip().lower()
-    data_msg = str(getattr(error_data, "message", None) or "").strip()
-    caller_msg = (raw_message or "").strip()
+    data_msg = event_message.strip()
+    caller_msg = raw_message.strip()
     raw_combined = data_msg if not caller_msg or caller_msg == data_msg else (
         f"{data_msg}\n{caller_msg}" if data_msg else caller_msg
     )
@@ -223,8 +226,13 @@ def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
     return review_user_text(request)
 
 
+@dataclass
+class _TurnObservation(ConnectionObservation):
+    policy_refusal: ProviderError | None = None
+
+
 async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int,
-                observation: ConnectionObservation) -> ModelResult:
+                observation: _TurnObservation) -> ModelResult:
     client, catalog = await _connection(observation)
     async with _managed(_private_directory("appsec-copilot-turn-"), "turn directory") as working:
         from copilot.session import (
@@ -244,19 +252,32 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                              f"effort {request.reasoning}")
         prompt = _prompt_text(request)
         usage: list[AssistantUsageData] = []
-        session_errors: list[Any] = []
-        policy_warnings: list[Any] = []
+        last_session_error: Any | None = None
 
         def observe(event):
+            nonlocal last_session_error
             if event.agent_id:
                 return
-            if isinstance(event.data, AssistantUsageData):
-                usage.append(event.data)
-            elif session_error_cls is not None and isinstance(event.data, session_error_cls):
-                session_errors.append(event.data)
-            elif session_warning_cls is not None and isinstance(event.data, session_warning_cls):
-                if getattr(event.data, "warning_type", None) == "policy_blocked":
-                    policy_warnings.append(event.data)
+            data = event.data
+            if isinstance(data, AssistantUsageData):
+                usage.append(data)
+            elif session_error_cls is not None and isinstance(data, session_error_cls):
+                last_session_error = data
+                if observation.policy_refusal is None:
+                    error = _classify_session_error(data)
+                    if error.code == "content_filter":
+                        observation.policy_refusal = error
+            elif (observation.policy_refusal is None and session_warning_cls is not None
+                  and isinstance(data, session_warning_cls)
+                  and getattr(data, "warning_type", None) == "policy_blocked"):
+                observation.policy_refusal = ProviderError(
+                    "Copilot provider blocked the request under content policy",
+                    retryable=False, code="content_filter",
+                    policy_detail=build_policy_detail(
+                        provider="copilot-sdk", error_code="policy_blocked", error_type="warning",
+                        raw_message=str(getattr(data, "message", "") or "policy_blocked"),
+                    ),
+                )
 
         session = await client.create_session(
             model=request.model, reasoning_effort=request.reasoning,
@@ -293,23 +314,8 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 raise
             except RuntimeError as exc:
                 if type(exc) is RuntimeError and str(exc) in _DISCONNECTED_SESSION_MESSAGES:
-                    if session_errors:
-                        raise _classify_session_error(
-                            session_errors[-1],
-                            str(getattr(session_errors[-1], "message", "") or str(exc)),
-                        ) from None
-                    if policy_warnings:
-                        raise ProviderError(
-                            "Copilot provider blocked the request under content policy",
-                            retryable=False,
-                            code="content_filter",
-                            policy_detail=build_policy_detail(
-                                provider="copilot-sdk",
-                                error_code="policy_blocked",
-                                error_type="warning",
-                                raw_message=str(getattr(policy_warnings[-1], "message", "") or "policy_blocked"),
-                            ),
-                        ) from None
+                    if last_session_error is not None:
+                        raise _classify_session_error(last_session_error) from None
                     raise ProviderError(
                         "Copilot session disconnected before response completed",
                         retryable=True,
@@ -317,30 +323,14 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                     ) from None
                 raise
             except Exception as exc:
-                if type(exc) is Exception and (session_errors or str(exc).startswith("Session error:")):
-                    raise _classify_session_error(
-                        session_errors[-1] if session_errors else None,
-                        str(exc),
-                    ) from None
+                if type(exc) is Exception and (last_session_error is not None or str(exc).startswith("Session error:")):
+                    raise _classify_session_error(last_session_error, str(exc)) from None
                 raise
+            if observation.policy_refusal is not None:
+                raise observation.policy_refusal
             if response is None or not isinstance(response.data, AssistantMessageData):
-                if session_errors:
-                    raise _classify_session_error(
-                        session_errors[-1],
-                        str(getattr(session_errors[-1], "message", "") or ""),
-                    )
-                if policy_warnings:
-                    raise ProviderError(
-                        "Copilot provider blocked the request under content policy",
-                        retryable=False,
-                        code="content_filter",
-                        policy_detail=build_policy_detail(
-                            provider="copilot-sdk",
-                            error_code="policy_blocked",
-                            error_type="warning",
-                            raw_message=str(getattr(policy_warnings[-1], "message", "") or "policy_blocked"),
-                        ),
-                    )
+                if last_session_error is not None:
+                    raise _classify_session_error(last_session_error)
                 raise ModelOutputError("Copilot returned no final assistant message")
             data = response.data
             if data.tool_requests:
@@ -375,12 +365,22 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
             return Usage.from_result(result).normalize(result)
 
 def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
-    observation = ConnectionObservation()
+    observation = _TurnObservation()
     try:
         result = _run(_send(request, timeout_seconds, observation), timeout_seconds)
+        if observation.policy_refusal is not None:
+            raise observation.policy_refusal
     except BaseException as error:
-        error.client_reused = observation.client_reused
-        error.client_cold_start_ms = observation.client_cold_start_ms
+        # The worker classifies disconnects and timeouts after abort/teardown. Only supersede
+        # ordinary turn outcomes, never cancellation, unconfirmed cleanup or programming errors.
+        failure = error
+        if (observation.policy_refusal is not None
+                and isinstance(error, (ProviderError, ModelTimeout, ModelOutputError))):
+            failure = observation.policy_refusal
+        failure.client_reused = observation.client_reused
+        failure.client_cold_start_ms = observation.client_cold_start_ms
+        if failure is not error:
+            raise failure from None
         raise
     return replace(result, client_reused=observation.client_reused,
                    client_cold_start_ms=observation.client_cold_start_ms)

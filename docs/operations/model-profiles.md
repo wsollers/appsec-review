@@ -205,7 +205,9 @@ and tears down its ephemeral `session-state` directory on exit while preserving 
 by `session.__aexit__`. `_copilot_worker.py` runs each worker thread's persistent SDK client loop and
 uses an independent bounded grace timeout when cancelling leaked tasks after `stack.aclose()`
 exhausts the call `deadline`, preventing hung teardown from wedging the worker thread. The transport
-records usage and verifies the returned model identity.
+records usage and verifies the returned model identity. A top-level `policy_blocked` warning or
+session error classified as `content_filter` rejects that turn without retry, even if the SDK
+later supplies a valid assistant reply or reports a transient transport failure.
 
 For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2` or
 `copilot-dev-gemini` (or explicitly
