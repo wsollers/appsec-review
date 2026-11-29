@@ -83,9 +83,9 @@ def test_every_registered_adapter_has_applicability_argv_exit_parser_and_fixture
         )
         assert isinstance(adapter.parse(payload), list)
         assert adapter.adapter_identity == "undeclared"
-        assert adapter.parser_identity == (
-            "syft-package-observations/2" if adapter.tool_id == "tool-syft" else "undeclared"
-        )
+        assert adapter.parser_identity == {
+            "tool-syft": "syft-package-observations/2", "tool-cppcheck": "cppcheck-xml-diagnostics/1",
+        }.get(adapter.tool_id, "undeclared")
 
     manifest_path = Path(__file__).resolve().parents[3] / "containers" / "fixtures" / "static-tool-cases.json"
     document = json.loads(manifest_path.read_text(encoding="utf-8"))

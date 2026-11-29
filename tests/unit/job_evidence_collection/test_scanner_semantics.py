@@ -1,8 +1,10 @@
 """Offline regressions for EC-01/02/03/04/05/07 (T-5132/T-5133/T-5134)."""
 
+from contextlib import closing
 from dataclasses import replace
 from itertools import permutations
 import json
+import sqlite3
 
 import pytest
 
@@ -56,6 +58,57 @@ def test_spotbugs_native_missing_classes_are_coverage_gaps(detail):
     assert diagnostic["gap_only"] is True
     assert diagnostic["_native_selector"]["kind"] == "xml_ordinal"
     assert "SpotBugs reported" in diagnostic["coverage_gap"]
+
+
+def test_cppcheck_input_errors_name_each_path_without_creating_observations():
+    payload = (b'<results><errors><error id="missingFile" severity="error">'
+               b'<location file="/target/a.cc" line="0"/></error>'
+               b'<error id="syntaxError" severity="error" file0="/target/b.cc"/>'
+               b'<error id="syntaxError" file0="/target/c.cc"><location file="/target/common.hh"/></error>'
+               b'</errors></results>')
+    records = ADAPTERS["tool-cppcheck"].parse(payload)
+    observations, gaps, na = ec_job._separate_parser_diagnostics(records, "tool-cppcheck")
+    assert not observations and not na
+    assert gaps == ["Cppcheck missingFile: input could not be opened (/target/a.cc)",
+                    "Cppcheck syntaxError: input could not be fully parsed (/target/b.cc)",
+                    "Cppcheck syntaxError: input could not be fully parsed (/target/common.hh; input /target/c.cc)"]
+    assert [r["_native_selector"]["value"] for r in records] == [
+        {"element": "error", "ordinal": i} for i in range(3)]
+
+
+@pytest.mark.parametrize("missing,status", [(("a.c", "b.c"), "FAILED"), (("a.c", "a.c"), "PARTIAL")])
+def test_cppcheck_all_unopened_requires_native_diagnostics_for_each_submitted_path(tmp_path, missing, status):
+    unit, catalog, _ = make_unit_context(
+        tmp_path, unit_id="source_sast.cppcheck_scan", target_files={"a.c": "", "b.c": ""},
+        settings_override={"tool_retries": 0})
+    errors = "".join(f'<error id="missingFile"><location file="/target/{p}"/></error>' for p in missing)
+    payload = f"<results><errors>{errors}</errors></results>".encode()
+
+    class ReportExecutor(FakeExecutor):
+        def execute(self, request):
+            result = super().execute(request)
+            (request.scratch_root / "output.xml").write_bytes(payload)
+            return result
+
+    with attempt_scope(unit):
+        scan = ec_job._execute_tool(unit, ADAPTERS["tool-cppcheck"], catalog,
+                                    lambda u: ReportExecutor(ROOT, u.job.run_root, []), None)
+    assert scan["terminal_status"] == status and scan["record_count"] == 0
+    assert verify_native_reference(unit.job.run_root, scan["native_outputs"][0]).read_bytes() == payload
+
+
+def test_inapplicable_source_scanner_indexes_no_partial_coverage(tmp_path):
+    unit, catalog, _ = make_unit_context(tmp_path, unit_id="source_sast.pmd_scan", target_files={"a.c": ""})
+    scan = ec_job._execute_tool(unit, ADAPTERS["tool-pmd"], catalog,
+                                lambda _: pytest.fail("inapplicable scanner must not run"), None)
+    unit.output = {"scan": scan}.__getitem__
+    normalized = ec_job._normalize_tool(unit, "scan")
+    unit.output = {"normalized": normalized}.__getitem__
+    indexed = ec_job._build_producer_shard(unit, "normalized")
+    with closing(sqlite3.connect(unit.job.run_root / indexed["artifact"]["path"])) as db:
+        status, gap = db.execute("SELECT status, gap FROM coverage WHERE area = 'tool-pmd'").fetchone()
+    assert status == "unavailable"
+    assert gap.startswith("NOT_APPLICABLE:") and "no Java source files" in gap
 
 
 @pytest.mark.parametrize("tool_id,payload,status,diagnostic", [

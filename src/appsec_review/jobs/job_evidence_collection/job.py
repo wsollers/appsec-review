@@ -808,6 +808,11 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                     observations, enabled=unit.job.tools.enable_swift,
                     context=f"{adapter.tool_id} observations")
                 gaps.extend(parser_gaps)
+                if adapter.tool_id == "tool-cppcheck" and selection.files and not observations:
+                    unopened = {_container_relative(record["path"]) for record in parsed
+                                if record.get("rule_id") == "missingFile" and record.get("path")}
+                    if unopened.issuperset(selection.files):
+                        raise RuntimeError(f"Cppcheck could not open any of its {len(selection.files)} submitted inputs")
                 if adapter.tool_id == "tool-checkov":
                     known = {item.path for item in reported_not_applicable}
                     reported_not_applicable.extend(
@@ -1100,11 +1105,13 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
             raise ValueError("static evidence source hash differs from accepted catalog")
         sources[location_value["path"]] = source_sha, data
     shard_id = producer.removeprefix("tool-").replace("-", "_")
+    source_sast = producer in SOURCE_ANALYZERS
     fingerprint = index_fingerprint(
         name="observations", target_snapshot=unit.job.source_fingerprint,
         producer_artifacts=[{"sha256": output["normalized_artifact"]["sha256"]}],
         tool_identity={"tool_id": producer}, parser_identity="static-adapters/1",
-        normalizer_identity=NORMALIZER_IDENTITY, mapping_identity="native-location/1",
+        normalizer_identity=NORMALIZER_IDENTITY,
+        mapping_identity="source-sast-location-and-coverage/2" if source_sast else "native-location/1",
     )
     index_path = (unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / shard_id /
                   f"{fingerprint}.sqlite")
@@ -1148,8 +1155,14 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
         if source_id is not None:
             builder.add_relation(RelationRecord(RelationKind.OBSERVED_AT, observation_id.value,
                                                 source_id.value, True, 1.0))
-    status = "complete" if output["terminal_status"] == "SUCCEEDED" else "partial"
-    builder.add_coverage(producer, status, None if status == "complete" else "; ".join(output.get("gaps", [])[:10]))
+    terminal = output["terminal_status"]
+    status = "complete" if terminal == "SUCCEEDED" else "partial"
+    gap = "; ".join(output.get("gaps", [])[:10])
+    if source_sast and terminal in {"NOT_APPLICABLE", "BLOCKED", "FAILED"}:
+        status = "unavailable"
+        detail = evidence["applicability"]["reason"] if terminal == "NOT_APPLICABLE" else gap
+        gap = f"{terminal}: {detail}" if detail else terminal
+    builder.add_coverage(producer, status, None if status == "complete" else gap)
     sha256 = builder.build()
     identity = IndexIdentity("observations", "appsec-review/retrieval-index/2", sha256, fingerprint,
                              index_path.relative_to(unit.job.run_root).as_posix(),

@@ -39,6 +39,17 @@ paths present in its sanitized compile database as submitted. Missing selected p
 explicit count/sample gap, not an unsupported-input disposition; discarded driver, macro,
 include-path and flag context is separately named. It does not execute captured commands.
 
+For source SAST, submitted paths are not a count of fully parsed files. Semgrep and OpenGrep
+can list a file in `paths.scanned` and still report a parsing warning for it. Cppcheck's
+`files checked` progress can include an input it could not open or parse. Its XML `missingFile`
+and `syntaxError` diagnostics name coverage gaps, not source findings, even on exit 0. If the
+XML reports `missingFile` for every submitted path and no findings, the invocation fails.
+`missingFile` alone does not distinguish a missing path from denied access. When the XML
+identifies an included header and a separate input, the gap names both. The native report is
+retained under parser identity `cppcheck-xml-diagnostics/1`, so earlier reports are not silently
+reinterpreted on replay. A failed, blocked or inapplicable source scanner has `unavailable`
+coverage in its observation index, with the original disposition and reason; it is not a partial scan.
+
 ```mermaid
 flowchart LR
   selected["Accepted selected paths"] --> submit["Hash-checked directory snapshot / submitted compile units"]

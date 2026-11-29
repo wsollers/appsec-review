@@ -109,6 +109,8 @@ class ToolAdapter:
 
     @property
     def parser_identity(self) -> str:
+        if self.tool_id == "tool-cppcheck":
+            return "cppcheck-xml-diagnostics/1"
         return "syft-package-observations/2" if self.tool_id == "tool-syft" else "undeclared"
 
     @property
@@ -1109,12 +1111,23 @@ def _cppcheck_parser(payload: bytes) -> list[dict[str, Any]]:
     root = ET.fromstring(payload.decode("utf-8"))
     records = []
     gap_ids = {"missingInclude", "missingIncludeSystem", "noValidConfiguration", "toomanyconfigs"}
+    input_errors = {"missingFile": "input could not be opened", "syntaxError": "input could not be fully parsed"}
     for error, selector in _xml_results(root, "error"):
         location = next((item for item in error if item.tag.rsplit("}", 1)[-1] == "location"), None)
+        location_path = location.get("file") if location is not None else None
+        rule = error.get("id", "cppcheck")
+        if rule in input_errors:
+            input_file = error.get("file0")
+            path = location_path or input_file
+            subject = f"{path}; input {input_file}" if input_file and input_file != path else path
+            records.append({"gap_only": True, "rule_id": rule, "path": location_path, "_native_selector": selector,
+                            "coverage_gap": f"Cppcheck {rule}: {input_errors[rule]}" +
+                                            (f" ({subject})" if subject else "")})
+            continue
         record = {
-            "rule_id": error.get("id", "cppcheck"), "message": error.get("verbose") or error.get("msg", ""),
+            "rule_id": rule, "message": error.get("verbose") or error.get("msg", ""),
             "severity": error.get("severity", "UNKNOWN"), "category": "source_sast",
-            "path": location.get("file") if location is not None else None,
+            "path": location_path,
             "start_line": location.get("line") if location is not None else 1,
             "end_line": location.get("line") if location is not None else 1,
             "language": "C/C++",
@@ -1124,8 +1137,8 @@ def _cppcheck_parser(payload: bytes) -> list[dict[str, Any]]:
         if cwe.isdigit() and int(cwe) > 0:
             # Cppcheck reports the CWE id as a bare number (``deallocuse`` carries 416).
             record["rule_mapping"] = {"cwe": f"CWE-{int(cwe)}"}
-        if error.get("id") in gap_ids:
-            record["coverage_gap"] = f"Cppcheck {error.get('id')}: {record['message']}"
+        if rule in gap_ids:
+            record["coverage_gap"] = f"Cppcheck {rule}: {record['message']}"
             record["gap_only"] = True
         records.append(record)
     return records
