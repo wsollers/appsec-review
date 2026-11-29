@@ -327,6 +327,27 @@ agents that inspect or change the repository. It is not a prompt for review work
   In WSL, use a Linux-filesystem checkout and its own Linux virtual environment, not a checkout
   under `/mnt/c` or another Windows drive. NTFS mounts do not provide the private POSIX path
   custody required by the native builder tests.
+- A **Local** session on Windows can run Linux commands through OpenSSH. `Ubuntu-22.04` is
+  the WSL distro and `wsl-ubuntu` is the SSH alias; neither is a `remote_host_id`. For repository
+  writes, register the existing isolated sibling as a Local folder (for example,
+  `\\wsl.localhost\Ubuntu-22.04\home\wsollers\projects\appsec-review-<slug>`) and assign a
+  project coding session to it. A chat-only session can verify SSH, but does not own repo edits.
+  If a sibling has not been provisioned, choose an unused slug and run this from PowerShell:
+
+  ```powershell
+  @'
+  set -euo pipefail
+  repo="$HOME/projects/appsec-review"
+  slug=example-reporting-fix
+  base=$(git -C "$repo" rev-parse --verify refs/heads/main)
+  git -C "$repo" worktree add -b "fix/$slug" "$repo-$slug" "$base"
+  '@ | ssh -o BatchMode=yes wsl-ubuntu "tr -d '\r' | bash"
+  ```
+
+  Git creates the branch and worktree metadata without moving `main` or changing its working
+  files. Edit only the assigned sibling; `cd` there in each SSH script. The single-quoted
+  here-string leaves Bash variables intact. Commands that need no input must not consume the
+  remaining script on stdin: omit `-i` from `docker exec`, or redirect stdin from `/dev/null`.
 - When Windows work is approved, preserve line endings and byte identities. Follow
   `.gitattributes` and `.editorconfig`: portable source, PowerShell, and shell scripts use LF;
   Windows `.bat` and `.cmd` files check out as CRLF; byte-pinned rule packs, data, and fixtures
