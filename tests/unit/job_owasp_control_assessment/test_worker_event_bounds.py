@@ -3,14 +3,17 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from appsec_review.jobs.job_owasp_control_assessment import job
 from appsec_review.observability.events import EventLog, MAX_RECORD_BYTES, PipelineLog
 from appsec_review.runtime import JobContext, Unit, UnitExecutor
+from appsec_review.storage import canonical_json
 from tests.test_owasp_assessment_job import _base_app_config
 
 
@@ -21,6 +24,11 @@ EVENT_BASE = {
     "job_id": "job_owasp_control_assessment",
     "attempt_id": "attempt_0001",
 }
+
+
+def _wide_metric_maps() -> dict:
+    value = '\U0001f30d"\\\x00' * 32
+    return {f"extension_{i}": {f"field_{j}": value for j in range(16)} for i in range(32)}
 
 
 def _verbose_cell_03_batch_result(*, attempt_count: int = 96, row_count: int = 64, citation_count: int = 120) -> dict:
@@ -163,6 +171,11 @@ def test_unbounded_worker_metrics_exceed_max_record_bytes_pre_fix_repro(tmp_path
 def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metrics(tmp_path, monkeypatch):
     """validation.cell_03 succeeds on >64 KiB metrics/results while keeping full metrics in result.json."""
     verbose_result = _verbose_cell_03_batch_result()
+    extensions = _wide_metric_maps()
+    assert len(canonical_json(extensions)) > 3 * MAX_RECORD_BYTES
+    verbose_result["metrics"] = {**extensions, **verbose_result["metrics"]}
+    verbose_result["metrics"]["retrieval"]["context"] = {"diagnostic": ["full detail"]}
+    verbose_result["results"][0]["evidence_used"][0]["source_identity"] = "0:authorization-marker"
     expected_metrics = deepcopy(verbose_result["metrics"])
     assert len(json.dumps(expected_metrics).encode("utf-8")) > 2 * MAX_RECORD_BYTES
 
@@ -238,15 +251,14 @@ def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metri
     assert not (attempt_root / "steps" / "validation" / "tasks" / "cell_03" / "traceback.txt").exists()
 
     pipeline_path = run_root / "data" / "logs" / "pipeline.jsonl"
-    raw_lines = pipeline_path.read_text(encoding="utf-8").splitlines()
+    raw_lines = pipeline_path.read_bytes().splitlines(keepends=True)
     assert raw_lines
     worker_completed_records = []
     for line in raw_lines:
-        raw_bytes = len(line.encode("utf-8"))
-        assert raw_bytes <= MAX_RECORD_BYTES
+        assert line.endswith(b"\n") and len(line) <= MAX_RECORD_BYTES
         parsed = json.loads(line)
         if parsed["event_type"] == "OWASP_WORKER_COMPLETED":
-            assert raw_bytes < 16 * 1024
+            assert len(line) < 16 * 1024
             worker_completed_records.append(parsed)
 
     assert len(worker_completed_records) == 1
@@ -257,6 +269,8 @@ def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metri
     assert details["terminal_status"] == "completed"
     assert details["row_count"] == 64
     assert details["attempt_count"] == 96
+    assert details["metric_fields_omitted_count"] == len(extensions)
+    assert not (extensions.keys() & details.keys())
     assert "attempts" not in details
     assert "model_requested_retrieval_log" not in details
     assert details["model_requested_retrieval_log_count"] == 48
@@ -273,9 +287,12 @@ def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metri
         "truncations": 3,
         "missing": 1,
         "events_count": 48,
+        "omitted_field_count": 1,
     }
     assert details["evidence_used_count"] == 120
     assert len(details["evidence_used"]) == 25
+    assert details["evidence_used_omitted_count"] == 95
+    assert details["evidence_used"][0] == "<redacted>"
     assert sum(details["disposition_counts"].values()) == 64
     assert len(details["dispositions"]) == 64
     assert details["proposed_observation_count"] == sum(len(r["observations"]) for r in verbose_result["results"])
@@ -289,14 +306,15 @@ def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metri
     persisted_result_path = attempt_root / "steps" / "validation" / "tasks" / "cell_03" / "result.json"
     persisted_cell_output = json.loads(persisted_result_path.read_text(encoding="utf-8"))
     assert persisted_cell_output["batch_results"][0]["metrics"] == expected_metrics
+    assert persisted_cell_output["batch_results"][0]["results"] == verbose_result["results"]
     assert len(persisted_cell_output["batch_results"][0]["metrics"]["attempts"]) == 96
     assert len(persisted_cell_output["batch_results"][0]["metrics"]["retrieval"]["events"]) == 48
 
 
 def test_worker_completed_details_bounds_sequence_retrieval_and_large_citations(tmp_path):
-    """Sequence-valued retrieval metrics, >200 rows, and long source_identity strings stay well below 64 KiB."""
+    """Escaped identity previews share the detail budget without displacing counts."""
     long_citations = [
-        {"source_identity": f"asr:source_file:{idx:04d}:" + ("path_segment_" * 40)}
+        {"source_identity": f"asr:source_file:{idx:04d}:" + ("\U0001f30d\x00" * 100)}
         for idx in range(150)
     ]
     rows = [
@@ -327,10 +345,13 @@ def test_worker_completed_details_bounds_sequence_retrieval_and_large_citations(
     assert "attempts" not in details
     assert "retrieval" not in details
     assert details["evidence_used_count"] == 150
-    assert len(details["evidence_used"]) == 25
+    assert 0 < len(details["evidence_used"]) < 25
+    assert details["evidence_used_omitted_count"] == 150 - len(details["evidence_used"])
     assert all(len(ident) <= 160 for ident in details["evidence_used"])
     assert details["disposition_counts"] == {"cannot_verify": 125, "not_satisfied": 125}
     assert len(details["dispositions"]) == 64
+    assert details["dispositions_omitted_count"] == 250 - 64
+    assert len(canonical_json(details)) <= job._MAX_EVENT_DETAILS_BYTES
 
     run_root = tmp_path / "seq_run"
     event_log = EventLog(
@@ -339,5 +360,29 @@ def test_worker_completed_details_bounds_sequence_retrieval_and_large_citations(
         base=EVENT_BASE,
     )
     event_log.write("OWASP_WORKER_COMPLETED", unit_id="validation.cell_03", **details)
-    raw_line = (run_root / "data" / "logs" / "pipeline.jsonl").read_text(encoding="utf-8").strip()
-    assert len(raw_line.encode("utf-8")) < 16 * 1024
+    raw_line = (run_root / "data" / "logs" / "pipeline.jsonl").read_bytes()
+    assert raw_line.endswith(b"\n") and len(raw_line) <= MAX_RECORD_BYTES
+
+
+def test_worker_completed_inclusive_full_record_boundary(tmp_path):
+    log = PipelineLog(tmp_path)
+    details = job._worker_completed_details('batch-\u96ea"\\', {
+        "terminal_state": "succeeded", "results": [], "metrics": _wide_metric_maps(),
+    })
+
+    def write(message):
+        log.write("OWASP_WORKER_COMPLETED", **EVENT_BASE, step_id="validation", task_id="cell_03",
+                  message=message, details=details)
+
+    with patch("appsec_review.observability.events.datetime") as clock:
+        clock.now.return_value = datetime(2026, 11, 27, tzinfo=timezone.utc)
+        write("x")
+        # Measure the actual envelope; only the ASCII message length changes between lines.
+        padding = "x" * (1 + MAX_RECORD_BYTES - log.path.stat().st_size)
+        write(padding)
+        with pytest.raises(ValueError, match="critical pipeline event exceeds the record bound"):
+            write(padding + "x")
+
+    _, boundary = log.path.read_bytes().splitlines(keepends=True)
+    assert boundary.endswith(b"\n") and len(boundary) == 65_536
+    assert json.loads(boundary)["details"] == details

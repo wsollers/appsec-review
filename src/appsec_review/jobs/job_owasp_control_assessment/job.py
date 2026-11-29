@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 import hashlib
 import json
 from pathlib import Path
@@ -12,9 +12,10 @@ from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.inference import Infer
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
 from appsec_review.observability import PipelineLog
+from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.owasp_workbench import (
     assess_batch, build_applicability, build_finding_packages, classify_components,
     control_records, deterministic_join, fingerprint_inputs, load_catalogs,
@@ -35,10 +36,16 @@ _MAX_EVENT_EVIDENCE_IDS = 25
 _MAX_EVENT_EVIDENCE_ID_CHARS = 160
 _MAX_EVENT_DISPOSITIONS = 64
 _MAX_EVENT_DISPOSITION_CHARS = 64
-_MAX_EVENT_METRIC_KEYS = 32
-_MAX_EVENT_NESTED_METRIC_KEYS = 16
-_MAX_EVENT_KEY_CHARS = 64
+_MAX_EVENT_DISPOSITION_KINDS = 16
 _MAX_EVENT_STR_CHARS = 128
+# Leave room for writer redaction, correlation, process identity and the recovery marker.
+_MAX_EVENT_DETAILS_BYTES = MAX_RECORD_BYTES // 4
+_EVENT_COUNTERS = (
+    "model_calls", "retrieval_calls", "model_requested_retrievals", "reused_model_results",
+    "estimated_input_tokens", "input_tokens", "output_tokens", "cache_tokens", "input_estimate_delta",
+    "input_tokens_reported", "output_tokens_reported", "known_input_tokens_subtotal",
+    "known_output_tokens_subtotal", "unknown_usage_attempts", "cost_usd", "duration_ms", "retries",
+)
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
 TOPOLOGY = {
     "standards_selection": ("ingest_catalogs", "select_profiles"),
@@ -52,22 +59,32 @@ TOPOLOGY = {
 }
 
 
-def _is_scalar_metric(value: Any) -> bool:
-    return value is None or isinstance(value, (bool, int, float))
-
-
-def _bounded_metric_mapping(mapping: Mapping[str, Any]) -> dict[str, Any]:
+def _event_counters(metrics: Mapping[str, Any], counters: tuple[str, ...],
+                    arrays: Mapping[str, str]) -> dict[str, Any]:
     summary: dict[str, Any] = {}
-    for raw_key, value in mapping.items():
-        if len(summary) >= _MAX_EVENT_NESTED_METRIC_KEYS:
-            break
-        key = str(raw_key)[:_MAX_EVENT_KEY_CHARS]
-        if _is_scalar_metric(value):
+    for key, count_key in arrays.items():
+        value = metrics.get(key)
+        if isinstance(value, (list, tuple)):
+            summary[count_key] = len(value)
+    for key in counters:
+        value = metrics.get(key)
+        if key in metrics and (value is None or isinstance(value, (int, float))):
             summary[key] = value
-        elif isinstance(value, str):
-            summary[key] = value[:_MAX_EVENT_STR_CHARS]
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-            summary[f"{key[:48]}_count"] = len(value)
+    return summary
+
+
+def _worker_event_metrics(metrics: Mapping[str, Any]) -> dict[str, Any]:
+    summary = _event_counters(metrics, _EVENT_COUNTERS, {
+        "attempts": "attempt_count", "model_requested_retrieval_log": "model_requested_retrieval_log_count",
+        "retrieval": "retrieval_count",
+    })
+    retrieval = metrics.get("retrieval")
+    if isinstance(retrieval, Mapping):
+        counts = _event_counters(retrieval, ("attempts", "denials", "truncations", "missing"),
+                                 {"events": "events_count"})
+        if omitted := len(retrieval) - len(counts):
+            counts["omitted_field_count"] = omitted
+        summary["retrieval"] = counts
     return summary
 
 
@@ -80,50 +97,45 @@ def _worker_completed_details(batch_id: Any, result: Mapping[str, Any]) -> dict[
         if isinstance(citation, Mapping) and citation.get("source_identity")
     })
     statuses = [str(item["status"])[:_MAX_EVENT_DISPOSITION_CHARS] for item in rows]
-    disposition_counts = dict(sorted(Counter(statuses).items())[:_MAX_EVENT_NESTED_METRIC_KEYS])
+    counts = Counter(statuses)
+    disposition_counts = dict(sorted(counts.items())[:_MAX_EVENT_DISPOSITION_KINDS])
+    metrics = result.get("metrics")
     details: dict[str, Any] = {
         "batch_id": str(batch_id)[:_MAX_EVENT_STR_CHARS],
         "terminal_status": str(result["terminal_state"])[:_MAX_EVENT_DISPOSITION_CHARS],
         "row_count": len(rows),
         "evidence_used_count": len(evidence_used),
-        "evidence_used": [
-            identity[:_MAX_EVENT_EVIDENCE_ID_CHARS]
-            for identity in evidence_used[:_MAX_EVENT_EVIDENCE_IDS]
-        ],
+        "evidence_used": [],
+        "evidence_used_omitted_count": len(evidence_used),
         "proposed_observation_count": sum(len(item.get("observations", ())) for item in rows),
         "gap_count": sum(len(item.get("gaps", ())) for item in rows),
         "disposition_counts": disposition_counts,
-        "dispositions": statuses[:_MAX_EVENT_DISPOSITIONS],
+        "disposition_kinds_omitted_count": len(counts) - len(disposition_counts),
+        "dispositions": [],
+        "dispositions_omitted_count": len(statuses),
+        "metric_fields_omitted_count": len(metrics) if isinstance(metrics, Mapping) else 0,
     }
-    reserved = set(details)
-    metrics = result.get("metrics")
+    # canonical_json uses the writer's compact UTF-8 encoding plus LF. Charging standalone
+    # fields/items covers their separating commas; decrementing omission counts only frees bytes.
+    remaining = _MAX_EVENT_DETAILS_BYTES - len(canonical_json(details))
     if isinstance(metrics, Mapping):
-        added = 0
-        for raw_key, value in metrics.items():
-            if added >= _MAX_EVENT_METRIC_KEYS:
-                break
-            key = str(raw_key)[:_MAX_EVENT_KEY_CHARS]
-            if key in reserved or (key == "attempt_count" and "attempt_count" in details):
-                continue
-            if key == "attempts":
-                if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-                    details["attempt_count"] = len(value)
-                    added += 1
-                continue
-            if _is_scalar_metric(value):
+        for key, value in _worker_event_metrics(metrics).items():
+            size = len(canonical_json({key: value}))
+            if size <= remaining:
                 details[key] = value
-                added += 1
-            elif isinstance(value, str):
-                details[key] = value[:_MAX_EVENT_STR_CHARS]
-                added += 1
-            elif isinstance(value, Mapping):
-                details[key] = _bounded_metric_mapping(value)
-                added += 1
-            elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-                count_key = f"{key[:48]}_count"
-                if count_key not in reserved and count_key not in details:
-                    details[count_key] = len(value)
-                    added += 1
+                details["metric_fields_omitted_count"] -= 1
+                remaining -= size
+    for key, samples in (
+        ("dispositions", statuses[:_MAX_EVENT_DISPOSITIONS]),
+        ("evidence_used", [s[:_MAX_EVENT_EVIDENCE_ID_CHARS] for s in evidence_used[:_MAX_EVENT_EVIDENCE_IDS]]),
+    ):
+        for sample in samples:
+            size = len(canonical_json(sample))
+            if size > remaining:
+                break
+            details[key].append(sample)
+            details[f"{key}_omitted_count"] -= 1
+            remaining -= size
     return details
 
 
