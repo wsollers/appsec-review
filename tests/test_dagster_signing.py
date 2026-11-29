@@ -255,7 +255,7 @@ def test_start_verifies_then_launches_exactly_the_verified_id(env_file: Path) ->
         assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("profile", ["copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini"])
+@pytest.mark.parametrize("profile", ["copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"])
 def test_explicit_image_is_verified_by_id(env_file: Path, profile: str) -> None:
     runner = FakeRunner(verified=OTHER)
     environ = {**ENVIRONMENT, host.IMAGE_VARIABLE: OTHER}

@@ -10,12 +10,12 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 
 **Selection:** set `APPSEC_REVIEW_PROFILE=prod`, or use `--profile prod` on the stack and review
 scripts (`-Profile prod` in PowerShell). The default is `dev`; `copilot-dev` retains its existing
-model bindings with increased aggregate AI budgets. `copilot-dev-astra-6.2` and `copilot-dev-gemini`
+model bindings with increased aggregate AI budgets. `copilot-dev-astra-6.2`, `copilot-dev-gemini` and `copilot-dev-opus-5.5`
 are uniform-model Copilot comparison profiles with the same increased budgets. `copilot-prod` uses that transport with
 production settings; `copilot-carbon-prod` selects Gemini 4 Carbon with its own production overrides;
 `wsollers1-dev` inherits the base configuration and sets WSOLLERS1's OWASP control-assessment turn
 and token budgets while keeping `-dev` operational override eligibility.
-These eight names are the accepted profiles. Nothing selects a production profile implicitly.
+These nine names are the accepted profiles. Nothing selects a production profile implicitly.
 The stack's profile is the container default, set when its containers are created. `review-start
 --profile` selects another profile of the same provider family for one run without a restart (see
 [per-run profile and overlay](operator-scripts.md#per-run-profile-and-overlay)); switching between the
@@ -56,27 +56,28 @@ prod stack to dev the same way.
 | `copilot-dev` | `profiles/copilot-dev.toml` merged over `appsec-review.toml` | Haiku 5.5 through Copilot for overridden profiles; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | 4× development aggregate AI budgets; not an entirely Copilot-resolved configuration |
 | `copilot-dev-astra-6.2` | [`profiles/copilot-dev-astra-6.2.toml`](../../profiles/copilot-dev-astra-6.2.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gpt-6.2-astra` / `high` for every configured model slot | 4× development aggregate AI budgets; base per-call and host limits |
 | `copilot-dev-gemini` | [`profiles/copilot-dev-gemini.toml`](../../profiles/copilot-dev-gemini.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gemini-4-carbon` / `high` for every configured model slot | 4× development aggregate AI budgets; base per-call and host limits |
+| `copilot-dev-opus-5.5` | [`profiles/copilot-dev-opus-5.5.toml`](../../profiles/copilot-dev-opus-5.5.toml) merged over `appsec-review.toml` | `copilot-sdk` / `claude-opus-5.5` / `high` for every configured model slot | 4× development aggregate AI budgets; base per-call and host limits |
 | `copilot-prod` | `profiles/copilot-prod.toml` merged over `appsec-review.toml` | Copilot Sonnet 5.5 primary workers and Opus 5.5 `strong` verifier/judge; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | production review budgets; per-model overrides are not identical to `prod` |
 | `copilot-carbon-prod` | `profiles/copilot-carbon-prod.toml` merged over `appsec-review.toml` | Gemini 4 Carbon through Copilot (`gemini-4-carbon`) at `high` reasoning across all jobs and roles | production budgets, exploration lane and active-claim cap, with output token caps sized within `gemini-4-carbon`'s 64k output limit |
 | `wsollers1-dev` | [`profiles/wsollers1-dev.toml`](../../profiles/wsollers1-dev.toml) merged over `appsec-review.toml` | inherits base `appsec-review.toml` providers, models and reasoning | WSOLLERS1 OWASP assessment overrides (`max_turns = 8`, `64000` input / `8000` output tokens on `model` and `models.reviewer`); `-dev` development-override eligible |
 
 ## Reusable Copilot development comparisons
 
-Select the exact profile name, including the dot in `copilot-dev-astra-6.2`. The first selected
-smoke profile is Astra; future comparisons can select Gemini explicitly without changing the
+Select the exact profile name, including the dots in `copilot-dev-astra-6.2` and `copilot-dev-opus-5.5`.
+Comparisons can select Astra, Gemini or Opus 5.5 explicitly without changing the
 binding files. Unattended jobs and CLI commands do not prompt for a model. There is no aliasing,
-fallback or Claude routing in either new profile.
+fallback or Claude CLI routing in any of the three uniform comparison profiles.
 
-Both files override all configured model slots, not just inference discovery: target planning,
+All three files override all configured model slots, not just inference discovery: target planning,
 post-build assessment, dependency intelligence, OWASP worker and nested reviewer, project-build
 model, inference `default`/`triage`/`planner`/`verifier`, PoC writer and remediation writer/reviewer.
 The base has no optional `strong` profile; these comparisons do not introduce one or remap roles.
 The actual resolved `configured_models` inventory is checked in offline regressions.
 
 Only the following aggregate inference-review budgets increase, identically for `copilot-dev`,
-`copilot-dev-astra-6.2` and `copilot-dev-gemini`:
+`copilot-dev-astra-6.2`, `copilot-dev-gemini` and `copilot-dev-opus-5.5`:
 
-| Budget | Unchanged `dev` | Three Copilot development profiles |
+| Budget | Unchanged `dev` | Four Copilot development profiles |
 | --- | --- | --- |
 | `max_input_tokens` | 480,000,000 | 1,920,000,000 |
 | `max_output_tokens` | 48,000,000 | 192,000,000 |
@@ -92,7 +93,7 @@ development value. The unchanged 500-active-claim cap can still limit launches b
 `prod` and both Copilot production profiles are unchanged. Old `copilot-dev` receives only the
 budget changes; its inherited Claude slots remain the known [T-5270](../TODO.md) limitation.
 
-Uniform-model comparison is **not independent-model confirmation**. Both new profiles preserve
+Uniform-model comparison is **not independent-model confirmation**. All three uniform comparison profiles preserve
 `verification.require_distinct_model_for_ship_blocking = true`: the resolved settings warn,
 otherwise confirmed ship-blocking candidates stay `ship_blocking_pending_distinct_verification`,
 and a chain verifier requiring a distinct model cannot launch. Fresh blinded roles and resolving
@@ -105,11 +106,12 @@ sources with no active run and the dedicated account/catalog is ready:
 # Reuse the existing verified Copilot tooling image; no image rebuild for profile changes.
 scripts/stack-restart.sh --code-location-only --profile copilot-dev-astra-6.2
 scripts/review-start.sh --profile copilot-dev-astra-6.2 --target appsec-review-smoke-cpp
-# A later, separately authorized comparison on the same Copilot stack:
+# Later, separately authorized comparisons on the same Copilot stack:
 scripts/review-start.sh --profile copilot-dev-gemini --target appsec-review-smoke-cpp
+scripts/review-start.sh --profile copilot-dev-opus-5.5 --target appsec-review-smoke-cpp
 ```
 
-PowerShell takes `-Profile copilot-dev-astra-6.2` or `-Profile copilot-dev-gemini` on the same
+PowerShell takes `-Profile copilot-dev-astra-6.2`, `-Profile copilot-dev-gemini` or `-Profile copilot-dev-opus-5.5` on the same
 stack/review wrappers. The direct CLI takes `appsec-review --profile NAME ...`, and the library
 takes `load_config(path, profile=NAME)`. A per-run switch within Copilot needs no image or login
 change. Record a separate run/contract for each comparison: profile bytes and resolved settings
@@ -126,7 +128,7 @@ The planner is enabled, and the development independent verifier uses that inher
 refuses a configuration containing any non-Copilot model before contacting the catalog.
 Inspect the resolved configuration
 and arrange any required provider readiness explicitly; do not infer a fallback or silently
-substitute a model. `copilot-carbon-prod` and the two new comparison profiles explicitly override
+substitute a model. `copilot-carbon-prod` and the three uniform comparison profiles explicitly override
 all these model profiles. All development profiles retain finite package caps.
 
 In `copilot-prod`, the independent verifier and adjudication judge use `strong` (`claude-opus-5.5`); primary workers
@@ -141,7 +143,7 @@ When packages exceed 1,000, fair-share allocation across both lanes selects laun
 explicit cutoffs for the rest. For example, queues of 485 lead and 114 hunt packages admit all
 599 with nonzero allocations, not 100 per lane. This does not
 guarantee completion: token, turn, query, time, per-cell and concurrency safeguards remain in force,
-and exhaustion still records explicit gaps. `dev` keeps the 200-package ceiling; the three
+and exhaustion still records explicit gaps. `dev` keeps the 200-package ceiling; the four
 Copilot development profiles have an 800-package ceiling and the unchanged 500-claim cap.
 All use fair-share allocation. Existing runs retain their frozen settings; changing these profiles does not
 alter historical runs.
@@ -209,8 +211,8 @@ records usage and verifies the returned model identity. A top-level `policy_bloc
 session error classified as `content_filter` rejects that turn without retry, even if the SDK
 later supplies a valid assistant reply or reports a transient transport failure.
 
-For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2` or
-`copilot-dev-gemini` (or explicitly
+For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2`,
+`copilot-dev-gemini` or `copilot-dev-opus-5.5` (or explicitly
 `copilot-prod` / `copilot-carbon-prod` for production) for every lifecycle
 command (or save only `APPSEC_REVIEW_PROFILE=copilot-dev-astra-6.2` in the ignored deployment `.env`):
 

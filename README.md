@@ -793,12 +793,13 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 | `copilot-dev` | [Copilot development profile](profiles/copilot-dev.toml) | Existing bindings with 4× aggregate dev AI budgets; inherited Claude planner/verifier remain |
 | `copilot-dev-astra-6.2` | [Copilot Astra comparison](profiles/copilot-dev-astra-6.2.toml) | Every model slot uses `gpt-6.2-astra` / `high`, with 4× aggregate dev AI budgets |
 | `copilot-dev-gemini` | [Copilot Gemini comparison](profiles/copilot-dev-gemini.toml) | Every model slot uses `gemini-4-carbon` / `high`, with 4× aggregate dev AI budgets |
+| `copilot-dev-opus-5.5` | [Copilot Opus 5.5 comparison](profiles/copilot-dev-opus-5.5.toml) | Every model slot uses `claude-opus-5.5` / `high`, with 4× aggregate dev AI budgets |
 | `copilot-prod` | [Copilot production profile](profiles/copilot-prod.toml) | Opt-in production selections through the Copilot provider |
 | `copilot-carbon-prod` | [Copilot Gemini 4 Carbon production profile](profiles/copilot-carbon-prod.toml) | Opt-in production selections targeting `gemini-4-carbon` (`high` reasoning) across all model-calling jobs |
 
 For Copilot installation, separate-account login, catalog verification and deployment commands, see
 [Copilot with a separate GitHub identity](docs/operations/model-profiles.md#copilot-with-a-separate-github-identity).
-The existing `dev` and `prod` profiles use Claude. Both new comparison profiles and
+The existing `dev` and `prod` profiles use Claude. All three uniform comparison profiles and
 `copilot-carbon-prod` override the active
 planner bindings too; the two older Copilot profiles still inherit Claude planner/verifier
 bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. Inspect resolved

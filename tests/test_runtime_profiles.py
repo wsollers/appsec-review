@@ -33,6 +33,7 @@ MODEL_JOBS = ("job_target_analysis_plan", "job_post_build_security_assessment", 
 COMPARISON_PROFILES = [
     pytest.param("copilot-dev-astra-6.2", "gpt-6.2-astra", id="astra"),
     pytest.param("copilot-dev-gemini", "gemini-4-carbon", id="gemini"),
+    pytest.param("copilot-dev-opus-5.5", "claude-opus-5.5", id="opus"),
 ]
 
 
@@ -338,6 +339,7 @@ def test_profile_keys_outside_the_allowlist_are_rejected(tmp_path: Path, text: s
 
 @pytest.mark.parametrize("profile,expected", [
     ("dev", 200), ("copilot-dev", 800), ("copilot-dev-astra-6.2", 800), ("copilot-dev-gemini", 800),
+    ("copilot-dev-opus-5.5", 800),
     ("prod", "all"), ("copilot-prod", "all"), ("copilot-carbon-prod", "all")])
 def test_package_budget_profile_selection_preserves_other_safeguards(profile, expected) -> None:
     config = load_config(ROOT / "appsec-review.toml", profile=profile)

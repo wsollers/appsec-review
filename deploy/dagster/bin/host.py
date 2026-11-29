@@ -50,9 +50,9 @@ def compose_environment(environ: dict[str, str] | None = None) -> dict[str, str]
 
 
 COPILOT_PROFILES = {"copilot-dev", "copilot-prod", "copilot-carbon-prod",
-                   "copilot-dev-astra-6.2", "copilot-dev-gemini"}
+                   "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
 RUNTIME_PROFILES = ("dev", "prod", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
-                   "copilot-dev-astra-6.2", "copilot-dev-gemini", "wsollers1-dev")
+                   "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 # Compose launches the application services only by this exact, host-verified image ID.
 IMAGE_VARIABLE = "APPSEC_REVIEW_DAGSTER_IMAGE"
 # Every Compose service that runs IMAGE_VARIABLE; a unit test keeps this equal to the compose files.

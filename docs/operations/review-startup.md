@@ -25,10 +25,10 @@ Complete the [repository setup](../../README.md#what-you-need) and
   Bootstrap the deployment before using the stack scripts.
 - Sign in to Claude for `dev`/`prod`, or configure the
   [separate Copilot login](model-profiles.md#copilot-with-a-separate-github-identity) for
-  the five `copilot-*` profiles. A GitHub CLI login is not the Copilot worker login.
+  the six `copilot-*` profiles. A GitHub CLI login is not the Copilot worker login.
   Check inherited model declarations too: `copilot-dev`/`copilot-prod` still have Claude CLI
   profiles, so the all-Copilot catalog probe refuses them. The comparison profiles
-  `copilot-dev-astra-6.2` and `copilot-dev-gemini` explicitly bind every model through Copilot.
+  `copilot-dev-astra-6.2`, `copilot-dev-gemini` and `copilot-dev-opus-5.5` explicitly bind every model through Copilot.
 - Place the target checkout under this repository's `targets/` directory. The guarded Dagster
   launcher requires unchanged tracked source in this appsec checkout and a clean Git target,
   including no untracked files. Leave both checkouts unchanged while a review uses them.
@@ -130,12 +130,12 @@ These are **`review-start` script options**, not `appsec-review start` options.
 | `-Help` | `--help` | Show the script's current option list. |
 
 Profile choices are `dev`, `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
-`copilot-dev-astra-6.2` and `copilot-dev-gemini`. The
+`copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` and `wsollers1-dev`. The
 [profile guide](model-profiles.md) and checked-in profile TOMLs own their exact provider, model,
 reasoning and budget selections rather than a second version table here.
 
-For reusable uniform-model development comparisons choose `--profile copilot-dev-astra-6.2`
-(the first selected smoke) or `--profile copilot-dev-gemini`; PowerShell accepts the same exact
+For reusable uniform-model development comparisons choose `--profile copilot-dev-astra-6.2`,
+`--profile copilot-dev-gemini` or `--profile copilot-dev-opus-5.5`; PowerShell accepts the same exact
 names with `-Profile`. There is no interactive model prompt in unattended jobs or the CLI.
 These profiles and legacy `copilot-dev` have the approved 4× aggregate AI budgets, but retain the
 8h deadline, per-call limits and development host capacity. Same-model ship-blocking findings

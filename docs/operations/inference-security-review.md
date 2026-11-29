@@ -607,7 +607,7 @@ model turns, 600,000,000 input tokens, 60,000,000 output tokens, 200,000 retriev
 
 ### Resolved coverage limits and cutoffs
 
-| Setting | dev | copilot-dev / copilot-dev-astra-6.2 / copilot-dev-gemini | prod / copilot-prod / copilot-carbon-prod |
+| Setting | dev | copilot-dev / copilot-dev-astra-6.2 / copilot-dev-gemini / copilot-dev-opus-5.5 | prod / copilot-prod / copilot-carbon-prod |
 | --- | --- | --- | --- |
 | Concurrent teams per run | 3 | 3 | 7 |
 | Medium/low exploration | Off (reserve 1 inactive) | Off (reserve 1 inactive) | On, reserve 20, alternating medium/low |
@@ -622,7 +622,7 @@ model turns, 600,000,000 input tokens, 60,000,000 output tokens, 200,000 retriev
 | Job timeout | 28,800 seconds | 28,800 seconds | 86,400 seconds |
 
 The Copilot development budget increase changes only aggregate AI ceilings, not per-call limits,
-role assignments, host resources or verification policy. The reusable Astra/Gemini profiles bind
+role assignments, host resources or verification policy. The reusable Astra/Gemini/Opus 5.5 profiles bind
 all model slots uniformly at high reasoning; same-model ship-blocking candidates remain pending
 distinct verification. See [model comparisons](model-profiles.md#reusable-copilot-development-comparisons).
 

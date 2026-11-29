@@ -1857,7 +1857,7 @@ def test_stack_status_shows_the_profile(box: Sandbox) -> None:
 
 
 @pytest.mark.parametrize("profile", ["copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini",
-                                    "copilot-prod", "copilot-carbon-prod"])
+                                    "copilot-dev-opus-5.5", "copilot-prod", "copilot-carbon-prod"])
 def test_copilot_stack_keeps_its_overlay_image_and_account_probe(box: Sandbox, profile: str) -> None:
     box.stack(settings={ops.PROFILE_VARIABLE: profile},
               files=[str(box.deploy / "compose.yaml"), str(box.deploy / "compose.copilot.yaml")])
@@ -1867,7 +1867,7 @@ def test_copilot_stack_keeps_its_overlay_image_and_account_probe(box: Sandbox, p
     assert ("more capable models" in result.stdout) == (profile in {"copilot-prod", "copilot-carbon-prod"})
     if profile == "copilot-carbon-prod":
         assert "Gemini 4 Carbon high across all roles" in result.stdout
-    if profile in {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini"}:
+    if profile in {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}:
         assert "4x development aggregate AI budgets" in result.stdout
         assert "8h timeout unchanged" in result.stdout
     assert "model catalog  ok" in result.stdout
@@ -1892,6 +1892,7 @@ def test_powershell_twins_take_a_profile_parameter(name: str) -> None:
 @pytest.mark.parametrize("profile,model", [
     pytest.param("copilot-dev-astra-6.2", "GPT 6.2 Astra high", id="astra"),
     pytest.param("copilot-dev-gemini", "Gemini 4 Carbon high", id="gemini"),
+    pytest.param("copilot-dev-opus-5.5", "Claude Opus 5.5 high", id="opus"),
 ])
 def test_comparison_profile_launch_uses_exact_tags_and_copilot_preflight(box, profile, model):
     box.stack(settings={ops.PROFILE_VARIABLE: "copilot-dev"})
@@ -1913,7 +1914,7 @@ def test_comparison_profile_launch_uses_exact_tags_and_copilot_preflight(box, pr
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="Linux pwsh is not installed; PowerShell profile execution unverified")
 @pytest.mark.parametrize("name", ["stack-start", "stack-restart", "stack-rebuild", "review-start"])
-@pytest.mark.parametrize("profile", ["copilot-dev-astra-6.2", "copilot-dev-gemini"], ids=["astra", "gemini"])
+@pytest.mark.parametrize("profile", ["copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"], ids=["astra", "gemini", "opus"])
 def test_powershell_accepts_comparison_profiles_without_launching(name, profile):
     result = subprocess.run(["pwsh", "-NoProfile", "-File", str(SCRIPTS / f"{name}.ps1"),
                              "-Profile", profile, "-Help"], text=True, capture_output=True,

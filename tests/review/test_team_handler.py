@@ -321,6 +321,7 @@ def test_all_packages_allocation_has_no_lane_quota(lead_count, hunt_count, share
     ("copilot-dev", {Lane.LEAD: 386, Lane.HUNT: 114}),
     ("copilot-dev-astra-6.2", {Lane.LEAD: 386, Lane.HUNT: 114}),
     ("copilot-dev-gemini", {Lane.LEAD: 386, Lane.HUNT: 114}),
+    ("copilot-dev-opus-5.5", {Lane.LEAD: 386, Lane.HUNT: 114}),
 ])
 @pytest.mark.parametrize("lane_order", [(Lane.LEAD, Lane.HUNT), (Lane.HUNT, Lane.LEAD)])
 def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypatch, profile, expected,

@@ -660,7 +660,7 @@ PROFILE_ENVIRONMENT = "APPSEC_REVIEW_PROFILE"
 PROFILE_LAYER = "runtime_profile"
 DEFAULT_PROFILE = "dev"
 PROFILES: tuple[str, ...] = ("dev", "prod", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
-                            "copilot-dev-astra-6.2", "copilot-dev-gemini", "wsollers1-dev")
+                            "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 PROFILE_DIRECTORY = "profiles"
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 PROFILE_MODEL_JOBS: tuple[str, ...] = (

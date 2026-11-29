@@ -322,6 +322,7 @@ def test_tools_and_oversized_output_are_rejected(sdk):
 @pytest.mark.parametrize("profile,model", [
     pytest.param("copilot-dev-astra-6.2", "gpt-6.2-astra", id="astra"),
     pytest.param("copilot-dev-gemini", "gemini-4-carbon", id="gemini"),
+    pytest.param("copilot-dev-opus-5.5", "claude-opus-5.5", id="opus"),
 ])
 def test_verification_uses_selected_configuration_without_inference(sdk, monkeypatch, profile, model):
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-dev")

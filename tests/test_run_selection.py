@@ -79,6 +79,7 @@ def test_none_drops_the_containers_overlay(checkout: Path) -> None:
 @pytest.mark.parametrize("profile,model", [
     pytest.param("copilot-dev-astra-6.2", "gpt-6.2-astra", id="astra"),
     pytest.param("copilot-dev-gemini", "gemini-4-carbon", id="gemini"),
+    pytest.param("copilot-dev-opus-5.5", "claude-opus-5.5", id="opus"),
 ])
 def test_comparison_run_tags_keep_the_copilot_family_and_capacity_overlay(checkout, profile, model):
     from appsec_review.jobs.job_review_intake.job import configured_models

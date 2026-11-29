@@ -16,7 +16,7 @@ import re
 from typing import Any, Mapping
 
 DEVELOPMENT_PROFILES: tuple[str, ...] = (
-    "copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "wsollers1-dev")
+    "copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 OVERRIDE_DIRECTORY = "data/development/input-overrides"
 _JOB = re.compile(r"job_[a-z][a-z0-9_]*")
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,127}")

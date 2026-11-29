@@ -15,7 +15,7 @@ param(
     [string]$Target,
     [string]$Overlay,
     [ValidateSet('record', 'replay', 'off')][string]$Recording,
-    [ValidateSet('dev', 'prod', 'copilot-dev', 'copilot-prod', 'copilot-carbon-prod', 'copilot-dev-astra-6.2', 'copilot-dev-gemini')][string]$Profile,
+    [ValidateSet('dev', 'prod', 'copilot-dev', 'copilot-prod', 'copilot-carbon-prod', 'copilot-dev-astra-6.2', 'copilot-dev-gemini', 'copilot-dev-opus-5.5', 'wsollers1-dev')][string]$Profile,
     [ValidateSet('clang', 'msvc')][string]$CompilerTarget,
     [string]$RunId,
     [double]$IdWait,
