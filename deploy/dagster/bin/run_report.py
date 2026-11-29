@@ -10,7 +10,11 @@ from pathlib import Path
 import re
 import sys
 from itertools import islice
+from typing import TYPE_CHECKING
 from urllib.request import Request, urlopen
+
+if TYPE_CHECKING:
+    from appsec_review.observability.dispatch_evidence import VerifierManifest
 
 
 QUERY = """query RunReport {
@@ -24,7 +28,8 @@ QUERY = """query RunReport {
 
 
 def build_report(repository: Path, dispatches: list[dict], *, now: datetime,
-                 stale_seconds: int = 3600, max_runs: int = 100) -> dict:
+                 stale_seconds: int = 3600, max_runs: int = 100,
+                 verifier_manifest: VerifierManifest | None = None) -> dict:
     from appsec_review.observability.operator import OperatorFollower
 
     if not 1 <= max_runs <= 1000 or len(dispatches) > 1000:
@@ -49,12 +54,18 @@ def build_report(repository: Path, dispatches: list[dict], *, now: datetime,
     if len(names) > max_runs:
         gaps.append("joined_run_limit_reached")
     for name in sorted(names)[:max_runs]:
+        follower = OperatorFollower(runs / name)
         try:
-            follower = OperatorFollower(runs / name)
             follower.poll()
+        except (OSError, ValueError):
+            # A damaged event stream is not a reason to discard independent committed receipts.
+            follower.read_status = "invalid_or_unreadable"
+            gaps.append(f"run_events_unavailable:{name}")
+        try:
             reports[name] = follower.snapshot(now=now, dispatches=dispatches,
                                                stale_seconds=stale_seconds,
-                                               alert_after_seconds=stale_seconds)
+                                               alert_after_seconds=stale_seconds,
+                                               verifier_manifest=verifier_manifest)
         except (OSError, ValueError) as exc:
             reports[name] = {"schema": "appsec-review/operator-status/1", "run_id": name,
                              "liveness": "unknown", "coverage": {"status": type(exc).__name__}}
@@ -107,6 +118,7 @@ def main() -> int:
                         "<APPSEC_DAGSTER_WEB_PORT, default 3000>/graphql)")
     parser.add_argument("--stale-seconds", type=int, default=3600)
     parser.add_argument("--max-runs", type=int, default=100)
+    parser.add_argument("--verifier-manifest", type=Path, help="Explicit independent verifier manifest for one dispatch")
     args = parser.parse_args()
     from host import url_or_default
 
@@ -120,8 +132,11 @@ def main() -> int:
         raise SystemExit(value.get("message") or payload.get("errors") or "Dagster run query failed")
     repository = Path(__file__).resolve().parents[3]
     sys.path.insert(0, str(repository / "src"))
+    from appsec_review.observability.dispatch_evidence import load_verifier_manifest
+    verifier = load_verifier_manifest(args.verifier_manifest) if args.verifier_manifest else None
     print(json.dumps(build_report(repository, value["results"], now=datetime.now(timezone.utc),
-                                  stale_seconds=args.stale_seconds, max_runs=args.max_runs), sort_keys=True, indent=2))
+                                  stale_seconds=args.stale_seconds, max_runs=args.max_runs,
+                                  verifier_manifest=verifier), sort_keys=True, indent=2))
     return 0
 
 

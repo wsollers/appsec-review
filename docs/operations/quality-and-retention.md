@@ -34,6 +34,38 @@ declared/reused gaps, failure categories, receipt hashes and resource cleanup ow
 Operational success is separate from coverage. Even `no_declared_gaps` is not a claim of
 complete analysis. A conflicting application/orchestrator lifecycle is named explicitly.
 The status view never authorizes reuse: runtime receipt validation is still required.
+`operational_dispatch_id` identifies the observed execution epoch. A child dispatch's graph
+snapshot starts a new epoch even when there is no second `RUN_STARTED`; a late parent terminal
+does not determine the child's status. `analysis_completeness` and the event gap list describe
+the application log across dispatches, not a particular attempt's coverage or a quality verdict.
+
+Read `dispatches[].status` for native execution, and `dispatches[].evidence` for the separate
+application completion, producer coverage and independent verdicts. In `run_report.py` this is
+under `operator.runs[]`; the native completed/running lists keep their original meaning. Example
+offline replay with an explicitly supplied verifier manifest:
+
+```sh
+.venv/bin/python -m appsec_review.observability.operator runs/<run-id> \
+  --dispatches recorded-dispatches.json --verifier-manifest /path/to/manifest.json
+```
+
+- Only a dispatch receipt's handoff pin or a native finalized-attempt tag identifies an output.
+  The report checks the committed marker and hashes of the handoff, status and outcomes, then
+  shows the producer's recorded disposition and gap counts. It does not re-audit the underlying
+  payload. The denominator is identified publications, not all jobs, files, or findings.
+- The committed attempt's Dagster owner distinguishes `executed` from `retained_or_reused`;
+  missing ownership stays `unknown`. Parent `execute` decisions can travel with retained
+  outputs. A delta restart can therefore finish green while a retained job still has a coverage
+  gap. Retention neither proves a fresh observation nor proves that the child read the output.
+- Only a supplied `verifier-manifest/1` for the **same application and dispatch** contributes
+  verdicts. Each job/attempt and its handoff, outcomes and status hashes must match. Verdict
+  counts include only matched records, never the manifest's aggregate counts. No matches means
+  `null`, not zero or `PASS`; a partial audit is not a run verdict. Audit directories are never
+  searched, `report_path` is not opened, and older summaries are not promoted to manifests.
+  Both commands accept `--verifier-manifest`. Each dispatch is bounded to 200 job rows.
+  When no tag or observed event locates a pinned attempt, the reader checks up to 32 attempt
+  markers rather than substituting a newer `latest.json`.
+
 Legacy `JOB_REUSED`/`TASK_REUSED` records that omit completion metadata produce an explicit
 `reuse_completion_unavailable` gap; a successful outer dispatch does not turn that unknown
 into complete analysis. Flat legacy handoff hashes remain visible as unverified references.

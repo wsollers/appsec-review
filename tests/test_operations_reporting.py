@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.observability.costs import account_calls
 from appsec_review.observability.diagnostics import execution_category, execution_summary
+from appsec_review.observability.dispatch_evidence import load_verifier_manifest
 from appsec_review.observability.events import EventCursor, PipelineLog
 from appsec_review.observability.operator import OperatorFollower
 from appsec_review.observability.otlp import BoundedOTLP
@@ -228,15 +229,19 @@ def test_otlp_redacts_and_preserves_queue_on_failure_and_backpressure(tmp_path):
     assert exported[0] == failures[0]
 
 
-def test_legacy_run_report_preserves_keys_and_does_not_mark_age_as_dead(tmp_path):
+def _native_report():
     script = Path(__file__).parents[1] / "deploy/dagster/bin/run_report.py"
     spec = importlib.util.spec_from_file_location("ops_run_report", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module.build_report
+
+
+def test_legacy_run_report_preserves_keys_and_does_not_mark_age_as_dead(tmp_path):
     run = tmp_path / "runs/2026-11-06-0001"
     run.mkdir(parents=True)
     emit(PipelineLog(run), "JOB_STARTED")
-    report = module.build_report(tmp_path, [dispatch(run)], now=datetime.now(timezone.utc))
+    report = _native_report()(tmp_path, [dispatch(run)], now=datetime.now(timezone.utc))
     assert report["schema"] == "appsec-review/operator-performance-report/1"
     assert len(report["dagster"]["genuinelyRunning"]) == 1
     assert report["dagster"]["stale"] == []
@@ -393,6 +398,133 @@ def test_legacy_job_reuse_preserves_unknown_completeness_and_handoff_identity(tm
     assert report["analysis_completeness"] == "unknown"
     assert report["reuse_gaps"][0]["reason"] == "reuse_completion_unavailable"
     assert report["reusable_evidence"][0]["sha256"] == "a" * 64
+
+
+PARENT = "00000000-0000-4000-8000-000000000001"
+CHILD = "00000000-0000-4000-8000-000000000002"
+
+
+def _published_attempt(root, job, origin, *, attempt="attempt_0001", gap=False):
+    from appsec_review.interchange import ATTEMPT_STATUS_SCHEMA, producer_gap
+    from appsec_review.runtime.repair import PUBLICATION_PROTOCOL
+    from appsec_review.storage import atomic_json, file_sha256
+    from tests.handoff_fixture import write_fixture_handoff
+
+    base = root / "data" / "jobs" / job / "attempts" / attempt
+    status = "COMPLETED_WITH_GAPS" if gap else "SUCCEEDED"
+    gaps = [producer_gap("input_unavailable", "synthetic missing unit")] if gap else []
+    handoff = write_fixture_handoff(root, base / "handoff.json", {
+        "job_id": job, "attempt_id": attempt, "completion_status": status,
+        "outputs": {"scan.collect": {"terminal_status": status, "gaps": gaps}}})
+    atomic_json(base / "status.json", {"schema": ATTEMPT_STATUS_SCHEMA, "run_id": root.name, "job_id": job,
+                "attempt_id": attempt, "status": status, "orchestration": {"system": "dagster", "run_id": origin}})
+    pins = {f"{name}_sha256": file_sha256(base / f"{name}.json") for name in ("handoff", "status", "outcomes")}
+    atomic_json(base / "published.json", {"schema": PUBLICATION_PROTOCOL, "handoff_sha256": pins["handoff_sha256"],
+                                          "status_sha256": pins["status_sha256"]})
+    atomic_json(base.parents[1] / "latest.json", {"schema": "appsec-review/latest-handoff/1", "attempt_id": attempt,
+                "handoff_path": handoff.relative_to(root).as_posix(), "handoff_sha256": pins["handoff_sha256"]})
+    return {"job_id": job, "attempt_id": attempt, **pins, "report_path": f"private/{job}.md"}
+
+
+def _completion(root, records, completion):
+    from appsec_review.storage import atomic_json
+    atomic_json(root / "data" / "orchestration" / "dagster" / f"{CHILD}.json", {
+        "schema": "appsec-review/orchestration-receipt/1", "application_run_id": root.name,
+        "orchestrator": {"system": "dagster", "run_id": CHILD}, "status": "SUCCEEDED", "completion_status": completion,
+        "decisions": [{"job_id": rec["job_id"], "action": "execute"} for rec in records],
+        "handoff_sha256": {rec["job_id"]: rec["handoff_sha256"] for rec in records}})
+
+
+def _audit(path, root, rows, dispatch_id=CHILD):
+    from appsec_review.storage import atomic_json
+    atomic_json(path, {"schema": "appsec-review/verifier-manifest/1", "application_run_id": root.name,
+                       "dagster_run_id": dispatch_id, "jobs": rows, "counts": {"PASS": 99}})
+    return load_verifier_manifest(path)
+
+
+def test_native_success_with_a_coverage_gap_does_not_supply_an_audit(tmp_path):
+    root = tmp_path / "runs" / "2026-01-01-0001"
+    record = _published_attempt(root, "job_fixture", CHILD, gap=True)
+    _completion(root, [record], "COMPLETED_WITH_GAPS")
+    native = dispatch(root, "SUCCESS", CHILD)
+    native["tags"].append({"key": "appsec/job_unknown/attempt", "value": "attempt_0001"})
+    log = PipelineLog(root)
+    emit(log, "JOB_STARTED")
+    log.path.write_bytes(b"broken\n")
+    report = _native_report()(tmp_path, [native], now=datetime.now(timezone.utc))
+    assert f"run_events_unavailable:{root.name}" in report["operator"]["gaps"]
+    evidence = report["operator"]["runs"][0]["dispatches"][0]
+    assert evidence["status"] == "SUCCESS"
+    assert evidence["evidence"]["application_completion"] == "COMPLETED_WITH_GAPS"
+    job, missing = evidence["evidence"]["jobs"]
+    assert evidence["evidence"]["jobs_with_bound_coverage"] == 1 and evidence["evidence"]["identified_jobs"] == 2
+    assert missing["producer_coverage"] is missing["verifier_verdict"] is None
+    assert (job["work_origin"], job["producer_coverage"]["disposition"]) == ("executed", "partial")
+    assert job["producer_coverage"]["gaps_by_code"] == {"input_unavailable": 1}
+    assert job["verifier_verdict"] is evidence["evidence"]["verifier_verdict_counts"] is None
+    assert "verifier_manifest_not_supplied" in evidence["evidence"]["gaps"]
+
+
+def test_delta_restart_keeps_retained_and_fresh_evidence_and_audits_separate(tmp_path):
+    root = tmp_path / "runs" / "2026-01-01-0002"
+    retained = _published_attempt(root, "job_fixture", PARENT, gap=True)
+    fresh = _published_attempt(root, "job_target_catalog", CHILD)
+    _completion(root, [retained, fresh], "COMPLETED_WITH_GAPS")
+    log = PipelineLog(root)
+
+    def event(kind, owner, **details):
+        log.write(kind, run_id=root.name, orchestrator="dagster", details={"dagster_run_id": owner, **details})
+
+    event("RUN_STARTED", PARENT)
+    event("RUN_COMPLETED", PARENT, completion_status="FAILED")
+    event("RUN_GRAPH_SNAPSHOT", CHILD)
+    event("RUN_COMPLETED", CHILD, completion_status="COMPLETED_WITH_GAPS")
+    event("RUN_COMPLETED", PARENT, completion_status="FAILED")  # late parent terminal
+    newer = _published_attempt(root, "job_fixture", CHILD, attempt="attempt_0002")
+    native = dispatch(root, "SUCCESS", CHILD)
+    native["tags"].append({"key": "appsec/job_target_catalog/attempt", "value": fresh["attempt_id"]})
+    follower = OperatorFollower(root)
+    follower.poll()
+    audit = _audit(tmp_path / "manifest.json", root, [{**retained, "verdict": "BLOCKED"}, {**fresh, "verdict": "PASS"}])
+    snapshot = follower.snapshot(dispatches=[native], verifier_manifest=audit)
+    assert snapshot["operational_dispatch_id"] == CHILD and snapshot["operational_status"] == "COMPLETED_WITH_GAPS"
+    evidence = snapshot["dispatches"][0]["evidence"]
+    old, new = evidence["jobs"]
+    assert (old["work_origin"], old["producer_dispatch_id"], old["handoff_sha256"]) == (
+        "retained_or_reused", PARENT, retained["handoff_sha256"])
+    assert (new["work_origin"], new["producer_dispatch_id"], new["handoff_sha256"]) == ("executed", CHILD, fresh["handoff_sha256"])
+    assert old["producer_coverage"]["gap_count"] == 1 and new["producer_coverage"]["gap_count"] == 0
+    assert evidence["verifier_verdict_counts"] == {"BLOCKED": 1, "PASS": 1}
+    assert evidence["verifier_manifest_sha256"] == audit.sha256 and "private/" not in json.dumps(evidence)
+    stale = _audit(tmp_path / "stale.json", root, [{**newer, "verdict": "PASS"}, {**fresh, "verdict": "FAIL"}])
+    evidence = follower.snapshot(dispatches=[native], verifier_manifest=stale)["dispatches"][0]["evidence"]
+    assert evidence["jobs"][0]["verifier_verdict"] is None and evidence["verifier_verdict_counts"] == {"FAIL": 1}
+    foreign = _audit(tmp_path / "parent.json", root, [{**retained, "verdict": "PASS"}], PARENT)
+    evidence = follower.snapshot(dispatches=[native], verifier_manifest=foreign)["dispatches"][0]["evidence"]
+    assert "verifier_manifest_scope_mismatch" in evidence["gaps"] and evidence["verifier_verdict_counts"] is None
+
+
+@pytest.mark.parametrize("damage", ["handoff_sha256", "outcomes_sha256", "status_sha256", "committed_bytes"])
+def test_verdict_requires_all_three_publication_pins_and_preserves_unknown_origin(tmp_path, damage):
+    root = tmp_path / "runs" / "2026-01-01-0003"
+    record = _published_attempt(root, "job_fixture", CHILD if damage == "committed_bytes" else None)
+    _completion(root, [record], "SUCCEEDED")
+    checked = {**record, "verdict": "PASS"}
+    if damage == "committed_bytes":
+        (root / "data/jobs/job_fixture/attempts/attempt_0001/outcomes.json").write_text("{}")
+    else:
+        checked[damage] = "f" * 64
+    audit = _audit(tmp_path / "audit.json", root, [checked])
+    evidence = OperatorFollower(root).snapshot(dispatches=[dispatch(root, "SUCCESS", CHILD)],
+                                               verifier_manifest=audit)["dispatches"][0]["evidence"]
+    row, = evidence["jobs"]
+    assert row["verifier_verdict"] is evidence["verifier_verdict_counts"] is None
+    if damage == "committed_bytes":
+        assert row["work_origin"] == "executed" and row["producer_coverage"] is None
+        assert row["gap"] == "outcomes_unavailable_or_invalid"
+    else:
+        assert row["work_origin"] == "unknown" and row["producer_coverage"]["disposition"] == "complete"
+        assert "verification_gap" in row
 
 
 def test_checkpoint_writer_and_reader_share_the_exact_byte_bound(tmp_path, monkeypatch):

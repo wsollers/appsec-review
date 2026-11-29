@@ -13,7 +13,9 @@ from typing import Any, Mapping, Sequence
 
 from appsec_review.observability.costs import account_calls
 from appsec_review.observability.diagnostics import execution_event_summary, diagnostic_reference, read_execution_receipt
+from appsec_review.observability.dispatch_evidence import VerifierManifest, dispatch_evidence, load_verifier_manifest
 from appsec_review.observability.events import EventCursor, PipelineLog
+from appsec_review.observability.monitor_scope import observation_epoch, owns_event
 from appsec_review.observability.telemetry import validate_event
 from appsec_review.reporting.telemetry.inputs import (
     JOB_TERMINALS, RUN_TERMINALS, job_spans, event_timestamp, STATUS_ALIASES,
@@ -109,7 +111,8 @@ class OperatorFollower:
     def snapshot(self, *, now: datetime | None = None,
                  dispatches: Sequence[Mapping[str, Any]] = (), stale_seconds: int = 3600,
                  alert_after_seconds: int = 3600, max_alerts: int = 100,
-                 prices: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                 prices: Mapping[str, Any] | None = None,
+                 verifier_manifest: VerifierManifest | None = None) -> dict[str, Any]:
         if stale_seconds < 1 or alert_after_seconds < 1 or not 1 <= max_alerts <= 1000:
             raise ValueError("operator alert bounds must be positive and bounded")
         if len(dispatches) > 1000:
@@ -119,10 +122,11 @@ class OperatorFollower:
             raise ValueError("operator clock must be timezone-aware")
         run_id = self.log.path.parents[2].name
         events = tuple(sorted(self.records.values(), key=lambda event: event["sequence"]))
-        last_start = max((event["sequence"] for event in events if event["event_type"] == "RUN_STARTED"),
-                         default=0)
+        epoch = observation_epoch(events)
+        last_start = epoch.sequence
         terminals = [event for event in events
-                     if event["event_type"] in RUN_TERMINALS and event["sequence"] > last_start]
+                     if event["event_type"] in RUN_TERMINALS and event["sequence"] > last_start
+                     and (not last_start or epoch.owner_known) and owns_event(event, epoch.dispatch)]
         raw_statuses = {str(event["details"].get("completion_status") or RUN_TERMINALS[event["event_type"]])
                         for event in terminals}
         raw_statuses.discard("None")
@@ -136,10 +140,13 @@ class OperatorFollower:
         gaps, failures, references, resources, blocked = [], [], {}, {}, []
         execution_receipts, receipt_gaps = {}, []
         reuse_gaps = []
+        observed_attempts = {}
         units: dict[tuple[str, ...], dict[str, Any]] = {}
         progress = []
         for event in events:
             details, kind = event["details"], event["event_type"]
+            if kind in {"HANDOFF_ACCEPTED", "JOB_REUSED"} and isinstance(details.get("handoff_sha256"), str):
+                observed_attempts[(event["job_id"], details["handoff_sha256"])] = event["attempt_id"]
             if event.get("step_id") or event.get("task_id"):
                 key = tuple(str(event.get(name) or "-") for name in (
                     "job_id", "attempt_id", "step_id", "task_id"))
@@ -212,9 +219,11 @@ class OperatorFollower:
         for dispatch in dispatches:
             tags = {item["key"]: item["value"] for item in dispatch.get("tags", [])}
             if tags.get("appsec/application_run_id") == run_id:
-                selected.append({name: dispatch.get(name) for name in (
-                    "runId", "status", "startTime", "endTime")})
-        states = {item["status"] for item in selected}
+                row = {name: dispatch.get(name) for name in ("runId", "status", "startTime", "endTime")}
+                row["evidence"] = dispatch_evidence(self.log.path.parents[2], row["runId"], tags,
+                                                    observed_attempts, verifier_manifest)
+                selected.append(row)
+        states = {item["status"] for item in selected if not epoch.dispatch or item["runId"] == epoch.dispatch}
         caught_up = self.read_status == "caught_up"
         if not caught_up:
             operation = "UNKNOWN"
@@ -236,18 +245,23 @@ class OperatorFollower:
         jobs = [asdict(span) for span in job_spans(events)]
         attempts = Counter(row["job_id"] for row in jobs)
         job_terminals: dict[tuple[str, str], set[str]] = {}
+        current_starts = set()
         for event in events:
+            key = (event["job_id"], event["attempt_id"])
+            if (event["event_type"] == "JOB_STARTED" and event["sequence"] >= last_start
+                    and owns_event(event, epoch.dispatch)):
+                current_starts.add(key)
             if event["event_type"] in JOB_TERMINALS:
-                key = (event["job_id"], event["attempt_id"])
                 job_terminals.setdefault(key, set()).add(JOB_TERMINALS[event["event_type"]])
         for job in jobs:
             job["retry_attempts_observed"] = max(0, attempts[job["job_id"]] - 1)
             key = (job["job_id"], job["attempt_id"])
             if len(job_terminals.get(key, ())) > 1:
                 job["status"] = "CONFLICT"
-                lifecycle_gaps.append({"job_id": key[0], "attempt_id": key[1],
-                                       "reason": "conflicting_job_terminals"})
-            elif liveness == "terminal" and job["status"] == "RUNNING":
+                if key in current_starts or not last_start:
+                    lifecycle_gaps.append({"job_id": key[0], "attempt_id": key[1],
+                                           "reason": "conflicting_job_terminals"})
+            elif liveness == "terminal" and job["status"] == "RUNNING" and key in current_starts:
                 lifecycle_gaps.append({"job_id": key[0], "attempt_id": key[1],
                                        "reason": "missing_job_terminal"})
         if lifecycle_gaps and operation == "SUCCEEDED":
@@ -270,8 +284,10 @@ class OperatorFollower:
                                if category == "cleanup_unconfirmed" else action})
         return {
             "schema": SCHEMA, "run_id": run_id, "operational_status": operation,
+            "operational_dispatch_id": epoch.dispatch,
             "analysis_completeness": "declared_gaps" if gaps else "unknown" if reuse_gaps or receipt_gaps else
             "no_declared_gaps_not_proof_of_coverage" if caught_up and operation == "SUCCEEDED" else "unknown",
+            "analysis_completeness_scope": "declared_application_events_across_dispatches_not_a_verdict",
             "liveness": liveness, "safe_action": action, "dispatches": selected, "jobs": jobs,
             "units": list(units.values()),
             "last_progress": last_progress.isoformat() if last_progress else None,
@@ -298,6 +314,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--pages", type=int, default=1)
     parser.add_argument("--capacity", type=int, default=10000)
     parser.add_argument("--dispatches", type=Path, help="Recorded Dagster results; never queried implicitly")
+    parser.add_argument("--verifier-manifest", type=Path, help="Explicit independent verifier manifest for one recorded dispatch")
     parser.add_argument("--prices", type=Path, help="Opt in to a versioned API estimate table")
     parser.add_argument("--checkpoint", type=Path, help="Persist bounded derived state and cursor together")
     args = parser.parse_args(argv)
@@ -307,12 +324,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.checkpoint and args.checkpoint.exists():
         follower.restore_checkpoint(args.checkpoint)
     prices = json.loads(args.prices.read_text()) if args.prices else None
+    if args.verifier_manifest and not args.dispatches:
+        parser.error("--verifier-manifest requires --dispatches for exact native dispatch attribution")
     while True:
         for _ in range(args.pages):
             if follower.poll() != "backlog":
                 break
         dispatches = json.loads(args.dispatches.read_text()) if args.dispatches else []
-        print(json.dumps(follower.snapshot(dispatches=dispatches, prices=prices), sort_keys=True), flush=True)
+        verifier = load_verifier_manifest(args.verifier_manifest) if args.verifier_manifest else None
+        print(json.dumps(follower.snapshot(dispatches=dispatches, prices=prices, verifier_manifest=verifier),
+                         sort_keys=True), flush=True)
         if args.checkpoint:
             follower.save_checkpoint(args.checkpoint)
         if not args.watch or follower.read_status == "capacity_reached":
