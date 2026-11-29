@@ -72,12 +72,15 @@ def test_a_differing_identity_field_is_named(field, value):
     assert s.comparable(snap("run-1", "A"), snap("run-2", "A", **{field: value})) == (False, [field])
 
 
-@pytest.mark.parametrize("field", sorted(HASHES), ids=str)
-def test_an_unknown_identity_hash_is_not_equal_even_to_another_unknown(field):
-    unknown = snap("run-1", "A", **{field: None})
+@pytest.mark.parametrize("field, missing", [
+    *((key, None) for key in sorted(HASHES)),
+    ("source_revision", "unknown-revision"), ("target_id", "unknown-target"),
+], ids=[*sorted(HASHES), "unknown-revision", "unknown-target"])
+def test_an_unknown_identity_is_not_equal_even_to_another_unknown(field, missing):
+    unknown = snap("run-1", "A", **{field: missing})
     assert s.comparable(unknown, snap("run-2", "A")) == (False, [field])
     assert s.comparable(snap("run-2", "A"), unknown) == (False, [field])
-    assert s.comparable(unknown, snap("run-3", "A", **{field: None})) == (False, [field])
+    assert s.comparable(unknown, snap("run-3", "A", **{field: missing})) == (False, [field])
 
 
 # -------------------------------------------------------------------------------------- series

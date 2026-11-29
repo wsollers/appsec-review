@@ -56,7 +56,13 @@ _SELECT = {"all": lambda finding: True, "published": is_published, "actionable":
 
 def comparison_key(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """The frozen identity two snapshots must share to be comparable."""
-    return {name: snapshot[name] for name in COMPARISON_FIELDS}
+    key = {name: snapshot[name] for name in COMPARISON_FIELDS}
+    # The archive uses these labels when target identity resolution has no evidence.
+    if key["target_id"] == "unknown-target":
+        key["target_id"] = None
+    if key["source_revision"] == "unknown-revision":
+        key["source_revision"] = None
+    return key
 
 
 def comparable(a: Mapping[str, Any], b: Mapping[str, Any]) -> tuple[bool, list[str]]:

@@ -39,12 +39,26 @@ and a second, different snapshot of the same run and stage is refused. When
 end-of-run completion (`finalize_efficacy_report`) and the operator command
 `.venv/bin/python -m appsec_review.reporting efficacy --run <run-id> --config appsec-review.toml`
 automatically archive each completed run under its canonical `target_id` so longitudinal
-`run-over-run-report.{json,md,tex,pdf}` comparisons remain strictly apples-to-apples per target. When
-`[reporting.efficacy_report]` is enabled (`enabled = true`, `history_dir = "runs/metadata/finding-history"`),
-end-of-run completion (`finalize_efficacy_report`) and the operator command
-`.venv/bin/python -m appsec_review.reporting efficacy --run <run-id> --config appsec-review.toml`
-automatically archive each completed run under its canonical `target_id` so longitudinal
-`run-over-run-report.{json,md,tex,pdf}` comparisons remain strictly apples-to-apples per target.
+`run-over-run-report.{json,md,tex,pdf}` reports describe one target's history. A shared target
+does **not** make two runs controlled repeats.
+
+How to read version 2 of `run-over-run-report.json` and its Markdown and PDF renderings:
+
+- The first run has no prior comparison. On later runs, `fixed` counts only archived targeted
+  rechecks for that run pair. A fix candidate, a non-redetection or missing coverage is not a
+  fix. `new` is relative to the prior run: `reappeared` is the subset seen before that gap.
+  `regressed` requires an earlier recorded fix at the published stage, not just a disappearance.
+- `raw_relocated_overlap_vs_prior` is descriptive: shared/union of published **relocated**
+  fingerprints even across revisions or settings. `stability_summary` is the controlled series
+  of **exact** fingerprints: target, revision, stage, configuration, guidance and model identities
+  must all be known and match. Each adjacent pair names differing fields. A changed or unknown
+  identity is `n/a`, as are two empty sets (0/0); empty vs nonempty is a measured zero when the
+  runs are comparable. The adjacent and all-pairs means each give their own valid/total pair
+  counts, so a valid nonadjacent comparison survives an incomparable neighbor.
+- Version 1 used different meanings for `fixed`, `regressed` and Jaccard. Do not mix its numbers
+  into a version 2 trend; rebuild the retrospective from the archived snapshots and lifecycles.
+
+Snapshot options:
 
 - `--target-id` is your stable name for the target (`[a-z0-9][a-z0-9._-]*`). A run names its
   target by path and fingerprint, neither of which survives a new revision.

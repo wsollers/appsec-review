@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 import json
 from pathlib import Path
 from typing import Any
@@ -51,9 +51,9 @@ from appsec_review.storage import atomic_bytes, canonical_json
 LIMITS = Limits(text_chars=1200, value_chars=220, rows=96, ids=32)
 from appsec_review.container_runtime.executor import ContainerExecutor
 
-SCHEMA = "appsec-review/run-over-run-efficacy-report/1"
+SCHEMA = "appsec-review/run-over-run-efficacy-report/2"
 RECEIPT_SCHEMA = "appsec-review/run-over-run-efficacy-receipt/1"
-RENDERER = "appsec_review.reporting.run_over_run_report/1"
+RENDERER = "appsec_review.reporting.run_over_run_report/2"
 OUTPUT_DIRECTORY = Path("data") / "efficacy"
 
 JSON_NAME = "run-over-run-report.json"
@@ -524,21 +524,67 @@ def _extract_run_enrichment(
     }
 
 
-def _jaccard_overlap(prior_snap: Mapping[str, Any], current_snap: Mapping[str, Any]) -> float:
-    prior_fps = {
-        str(f["fingerprint"]["relocated"])
-        for f in prior_snap.get("findings", ())
-        if isinstance(f, Mapping) and is_published(f) and isinstance(f.get("fingerprint"), Mapping)
+def _fingerprint_keys(finding: Mapping[str, Any]) -> tuple[str, str]:
+    return finding["fingerprint"]["exact"], finding["fingerprint"]["relocated"]
+
+
+def _archived_rechecks(
+    snapshots: Sequence[Mapping[str, Any]], lifecycles: Sequence[Mapping[str, Any]]
+) -> tuple[dict[tuple[str, str], dict[str, dict[str, str]]], dict[str, set[str]]]:
+    """Collect admitted outcomes by run pair and fixes by the run that established them."""
+    findings = {snap["run_id"]: {f["finding_id"]: f for f in snap["findings"]} for snap in snapshots}
+    by_pair: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+    fixes_at: dict[str, set[str]] = {}
+    for record in lifecycles:
+        prior, current = record["prior_run_id"], record["current_run_id"]
+        if record["stage"] != "published" or prior >= current or prior not in findings or current not in findings:
+            continue
+        # A pair may have its original classification and several rechecked versions.
+        for row in record["prior"]:
+            state, fid = row["state"], row["finding_id"]
+            if state not in ("fixed", "still_present"):
+                continue
+            finding = findings[prior].get(fid)
+            if finding is None or finding["fingerprint"]["exact"] != row["fingerprint_exact"]:
+                raise ValueError(f"archived recheck for {prior} -> {current} does not match finding {fid}")
+            outcomes = by_pair.setdefault((prior, current), {})
+            if fid in outcomes and outcomes[fid]["outcome"] != state:
+                raise ValueError(f"conflicting archived rechecks for {prior} -> {current}, finding {fid}")
+            outcomes[fid] = {"outcome": state}
+            if state == "fixed":
+                fixes_at.setdefault(current, set()).update(_fingerprint_keys(finding))
+    return by_pair, fixes_at
+
+
+def _lifecycle_summary(
+    prior: Mapping[str, Any], current: Mapping[str, Any], previously_fixed: set[str],
+    rechecks: Mapping[str, Mapping[str, str]], last_seen: Mapping[str, str],
+) -> dict[str, Any]:
+    classified = lifecycle.classify(prior, current, previously_fixed=frozenset(previously_fixed))
+    if rechecks:
+        classified = lifecycle.apply_rechecks(classified, rechecks)
+    metrics = lifecycle.metrics(classified)
+    before = {f["finding_id"]: f for f in prior["findings"]}
+    after = {f["finding_id"]: f for f in current["findings"]}
+    reclassified = sum(
+        1 for row in classified["prior"] if row["matched_finding_id"] is not None
+        and any(before[row["finding_id"]].get(key) != after[row["matched_finding_id"]].get(key)
+                for key in ("severity", "state", "bucket"))
+    )
+    reappeared = 0
+    for row in classified["current"]:
+        if row["state"] == "new":
+            keys = _fingerprint_keys(after[row["finding_id"]])
+            sightings = {last_seen[key] for key in keys if key in last_seen}
+            if sightings and prior["run_id"] not in sightings:
+                reappeared += 1
+    return {
+        "available": True, "prior_run_id": prior["run_id"],
+        "prior_count": len(classified["prior"]), "current_count": len(classified["current"]),
+        **{state: metrics["prior_states"][state] for state in lifecycle.PRIOR_STATES},
+        "new": metrics["current_states"]["new"], "regressed": metrics["current_states"]["regressed"],
+        "reappeared": reappeared, "reclassified": reclassified,
     }
-    curr_fps = {
-        str(f["fingerprint"]["relocated"])
-        for f in current_snap.get("findings", ())
-        if isinstance(f, Mapping) and is_published(f) and isinstance(f.get("fingerprint"), Mapping)
-    }
-    union = prior_fps | curr_fps
-    if not union:
-        return 1.0
-    return round(len(prior_fps & curr_fps) / len(union), 4)
 
 
 def build_run_over_run_report(
@@ -550,7 +596,7 @@ def build_run_over_run_report(
     current_identity: ResolvedTargetIdentity | None = None,
     current_effectiveness: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build ``appsec-review/run-over-run-efficacy-report/1`` strictly for ``target_id``."""
+    """Build a retrospective over the published snapshots of one target."""
     norm_tid = normalize_target_id(target_id)
     hist_root = Path(history_root).resolve()
     loaded = history.load_history(hist_root, norm_tid)
@@ -560,10 +606,11 @@ def build_run_over_run_report(
     snapshots = [history.read_snapshot(hist_root, norm_tid, row["sha256"]) for row in pub_rows]
 
     series_rows: list[dict[str, Any]] = []
-    ever_seen_fps: set[str] = set()
-    ever_disappeared_fps: set[str] = set()
-    persisted_fixed = set(history.previously_fixed(loaded))
-    jaccards: list[float] = []
+    controlled = stability.series(snapshots, subset="published")
+    rechecks, fixes_at = _archived_rechecks(snapshots, loaded["lifecycles"])
+    previously_fixed: set[str] = set()
+    last_seen: dict[str, str] = {}
+    prior_relocated: set[str] | None = None
 
     for idx, (row_meta, snap) in enumerate(zip(pub_rows, snapshots, strict=True)):
         rid = snap["run_id"]
@@ -588,78 +635,21 @@ def build_run_over_run_report(
             if f.get("ship_block_status") in ("ship_blocking", "ship_blocking_pending_distinct_verification")
         )
 
-        curr_fps = {
-            str(f["fingerprint"]["exact"])
-            for f in published
-            if isinstance(f.get("fingerprint"), Mapping)
-        } | {
-            str(f["fingerprint"]["relocated"])
-            for f in published
-            if isinstance(f.get("fingerprint"), Mapping)
-        }
-
-        if idx == 0:
-            lc_summary = {
-                "new": len(published),
-                "persisting": 0,
-                "fixed": 0,
-                "regressed": 0,
-                "reclassified": 0,
-                "fix_candidate": 0,
-                "not_redetected": 0,
-                "not_covered": 0,
-            }
-            jaccard: float | None = None
+        relocated = {f["fingerprint"]["relocated"] for f in published}
+        if prior_relocated is None:
+            lc_summary = lifecycle.metrics(None)
+            raw_overlap = contracts.ratio(None, None, reason="no_prior_run")
+            controlled_jaccard = None
         else:
             prior_snap = snapshots[idx - 1]
-            jaccard = _jaccard_overlap(prior_snap, snap)
-            jaccards.append(jaccard)
-            classified = lifecycle.classify(
-                prior_snap,
-                snap,
-                previously_fixed=frozenset(persisted_fixed | ever_disappeared_fps),
+            lc_summary = _lifecycle_summary(
+                prior_snap, snap, previously_fixed, rechecks.get((prior_snap["run_id"], rid), {}), last_seen,
             )
-            matches = lifecycle.match_findings(prior_snap["findings"], snap["findings"])
-            prior_by_id = {f["finding_id"]: f for f in prior_snap["findings"]}
-            curr_by_id = {f["finding_id"]: f for f in snap["findings"]}
-            reclassified_count = 0
-            for pid, (cid, _tier) in matches.items():
-                pf = prior_by_id.get(pid, {})
-                cf = curr_by_id.get(cid, {})
-                if (
-                    pf.get("severity") != cf.get("severity")
-                    or pf.get("state") != cf.get("state")
-                    or pf.get("bucket") != cf.get("bucket")
-                ):
-                    reclassified_count += 1
-
-            prior_states = [r["state"] for r in classified["prior"]]
-            curr_states = [r["state"] for r in classified["current"]]
-            fix_cand = sum(1 for s in prior_states if s == "fix_candidate")
-            not_redet = sum(1 for s in prior_states if s == "not_redetected")
-            not_cov = sum(1 for s in prior_states if s == "not_covered")
-            strict_fixed = sum(1 for s in prior_states if s == "fixed")
-            effective_fixed = strict_fixed + fix_cand + not_redet
-
-            for pr in classified["prior"]:
-                if pr["state"] in ("fixed", "fix_candidate", "not_redetected"):
-                    ever_disappeared_fps.add(pr["fingerprint_exact"])
-                    pf_full = prior_by_id.get(pr["finding_id"])
-                    if isinstance(pf_full, Mapping) and isinstance(pf_full.get("fingerprint"), Mapping):
-                        ever_disappeared_fps.add(str(pf_full["fingerprint"]["relocated"]))
-
-            lc_summary = {
-                "new": sum(1 for s in curr_states if s == "new"),
-                "persisting": sum(1 for s in curr_states if s == "persisting"),
-                "fixed": effective_fixed,
-                "regressed": sum(1 for s in curr_states if s == "regressed"),
-                "reclassified": reclassified_count,
-                "fix_candidate": fix_cand,
-                "not_redetected": not_redet,
-                "not_covered": not_cov,
-            }
-
-        ever_seen_fps |= curr_fps
+            raw_overlap = contracts.ratio(len(prior_relocated & relocated), len(prior_relocated | relocated))
+            controlled_jaccard = controlled["adjacent"][idx - 1]["jaccard"]["value"]
+        prior_relocated = relocated
+        previously_fixed.update(fixes_at.get(rid, ()))
+        last_seen.update((key, rid) for finding in findings for key in _fingerprint_keys(finding))
 
         archived_dir = (Path(runs_dir) / rid) if runs_dir is not None else None
         in_mem_eff = current_effectiveness if (current_run_id and rid == current_run_id) else None
@@ -678,7 +668,8 @@ def build_run_over_run_report(
                 "ship_blockers": ship_blockers,
                 "backlog_supported": len(backlog),
                 "lifecycle": lc_summary,
-                "jaccard_stability_vs_prior": jaccard,
+                "jaccard_stability_vs_prior": controlled_jaccard,
+                "raw_relocated_overlap_vs_prior": raw_overlap,
                 "funnel": enrichment["funnel"],
                 "lane_attribution": enrichment["lane_attribution"],
                 "qualification": enrichment["qualification"],
@@ -701,22 +692,13 @@ def build_run_over_run_report(
         }
     )
 
-    stab_series = stability.series(snapshots, subset="published") if len(snapshots) >= 2 else None
-    stability_summary = {
-        "consecutive_pairs": len(jaccards),
-        "mean_jaccard": round(sum(jaccards) / len(jaccards), 4) if jaccards else None,
-        "min_jaccard": min(jaccards) if jaccards else None,
-        "latest_jaccard": jaccards[-1] if jaccards else None,
-        "controlled_series_status": stab_series.get("status") if isinstance(stab_series, Mapping) else "single_run",
-    }
-
     return {
         "schema": SCHEMA,
         "target_id": norm_tid,
         "target_identity": ident_dict,
         "current_run_id": current_run_id or (latest_row["run_id"] if latest_row else None),
         "cohort_size": len(series_rows),
-        "stability_summary": stability_summary,
+        "stability_summary": controlled,
         "per_run_series": series_rows,
     }
 
@@ -733,13 +715,70 @@ def _fmt_num(val: int | float | None) -> str:
     return f"{val:,}"
 
 
+_LIFECYCLE_NOTE = (
+    "Only an admitted recheck establishes a fix. A finding seen again after a gap is counted under "
+    "new to prior (of which reappeared), not regressed, unless an earlier recheck established a fix."
+)
+_STABILITY_NOTE = (
+    "Raw overlap compares relocated fingerprints without controlling run identity. Controlled Jaccard "
+    "compares exact fingerprints of published findings under matching run identities. Neither measures precision."
+)
+
+
+def _controlled_series(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    if payload.get("schema") != SCHEMA:
+        raise ValueError(f"expected {SCHEMA}; rebuild the report from archived snapshots")
+    return payload["stability_summary"]
+
+
+def _mean_text(series: Mapping[str, Any], metric: str) -> str:
+    if not series["available"]:
+        return f"n/a ({series['reason'].replace('_', ' ')})"
+    mean = series[metric]
+    return f"{_fmt_pct(mean['value'])} ({mean['valid_count']}/{mean['total_count']} valid pairs)"
+
+
+def _overlap_text(ratio: Mapping[str, Any]) -> str:
+    if ratio["denominator"] is None:
+        return "n/a"
+    return f"{_fmt_pct(ratio['value'])} ({ratio['numerator']}/{ratio['denominator']})"
+
+
+def _comparison_tables(
+    rows: Sequence[Mapping[str, Any]], series: Mapping[str, Any],
+) -> Iterator[tuple[str, tuple[str, ...], list[tuple[str, ...]]]]:
+    for title, columns in (
+        ("Current findings vs prior", (("Current findings", "current_count"), ("New to prior", "new"),
+                                       ("Of new: reappeared", "reappeared"), ("Persisting", "persisting"),
+                                       ("Regressed", "regressed"), ("Reclassified", "reclassified"))),
+        ("Outcomes of prior findings", (("Prior findings", "prior_count"), ("Persisting", "persisting"),
+                                        ("Proven fixed", "fixed"), ("Still present", "still_present"),
+                                        ("Fix candidate", "fix_candidate"), ("Not redetected", "not_redetected"),
+                                        ("Not covered", "not_covered"))),
+    ):
+        yield title, ("Run ID", *(label for label, _ in columns)), [
+            (row["run_id"], *(_fmt_num(row["lifecycle"].get(key)) for _, key in columns)) for row in rows
+        ]
+    adjacent = {pair["run_id"]: pair for pair in series.get("adjacent", ())}
+    pairs = []
+    for index, row in enumerate(rows):
+        pair = adjacent[row["run_id"]] if index else None
+        status = "no prior run" if pair is None else pair["status"].replace("_", " ")
+        if pair is not None and pair["differing"]:
+            status += ": " + ", ".join(pair["differing"])
+        pairs.append((row["run_id"], row["source_revision"][:12], _overlap_text(row["raw_relocated_overlap_vs_prior"]),
+                      _overlap_text(pair["jaccard"]) if pair is not None else "n/a", status))
+    yield "Adjacent run comparisons", ("Run ID", "Revision", "Raw overlap (relocated)", "Controlled Jaccard (exact)",
+                                       "Comparison status"), pairs
+
+
 def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
     """Render an executive-readable Markdown Run-over-Run efficacy report."""
     tid = str(payload.get("target_id") or "unknown-target")
     ident = payload.get("target_identity") if isinstance(payload.get("target_identity"), Mapping) else {}
     cohort = int(payload.get("cohort_size") or 0)
     curr_run = str(payload.get("current_run_id") or "n/a")
-    stab = payload.get("stability_summary") if isinstance(payload.get("stability_summary"), Mapping) else {}
+    stab = _controlled_series(payload)
     rows = [r for r in payload.get("per_run_series", ()) if isinstance(r, Mapping)]
     latest = rows[-1] if rows else {}
 
@@ -752,11 +791,13 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
         f"- **Repository:** `{ident.get('repository') or 'n/a'}`",
         f"- **Latest Run ID:** `{curr_run}` (`{str(latest.get('source_revision') or 'n/a')[:16]}`)",
         f"- **Archived Target Cohort Size:** `{cohort}` run(s)",
-        f"- **Latest Confirmed Root-Cause Issues (Deduplicated):** `{latest.get('confirmed_total', 0)}` " + f"(`{latest.get('funnel', {}).get('confirmed', latest.get('confirmed_total', 0))}` confirmed finding records; "
-        f"Critical `{latest.get('critical', 0)}`, High `{latest.get('high', 0)}`, "
-        f"Medium `{latest.get('medium', 0)}`, Low `{latest.get('low', 0)}`)",
-        f"- **Mean Consecutive Jaccard Stability:** `{_fmt_pct(stab.get('mean_jaccard'))}` "
-        f"(Latest: `{_fmt_pct(stab.get('latest_jaccard'))}`)",
+        f"- **Latest Confirmed Root-Cause Issues (Deduplicated):** `{_fmt_num(latest.get('confirmed_total'))}` "
+        f"(`{_fmt_num(latest.get('funnel', {}).get('confirmed'))}` confirmed finding records; "
+        f"Critical `{_fmt_num(latest.get('critical'))}`, High `{_fmt_num(latest.get('high'))}`, "
+        f"Medium `{_fmt_num(latest.get('medium'))}`, Low `{_fmt_num(latest.get('low'))}`)",
+        f"- **Controlled Jaccard, adjacent mean:** {_mean_text(stab, 'mean_adjacent_jaccard')} "
+        f"(latest: {_fmt_pct(latest.get('jaccard_stability_vs_prior'))})",
+        f"- **Controlled Jaccard, all-pairs mean:** {_mean_text(stab, 'mean_pairwise')}",
         "",
         "## 2. Target Run-over-Run Progression Table",
         "",
@@ -771,22 +812,11 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
             f"{r.get('ship_blockers', 0)} | {r.get('backlog_supported', 0)} |"
         )
 
-    lines.extend(
-        [
-            "",
-            "## 3. Lifecycle Churn & Stability Analysis",
-            "",
-            "| Run ID | New | Persisting | Fixed | Regressed | Reclassified | Jaccard vs Prior |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for r in rows:
-        lc = r.get("lifecycle") if isinstance(r.get("lifecycle"), Mapping) else {}
-        lines.append(
-            f"| `{r['run_id']}` | {lc.get('new', 0)} | {lc.get('persisting', 0)} | "
-            f"{lc.get('fixed', 0)} | {lc.get('regressed', 0)} | {lc.get('reclassified', 0)} | "
-            f"{_fmt_pct(r.get('jaccard_stability_vs_prior'))} |"
-        )
+    lines.extend(["", "## 3. Lifecycle Churn & Stability Analysis", "", _LIFECYCLE_NOTE, "", _STABILITY_NOTE])
+    for title, headers, cells in _comparison_tables(rows, stab):
+        lines.extend(["", f"### {title}", "", "| " + " | ".join(headers) + " |",
+                      "| " + " | ".join("---" for _ in headers) + " |"])
+        lines.extend(f"| `{rid}` | " + " | ".join(values) + " |" for rid, *values in cells)
 
     lines.extend(
         [
@@ -879,7 +909,7 @@ def build_run_over_run_document(
     tid = clean(str(payload.get("target_id") or "unknown-target"))
     curr_run = clean(str(payload.get("current_run_id") or "latest"))
     cohort = int(payload.get("cohort_size") or 0)
-    stab = payload.get("stability_summary") if isinstance(payload.get("stability_summary"), Mapping) else {}
+    stab = _controlled_series(payload)
     rows = [r for r in payload.get("per_run_series", ()) if isinstance(r, Mapping)]
     latest = rows[-1] if rows else {}
     latest_la = latest.get("lane_attribution") if isinstance(latest.get("lane_attribution"), Mapping) else {}
@@ -888,10 +918,10 @@ def build_run_over_run_document(
     stats_block = Stats(
         (
             Stat("Archived Runs", str(cohort), "supported"),
-            Stat("Latest Confirmed", str(latest.get("confirmed_total", 0)), "confirmed" if latest.get("confirmed_total", 0) else "neutral"),
-            Stat("Latest Jaccard", _fmt_pct(stab.get("latest_jaccard")), "neutral"),
-            Stat("Hunter Rescues", str(latest_la.get("hunter_only", 0)), "confirmed" if latest_la.get("hunter_only", 0) else "neutral"),
-            Stat("Build-Checked Fixes", str(latest_q.get("remediation_build_checked", 0)), "confirmed" if latest_q.get("remediation_build_checked", 0) else "neutral"),
+            Stat("Latest Confirmed", _fmt_num(latest.get("confirmed_total")), "confirmed" if latest.get("confirmed_total") else "neutral"),
+            Stat("Latest Controlled Jaccard", _fmt_pct(latest.get("jaccard_stability_vs_prior")), "neutral"),
+            Stat("Hunter Rescues", _fmt_num(latest_la.get("hunter_only")), "confirmed" if latest_la.get("hunter_only") else "neutral"),
+            Stat("Build-Checked Fixes", _fmt_num(latest_q.get("remediation_build_checked")), "confirmed" if latest_q.get("remediation_build_checked") else "neutral"),
         )
     )
 
@@ -899,7 +929,8 @@ def build_run_over_run_document(
         stats_block,
         Note(
             f"Target {tid} has {cohort} archived run(s). "
-            "Snapshots and lifecycles are strictly partitioned by canonical target identity."
+            f"Controlled Jaccard, adjacent mean: {_mean_text(stab, 'mean_adjacent_jaccard')}; "
+            f"all-pairs mean: {_mean_text(stab, 'mean_pairwise')}."
         ),
     ]
 
@@ -921,30 +952,10 @@ def build_run_over_run_document(
                     ),
                     caption="Chronological progression across archived snapshots of this target.",
                 ),
-                Box(
-                    BoxKind.RESULT,
-                    "Lifecycle transitions and Jaccard stability",
-                    items=(
-                        table(
-                            ("Run ID", "Revision", "Confirmed", "New", "Persist", "Fixed", "Regress", "Jaccard"),
-                            [
-                                (
-                                    str(r["run_id"]),
-                                    str(r.get("source_revision") or "")[:10],
-                                    str(r.get("confirmed_total", 0)),
-                                    str((r.get("lifecycle") or {}).get("new", 0)),
-                                    str((r.get("lifecycle") or {}).get("persisting", 0)),
-                                    str((r.get("lifecycle") or {}).get("fixed", 0)),
-                                    str((r.get("lifecycle") or {}).get("regressed", 0)),
-                                    _fmt_pct(r.get("jaccard_stability_vs_prior")),
-                                )
-                                for r in rows
-                            ],
-                            LIMITS,
-                            widths=(0.20, 0.14, 0.11, 0.10, 0.11, 0.10, 0.11, 0.13),
-                        ),
-                    ),
-                ),
+                Note(_LIFECYCLE_NOTE),
+                Note(_STABILITY_NOTE),
+                *(Box(BoxKind.RESULT, title, items=(table(headers, cells, LIMITS),))
+                  for title, headers, cells in _comparison_tables(rows, stab)),
                 Heading(1, "Funnel, lane attribution and qualification", "funnel"),
                 Box(
                     BoxKind.EVIDENCE,

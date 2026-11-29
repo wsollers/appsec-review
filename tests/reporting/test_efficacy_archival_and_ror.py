@@ -15,7 +15,8 @@ from typing import Any
 import pytest
 
 from appsec_review.config import EfficacyReportSettings, load_config, parse_efficacy_report
-from appsec_review.observability.findings import history
+from appsec_review.observability.findings import contracts, history, lifecycle
+from appsec_review.observability.findings.identity import fingerprint
 from appsec_review.observability.findings.target_identity import normalize_target_id, resolve_target_identity
 from appsec_review.reporting import efficacy_finalize
 from appsec_review.reporting.__main__ import main as reporting_main
@@ -515,7 +516,7 @@ def test_multi_run_lifecycle_transitions_jaccard_rendering_and_cli(
         ],
         file_hashes={"src/a.c": "a1" * 32, "src/b.c": "b1" * 32, "src/c.c": "c1" * 32},
     )
-    # Run 2: F-PERSIST stays, F-TRANS disappears after b.c changes (fix_candidate -> fixed), F-NEW appears
+    # Run 2: F-TRANS disappears after b.c changes, but no targeted recheck established a fix.
     r2 = _build_synthetic_run(
         runs_dir,
         "2026-11-27-0012",
@@ -527,7 +528,7 @@ def test_multi_run_lifecycle_transitions_jaccard_rendering_and_cli(
         ],
         file_hashes={"src/a.c": "a1" * 32, "src/b.c": "b2" * 32, "src/c.c": "c1" * 32},
     )
-    # Run 3: F-PERSIST + F-NEW persist, and F-TRANS reappears at b.c:20 -> regressed!
+    # Run 3: F-TRANS reappears; the new revision is not a controlled repeat of the prior run.
     r3 = _build_synthetic_run(
         runs_dir,
         "2026-11-27-0013",
@@ -565,20 +566,29 @@ def test_multi_run_lifecycle_transitions_jaccard_rendering_and_cli(
 
     ror = res3["ror_payload"]
     s1, s2, s3 = ror["per_run_series"]
-    assert s1["lifecycle"]["new"] == 2 and s1["jaccard_stability_vs_prior"] is None
+    assert s1["lifecycle"] == {"available": False, "reason": "no_prior_run"}
+    assert s1["jaccard_stability_vs_prior"] is None
     assert s2["lifecycle"]["persisting"] == 1
     assert s2["lifecycle"]["new"] == 1
-    assert s2["lifecycle"]["fixed"] == 1
-    assert s2["jaccard_stability_vs_prior"] == pytest.approx(1 / 3, abs=1e-3)
+    assert s2["lifecycle"]["fix_candidate"] == 1 and s2["lifecycle"]["fixed"] == 0
+    assert s2["raw_relocated_overlap_vs_prior"] == contracts.ratio(1, 3)
     assert s3["lifecycle"]["persisting"] == 2
-    assert s3["lifecycle"]["regressed"] == 1
-    assert s3["jaccard_stability_vs_prior"] == pytest.approx(2 / 3, abs=1e-3)
+    assert s3["lifecycle"]["reappeared"] == s3["lifecycle"]["new"] == 1
+    assert s3["lifecycle"]["regressed"] == 0
+    assert s3["raw_relocated_overlap_vs_prior"] == contracts.ratio(2, 3)
+    assert s2["jaccard_stability_vs_prior"] is s3["jaccard_stability_vs_prior"] is None
+    assert all("source_revision" in pair["differing"] for pair in ror["stability_summary"]["adjacent"])
+    assert ror["stability_summary"]["mean_adjacent_jaccard"] == {"value": None, "valid_count": 0, "total_count": 2}
 
     md = render_run_over_run_markdown(ror)
     assert "Run-over-Run" in md and "2026-11-27-0013" in md
     doc = build_run_over_run_document(ror)
     assert r"\documentclass" in render_latex(doc, TEMPLATE)
-    assert "2026-11-27-0013" in render_html(doc)
+    html = render_html(doc)
+    for rendered in (md, html):
+        assert "2026-11-27-0013" in rendered and "n/a (0/2 valid pairs)" in rendered
+        assert "33.3% (1/3)" in rendered and "incomparable: source_revision" in rendered
+        assert "Proven fixed" in rendered and "Fix candidate" in rendered and "Of new: reappeared" in rendered
 
     eff_dir = r3 / "data" / "efficacy"
     assert (eff_dir / JSON_NAME).is_file()
@@ -623,6 +633,71 @@ def test_multi_run_lifecycle_transitions_jaccard_rendering_and_cli(
     assert cli_out["status"] == "latex_only"
     assert (export_dir / MD_NAME).is_file()
     assert (export_dir / JSON_NAME).is_file()
+
+
+def _report_snapshot(
+    run_id: str, names: str, *, model: str | None = "3" * 64, directory: str = "src",
+) -> dict[str, Any]:
+    return contracts.build_snapshot(
+        run_id=run_id, target_id="sample", source_revision="rev-a", fingerprint=fingerprint,
+        configuration_sha256="1" * 64, guidance_sha256="2" * 64, model_sha256=model,
+        reviewed_units={f"{directory}/{name}.c": name * 64 for name in "ab"},
+        findings=[{"finding_id": name, "state": "confirmed",
+                   "locations": [{"path": f"{directory}/{name}.c", "start_line": 1, "function": f"read_{name}"}]}
+                  for name in names],
+    )
+
+
+def test_only_earlier_published_rechecks_establish_regressions(tmp_path: Path) -> None:
+    first, missing, returned, checked, latest = [
+        _report_snapshot(f"run-{n}", names) for n, names in enumerate(("abc", "", "ab", "", "ab"), 1)
+    ]
+    for snap in (first, missing, returned, checked, latest):
+        history.publish_snapshot(tmp_path, snap)
+    # A recheck from another stage is not a fix in the published lifecycle.
+    other = lifecycle.classify({**first, "stage": "verified"}, {**missing, "stage": "verified"})
+    history.publish_lifecycle(tmp_path, "sample", lifecycle.apply_rechecks(other, {"a": {"outcome": "fixed"}}))
+    pair = lifecycle.classify(returned, checked)
+    history.publish_lifecycle(tmp_path, "sample", pair)
+    for fid, outcome in (("a", "fixed"), ("b", "still_present")):
+        history.publish_lifecycle(tmp_path, "sample", lifecycle.apply_rechecks(pair, {fid: {"outcome": outcome}}))
+
+    report = build_run_over_run_report(target_id="sample", history_root=tmp_path)
+    _, absent, unproven, rechecked, after_fix = [r["lifecycle"] for r in report["per_run_series"]]
+    assert (absent["not_redetected"], absent["not_covered"], absent["fixed"], absent["prior_count"]) == (2, 1, 0, 3)
+    assert (unproven["reappeared"], unproven["regressed"]) == (2, 0)
+    assert (rechecked["fixed"], rechecked["still_present"], rechecked["not_redetected"]) == (1, 1, 0)
+    assert (after_fix["new"], after_fix["reappeared"], after_fix["regressed"], after_fix["current_count"]) == (1, 1, 1, 2)
+
+
+def test_incomparable_neighbor_does_not_hide_a_valid_nonadjacent_pair(tmp_path: Path) -> None:
+    for snap in (_report_snapshot("r1", "ab"), _report_snapshot("r2", "ab", model=None), _report_snapshot("r3", "a")):
+        history.publish_snapshot(tmp_path, snap)
+    report = build_run_over_run_report(target_id="sample", history_root=tmp_path)
+    series = report["stability_summary"]
+    assert [pair["differing"] for pair in series["adjacent"]] == [["model_sha256"], ["model_sha256"]]
+    assert series["mean_adjacent_jaccard"] == {"value": None, "valid_count": 0, "total_count": 2}
+    assert series["mean_pairwise"] == {
+        "value": 0.5, "valid_count": 1, "total_count": 3, "incomparable_pairs": 2, "both_empty_pairs": 0,
+    }
+    assert [row["raw_relocated_overlap_vs_prior"]["value"] for row in report["per_run_series"]] == [None, 1.0, 0.5]
+    assert "50.0% (1/3 valid pairs)" in render_run_over_run_markdown(report)
+
+
+def test_controlled_overlap_preserves_measured_zero_and_empty_denominators(tmp_path: Path) -> None:
+    for snap in (_report_snapshot("r1", "ab"), _report_snapshot("r2", "a"), _report_snapshot("r3", "a", directory="lib"),
+                 _report_snapshot("r4", ""), _report_snapshot("r5", "")):
+        history.publish_snapshot(tmp_path, snap)
+    report = build_run_over_run_report(target_id="sample", history_root=tmp_path)
+    rows = report["per_run_series"]
+    assert [row["jaccard_stability_vs_prior"] for row in rows] == [None, 0.5, 0.0, 0.0, None]
+    assert rows[2]["raw_relocated_overlap_vs_prior"] == contracts.ratio(1, 1)
+    series = report["stability_summary"]
+    assert series["mean_adjacent_jaccard"] == {"value": pytest.approx(1 / 6, abs=1e-6), "valid_count": 3, "total_count": 4}
+    assert series["adjacent"][-1]["status"] == "both_empty"
+    assert rows[-1]["raw_relocated_overlap_vs_prior"] == contracts.ratio(0, 0)
+    md = render_run_over_run_markdown(report)
+    assert "0.0% (0/1)" in md and "n/a (0/0)" in md and "16.7% (3/4 valid pairs)" in md
 
 
 def test_dagster_complete_and_graph_runner_hook_ordering_and_error_safety(
