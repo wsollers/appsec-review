@@ -698,7 +698,12 @@ def build_run_over_run_report(
         "target_identity": ident_dict,
         "current_run_id": current_run_id or (latest_row["run_id"] if latest_row else None),
         "cohort_size": len(series_rows),
-        "stability_summary": controlled,
+        "stability_summary": {
+            **controlled,
+            "comparison_fields": list(stability.COMPARISON_FIELDS),
+            "execution_independence": contracts.unavailable("finding_producer_attempt_lineage_not_in_snapshots"),
+            "model_variance": contracts.unavailable("independent_model_trials_not_established"),
+        },
         "per_run_series": series_rows,
     }
 
@@ -719,9 +724,15 @@ _LIFECYCLE_NOTE = (
     "Only an admitted recheck establishes a fix. A finding seen again after a gap is counted under "
     "new to prior (of which reappeared), not regressed, unless an earlier recheck established a fix."
 )
+_EXECUTION_NOTE = (
+    "Even when the recorded comparison fields match, 100% exact overlap can come from republishing "
+    "retained results. The snapshots do not identify the attempts that produced the findings, so the "
+    "score neither establishes independent model trials nor measures model variance."
+)
 _STABILITY_NOTE = (
-    "Raw overlap compares relocated fingerprints without controlling run identity. Controlled Jaccard "
-    "compares exact fingerprints of published findings under matching run identities. Neither measures precision."
+    "Raw overlap compares relocated fingerprints regardless of snapshot identity. Controlled Jaccard "
+    "compares exact published finding fingerprints only when target, revision, stage, configuration, "
+    "guidance and model match. Neither measures precision. " + _EXECUTION_NOTE
 )
 
 
@@ -798,6 +809,8 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
         f"- **Controlled Jaccard, adjacent mean:** {_mean_text(stab, 'mean_adjacent_jaccard')} "
         f"(latest: {_fmt_pct(latest.get('jaccard_stability_vs_prior'))})",
         f"- **Controlled Jaccard, all-pairs mean:** {_mean_text(stab, 'mean_pairwise')}",
+        "",
+        _EXECUTION_NOTE,
         "",
         "## 2. Target Run-over-Run Progression Table",
         "",
@@ -930,7 +943,7 @@ def build_run_over_run_document(
         Note(
             f"Target {tid} has {cohort} archived run(s). "
             f"Controlled Jaccard, adjacent mean: {_mean_text(stab, 'mean_adjacent_jaccard')}; "
-            f"all-pairs mean: {_mean_text(stab, 'mean_pairwise')}."
+            f"all-pairs mean: {_mean_text(stab, 'mean_pairwise')}. {_EXECUTION_NOTE}"
         ),
     ]
 

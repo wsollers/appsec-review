@@ -55,6 +55,10 @@ How to read version 2 of `run-over-run-report.json` and its Markdown and PDF ren
   identity is `n/a`, as are two empty sets (0/0); empty vs nonempty is a measured zero when the
   runs are comparable. The adjacent and all-pairs means each give their own valid/total pair
   counts, so a valid nonadjacent comparison survives an incomparable neighbor.
+- `stability_summary.comparison_fields` lists those six snapshot fields. In that same summary,
+  `execution_independence` and `model_variance` are unavailable: the snapshots do not identify
+  the attempts that produced the findings. For example, a delta restart that retains those results
+  can publish them again with 100% overlap without adding a model trial.
 - Version 1 used different meanings for `fixed`, `regressed` and Jaccard. Do not mix its numbers
   into a version 2 trend; rebuild the retrospective from the archived snapshots and lifecycles.
 

@@ -246,7 +246,9 @@ and for known smoke targets emits path/file/line effectiveness and SAST-vs-Hunte
 unkeyed inside blind containers and keyed when run by the operator on the host).
 The longitudinal report distinguishes an absent finding from a recheck-proven fix and a
 reappearance from a regression after such a fix. Raw relocated-fingerprint overlap is descriptive;
-only the exact-fingerprint series over matching, known identities measures repeatability.
+the exact-fingerprint series measures overlap when the recorded snapshot identities match.
+The snapshots do not identify the attempts that produced the findings, so even exact agreement
+does not establish independent model trials or measure model variance.
 The [operator guide](../operations/finding-metrics.md#1-publish-a-runs-finding-snapshot) explains
 the adjacent and all-pairs denominators and when either is unavailable.
 None of these presentation paths establishes new finding, coverage or runtime-proof authority.

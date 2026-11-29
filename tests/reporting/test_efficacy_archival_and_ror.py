@@ -684,6 +684,30 @@ def test_incomparable_neighbor_does_not_hide_a_valid_nonadjacent_pair(tmp_path: 
     assert "50.0% (1/3 valid pairs)" in render_run_over_run_markdown(report)
 
 
+def test_republished_findings_have_exact_overlap_without_evidence_of_independent_trials(tmp_path: Path) -> None:
+    snapshot = _report_snapshot("r1", "ab")
+    history.publish_snapshot(tmp_path, snapshot)
+    history.publish_snapshot(tmp_path, {**snapshot, "run_id": "r2"})
+
+    report = build_run_over_run_report(target_id="sample", history_root=tmp_path)
+    series = report["stability_summary"]
+    (pair,) = series["adjacent"]
+    assert pair["status"] == "valid" and pair["jaccard"] == contracts.ratio(2, 2)
+    assert [(r["run_id"], r["jaccard_stability_vs_prior"]) for r in report["per_run_series"]] == [
+        ("r1", None), ("r2", 1.0),
+    ]
+    assert series["execution_independence"] == contracts.unavailable(
+        "finding_producer_attempt_lineage_not_in_snapshots"
+    )
+    assert series["model_variance"] == contracts.unavailable("independent_model_trials_not_established")
+
+    kpis = render_run_over_run_markdown(report).split("## 2.", 1)[0]
+    for rendered in (kpis, render_html(build_run_over_run_document(report))):
+        assert "100.0% (1/1 valid pairs)" in rendered
+        assert "republishing retained results" in rendered
+        assert "neither establishes independent model trials nor measures model variance" in rendered
+
+
 def test_controlled_overlap_preserves_measured_zero_and_empty_denominators(tmp_path: Path) -> None:
     for snap in (_report_snapshot("r1", "ab"), _report_snapshot("r2", "a"), _report_snapshot("r3", "a", directory="lib"),
                  _report_snapshot("r4", ""), _report_snapshot("r5", "")):
