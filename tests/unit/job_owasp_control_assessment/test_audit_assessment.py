@@ -215,7 +215,7 @@ def test_split_rows_count_only_actual_dispatch_and_reuse(accepted, settings, tmp
 def test_deadline_before_transport_does_not_count_as_dispatch(accepted, settings, tmp_path, monkeypatch):
     boundary = accepted({"app.py": SQL})
     evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
-    monkeypatch.setattr(assessment, "Execution", partial(assessment.Execution, clock=partial(next, count(0, 10))))
+    monkeypatch.setattr(assessment, "Execution", partial(assessment.Execution, clock=partial(next, count(0, 50))))
     calls = []
 
     def infer(request, **_):
@@ -538,3 +538,147 @@ def test_accepted_inputs_aggregates_repeated_ownership_limitations_and_resolves_
     assert comp["project_id"] == "asr:project:deadbeef"
     assert "accepted routing record has ambiguous or conflicting ownership (25 records)" in inputs["limitations"]
     assert "api: accepted index record has ambiguous or conflicting ownership; 40 records omitted" in comp["limitations"]
+
+
+def test_investigate_timeout_retry_and_multiturn_avoid_false_execution_deadline(accepted, settings, tmp_path, monkeypatch):
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = assessment_package(evidence)
+    now = [0.0]
+    monkeypatch.setattr(
+        assessment,
+        "Execution",
+        partial(assessment.Execution, clock=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)),
+    )
+
+    retry_timeouts: list[int] = []
+
+    def retry_infer(request, *, timeout_seconds):
+        retry_timeouts.append(timeout_seconds)
+        if len(retry_timeouts) == 1:
+            now[0] += 5.05
+            raise TimeoutError("single call timed out")
+        now[0] += 2.0
+        return ModelResult(unknown_turn(request))
+
+    retried = assessment.investigate(
+        repository_root=ROOT, run_root=tmp_path / "retry", batch=BATCH, packages=[package],
+        role="control_assessor", profile=PROFILE, settings=settings, resolver=boundary.resolver, infer=retry_infer,
+    )
+    assert retried["status"] == "succeeded"
+    assert retry_timeouts == [PROFILE["timeout_seconds"], PROFILE["timeout_seconds"]]
+    assert [item["outcome"] for item in retried["attempts"]] == ["timeout", "succeeded"]
+    assert [item["retry"] for item in retried["attempts"]] == [0, 1]
+
+    now[0] = 0.0
+    multiturn_timeouts: list[int] = []
+
+    def multiturn_infer(request, *, timeout_seconds):
+        multiturn_timeouts.append(timeout_seconds)
+        now[0] += 4.0
+        if not request.transcript:
+            return ModelResult({
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}],
+            })
+        return ModelResult(unknown_turn(request))
+
+    multiturn = assessment.investigate(
+        repository_root=ROOT, run_root=tmp_path / "multiturn", batch=BATCH, packages=[package],
+        role="control_assessor", profile=PROFILE, settings=settings, resolver=boundary.resolver, infer=multiturn_infer,
+    )
+    assert multiturn["status"] == "succeeded" and multiturn["proposal"] is not None
+    assert multiturn["retrieval_requests"] == 1
+    assert multiturn_timeouts == [PROFILE["timeout_seconds"], PROFILE["timeout_seconds"]]
+
+    now[0] = 0.0
+    exhausted_timeouts: list[int] = []
+
+    def exhausted_infer(request, *, timeout_seconds):
+        exhausted_timeouts.append(timeout_seconds)
+        now[0] += 40.05
+        raise TimeoutError("exceeded full execution budget")
+
+    exhausted = assessment.investigate(
+        repository_root=ROOT, run_root=tmp_path / "exhausted", batch=BATCH, packages=[package],
+        role="control_assessor", profile=PROFILE, settings=settings, resolver=boundary.resolver, infer=exhausted_infer,
+    )
+    assert exhausted["status"] == "execution_deadline" and exhausted["proposal"] is None
+    assert exhausted_timeouts == [PROFILE["timeout_seconds"]]
+
+
+def test_run_batch_skips_independent_reviewer_when_worker_proposal_is_none(accepted, settings, tmp_path):
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = assessment_package(evidence)
+    roles_seen: list[str] = []
+
+    def failing_worker_infer(request, *, timeout_seconds):
+        roles_seen.append(request.role)
+        if request.role == "control_assessor":
+            raise TimeoutError("worker timed out")
+        return ModelResult(unknown_turn(request))
+
+    direct = assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path / "direct", batch=BATCH, packages=[package],
+        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        resolver=boundary.resolver, infer=failing_worker_infer, independent=True,
+    )
+    assert roles_seen == ["control_assessor", "control_assessor"]
+    assert direct["independent_review"] == {"status": "not_dispatched", "proposal": None, "attempts": []}
+    [direct_row] = direct["results"]
+    assert direct_row["status"] == "cannot_verify"
+    assert direct_row["verification_status"] == "pending"
+    assert direct_row["reviewer_attempt_count"] == 0
+    assert "worker: timeout" in direct_row["gaps"] and "reviewer: not_dispatched" in direct_row["gaps"]
+
+    deadline_worker = {
+        **direct["worker"],
+        "status": "execution_deadline",
+        "proposal": None,
+        "row_status": {package["row_id"]: "execution_deadline"},
+        "row_gaps": {package["row_id"]: ["ExecutionLimit: execution_deadline"]},
+    }
+    reverified_calls: list[str] = []
+    reverified = assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path / "reverify", batch=BATCH, packages=[package],
+        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        resolver=boundary.resolver,
+        infer=lambda request, **_: (reverified_calls.append(request.role), ModelResult(unknown_turn(request)))[1],
+        independent=True, worker_result=deadline_worker,
+    )
+    assert not reverified_calls
+    assert reverified["independent_review"] == {"status": "not_dispatched", "proposal": None, "attempts": []}
+    [reverified_row] = reverified["results"]
+    assert reverified_row["status"] == "cannot_verify"
+    assert reverified_row["execution_completion"] == "execution_deadline"
+    assert reverified_row["verification_status"] == "pending"
+    assert reverified_row["reviewer_attempt_count"] == 0
+    assert "worker: execution_deadline" in reverified_row["gaps"]
+
+    present_roles: list[str] = []
+
+    def succeeding_infer(request, *, timeout_seconds):
+        present_roles.append(request.role)
+        return ModelResult({
+            "schema": assessment.TURN_SCHEMA,
+            "action": "final",
+            "results": [{"row_id": package["row_id"], **proposal_for(package, evidence["reference"], "not_satisfied")}],
+        })
+
+    worker_ok = assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path / "ok", batch=BATCH, packages=[package],
+        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        resolver=boundary.resolver, infer=succeeding_infer, independent=False,
+    )
+    assert present_roles == ["control_assessor"]
+    verified_ok = assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path / "ok", batch=BATCH, packages=[package],
+        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        resolver=boundary.resolver, infer=succeeding_infer, independent=True,
+        worker_result=worker_ok["worker"],
+    )
+    assert present_roles == ["control_assessor", "independent_reviewer"]
+    assert verified_ok["independent_review"]["status"] == "succeeded"
+    assert verified_ok["results"][0]["verification_status"] == "independently_assessed"

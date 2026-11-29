@@ -419,7 +419,11 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
 
         def review(batch):
             nonlocal resolver
-            if "worker" not in batch or batch["worker"]["status"] == "not_dispatched":
+            if (
+                "worker" not in batch
+                or batch["worker"]["status"] == "not_dispatched"
+                or batch["worker"].get("proposal") is None
+            ):
                 reviewed_batches.append(batch)
                 return batch
             if resolver is None:

@@ -716,3 +716,89 @@ def test_configured_source_cap_survives_publication_and_projection(tmp_path):
     row = sql_row(outputs)
     assert row["control_status"] == "not_satisfied"
     assert_adverse_downstream(fixture, row)
+
+
+def test_verification_skips_independent_reviewer_when_worker_proposal_is_none(tmp_path, monkeypatch):
+    import appsec_review.jobs.job_owasp_control_assessment.job as owasp_job
+    from appsec_review.interchange import ProducerStatus
+
+    resolver_units: list[str] = []
+    orig_resolver = owasp_job._resolver
+
+    def tracked_resolver(unit):
+        resolver_units.append(unit.unit_id)
+        return orig_resolver(unit)
+
+    monkeypatch.setattr(owasp_job, "_resolver", tracked_resolver)
+
+    class WorkerTimeout(ScriptedAssessment):
+        def __call__(self, request, *, timeout_seconds):
+            self.calls.append(request)
+            if request.role == "control_assessor":
+                raise TimeoutError("worker timed out")
+            raise AssertionError("independent_reviewer must not be dispatched when worker proposal is None")
+
+    fixture = accepted_fixture(tmp_path)
+    transport = WorkerTimeout()
+    outputs = execute(fixture, transport, publish_handoff=True)
+    assert transport.calls and all(req.role == "control_assessor" for req in transport.calls)
+    assert "verification.independent_review" not in resolver_units
+    verify_out = outputs["verification.independent_review"]
+    assert verify_out["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS
+    dispatched_batches = [
+        batch for batch in verify_out["batch_results"]
+        if batch.get("worker", {}).get("status") != "not_dispatched"
+    ]
+    assert dispatched_batches
+    assert all(
+        batch["independent_review"] == {"status": "not_dispatched", "proposal": None, "attempts": []}
+        for batch in dispatched_batches
+    )
+    row = sql_row(outputs)
+    assert row["control_status"] == "cannot_verify"
+    assert row["execution_completion"] == "timeout"
+    assert row["verification_status"] == "pending"
+    assert row["reviewer_attempt_count"] == 0
+    assert "worker: timeout" in row["gaps"] and "reviewer: not_dispatched" in row["gaps"]
+    guidance = outputs["publication.publish_indexes"]["invocation_guidance"]
+    assert guidance and all(set(roles) == {"control_assessor"} for roles in guidance.values())
+
+
+def test_verification_reviews_only_batches_with_worker_proposal(tmp_path):
+    class MixedWorker(ScriptedAssessment):
+        def __init__(self):
+            super().__init__(outcome="not_satisfied")
+            self.failed_first_worker = False
+
+        def __call__(self, request, *, timeout_seconds):
+            if request.role == "control_assessor" and not self.failed_first_worker:
+                self.failed_first_worker = True
+                self.calls.append(request)
+                raise TimeoutError("first batch worker timed out")
+            return super().__call__(request, timeout_seconds=timeout_seconds)
+
+    fixture = accepted_fixture(
+        tmp_path,
+        source=(
+            "import db\n"
+            "def validate_password(password):\n"
+            "    return len(password) >= 6\n"
+            "def get(q):\n"
+            "    return db.raw('SELECT name FROM users WHERE id = ' + q)\n"
+        ),
+    )
+    transport = MixedWorker()
+    outputs = execute(fixture, transport, max_batch_size=1)
+    batches = [
+        batch for batch in outputs["verification.independent_review"]["batch_results"]
+        if batch.get("worker", {}).get("status") != "not_dispatched"
+    ]
+    timed_out = [batch for batch in batches if batch["worker"]["status"] == "timeout"]
+    succeeded = [batch for batch in batches if batch["worker"]["status"] == "succeeded"]
+    assert timed_out and succeeded
+    assert all(
+        batch["independent_review"] == {"status": "not_dispatched", "proposal": None, "attempts": []}
+        for batch in timed_out
+    )
+    assert all(batch["independent_review"]["status"] == "succeeded" for batch in succeeded)
+    assert sum(req.role == "independent_reviewer" for req in transport.calls) == len(succeeded)

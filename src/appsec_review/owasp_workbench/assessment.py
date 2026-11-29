@@ -416,10 +416,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     queries = 0
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
-    engine = Execution(timeout_seconds=int(profile["timeout_seconds"]),
-                       max_calls=settings.max_turns * policy.attempts,
-                       max_response_bytes=int(profile["max_output_tokens"]) * 4,
-                       context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])))
+    engine = Execution(
+        timeout_seconds=max(1, int(profile["timeout_seconds"]) * max(1, settings.max_turns * policy.attempts)),
+        max_calls=settings.max_turns * policy.attempts,
+        max_response_bytes=int(profile["max_output_tokens"]) * 4,
+        context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
+    )
     current_view = part.view
     max_tokens = int(profile["max_input_tokens"])
     part_tag = number if parts > 1 else None
@@ -705,9 +707,12 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         role="control_assessor", profile=worker_profile, settings=settings, resolver=resolver, infer=infer,
         attempt_id=attempt_id, unit_id=unit_id) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
-    reviewer = investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
-        role="independent_reviewer", profile=reviewer_profile, settings=settings, resolver=resolver, infer=infer,
-        attempt_id=attempt_id, unit_id=unit_id) if ready and independent else empty
+    reviewer = (
+        investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
+            role="independent_reviewer", profile=reviewer_profile, settings=settings, resolver=resolver, infer=infer,
+            attempt_id=attempt_id, unit_id=unit_id)
+        if ready and independent and worker.get("proposal") is not None else empty
+    )
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
     results = []
