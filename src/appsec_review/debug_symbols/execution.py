@@ -15,7 +15,7 @@ from appsec_review.config.assurance import ComponentReleases
 from appsec_review.config.host_pins import load_host_pins
 from appsec_review.container_runtime.catalog import ContainerCatalog, load_catalog
 from appsec_review.container_runtime.executor import (
-    ContainerExecutor, ExecutionRequest, ImageUnavailableError, Mount,
+    ContainerExecutor, ExecutionRequest, ExecutionResult, ImageUnavailableError, Mount,
 )
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
 from appsec_review.debug_symbols._container_export import ARGUMENTS
@@ -37,18 +37,16 @@ _GAPS = {42: "tool_unavailable", 43: "tool_failed", 44: "tool_timeout",
 _COMPATIBLE = {"tool_unavailable", "image_unavailable", "image_incompatible"}
 
 
-def _execution_seconds(result: Any) -> float:
-    started_at = getattr(result, "started_at", None)
-    completed_at = getattr(result, "completed_at", None)
-    if isinstance(started_at, str) and isinstance(completed_at, str):
-        try:
-            return max(
-                0.0,
-                (datetime.fromisoformat(completed_at) - datetime.fromisoformat(started_at)).total_seconds(),
-            )
-        except ValueError:
-            return 0.0
-    return 0.0
+def _execution_seconds(result: ExecutionResult) -> float:
+    try:
+        started = datetime.fromisoformat(result.started_at)
+        completed = datetime.fromisoformat(result.completed_at)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise SymbolIntegrityError("debug-symbol fallback requires valid execution timestamps") from exc
+    if started.tzinfo is None or completed.tzinfo is None or completed < started:
+        raise SymbolIntegrityError(
+            "debug-symbol fallback requires ordered execution timestamps with UTC offsets")
+    return (completed - started).total_seconds()
 
 
 def build_image_identity(image: object) -> dict[str, str]:
@@ -185,7 +183,6 @@ class ContainerExporter:
                 if scratch.is_dir():
                     scratch.chmod(0o700)
             if result is not None:
-                execution_elapsed += _execution_seconds(result)
                 if result.image_id != image["image_id"]:
                     raise SymbolIntegrityError("debug-symbol executed image differs from accepted image")
                 receipt = safe_path(self.unit.job.run_root, result.receipt_path)
@@ -218,6 +215,9 @@ class ContainerExporter:
                     raise SymbolIntegrityError("debug-symbol retained export changed")
                 return data
             if environment == "build" and outcome in _COMPATIBLE and len(candidates) > 1:
+                # ImageUnavailableError precedes launch, so there is no execution to charge in that case.
+                if result is not None:
+                    execution_elapsed += _execution_seconds(result)
                 self._event("DEBUG_SYMBOL_READER_FALLBACK", name, environment, attempt_started,
                             reason=outcome)
                 continue
