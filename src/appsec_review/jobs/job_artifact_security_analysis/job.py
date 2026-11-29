@@ -384,9 +384,9 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
     stderr = b""
     exit_code: int | None = 0
     timed_out = False
-    output_file_missing = False
     parser_payload: bytes | None = None
     not_applicable: Mapping[str, Any] | None = None
+    precondition_gap = None
     execution_receipt: Mapping[str, Any] | None = None
     parser_complete = True
     native_report_paths: Mapping[str, str] = {}
@@ -415,37 +415,35 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
             gaps.append(f"{capability} scanner unavailable: no pinned executor configured")
             stderr = gaps[-1].encode()
         else:
+            adapter = ADAPTERS[capability]
             raw = runner(capability, path, artifact, int(settings["timeout_seconds"]), int(settings["stream_limit_bytes"]))
             stdout, stderr = bytes(raw.get("stdout", b"")), bytes(raw.get("stderr", b""))
             exit_code, timed_out = raw.get("exit_code"), bool(raw.get("timed_out", False))
-            output_file_missing = bool(raw.get("output_file_missing", False))
-            parser_payload = (
-                bytes(raw["payload"])
-                if "payload" in raw and raw["payload"] is not None
-                else None
-            )
+            precondition_gap = raw.get("precondition_gap")
+            supplied = raw.get("observation")
+            if raw.get("output_file_missing"):
+                supplied = None
+            elif raw.get("payload") is not None:
+                parser_payload = bytes(raw["payload"])
+            elif not adapter.output_file and not isinstance(supplied, Mapping):
+                parser_payload = stdout
             native_report_paths = raw.get("native_reports", {})
             receipt_value = raw.get("execution_receipt")
             execution_receipt = receipt_value if isinstance(receipt_value, Mapping) else None
             parser_complete = not bool(raw.get("payload_truncated", raw.get("truncated", False)))
-            if not parser_complete:
+            if parser_payload is not None and not parser_complete:
                 gaps.append(f"{capability} native parser input was truncated at its byte bound")
             if raw.get("file_size_limit_reached"):
                 gaps.append(f"{capability} scanner report file size limit was reached")
-            if (parser_payload is None and not output_file_missing
-                    and not isinstance(raw.get("observation"), Mapping)):
-                parser_payload = stdout
             if parser_payload is not None and len(parser_payload) > parser_limit:
                 parser_complete = False
                 gaps.append(f"{capability} parser input exceeded its configured byte bound")
-            supplied = raw.get("observation")
             if isinstance(supplied, Mapping):
                 observation = supplied
-            elif (not timed_out and not output_file_missing
-                    and exit_code in ADAPTERS[capability].accepted_exit_codes and parser_complete):
+            elif (parser_payload is not None and not timed_out
+                    and exit_code in adapter.accepted_exit_codes and parser_complete):
                 try:
-                    observation = ADAPTERS[capability].parse(
-                        parser_payload if parser_payload is not None else stdout)
+                    observation = adapter.parse(parser_payload)
                 except (ValueError, UnicodeError, ET.ParseError) as exc:
                     stop(f"artifact output parse failed: {type(exc).__name__}", action="artifact.parse")
                     gaps.append(f"{capability} scanner output could not be parsed: {type(exc).__name__}: {exc}")
@@ -465,14 +463,14 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                     str(artifact["artifact_id"]), "artifact:tool-osv-scanner",
                     ReasonCode.TOOL_REPORTED_UNSUPPORTED_INPUT,
                     "osv-scanner reported no package sources in this artifact").as_dict()
-            elif raw.get("precondition_gap"):
+            elif precondition_gap:
                 # The scanner was not launched for a named, data-coverage reason (for example the
                 # offline OSV snapshot lacks this lockfile's ecosystem): a gap, never "clean".
-                gaps.append(str(raw["precondition_gap"]))
+                gaps.append(str(precondition_gap))
             elif timed_out:
                 stop(f"{capability} scanner timed out", action="artifact.scan")
                 gaps.append(f"{capability} scanner timed out")
-            elif exit_code not in ADAPTERS[capability].accepted_exit_codes:
+            elif exit_code not in adapter.accepted_exit_codes:
                 stop(f"{capability} scanner exited {exit_code}", action="artifact.scan")
                 missing = osv_missing_ecosystems(stderr) if capability == "osv" else ()
                 if missing:
@@ -480,8 +478,8 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                 else:
                     detail = bounded_diagnostic(stderr)
                     gaps.append(f"{capability} scanner exited {exit_code}" + (f": {detail}" if detail else ""))
-            elif output_file_missing:
-                output_file = ADAPTERS[capability].output_file
+            elif adapter.output_file and parser_payload is None and not isinstance(supplied, Mapping):
+                output_file = adapter.output_file
                 stop(
                     f"{capability} scanner exited {exit_code} without producing {output_file}",
                     action="artifact.scan",
@@ -530,7 +528,7 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
             events=unit.job.events, unit_id=unit.unit_id).as_dict()
         if parser_identity["truncated"]:
             observation = {}
-    else:
+    elif not_applicable is None and not precondition_gap:
         gaps.append("provenance_unavailable: scanner supplied no exact parser input")
     if capability in ADAPTERS and observation and execution_receipt is None:
         gaps.append("provenance_unavailable: scanner supplied no verified execution receipt")

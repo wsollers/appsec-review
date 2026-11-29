@@ -497,30 +497,24 @@ class ContainerScannerRunner:
         stdout_truncated |= result.stdout_truncated
         stderr_truncated |= result.stderr_truncated
         output = scratch / PurePosixPath(adapter.output_file).name if adapter.output_file else None
-        expected_no_sources = capability == "osv" and osv_reported_no_package_sources(
-            result.exit_code, stdout + b"\n" + stderr
-        )
-        output_file_missing = (
-            output is not None
-            and not result.timed_out
-            and result.exit_code != 0
-            and not expected_no_sources
-            and not output.is_file()
-        )
-        payload: bytes | None
+        payload: bytes | None = None
+        payload_truncated = False
         if (capability == "blint" and not result.timed_out
                 and result.exit_code in adapter.accepted_exit_codes):
             assert output is not None
             payload, payload_truncated = _prepare_blint_report(scratch, output, parser_limit)
-        elif output is not None and output.is_file():
-            payload, payload_truncated = read_bounded(output, parser_limit)
-        elif output_file_missing:
-            payload, payload_truncated = None, False
-        else:
+        elif output is None:
             payload = stdout[:parser_limit]
             payload_truncated = stdout_truncated or len(stdout) > parser_limit
+        elif output.is_file():
+            payload, payload_truncated = read_bounded(output, parser_limit)
+        output_file_missing = (
+            output is not None and payload is None and not result.timed_out
+            and not (capability == "osv" and osv_reported_no_package_sources(
+                result.exit_code, stdout + b"\n" + stderr))
+        )
         file_limit_reached = bool(getattr(result, "file_size_limit_reached", False))
-        if not output_file_missing:
+        if payload is not None:
             payload_truncated |= file_limit_reached
         response: dict[str, Any] = {
             "stdout": stdout,

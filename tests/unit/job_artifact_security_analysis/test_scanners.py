@@ -153,8 +153,12 @@ def test_runner_bounds_reads_before_materializing_scanner_output(tmp_path, monke
     result = runner("blint" if source == "blint" else "syft", tmp_path / "input",
                     {"canonical_identity": "fixture:input"}, 1, 8)
     assert len(result["stdout"]) <= 8 and len(result["stderr"]) <= 8
-    assert len(result["payload"]) <= 32
-    assert result["truncated"] is True and result["payload_truncated"] is True
+    assert result["truncated"] is True
+    if source == "stdout":
+        assert result["output_file_missing"] and "payload" not in result
+        assert result["payload_truncated"] is False
+    else:
+        assert len(result["payload"]) <= 32 and result["payload_truncated"] is True
     assert read_sizes
 
 
@@ -378,7 +382,7 @@ def test_runner_stages_installer_record_as_read_only_package_lock(
         assert request.expected_nonzero(128, b"No package sources found", b"") is True
 
 
-def test_runner_executes_target_intake_missing_osv_ecosystem_blint_and_stdout_fallback(
+def test_runner_executes_target_intake_missing_osv_ecosystem_blint_and_missing_syft_report(
     tmp_path: Path, monkeypatch
 ) -> None:
     run_root = tmp_path / "run"
@@ -406,12 +410,12 @@ def test_runner_executes_target_intake_missing_osv_ecosystem_blint_and_stdout_fa
     assert precond["exit_code"] is None and precond["execution_receipt"] is None
     assert "Cargo" in precond["precondition_gap"] or "crates.io" in precond["precondition_gap"]
 
-    # Blint assembly + target-intake staging + stdout fallback when output file absent
+    # Blint assembles directory reports; Syft requires its single report file.
     def fake_execute(self, request):
         stdout_rel = f"stdout-{request.tool_id}.bin"
         stderr_rel = f"stderr-{request.tool_id}.bin"
         receipt_rel = f"receipt-{request.tool_id}.json"
-        (run_root / stdout_rel).write_bytes(b'{"fallback":true}')
+        (run_root / stdout_rel).write_bytes(b'{"artifacts":[]}')
         (run_root / stderr_rel).write_bytes(b"")
         (run_root / receipt_rel).write_text("{}", encoding="utf-8")
         if request.tool_id == "tool-blint":
@@ -455,8 +459,8 @@ def test_runner_executes_target_intake_missing_osv_ecosystem_blint_and_stdout_fa
         30,
         4096,
     )
-    assert syft_out["payload"] == b'{"fallback":true}'
-    assert syft_out["payload_truncated"] is True
+    assert syft_out["stdout"] == b'{"artifacts":[]}' and syft_out["truncated"]
+    assert syft_out["output_file_missing"] and "payload" not in syft_out
 
 
 def test_cve_bin_tool_adapter_is_offline_and_mounts_the_verified_snapshot(tmp_path: Path, monkeypatch) -> None:

@@ -179,9 +179,17 @@ def test_configured_scan_bounds_flow_through_real_runner_and_provenance(tmp_path
                                         parser_identity=security.PARSER_IDENTITY)
     assert len(requests) == 1 and findings == ()
     reference = scan["native_output"]
+    if mode == "stdout-limit":
+        assert reference is None and scan["observation"] == {}
+        stdout, _stderr = scan["raw_artifacts"]
+        assert (ctx.job.run_root / stdout["path"]).read_bytes() == payload[:8]
+        assert any("without producing /scratch/output.json" in gap for gap in scan["gaps"])
+        assert any("scanner output was truncated" in gap for gap in scan["gaps"])
+        assert not any("native parser input was truncated" in gap for gap in scan["gaps"])
+        assert summary.payload["scan_outcome"] == "not_completed"
+        return
     retained = ctx.job.run_root / reference["artifact"]["path"]
-    expected = payload[:8] if mode == "stdout-limit" else payload[:32]
-    assert retained.read_bytes() == expected
+    assert retained.read_bytes() == payload[:32]
     assert reference["artifact"]["sha256"] == file_sha256(retained)
     assert reference["complete"] is (mode == "complete")
     if mode == "complete":
@@ -717,9 +725,16 @@ def test_scan_one_covers_checkpoint_reuse_runner_outcomes_and_native_reports(
     assert any("exceeded its configured byte bound" in g for g in oversized["gaps"])
 
     parse_err = security._scan_one(
-        ctx_no_rel, elf, "syft", lambda *a: {"stdout": b"{bad", "stderr": b"", "exit_code": 0}
+        ctx_no_rel, elf, "syft", lambda *a: {"payload": b"{bad", "exit_code": 0}
     )
     assert any("could not be parsed" in g for g in parse_err["gaps"])
+
+    missing = security._scan_one(
+        ctx_no_rel, elf, "syft",
+        lambda *a: {"stdout": b'{"artifacts":[]}', "exit_code": 0, "execution_receipt": receipt_ref},
+    )
+    assert missing["native_output"] is None and missing["observation"] == {}
+    assert any("exited 0 without producing /scratch/output.json" in g for g in missing["gaps"])
 
     parser_trunc = security._scan_one(
         ctx_no_rel,
@@ -741,9 +756,10 @@ def test_scan_one_covers_checkpoint_reuse_runner_outcomes_and_native_reports(
         ctx_no_rel,
         lock,
         "osv",
-        lambda *a: {"stdout": b"No package sources found", "stderr": b"", "exit_code": 128, "payload": b"{}", "execution_receipt": receipt_ref},
+        lambda *a: {"stdout": b"No package sources found", "exit_code": 128, "execution_receipt": receipt_ref},
     )
-    assert skipped_na["terminal_status"] == "SKIPPED_NA"
+    assert skipped_na["terminal_status"] == "SKIPPED_NA" and skipped_na["native_output"] is None
+    assert not any("without producing" in g or "no exact parser input" in g for g in skipped_na["gaps"])
 
     precond = security._scan_one(
         ctx_no_rel,
@@ -1031,13 +1047,12 @@ def test_index_unit_shard_reuse_and_load_accepted_artifact_security_analysis(
         load_accepted_artifact_security_analysis(consumer_root)
 
 
-
-def test_cve_bin_tool_exit_one_missing_output_file_surfaces_crash_stderr_not_json_decode_error(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize(("exit_code", "write_report"), [(0, False), (0, True), (1, False), (1, True)],
+                         ids=["missing-on-zero", "empty-report", "crash-on-one", "match-report"])
+def test_cve_bin_tool_accepted_exit_requires_native_report(
+    tmp_path: Path, monkeypatch, exit_code: int, write_report: bool
 ) -> None:
-    """Regression for run 2026-11-28-0001: cve-bin-tool exit_code=1 without creating /scratch/output.json
-    must surface the scanner crash diagnostic from stderr rather than falling back to stdout warnings
-    and misclassifying as JSONDecodeError, while exit_code=1 with /scratch/output.json still parses findings."""
+    """Run 2026-11-28-0001 crashed on exit 1. Neither accepted exit makes stdout a report."""
     from appsec_review.container_runtime import ContainerExecutor
     from appsec_review.container_runtime.executor import CommandOutcome
     from appsec_review.jobs.job_artifact_security_analysis import scanners as scanners_module
@@ -1070,7 +1085,13 @@ def test_cve_bin_tool_exit_one_missing_output_file_surfaces_crash_stderr_not_jso
     )
 
     image = "sha256:" + "1" * 64
-    mode = {"write_output": False}
+    report = (b'[{"vendor":"sqlite","product":"sqlite","version":"3.45.1",'
+              b'"cve_number":"CVE-2024-0232","severity":"HIGH"}]'
+              if exit_code else b"[]")
+    stdout = b"WARNING - cve_bin_tool - Cannot verify signature\n" if exit_code else b"[]"
+    stderr = (b"Traceback (most recent call last):\n"
+              b"sqlite3.OperationalError: attempt to write a readonly database\n"
+              if exit_code and not write_report else b"")
 
     def run_process(argv, timeout):
         if tuple(argv[:3]) == ("docker", "image", "inspect"):
@@ -1081,19 +1102,9 @@ def test_cve_bin_tool_exit_one_missing_output_file_surfaces_crash_stderr_not_jso
         assert all(item.endswith(",readonly") for item in db_mounts)
         [scratch_mount] = [item for item in argv if item.startswith("type=bind,") and "dst=/scratch" in item]
         mount = dict(part.split("=", 1) for part in scratch_mount.split(","))
-        stdout = b"WARNING - cve_bin_tool - Cannot verify signature\n"
-        if mode["write_output"]:
-            (Path(mount["src"]) / "output.json").write_bytes(
-                b'[{"vendor":"sqlite","product":"sqlite","version":"3.45.1","cve_number":"CVE-2024-0232","severity":"HIGH"}]'
-            )
-            return CommandOutcome(1, stdout, b"")
-        stderr = (
-            b"Traceback (most recent call last):\n"
-            b'  File "/opt/tool/lib/python3.12/site-packages/cve_bin_tool/version_signature.py", line 91, in get_mapping_data\n'
-            b'    self.cursor.execute(f"DELETE FROM {self.table_name}")\n'
-            b"sqlite3.OperationalError: attempt to write a readonly database\n"
-        )
-        return CommandOutcome(1, stdout, stderr)
+        if write_report:
+            (Path(mount["src"]) / "output.json").write_bytes(report)
+        return CommandOutcome(exit_code, stdout, stderr)
 
     runner = ContainerScannerRunner(ROOT, run_root, run_root / "scratch")
     runner.executor = ContainerExecutor(
@@ -1119,33 +1130,25 @@ def test_cve_bin_tool_exit_one_missing_output_file_surfaces_crash_stderr_not_jso
     }
 
     with publication_scope_for_owner(SharedArtifacts.for_job(ctx.job)):
-        crash_scan = security._scan_one(ctx, artifact, "cve_bin_tool", runner)
-        crash_summary, crash_findings = scan_records(crash_scan)
+        scan = security._scan_one(ctx, artifact, "cve_bin_tool", runner)
+        summary, findings = scan_records(scan)
         validate_observation_provenance(
             run_root,
-            [record.payload for record in (crash_summary, *crash_findings)],
+            [record.payload for record in (summary, *findings)],
             parser_identity=security.PARSER_IDENTITY,
         )
-
-        assert not any("JSONDecodeError" in gap or "could not be parsed" in gap for gap in crash_scan["gaps"])
-        assert any(
-            "cve_bin_tool scanner exited 1 without producing /scratch/output.json" in gap
-            and "sqlite3.OperationalError: attempt to write a readonly database" in gap
-            for gap in crash_scan["gaps"]
-        )
-        assert crash_summary.payload["scan_outcome"] == "not_completed"
-        assert crash_findings == ()
-        assert crash_scan["native_output"] is None
-
-        # When cve-bin-tool exits 1 AND writes /scratch/output.json, findings still parse cleanly.
-        mode["write_output"] = True
-        matched_scan = security._scan_one(ctx, artifact, "cve_bin_tool", runner)
-        matched_summary, matched_findings = scan_records(matched_scan)
-        validate_observation_provenance(
-            run_root,
-            [record.payload for record in (matched_summary, *matched_findings)],
-            parser_identity=security.PARSER_IDENTITY,
-        )
-        assert matched_scan["gaps"] == []
-        assert matched_summary.payload["scan_outcome"] == "completed"
-        assert len(matched_findings) == 1
+    assert summary.payload["findings_complete"] is write_report
+    if write_report:
+        assert scan["gaps"] == [] and summary.payload["scan_outcome"] == "completed"
+        assert (run_root / scan["native_output"]["artifact"]["path"]).read_bytes() == report
+        assert len(findings) == (1 if exit_code else 0)
+    else:
+        detail = "sqlite3.OperationalError: attempt to write a readonly database" if exit_code else "[]"
+        missing = f"cve_bin_tool scanner exited {exit_code} without producing /scratch/output.json"
+        assert f"{missing}: {detail}" in scan["gaps"]
+        assert not any("could not be parsed" in gap or "JSONDecodeError" in gap for gap in scan["gaps"])
+        assert summary.payload["scan_outcome"] == "not_completed" and findings == ()
+        assert scan["native_output"] is None and scan["observation"] == {}
+        captured_stdout, captured_stderr = scan["raw_artifacts"]
+        assert (run_root / captured_stdout["path"]).read_bytes() == stdout
+        assert (run_root / captured_stderr["path"]).read_bytes() == stderr

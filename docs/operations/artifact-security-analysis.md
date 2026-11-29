@@ -209,6 +209,13 @@ reported analysis errors produce named parse gaps even when the process exits su
 Invalid JSON/XML bytes are a distinct parse failure. Empty collections are valid negative results
 only in an otherwise valid report; severity and subject metadata retain their separate gap policy.
 
+For file-output adapters the requested file is the report. If it is missing on an accepted exit,
+the scan is `not_completed`: stdout and stderr are retained as diagnostics, not native evidence.
+For example, [cve-bin-tool 3.4](https://github.com/ossf/cve-bin-tool/blob/v3.4/cve_bin_tool/output_engine/__init__.py)
+writes JSON even for zero matches unless `--no-0-cve-report` is set. This adapter does not set it:
+`[]` in `/scratch/output.json` is a valid zero-match report; `[]` on stdout is not. BLint still
+assembles its report directory, and OSV's exit-128 "No package sources found" remains `SKIPPED_NA`.
+
 For each invocation, timeout and retained diagnostic limits are the smaller of the central job
 settings and the catalog limits. The original catalog, image identities and isolation policy do not
 change. `parser_input_limit_bytes` (also capped by the 64 MiB adapter ceiling) supplies the existing
