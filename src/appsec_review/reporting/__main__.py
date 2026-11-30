@@ -1,4 +1,4 @@
-"""Command line: ``python -m appsec_review.reporting render|telemetry|efficacy|palette``.
+"""Command line: ``python -m appsec_review.reporting render|telemetry|efficacy|model-comparison|palette``.
 
 ``render`` writes ``report.html`` (format ``html``) or ``report.tex`` plus ``source-date-epoch``
 (format ``tex``, the input of the ``tool-report-latex`` image) into ``--out``. It never writes into
@@ -66,8 +66,9 @@ def _parser() -> argparse.ArgumentParser:
         "efficacy",
         help="archive target findings and render Run-over-Run + smoke effectiveness reports",
         description="Archives the completed run under the target's finding-history store and renders "
-                    "run-over-run-report.{json,md,tex,pdf} (and smoke-effectiveness outputs when "
-                    "enabled) into <run>/data/efficacy/ and, with --out, copies produced files there.",
+                    "run-over-run-report.{json,md,tex,pdf}, model-comparison-report.{json,md,tex,pdf}, "
+                    "(and smoke-effectiveness outputs when enabled) into <run>/data/efficacy/ and, "
+                    "with --out, copies produced files there.",
     )
     efficacy.add_argument("--run", required=True, help="run id (under --runs-dir) or a run directory")
     efficacy.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
@@ -75,6 +76,31 @@ def _parser() -> argparse.ArgumentParser:
                           help="md, tex, or pdf (default: md with --out, otherwise pdf)")
     efficacy.add_argument("--out", default=None, help="optional directory to copy produced artifacts into")
     efficacy.add_argument("--config", default=None, help="appsec-review.toml to take settings from")
+    mc = commands.add_parser(
+        "model-comparison",
+        help="render a target's Model-vs-Model telemetry, speed, concurrency, and efficacy comparison report",
+        description="Compares archived target runs (plus optional --include-live-run directories) grouped by "
+                    "(provider, model, reasoning) to contrast per-turn speed, review_teams throttling, "
+                    "timeouts/cyber-filter rejections, wall-time decomposition, and confirmed findings.",
+    )
+    mc.add_argument("--run", default=None, help="completed or live run id (under --runs-dir) or run directory")
+    mc.add_argument("--target", default=None, help="normalized target id (inferred from --run when omitted)")
+    mc.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
+    mc.add_argument("--history-dir", default=None, help="override target finding-history directory")
+    mc.add_argument(
+        "--include-live-run",
+        action="append",
+        default=[],
+        help="include an unarchived/in-progress run id or directory as a live comparison overlay (repeatable; requires --out)",
+    )
+    mc.add_argument(
+        "--format",
+        choices=("json", "md", "tex", "pdf"),
+        default=None,
+        help="json, md, tex, or pdf (default: md with --out or --target-only, otherwise pdf)",
+    )
+    mc.add_argument("--out", default=None, help="output directory (required when --run is omitted or --include-live-run is used)")
+    mc.add_argument("--config", default=None, help="appsec-review.toml to take settings from")
     palette = commands.add_parser("palette", help="print or write the generated LaTeX palette")
     palette.add_argument("--write", action="store_true", help="write it into the template directory")
     palette.add_argument("--template-dir", default=None)
@@ -215,6 +241,124 @@ def _efficacy(args: argparse.Namespace, renderer=None) -> int:
     ok_statuses = {"rendered"} if output_format == "pdf" else {"rendered", "latex_only", "tex_only"}
     return 0 if status in ok_statuses else 1
 
+
+def _model_comparison(args: argparse.Namespace) -> int:
+    from appsec_review.observability.findings.target_identity import normalize_target_id, resolve_target_identity
+    from .efficacy_finalize import _resolve_dir
+    from .model_comparison_report import (
+        JSON_NAME as MC_JSON_NAME,
+        MD_NAME as MC_MD_NAME,
+        PDF_NAME as MC_PDF_NAME,
+        RECEIPT_NAME as MC_RECEIPT_NAME,
+        TEX_NAME as MC_TEX_NAME,
+        build_model_comparison_report,
+        write_model_comparison_outputs,
+    )
+    from .smoke_effectiveness import REPOSITORY_ROOT
+
+    if not args.run and not args.target:
+        print("error: model-comparison requires --run or --target", file=sys.stderr)
+        return 2
+
+    run_dir: Path | None = None
+    if args.run:
+        run_dir = _resolve_run(args.run, args.runs_dir)
+        if not (run_dir / "data").is_dir():
+            print(f"error: {run_dir} is not a run directory (no data/ subdirectory)", file=sys.stderr)
+            return 2
+
+    read_only_preview = bool(args.include_live_run) or (run_dir is None)
+    if read_only_preview and not args.out:
+        print("error: --out is required when --run is omitted or --include-live-run is specified", file=sys.stderr)
+        return 2
+
+    try:
+        if run_dir is not None:
+            settings, runs_dir, repository_root = _efficacy_settings(run_dir, args.runs_dir, args.config)
+        elif args.config is not None:
+            from appsec_review.config import load_config
+
+            loaded = load_config(args.config)
+            settings, runs_dir, repository_root = (
+                loaded.efficacy_report,
+                loaded.runtime.runs_dir,
+                loaded.runtime.repository_root,
+            )
+        else:
+            settings, runs_dir, repository_root = EfficacyReportSettings(), Path(args.runs_dir), None
+
+        repo_root = Path(repository_root or REPOSITORY_ROOT).resolve()
+        history_root = (
+            Path(args.history_dir).resolve()
+            if args.history_dir
+            else _resolve_dir(settings.history_dir, repo_root)
+        )
+        identity = resolve_target_identity(run_dir, repository_root=repo_root) if run_dir is not None else None
+        target_id = normalize_target_id(args.target) if args.target else identity.target_id  # type: ignore[union-attr]
+
+        live_roots: list[Path] = []
+        for raw_live in args.include_live_run:
+            lv = _resolve_run(raw_live, str(runs_dir))
+            if not (lv / "data").is_dir():
+                print(f"error: {lv} is not a run directory (no data/ subdirectory)", file=sys.stderr)
+                return 2
+            live_roots.append(lv)
+
+        output_format = args.format or ("md" if (args.out or read_only_preview) else "pdf")
+        out = Path(args.out).resolve() if args.out else None
+
+        payload = build_model_comparison_report(
+            target_id=target_id,
+            history_root=history_root,
+            runs_dir=Path(runs_dir).resolve(),
+            current_run_id=run_dir.name if run_dir is not None else None,
+            current_identity=identity,
+            live_run_roots=live_roots,
+            persist_telemetry_cache=not read_only_preview,
+        )
+        anchor_run = run_dir if run_dir is not None else (live_roots[-1] if live_roots else out)
+        assert anchor_run is not None
+        receipt = write_model_comparison_outputs(
+            anchor_run,
+            history_root=history_root,
+            comparison_payload=payload,
+            render_pdf=(output_format == "pdf"),
+            timeout_seconds=settings.timeout_seconds,
+            max_tex_bytes=settings.max_tex_bytes,
+            max_pdf_bytes=settings.max_pdf_bytes,
+            repository_root=repo_root,
+            out_dir=out,
+            write_run_artifacts=not read_only_preview,
+            update_history_latest=not read_only_preview,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+    target_dir = out if out is not None else (run_dir / "data" / "efficacy")  # type: ignore[operator]
+    files = [
+        str(target_dir / fname)
+        for fname in (MC_JSON_NAME, MC_MD_NAME, MC_TEX_NAME, MC_PDF_NAME, MC_RECEIPT_NAME)
+        if (target_dir / fname).is_file()
+    ]
+    status = str(receipt.get("status") or "failed")
+    print(
+        json.dumps(
+            {
+                "format": output_format,
+                "target_id": payload["target_id"],
+                "cohort_size": payload["cohort_size"],
+                "distinct_model_count": payload["distinct_model_count"],
+                "status": status,
+                "files": files,
+            },
+            sort_keys=True,
+        )
+    )
+    ok_statuses = {"rendered"} if output_format == "pdf" else {"rendered", "latex_only", "tex_only"}
+    return 0 if status in ok_statuses else 1
+
+
 def _load_candidate_inputs(run_dir: Path) -> tuple[dict, tuple]:
     from .sources import RunReader
 
@@ -252,6 +396,8 @@ def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy
         return _telemetry(args, telemetry_renderer)
     if args.command == "efficacy":
         return _efficacy(args, efficacy_renderer)
+    if args.command == "model-comparison":
+        return _model_comparison(args)
     if args.command == "palette":
         directory = Path(args.template_dir) if args.template_dir else default_template_dir()
         if args.write:

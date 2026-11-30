@@ -38,9 +38,12 @@ and a second, different snapshot of the same run and stage is refused. When
 `[reporting.efficacy_report]` is enabled (`enabled = true`, `history_dir = "runs/metadata/finding-history"`),
 end-of-run completion (`finalize_efficacy_report`) and the operator command
 `.venv/bin/python -m appsec_review.reporting efficacy --run <run-id> --config appsec-review.toml`
-automatically archive each completed run under its canonical `target_id` so longitudinal
-`run-over-run-report.{json,md,tex,pdf}` reports describe one target's history. A shared target
-does **not** make two runs controlled repeats.
+automatically archive each completed run's snapshot and `model-telemetry/<run-id>.json`
+(`appsec-review/run-model-telemetry/1`) under its canonical `target_id` so longitudinal
+`run-over-run-report.{json,md,tex,pdf}` and [`model-comparison-report.{json,md,tex,pdf}`](model-comparison-report.md)
+reports describe one target's history and compare `(provider, model, reasoning)` cohorts (per-turn
+speed by role, `review_teams` concurrency, timeout/cyber-filter rates, wall time, and finding
+efficacy). A shared target does **not** make two runs controlled repeats.
 
 How to read version 2 of `run-over-run-report.json` and its Markdown and PDF renderings:
 

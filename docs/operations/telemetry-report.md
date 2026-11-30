@@ -19,8 +19,10 @@ pinned `tool-report-latex` image and template as the [report renderer](report-re
 configured by `[reporting.telemetry_report]` in [`appsec-review.toml`](../../appsec-review.toml).
 
 It is not the security report. For findings see [final publication](final-report.md) and the
-[review report renderer](report-rendering.md); for the underlying events and summary see
-[telemetry architecture](../architecture/telemetry.md) and [metrics operations](metrics.md).
+[review report renderer](report-rendering.md); for cross-run `(provider, model, reasoning)` turn
+speed, `review_teams` throttling, timeout rates, cyber-filter rejections, and efficacy comparisons
+see the [model comparison report](model-comparison-report.md); for the underlying events and summary
+see [telemetry architecture](../architecture/telemetry.md) and [metrics operations](metrics.md).
 
 ## Inputs
 

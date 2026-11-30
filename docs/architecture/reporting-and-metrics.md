@@ -238,12 +238,20 @@ can recompute a missing/incompatible summary in memory without rewriting it, and
 or unavailable-input gaps. The [end-of-run finalizer](../../src/appsec_review/reporting/telemetry_finalize.py)
 and [efficacy finalizer](../../src/appsec_review/reporting/efficacy_finalize.py) are best-effort:
 when `[reporting.efficacy_report]` is enabled, run completion archives content-addressed
-`finding-snapshot/1` records grouped by canonical `target_id` under
-`runs/metadata/finding-history/<target_id>/`, renders longitudinal Run-over-Run reports
-(`run-over-run-report.{json,md,tex,pdf}` via [`run_over_run_report.py`](../../src/appsec_review/reporting/run_over_run_report.py)),
+`finding-snapshot/1` records and per-run model execution telemetry (`appsec-review/run-model-telemetry/1`)
+grouped by canonical `target_id` under `runs/metadata/finding-history/<target_id>/`, renders longitudinal
+Run-over-Run reports (`run-over-run-report.{json,md,tex,pdf}` via
+[`run_over_run_report.py`](../../src/appsec_review/reporting/run_over_run_report.py)) and side-by-side
+Model-vs-Model Comparison reports (`model-comparison-report.{json,md,tex,pdf}` via
+[`model_comparison_report.py`](../../src/appsec_review/reporting/model_comparison_report.py)),
 and for known smoke targets emits path/file/line effectiveness and SAST-vs-Hunter attribution
 (`smoke-effectiveness.{json,md,tex,pdf}` via [`smoke_effectiveness.py`](../../src/appsec_review/reporting/smoke_effectiveness.py);
 unkeyed inside blind containers and keyed when run by the operator on the host).
+The model comparison report joins per-role call-latency percentiles, slowest-vs-fastest turn-speed
+ratios, `review_teams` worker-pool throttling, timeout rates, and `MODEL_CYBER_FILTER_REJECTED`
+counts with accepted finding and keyed recall series across `(provider, model, reasoning)` cohorts,
+keeping concurrency and budget changes explicit as confounding configuration variables rather than
+conflating wall time with intrinsic model capability.
 The longitudinal report distinguishes an absent finding from a recheck-proven fix and a
 reappearance from a regression after such a fix. Raw relocated-fingerprint overlap is descriptive;
 the exact-fingerprint series measures overlap when the recorded snapshot identities match.
@@ -303,7 +311,7 @@ implementation absent.
 | Protected developer publication | [Dossier publication](../operations/job_dossier_publication.md) |
 | Certification and final presentation | [Final gate](../operations/job_final_publication_gate.md), [final report](../operations/job_final_report_publication.md), [detailed finding report](../operations/job_detailed_finding_report.md) |
 | Affected-only machine-readable export | [OpenVEX export](../operations/job_openvex_export.md) |
-| Operational measurements | [Metrics](../operations/metrics.md), [finding metrics](../operations/finding-metrics.md), [manual guidance evaluation](../operations/guidance-evaluation.md) |
+| Operational measurements | [Metrics](../operations/metrics.md), [telemetry report](../operations/telemetry-report.md), [finding metrics](../operations/finding-metrics.md), [model comparison report](../operations/model-comparison-report.md), [manual guidance evaluation](../operations/guidance-evaluation.md) |
 
 Exact contracts, failure branches and acceptance checks stay on the job pages.
 [Review inference and guidance](review-inference-and-guidance.md) owns the model/evidence decision
@@ -374,6 +382,11 @@ flowchart TD
   triage --> metrics
   vex --> metrics
   metrics --> telemetry["Receipted telemetry report"]
+  events --> model_tel["appsec-review/run-model-telemetry/1: role turn speed, throttling & timeouts"]
+  metrics --> model_tel
+  model_tel --> model_comp["appsec-review/model-comparison-report/1: model-vs-model speed & efficacy"]
+  snapshot --> model_comp
+  independent --> model_comp
   diagnostic["Existing ledger / packages / recordings"] --> view["On-demand diagnostic HTML / LaTeX"]
   gate -. "missing required input / corrupt binding" .-> reject["Reject certification"]
   independent -. "not supplied" .-> unknown["Unavailable metric, not zero"]

@@ -26,6 +26,12 @@ from appsec_review.observability.findings.target_identity import (
 import hashlib
 
 from appsec_review.reporting.digest import field, table
+from appsec_review.reporting.model_comparison_report import (
+    TELEMETRY_SUBDIR,
+    archive_run_model_telemetry,
+    load_or_extract_run_model_telemetry,
+    summarize_run_model_telemetry,
+)
 from appsec_review.reporting.model import (
     Bar,
     BarChart,
@@ -295,6 +301,9 @@ def archive_target_run(
                 lifecycle_receipt = dict(history.publish_lifecycle(hist_root, identity.target_id, classified))
                 loaded = history.load_history(hist_root, identity.target_id)
             if isinstance(cached_scorecard, Mapping) and cached_scorecard.get("schema") == scorecard.METRICS_SCHEMA:
+                tel_cache = hist_root / identity.target_id / TELEMETRY_SUBDIR / f"{run.name}.json"
+                if not tel_cache.is_file():
+                    archive_run_model_telemetry(run, history_root=hist_root, target_id=identity.target_id)
                 return {
                     "status": "already_archived",
                     "run_id": run.name,
@@ -367,6 +376,7 @@ def archive_target_run(
         sc_cache_dir = hist_root / identity.target_id / "scorecards"
         sc_cache_dir.mkdir(parents=True, exist_ok=True)
         atomic_bytes(sc_cache_dir / f"{snap_sha}.json", canonical_json(scorecard_doc))
+    archive_run_model_telemetry(run, history_root=hist_root, target_id=identity.target_id)
 
     return {
         "status": snapshot_receipt.get("status", "published"),
@@ -654,6 +664,13 @@ def build_run_over_run_report(
         archived_dir = (Path(runs_dir) / rid) if runs_dir is not None else None
         in_mem_eff = current_effectiveness if (current_run_id and rid == current_run_id) else None
         enrichment = _extract_run_enrichment(archived_dir, snap, in_memory_effectiveness=in_mem_eff)
+        tel_record = load_or_extract_run_model_telemetry(
+            rid,
+            runs_dir=runs_dir,
+            history_root=hist_root,
+            target_id=norm_tid,
+            persist_cache=False,
+        )
 
         series_rows.append(
             {
@@ -675,6 +692,7 @@ def build_run_over_run_report(
                 "qualification": enrichment["qualification"],
                 "efficiency": enrichment["efficiency"],
                 "smoke_ground_truth": enrichment["smoke_ground_truth"],
+                "model_telemetry": summarize_run_model_telemetry(tel_record),
             }
         )
 
@@ -870,14 +888,27 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## 6. Model Cost & Token Efficiency Trend",
+            "## 6. Model Cost, Turn Speed & Token Efficiency Trend",
             "",
-            "| Run ID | Total Tokens | Tokens / Confirmed | Known Cost (USD) | Cost / Confirmed | Wall Time (s) |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            "| Run ID | Model (Reasoning) | `review_teams` | Inf Turn p50 | Role p50 Range | Timeouts / Cyber | Total Tokens | Tokens / Confirmed | Known Cost (USD) | Cost / Confirmed | Wall Time (s) |",
+            "| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for r in rows:
         ef = r.get("efficiency") if isinstance(r.get("efficiency"), Mapping) else {}
+        mt = r.get("model_telemetry") if isinstance(r.get("model_telemetry"), Mapping) else {}
+        model_name = mt.get("primary_model")
+        reas = mt.get("primary_reasoning")
+        model_label = f"`{model_name}` (`{reas or 'default'}`)" if model_name else "n/a"
+        teams_str = str(mt["review_teams"]) if isinstance(mt.get("review_teams"), int) else "n/a"
+        p50_ms = mt.get("inference_turn_p50_ms")
+        p50_str = f"{p50_ms / 1000.0:.1f}s" if isinstance(p50_ms, (int, float)) else "n/a"
+        rng = mt.get("inference_role_p50_range_ms") if isinstance(mt.get("inference_role_p50_range_ms"), Mapping) else {}
+        if isinstance(rng.get("min_ms"), (int, float)) and isinstance(rng.get("max_ms"), (int, float)):
+            rng_str = f"{rng['min_ms'] / 1000.0:.1f}s-{rng['max_ms'] / 1000.0:.1f}s"
+        else:
+            rng_str = "n/a"
+        to_cyber = f"{mt.get('timed_out_calls', 0)} / {mt.get('cyber_filter_rejections', 0)}"
         wt = ef.get("wall_time_ms")
         wt_str = f"{wt / 1000.0:.1f}" if isinstance(wt, int) else "n/a"
         cost = ef.get("known_cost_usd")
@@ -885,7 +916,8 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
         cpc = ef.get("cost_per_confirmed_finding")
         cpc_str = f"${cpc:.4f}" if isinstance(cpc, (int, float)) else "n/a"
         lines.append(
-            f"| `{r['run_id']}` | {_fmt_num(ef.get('total_tokens'))} | "
+            f"| `{r['run_id']}` | {model_label} | {teams_str} | {p50_str} | {rng_str} | {to_cyber} | "
+            f"{_fmt_num(ef.get('total_tokens'))} | "
             f"{_fmt_num(ef.get('tokens_per_confirmed_finding'))} | {cost_str} | {cpc_str} | {wt_str} |"
         )
 
@@ -992,6 +1024,52 @@ def build_run_over_run_document(
                             ],
                             LIMITS,
                             widths=(0.19, 0.10, 0.10, 0.11, 0.10, 0.10, 0.10, 0.10, 0.10),
+                        ),
+                    ),
+                ),
+            ]
+        )
+
+    mt_rows = [
+        r for r in rows
+        if isinstance(r.get("model_telemetry"), Mapping) and r["model_telemetry"].get("primary_model")
+    ]
+    if mt_rows:
+        mt_cells = []
+        for r in mt_rows:
+            mt = r["model_telemetry"]
+            ef = r.get("efficiency") if isinstance(r.get("efficiency"), Mapping) else {}
+            p50_ms = mt.get("inference_turn_p50_ms")
+            rng = mt.get("inference_role_p50_range_ms") if isinstance(mt.get("inference_role_p50_range_ms"), Mapping) else {}
+            rng_str = (
+                f"{rng['min_ms'] / 1000.0:.1f}s-{rng['max_ms'] / 1000.0:.1f}s"
+                if isinstance(rng.get("min_ms"), (int, float)) and isinstance(rng.get("max_ms"), (int, float))
+                else "n/a"
+            )
+            wt = ef.get("wall_time_ms")
+            mt_cells.append(
+                (
+                    str(r["run_id"]),
+                    f"{mt.get('primary_model')} ({mt.get('primary_reasoning') or 'default'})",
+                    str(mt["review_teams"]) if isinstance(mt.get("review_teams"), int) else "n/a",
+                    f"{p50_ms / 1000.0:.1f}s" if isinstance(p50_ms, (int, float)) else "n/a",
+                    rng_str,
+                    f"{mt.get('timed_out_calls', 0)} / {mt.get('cyber_filter_rejections', 0)}",
+                    f"{wt / 60000.0:.1f}m" if isinstance(wt, int) else "n/a",
+                )
+            )
+        blocks.extend(
+            [
+                Heading(1, "Model profile, concurrency, and call speed", "model-speed"),
+                Box(
+                    BoxKind.EVIDENCE,
+                    "Per-run model profile, review_teams throttling, and inference turn speed",
+                    items=(
+                        table(
+                            ("Run ID", "Model (Reasoning)", "Teams", "Turn p50", "Role p50 Range", "TO / Cyber", "Wall"),
+                            mt_cells,
+                            LIMITS,
+                            widths=(0.18, 0.24, 0.08, 0.12, 0.16, 0.12, 0.10),
                         ),
                     ),
                 ),
