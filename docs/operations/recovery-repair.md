@@ -327,8 +327,9 @@ code-location reload from the Dagster UI between the failure and the check (the 
 new server while the old one finishes); the stack's own `lifecycle reload` recreates the container. The receipt lands in
 `data/recovery/dispatches/<uuid>.json`. It refuses a missing/wrong/nonterminal run, a live/unknown
 worker, and any other launcher without health support. Retained resource leases and uncertain controller permits still block admission.
-Registered local workers are checked by process generation and PID namespace; foreign or
-unverifiable workers fail closed. During a live Dagster dispatch (`current_dispatch`),
+Registered local workers are checked by process generation and PID namespace; a Dagster step worker
+left `ACTIVE` across a host reboot or container recreation clears once its dispatch carries a verified
+stop receipt (`data/recovery/dispatches/<uuid>.json`), while foreign or unverifiable workers fail closed. During a live Dagster dispatch (`current_dispatch`),
 `worker_scope` and `ResourceAdmission` record `dispatch`, and `stopped_reasons` exempts that
 dispatch's own `claim.json` dispatches, its `ACTIVE` sibling workers, and its non-persistent,
 non-quarantined resource leases so parallel jobs in the resumed run do not block repair-bound

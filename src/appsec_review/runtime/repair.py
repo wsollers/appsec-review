@@ -305,6 +305,7 @@ def stopped_reasons(config: AppConfig, run_root: Path, *, current_dispatch: str 
     reasons = []
     if native_execution_requested():
         reasons.append("native cancellation/cleanup is not commissioned for repair admission")
+    safety_path = run_root / "data/configuration/execution-safety.json"
     for path in sorted((run_root / "data/recovery/workers").glob("*.json")):
         worker = read_document(path)
         if worker.get("schema") != WORKER_PROTOCOL or worker.get("status") not in {"ACTIVE", "EXITED"}:
@@ -313,13 +314,16 @@ def stopped_reasons(config: AppConfig, run_root: Path, *, current_dispatch: str 
             continue
         elif worker["status"] == "ACTIVE":
             local = process_identity(os.getpid())
-            if (not local or not worker.get("process_identity")
-                    or local.split(":")[0] != worker["process_identity"].split(":")[0]
-                    or worker.get("pid_namespace") != os.readlink("/proc/self/ns/pid")):
+            same_namespace = (
+                bool(local and worker.get("process_identity"))
+                and local.split(":")[0] == worker["process_identity"].split(":")[0]
+                and worker.get("pid_namespace") == (os.readlink("/proc/self/ns/pid") if os.name == "posix" else None)
+            )
+            if same_namespace:
+                if process_identity(worker["pid"]) == worker["process_identity"]:
+                    reasons.append("a registered worker is still active")
+            elif not _has_verified_dispatch_stop(run_root, worker.get("dispatch"), safety_path):
                 reasons.append("worker belongs to an unverified host or PID namespace")
-            elif process_identity(worker["pid"]) == worker["process_identity"]:
-                reasons.append("a registered worker is still active")
-    safety_path = run_root / "data/configuration/execution-safety.json"
     if safety_path.exists():
         envelope = read_document(safety_path)
         journal = config.runtime.metadata_dir / "dagster-safety" / f"{envelope['dagster_run_id']}.json"
@@ -371,6 +375,19 @@ def stopped_reasons(config: AppConfig, run_root: Path, *, current_dispatch: str 
         if not (path.parent / "claim.json").exists() and read_document(path).get("status") == "RUNNING":
             reasons.append("historical worker stop state is unknown")
     return tuple(sorted(set(reasons)))
+
+
+def _has_verified_dispatch_stop(run_root: Path, dispatch_id: Any, safety_path: Path) -> bool:
+    if safety_path.exists() or not isinstance(dispatch_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", dispatch_id):
+        return False
+    stopped = run_root / f"data/recovery/dispatches/{dispatch_id}.json"
+    if not stopped.exists():
+        return False
+    try:
+        read_verified_dispatch_stop(run_root, dispatch_id)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 CODE_SERVER_INFO_TAG = ".dagster/grpc_info"  # DefaultRunLauncher's address of the code server that ran the dispatch
