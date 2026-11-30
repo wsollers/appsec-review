@@ -11,6 +11,10 @@ from appsec_review.config.efficacy_report import EfficacyReportSettings
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.observability.findings.target_identity import resolve_target_identity
 from appsec_review.reporting.smoke_effectiveness import REPOSITORY_ROOT
+from appsec_review.reporting.model_comparison_report import (
+    build_model_comparison_report,
+    write_model_comparison_outputs,
+)
 from appsec_review.reporting.run_over_run_report import (
     archive_target_run,
     build_run_over_run_report,
@@ -126,17 +130,42 @@ def run_efficacy_finalization(
         out_dir=out_dir,
     )
 
+    mc_payload = build_model_comparison_report(
+        target_id=identity.target_id,
+        history_root=history_root,
+        runs_dir=effective_runs_dir,
+        ror_payload=ror_payload,
+        current_run_id=run.name,
+        current_identity=identity,
+        persist_telemetry_cache=True,
+    )
+    mc_receipt = write_model_comparison_outputs(
+        run,
+        history_root=history_root,
+        comparison_payload=mc_payload,
+        render_pdf=(render_pdf and int(mc_payload.get("distinct_model_count") or 0) >= 1),
+        timeout_seconds=settings.timeout_seconds,
+        max_tex_bytes=settings.max_tex_bytes,
+        max_pdf_bytes=settings.max_pdf_bytes,
+        repository_root=repo_root,
+        executor_factory=executor_factory,
+        out_dir=out_dir,
+    )
+
     return {
         "status": ror_receipt["status"],
         "run_id": run.name,
         "target_id": identity.target_id,
         "archive_status": archive_res["status"],
         "cohort_size": ror_payload["cohort_size"],
+        "distinct_model_count": mc_payload["distinct_model_count"],
         "matched_smoke_target": matched_key is not None,
         "receipt": ror_receipt,
+        "model_comparison_receipt": mc_receipt,
         "smoke_effectiveness_receipt": smoke_eff_receipt,
         "smoke_scorecard_receipt": smoke_scorecard_receipt,
         "ror_payload": ror_payload,
+        "model_comparison_payload": mc_payload,
         "smoke_effectiveness": eff_payload,
     }
 

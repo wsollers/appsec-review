@@ -140,6 +140,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Generic language-build operations](language-build.md) | target acquisition and build | current |
 | [Lead severity triage](lead-severity-triage.md) | review inference and guidance | current |
 | [Review metrics](metrics.md) | reporting and metrics | current |
+| [Model-vs-model comparison report (JSON, Markdown, LaTeX/PDF)](model-comparison-report.md) | reporting and metrics | current |
 | [Runtime model profiles](model-profiles.md) | review inference and guidance | current |
 | [Native SPDX inventory](native-sbom.md) | scanners and evidence collection | current |
 | [OpenVEX findings export](openvex-export.md) | reporting and metrics | current |

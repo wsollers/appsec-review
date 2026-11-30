@@ -46,11 +46,13 @@ The older sample below is not acceptance of that new path.
 
 The end-of-review **telemetry** rollup (runtimes, usage and data quality, one PDF per run) and
 **efficacy** rollup (`python -m appsec_review.reporting efficacy --run <run-id> --config appsec-review.toml`,
-producing target-grouped `run-over-run-report.{json,md,tex,pdf}` and known-smoke
-`smoke-effectiveness.{json,md,tex,pdf}`) reuse this image and template; `python -m appsec_review.reporting render`
+producing target-grouped `run-over-run-report.{json,md,tex,pdf}`,
+[`model-comparison-report.{json,md,tex,pdf}`](model-comparison-report.md), and known-smoke
+`smoke-effectiveness.{json,md,tex,pdf}`) and standalone `python -m appsec_review.reporting model-comparison`
+reuse this image and template; `python -m appsec_review.reporting render`
 also accepts `--candidate {none,a,b,c,all}` to render streamlined **Candidate A**, **Candidate B**,
-and **Candidate C** executive formats. See [telemetry report](telemetry-report.md) and
-[finding metrics](finding-metrics.md).
+and **Candidate C** executive formats. See [telemetry report](telemetry-report.md),
+[model comparison report](model-comparison-report.md), and [finding metrics](finding-metrics.md).
 
 ## What it renders
 
