@@ -73,8 +73,8 @@ def profile_notice(profile: str) -> str:
     if profile in COPILOT_DEV_PROFILES:
         binding = (f" ({PROFILE_NOTICE_MODELS[profile]}; uniform-model comparison)"
                    if profile in PROFILE_NOTICE_MODELS else "")
-        return (f"profile {profile}{binding} uses 4x development aggregate AI budgets "
-                "(8h timeout unchanged); per-call limits and host capacity unchanged; "
+        return (f"profile {profile}{binding} uses prod-like per-call token limits, timeouts, turns, "
+                "team capacity and aggregate AI budgets (24h review timeout, all packages); "
                 "see docs/operations/model-profiles.md")
     models = PROFILE_NOTICE_MODELS.get(profile, "Sonnet 5.5, Opus 5.5 verifier")
     return PROFILE_NOTICE.format(profile=profile, models=models)

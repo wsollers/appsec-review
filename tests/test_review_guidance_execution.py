@@ -133,7 +133,7 @@ def test_medium_low_exploration_is_opt_in_and_bounded(tmp_path):
 def test_resolved_profiles_admit_bounded_exploration(tmp_path, profile, severity):
     config = load_config(ROOT / "appsec-review.toml", profile=profile)
     settings = config.job(JOB).typed_settings
-    enabled = profile in {"prod", "copilot-prod"}
+    enabled = profile in {"copilot-dev", "prod", "copilot-prod"}
     assert settings.lanes.exploration_enabled is enabled
     assert settings.lanes.exploration_reserve == (20 if enabled else 1)
     assert "info" not in settings.lanes.lead_admission

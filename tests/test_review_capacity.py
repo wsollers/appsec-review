@@ -46,7 +46,7 @@ def test_exploration_balances_population_and_reassigns_unused_slots(profile, med
     configured = PackageSettings.from_review_settings(settings(profile))
     chosen = admitted_leads(collection, configured)
     counts = Counter(lead.effective_severity for lead in chosen)
-    assert (counts["medium"], counts["low"]) == (expected if profile.endswith("prod") else (0, 0))
+    assert (counts["medium"], counts["low"]) == (expected if profile != "dev" else (0, 0))
     assert len(chosen) <= configured.exploration_reserve
     assert chosen == admitted_leads(replace(collection, leads=tuple(leads)), configured)
     if counts["medium"] and counts["low"]:
@@ -159,7 +159,7 @@ def test_claim_capacity_cutoff_is_a_persisted_gap_without_a_reservation(tmp_path
 def test_resolved_team_capacity_is_reachable_and_shared_by_both_lane_executors(tmp_path, monkeypatch, profile):
     configured = settings(profile)
     slots = configured.teams.review_teams
-    assert slots == (7 if profile.endswith("prod") else 3)
+    assert slots == (7 if profile != "dev" else 3)
     active = peak = 0
     guard, filled, release = threading.Lock(), threading.Event(), threading.Event()
     monkeypatch.setattr(teams, "route", lambda *_: {"gaps": []})

@@ -144,7 +144,7 @@ def test_cli_profile_flag_is_global_and_defaults_to_the_environment() -> None:
 
 
 @pytest.mark.parametrize("profile,model", COMPARISON_PROFILES)
-def test_comparison_profiles_bind_every_configured_model_without_changing_call_or_host_limits(profile, model):
+def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_and_budgets(profile, model):
     from appsec_review.cli import parser
 
     assert parser().parse_args(["--profile", profile, "schedules"]).profile == profile
@@ -154,22 +154,32 @@ def test_comparison_profiles_bind_every_configured_model_without_changing_call_o
     required = configured_models(after)
     assert required and len(required) == len(configured_models(before))
     for item in required:
-        actual, original = after["jobs"][item["job_id"]], before["jobs"][item["job_id"]]
+        actual = after["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
-            actual, original = actual[key], original[key]
+            actual = actual[key]
         assert (actual["provider"], actual["model"], actual["reasoning"]) == ("copilot-sdk", model, "high"), item
-        for key in ("provider", "model", "reasoning"):
-            actual[key] = original[key]
-    budgets = after["jobs"][JOB]["settings"]["budgets"]
-    assert budgets == {
-        "max_input_tokens": 1920000000, "max_output_tokens": 192000000,
-        "max_model_turns": 48000, "max_retrieval_queries": 160000,
-        "budget_team_packages": 800, "timeout_seconds": 28800,
+        assert actual["max_input_tokens"] == 800000, item
+        assert actual["max_output_tokens"] == 64000, item
+        assert actual["timeout_seconds"] >= 600, item
+    assert after["jobs"]["job_owasp_control_assessment"]["settings"]["max_turns"] == 8
+    review_settings = after["jobs"][JOB]["settings"]
+    assert review_settings["lanes"] == {
+        **before["jobs"][JOB]["settings"]["lanes"],
+        "exploration_enabled": True,
+        "exploration_reserve": 20,
     }
-    for key, value in before["jobs"][JOB]["settings"]["budgets"].items():
-        assert budgets[key] == value * (1 if key == "timeout_seconds" else 4)
-    after["jobs"][JOB]["settings"]["budgets"] = before["jobs"][JOB]["settings"]["budgets"]
-    assert after["jobs"] == before["jobs"]
+    assert review_settings["teams"]["review_teams"] == 7
+    assert review_settings["rounds"]["max_active_claims"] == 1000
+    assert review_settings["models"]["default"]["max_turns"] == 16
+    assert review_settings["models"]["default"]["max_queries"] == 60
+    assert review_settings["models"]["verifier"]["max_turns"] == 6
+    assert review_settings["models"]["verifier"]["max_queries"] == 40
+    budgets = review_settings["budgets"]
+    assert budgets == {
+        "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
+        "max_model_turns": 100000, "max_retrieval_queries": 400000,
+        "budget_team_packages": "all", "timeout_seconds": 86400,
+    }
     assert config.runtime == dev.runtime and config.dagster == dev.dagster
     assert config.review_policy == dev.review_policy and config.signing == dev.signing
     distinctness = _review(config).verifier_distinctness()
@@ -338,8 +348,8 @@ def test_profile_keys_outside_the_allowlist_are_rejected(tmp_path: Path, text: s
 
 
 @pytest.mark.parametrize("profile,expected", [
-    ("dev", 200), ("copilot-dev", 800), ("copilot-dev-astra-6.2", 800), ("copilot-dev-gemini", 800),
-    ("copilot-dev-opus-5.5", 800),
+    ("dev", 200), ("copilot-dev", "all"), ("copilot-dev-astra-6.2", "all"), ("copilot-dev-gemini", "all"),
+    ("copilot-dev-opus-5.5", "all"),
     ("prod", "all"), ("copilot-prod", "all"), ("copilot-carbon-prod", "all")])
 def test_package_budget_profile_selection_preserves_other_safeguards(profile, expected) -> None:
     config = load_config(ROOT / "appsec-review.toml", profile=profile)
