@@ -419,7 +419,6 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     engine = Execution(
         timeout_seconds=max(1, int(profile["timeout_seconds"]) * max(1, settings.max_turns * policy.attempts)),
         max_calls=settings.max_turns * policy.attempts,
-        max_response_bytes=int(profile["max_output_tokens"]) * 4,
         context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
     )
     current_view = part.view
