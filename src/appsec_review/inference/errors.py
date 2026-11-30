@@ -82,16 +82,19 @@ class ExecutionLimit(ValueError):
 
 
 class ModelTokenCapExceeded(ExecutionLimit):
-    """``model_token_cap`` tripped by the output-token accounting of a reply that was already received and parsed.
+    """``model_token_cap`` tripped by the token accounting of a reply that was already received and parsed.
 
     The call is still a failed execution (receipt, budget charge and telemetry are unchanged), but the parsed reply
     exists: the caller decides what it is worth. The reply stays off ``args`` so failure records never carry it."""
 
-    def __init__(self, result: Any, *, tokens: int, cap: int) -> None:
+    def __init__(self, result: Any, *, tokens: int, cap: int, dimension: str = "output") -> None:
+        if dimension not in {"input", "output"}:
+            raise ValueError(f"unknown token cap dimension {dimension!r}")
         super().__init__("model_token_cap")
         self.result = result
         self.tokens = tokens
         self.cap = cap
+        self.dimension = dimension
 
 
 class ExecutionContractError(RuntimeError):

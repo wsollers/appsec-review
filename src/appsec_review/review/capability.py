@@ -176,7 +176,7 @@ class CellCapability:
     max_turns: int
     page_size: int
     max_depth: int
-    max_result_bytes: int
+    max_result_bytes: int | None = None
     capability_sha256: str = field(default="")
     read_view_sha256: str | None = None
 
@@ -184,10 +184,12 @@ class CellCapability:
     def issue(cls, *, run_id: str, manifest_sha256: str, package_id: str, package_sha256: str,
               role: Role | str, round: int, tools, indexes, entities=(), entity_prefixes=(),
               graph_scopes=(), max_queries: int, max_turns: int, page_size: int, max_depth: int,
-              max_result_bytes: int, read_view_sha256: str | None = None) -> "CellCapability":
+              max_result_bytes: int | None = None, read_view_sha256: str | None = None) -> "CellCapability":
         """Issue a capability; an unknown tool, index, or cap is an application error."""
         if read_view_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", read_view_sha256):
             raise ValueError("invalid accepted read-view pin")
+        if isinstance(max_result_bytes, bool):
+            raise ValueError("capability caps must be positive")
         values = {
             "read_view_sha256": read_view_sha256,
             "run_id": str(run_id), "manifest_sha256": str(manifest_sha256),
@@ -199,7 +201,7 @@ class CellCapability:
             "graph_scopes": tuple(sorted(set(graph_scopes))),
             "max_queries": int(max_queries), "max_turns": int(max_turns),
             "page_size": int(page_size), "max_depth": int(max_depth),
-            "max_result_bytes": int(max_result_bytes),
+            "max_result_bytes": None if max_result_bytes is None else int(max_result_bytes),
         }
         if unknown := set(values["tools"]) - IN_PROCESS_TOOLS:
             raise ValueError(f"capability names tools outside the in-process catalog: {sorted(unknown)}")
@@ -216,8 +218,8 @@ class CellCapability:
             raise ValueError("a graph scope grant requires the graph index")
         if values["round"] < 0 or values["max_queries"] < 0:
             raise ValueError("capability round and query cap must be non-negative")
-        if min(values["max_turns"], values["page_size"],
-                                      values["max_depth"], values["max_result_bytes"]) < 1:
+        if (min(values["max_turns"], values["page_size"], values["max_depth"]) < 1
+                or (values["max_result_bytes"] is not None and values["max_result_bytes"] < 1)):
             raise ValueError("capability caps must be positive")
         if values["page_size"] > 100 or values["max_depth"] > 8:
             raise ValueError("capability caps exceed the retrieval tool bounds")

@@ -113,8 +113,11 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
                                   "detail": "native inference request exceeds its token-derived byte bound"}
     from appsec_review.runtime import execution_safety as safety
     policy = RetryPolicy(int(model["retries"]) + 1, True, True, True)
-    engine = Execution(timeout_seconds=int(model["timeout_seconds"]), max_calls=policy.attempts,
-                       guidance_sha256=guidance_sha)
+    engine = Execution(
+        timeout_seconds=max(1, policy.attempts) * int(model["timeout_seconds"]),
+        max_calls=policy.attempts,
+        guidance_sha256=guidance_sha,
+    )
     errors: list[str] = []
     failure_class: str | None = None
     retry_reason = None

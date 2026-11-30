@@ -137,7 +137,7 @@ ROLE_RELATION_KINDS = {
 GRAPH_FACT_KINDS = frozenset({"sink_site", "range_fact", "guard_fact", "call_site", "entry_point", "dataflow_path",
                               "flow_summary", "symbol"})
 MIN_MARKER_CHARACTERS = 16
-MAX_RESULT_BYTES = 64 * 1024
+MAX_RESULT_BYTES: int | None = None
 
 
 # ------------------------------------------------------------------------------------------------

@@ -71,11 +71,18 @@ def test_integrity_errors_do_not_become_writer_unavailability():
 
 def test_input_and_output_budgets_are_enforced():
     profile = replace(RemediationModel.from_mapping(support.MODEL), max_input_tokens=1)
-    result, receipt = model(lambda *_args, **_kwargs: pytest.fail("over-budget model turn"), profile=profile)
+    result, receipt = model(
+        lambda *_args, **_kwargs: ModelResult({"action": "final", "result": {"safe": True}},
+                                              input_tokens=5, output_tokens=1),
+        profile=profile,
+    )
     assert result is None and receipt["reason"] == "input_budget_exceeded"
     profile = replace(RemediationModel.from_mapping(support.MODEL), max_output_tokens=1)
-    result, receipt = model(lambda *_args, **_kwargs: ModelResult({"action": "final", "result": {"safe": True}}),
-                            profile=profile)
+    result, receipt = model(
+        lambda *_args, **_kwargs: ModelResult({"action": "final", "result": {"safe": True}},
+                                              input_tokens=1, output_tokens=5),
+        profile=profile,
+    )
     assert result is None and receipt["reason"] == "output_budget_exceeded"
 
 

@@ -1323,8 +1323,9 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 calls, proposal = 0, None
                 last_error: Exception | None = None
                 policy = RetryPolicy(int(settings["retries"]) + 1, True, True, True)
-                engine = Execution(timeout_seconds=int(settings["timeout_seconds"]), max_calls=policy.attempts,
-                    max_response_bytes=int(settings["max_output_tokens"]) * 4,
+                engine = Execution(
+                    timeout_seconds=max(1, policy.attempts) * int(settings["timeout_seconds"]),
+                    max_calls=policy.attempts,
                     guidance_sha256=guidance_sha,
                     context=CallContext(unit.job.run_root, unit.job.run_id,
                                         "job_post_build_security_assessment", unit.job.attempt_id,

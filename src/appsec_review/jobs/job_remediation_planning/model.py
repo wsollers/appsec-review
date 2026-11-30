@@ -10,7 +10,7 @@ from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationModel
 from appsec_review.inference import Infer, ModelOutputError, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionLimit, ProviderError
+from appsec_review.inference.errors import ExecutionLimit, ModelTokenCapExceeded, ProviderError
 from appsec_review.inference.execution import Execution
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json
@@ -79,10 +79,8 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                                "status": "failed", "reason": "turn_bound_reached"}
     queries = 0
     started = time.monotonic()
-    engine = Execution(timeout_seconds=profile.timeout_seconds, max_calls=profile.max_turns,
-                       max_request_bytes=profile.max_input_tokens * 3,
-                       max_response_bytes=profile.max_output_tokens * 8,
-                       max_total_response_bytes=profile.max_output_tokens * 8)
+    engine = Execution(timeout_seconds=max(1, profile.max_turns) * profile.timeout_seconds,
+                       max_calls=profile.max_turns)
     for number in range(1, profile.max_turns + 1):
         request = ReviewModelRequest(
             TURN_SCHEMA, role, "", "", guidance_sha256, guidance_text,
@@ -100,6 +98,10 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
         receipt_count = len(engine.receipts)
         try:
             result = engine.call(infer, request, timeout_seconds=profile.timeout_seconds)
+        except ModelTokenCapExceeded as exc:
+            receipt["reason"] = ("input_budget_exceeded" if exc.dimension == "input"
+                                 else "output_budget_exceeded")
+            break
         except ExecutionLimit as exc:
             receipt["reason"] = {"input_byte_bound": "input_budget_exceeded",
                                  "cumulative_output_byte_bound": "output_budget_exceeded"}.get(exc.code, exc.code)

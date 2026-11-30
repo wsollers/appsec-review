@@ -329,19 +329,54 @@ def test_poc_private_capability_and_final_turn_prevent_another_read(tmp_path):
 
 def test_poc_whole_conversation_deadline_retains_usage_and_stops_retrieval(tmp_path, monkeypatch):
     now = [0.0]
+    settings = with_models()
+    total_budget = settings.max_attempts * settings.writer.max_turns * settings.writer.timeout_seconds
     monkeypatch.setattr(writer, "Execution", lambda **kwargs: Execution(**kwargs, clock=lambda: now[0]))
     reads = []
     reader = writer.WorkspaceReader(tmp_path, {}, (".",), lambda name: reads.append(name) or [])
     def infer(request, *, timeout_seconds):
-        now[0] += timeout_seconds + 1
+        assert timeout_seconds == settings.writer.timeout_seconds
+        now[0] += total_budget + 1
         return ModelResult({"action": "retrieve", "requests": [
             {"tool": "find_declaration", "parameters": {"name": "Header"}}]},
                            input_tokens=4, output_tokens=3)
-    result = writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64), settings=with_models(),
+    result = writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64), settings=settings,
                                infer=infer, reader=reader, schemas=SCHEMAS, claim_id=CLAIM)
     assert len(result.attempts) == 1 and not reads
     assert result.attempts[0].reason == "execution_deadline"
     assert (result.attempts[0].input_tokens, result.attempts[0].output_tokens) == (4, 3)
+
+
+def test_poc_remediation_and_native_multi_call_deadlines_scale_with_max_calls(tmp_path, monkeypatch):
+    from appsec_review.config.remediation import RemediationModel
+    from appsec_review.jobs.job_remediation_planning import model as rem_mod
+    from appsec_review.jobs.job_dependency_intelligence import native_inference_runtime as native_rt
+    from tests.remediation_support import MODEL as REMEDIATION_MODEL
+
+    captured = []
+    for label, mod in (("poc", writer), ("remediation", rem_mod), ("native", native_rt)):
+        orig = mod.Execution
+        monkeypatch.setattr(mod, "Execution",
+                            lambda *a, _orig=orig, _label=label, **kw: (
+                                captured.append((_label, kw["timeout_seconds"], kw["max_calls"],
+                                                 kw.get("max_request_bytes"), kw.get("max_response_bytes")))
+                                or _orig(*a, **kw)))
+    poc_settings = with_models()
+    writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64), settings=poc_settings,
+                      infer=lambda *_a, **_kw: ModelResult(relay.answer(), 1, 1),
+                      reader=SimpleNamespace(capabilities=writer.READER_CAPABILITIES),
+                      schemas=SCHEMAS, claim_id=CLAIM)
+    rem_profile = replace(RemediationModel.from_mapping(REMEDIATION_MODEL), max_turns=3, timeout_seconds=180)
+    remediation_model(lambda *_a, **_kw: ModelResult({"action": "final", "result": {"safe": True}}, 1, 1),
+                      profile=rem_profile)
+    instance = proposer(tmp_path / "native", model={**MODEL, "retries": 2, "timeout_seconds": 90})
+    instance("curate", {})
+    expected_poc_calls = poc_settings.max_attempts * poc_settings.writer.max_turns
+    assert captured == [
+        ("poc", expected_poc_calls * poc_settings.writer.timeout_seconds, expected_poc_calls, None, None),
+        ("remediation", 3 * 180, 3, None, None),
+        ("native", 3 * 90, 3, None, None),
+    ]
 
 
 def test_poc_private_reader_contract_cannot_be_widened(tmp_path):
@@ -353,24 +388,35 @@ def test_poc_private_reader_contract_cannot_be_widened(tmp_path):
             schemas=SCHEMAS, claim_id=CLAIM)
 
 
-def test_poc_transcript_cap_prevents_the_next_physical_call(tmp_path):
-    reader = writer.WorkspaceReader(tmp_path, {}, (".",), lambda name: [{"text": ["x" * 6000]}])
-    script = Script(ModelResult({"action": "retrieve", "requests": [
-        {"tool": "find_declaration", "parameters": {"name": "Header"}}]}))
-    result = writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64),
+def test_poc_large_declaration_response_is_not_truncated_and_token_cap_stops_attempt(tmp_path):
+    large_row = {"text": ["x" * 20_000]}
+    reader = writer.WorkspaceReader(tmp_path, {}, (".",), lambda name: [large_row])
+    script = Script(
+        ModelResult({"action": "retrieve", "requests": [
+            {"tool": "find_declaration", "parameters": {"name": "Header"}}]}, input_tokens=500, output_tokens=20),
+        ModelResult(relay.answer(), input_tokens=1500, output_tokens=20),
+    )
+    ok = writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64),
         settings=with_models(max_input_tokens=2000), infer=script, reader=reader, schemas=SCHEMAS, claim_id=CLAIM)
-    assert result.status == "failed" and len(script.calls) == 1
-    assert len(canonical_json(asdict(script.calls[0][0]))) <= 2000 * 4
-    assert result.attempts[-1].reason == "input_byte_bound"
+    assert ok.status == "answered" and len(script.calls) == 2
+    app_response = script.calls[1][0].transcript[-1]["responses"][0]
+    assert app_response.get("truncated") is None and app_response["rows"] == [large_row]
+
+    over_script = Script(ModelResult({"action": "retrieve", "requests": [
+        {"tool": "find_declaration", "parameters": {"name": "Header"}}]}, input_tokens=2500, output_tokens=20))
+    stopped = writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64),
+        settings=with_models(max_input_tokens=2000), infer=over_script, reader=reader, schemas=SCHEMAS, claim_id=CLAIM)
+    assert stopped.status == "failed" and len(over_script.calls) == 1
+    assert stopped.attempts[-1].reason == "model_token_cap"
 
 
-def test_remediation_cumulative_output_cap_retains_usage_of_rejected_final():
+def test_remediation_output_token_cap_retains_usage_of_rejected_final():
     from appsec_review.config.remediation import RemediationModel
     from tests.remediation_support import MODEL as REMEDIATION_MODEL
     profile = replace(RemediationModel.from_mapping(REMEDIATION_MODEL), max_output_tokens=30)
-    script = Script(ModelResult({"action": "retrieve", "request": {"padding": "x" * 170}},
+    script = Script(ModelResult({"action": "retrieve", "request": {"padding": "x" * 500}},
                                 input_tokens=3, output_tokens=2),
-                    ModelResult({"action": "final", "result": {"safe": True}}, input_tokens=4, output_tokens=3))
+                    ModelResult({"action": "final", "result": {"safe": True}}, input_tokens=4, output_tokens=35))
     result, receipt = remediation_model(script, profile=profile, retrieve=lambda request: {})
     assert result is None and receipt["reason"] == "output_budget_exceeded"
     assert len(script.calls) == 2 and [turn["input_tokens"] for turn in receipt["turns"]] == [3, 4]

@@ -65,10 +65,10 @@ def retrieval_caller(*, job_id: str, caller_kind: str, cell_id: str | None = Non
 @dataclass(frozen=True, slots=True)
 class RetrievalLimits:
     max_results: int = 100
-    max_response_bytes: int = 256 * 1024
+    max_response_bytes: int | None = None
     max_depth: int = 8
     timeout_ms: int = 2_000
-    max_excerpt_bytes: int = 64 * 1024
+    max_excerpt_bytes: int | None = None
 
 
 class RetrievalGap(RuntimeError):
@@ -789,17 +789,18 @@ class RetrievalCore:
 
         if has_more:
             response["pagination"]["next_cursor"] = continuation()
-        byte_gap = "response byte budget reached; trailing results were withheld (continue with the cursor)"
-        while len(canonical_json(response)) > self.limits.max_response_bytes and response["results"]:
-            response["results"].pop()
-            response["truncated"] = True
-            if byte_gap not in response["coverage_gaps"]:
-                response["coverage_gaps"].append(byte_gap)
-            response["pagination"]["next_cursor"] = continuation()
-        if len(canonical_json(response)) > self.limits.max_response_bytes:
-            response["gaps_truncated"] = bool(response["coverage_gaps"])
-            response["coverage_gaps"] = ["response metadata exceeded byte budget"]
-            response["indexes"] = []
+        if self.limits.max_response_bytes is not None:
+            byte_gap = "response byte budget reached; trailing results were withheld (continue with the cursor)"
+            while len(canonical_json(response)) > self.limits.max_response_bytes and response["results"]:
+                response["results"].pop()
+                response["truncated"] = True
+                if byte_gap not in response["coverage_gaps"]:
+                    response["coverage_gaps"].append(byte_gap)
+                response["pagination"]["next_cursor"] = continuation()
+            if len(canonical_json(response)) > self.limits.max_response_bytes:
+                response["gaps_truncated"] = bool(response["coverage_gaps"])
+                response["coverage_gaps"] = ["response metadata exceeded byte budget"]
+                response["indexes"] = []
         return response
 
     @contextmanager
@@ -1230,7 +1231,7 @@ class RetrievalCore:
             end = min(len(lines), int(location["end_line"]) + context_lines)
             excerpt = "\n".join(lines[start - 1:end])
             encoded = excerpt.encode()
-            truncated = len(encoded) > self.limits.max_excerpt_bytes
+            truncated = self.limits.max_excerpt_bytes is not None and len(encoded) > self.limits.max_excerpt_bytes
             if truncated:
                 excerpt = encoded[:self.limits.max_excerpt_bytes].decode("utf-8", errors="ignore")
             result = {**match, "excerpt": excerpt, "excerpt_start_line": start,

@@ -617,20 +617,29 @@ def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepa
 
     profile = prepared.settings.models["default"]
     capped = MappingProxyType({"default": replace(profile, max_input_tokens=50)})
+    # Direct final answers over max_input_tokens are preserved with an input-token BUDGET_GAP, while
+    # retrieve turns over max_input_tokens (lead_red_failure_modes on sast_critical) stop TIMED_OUT without retry.
     result = run_team(prepared.context(prepared.infer, attempt="tokens", models=capped),
                       prepared.work("lead", "sast_high"), launch=True)
-    assert {item.status for item in result.cells} == {CellStatus.TIMED_OUT}
+    assert {item.status for item in result.cells} == {CellStatus.SUCCEEDED}
     assert all(item.attempts == 1 for item in result.cells)
-    assert {gap.reason for gap in result.gaps if gap.gap_class is GapClass.BUDGET_GAP} == {
-        "cell_budget_exceeded:cell_token_cap"}
+    assert any("of 50 input tokens" in gap.reason for gap in result.gaps if gap.gap_class is GapClass.BUDGET_GAP)
+
+    retrieve_capped = run_team(prepared.context(prepared.infer, attempt="tokens-retrieve", models=capped),
+                               prepared.work("lead", "sast_critical"), launch=True)
+    timed_out = [item for item in retrieve_capped.cells if item.status is CellStatus.TIMED_OUT]
+    assert timed_out and all(item.attempts == 1 for item in timed_out)
+    assert any(gap.reason == "cell_budget_exceeded:cell_token_cap"
+               for gap in retrieve_capped.gaps if gap.gap_class is GapClass.BUDGET_GAP)
 
     def slow(request, *, timeout_seconds):
         time.sleep(1.2)
         return prepared.infer(request, timeout_seconds=timeout_seconds)
 
-    short = MappingProxyType({"default": replace(profile, timeout_seconds=1)})
+    short = MappingProxyType({"default": replace(profile, timeout_seconds=1, max_turns=1)})
     teams = replace(prepared.settings.teams, red_per_team=1)
-    result = run_team(prepared.context(slow, attempt="clock", models=short, teams=teams),
+    retry = replace(prepared.settings.retry, max_attempts=1)
+    result = run_team(prepared.context(slow, attempt="clock", models=short, teams=teams, retry=retry),
                       prepared.work("lead", "ci_high"), launch=True)
     assert [item.status for item in result.cells] == [CellStatus.TIMED_OUT]
     assert any(gap.reason == "cell_budget_exceeded:cell_deadline" for gap in result.gaps)
