@@ -1475,3 +1475,52 @@ def test_plan_repair_shares_validation_scope_without_rehashing_shared_artifacts(
     assert plan["admissible"] is True
     job_a_claim = next(p for p in (root / "data/jobs/job_a/attempts").glob("*/claim.json"))
     assert hashed.count(job_a_claim) == 1
+def test_crashed_dagster_worker_across_reboot_or_container_recreation_accepts_verified_dispatch_stop(tmp_path):
+    """A hard crash or reboot kills the step process before worker_scope marks its record EXITED and
+    changes boot_id/pid_namespace on recovery. Regression for smoke-cpp run 2026-11-29-0001, dispatch
+    7514e7a2, where verify-repair-stop succeeded after a host reboot during job_final_publication_gate
+    but stopped_reasons still refused parent re-execution with unverified host or PID namespace."""
+    from appsec_review.runtime.repair import WORKER_PROTOCOL
+    from appsec_review.storage.shared import immutable_bytes
+
+    config, (job,), _ = fixture(tmp_path)
+    outcome = JobRunner(config).run(job)
+    root = config.runtime.runs_dir / outcome["status"]["run_id"]
+    dispatch_id = "7514e7a2-6a4f-44ef-9c39-2e374bf38383"
+    atomic_json(root / "data/recovery/workers/crashed.json", {
+        "schema": WORKER_PROTOCOL,
+        "pid": 38075,
+        "process_identity": "prior-boot-id:44517854",
+        "status": "ACTIVE",
+        "preparing_job": None,
+        "dispatch": dispatch_id,
+        "pid_namespace": "pid:[prior-container-ns]",
+    })
+    unverified = "worker belongs to an unverified host or PID namespace"
+    assert unverified in stopped_reasons(config, root)
+
+    # Non-Dagster workers without a dispatch remain refused even if a dispatch receipt exists.
+    atomic_json(root / "data/recovery/workers/local-orphan.json", {
+        "schema": WORKER_PROTOCOL,
+        "pid": 38076,
+        "process_identity": "prior-boot-id:44517855",
+        "status": "ACTIVE",
+        "preparing_job": None,
+        "dispatch": None,
+        "pid_namespace": "pid:[prior-container-ns]",
+    })
+    immutable_bytes(
+        root,
+        f"data/recovery/dispatches/{dispatch_id}.json",
+        canonical_json({
+            "schema": "appsec-review/verified-dispatch-stop/1",
+            "run_id": root.name,
+            "dispatch_id": dispatch_id,
+            "terminal": True,
+            "worker_status": "NOT_FOUND",
+        }),
+    )
+    assert unverified in stopped_reasons(config, root)
+
+    (root / "data/recovery/workers/local-orphan.json").unlink()
+    assert stopped_reasons(config, root) == ()
