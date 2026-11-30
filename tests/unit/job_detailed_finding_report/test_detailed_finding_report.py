@@ -745,3 +745,45 @@ def test_disabled_dispatch_tamper_rejection_redaction_guard_reuse_and_exe_viewer
     assert len(report_doc["defects"]) == 1
     assert report_doc["defects"][0]["diagram_provenance"]["3b"] == "exe_viewer_fanout"
     assert report_doc["defects"][0]["diagram_provenance"]["3c"] == "exe_viewer_cfg"
+def test_build_detailed_finding_report_preserves_gate_v2_limitation_id_and_statement():
+    """Regression for smoke-cpp run 2026-11-29-0001: final-publication-gate/2 limitations carry
+    limitation_id and statement rather than code/reason and must not collapse into [gap] gap."""
+    fake_ref = {"path": "data/fake.json", "sha256": "b" * 64}
+    report_doc, _diags = build_detailed_finding_report(
+        {
+            "run_id": "2026-11-29-0001",
+            "status": "PASS",
+            "review": {"status": "DEGRADED"},
+            "packages": [],
+            "buckets": {"publishable": [], "verification_backlog": []},
+            "attachments": {},
+            "limitations": [
+                {
+                    "limitation_id": "limitation-gap-job_inference_security_review-budget_gap",
+                    "kind": "gap",
+                    "count": 45,
+                    "statement": "45 review cells hit input token caps before final convergence.",
+                },
+                {
+                    "limitation_id": "limitation-notice-single_model_verification",
+                    "kind": "notice",
+                    "count": 1,
+                    "statement": "Uniform single-model profile withheld ship-blocking confirmation.",
+                },
+            ],
+        },
+        {},
+        gate_handoff=fake_ref,
+        gate_document=fake_ref,
+        configuration_profile={"name": "copilot-dev-gemini", "sha256": None},
+    )
+    assert report_doc["limitations"] == [
+        {
+            "code": "limitation-gap-job_inference_security_review-budget_gap",
+            "reason": "45 review cells hit input token caps before final convergence.",
+        },
+        {
+            "code": "limitation-notice-single_model_verification",
+            "reason": "Uniform single-model profile withheld ship-blocking confirmation.",
+        },
+    ]
