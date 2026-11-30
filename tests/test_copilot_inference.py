@@ -1125,3 +1125,131 @@ def test_sdk_session_aborted_after_session_error_preserves_422_classification(sd
         copilot_sdk.send(request(), timeout_seconds=5)
     assert raised.value.code == "content_filter" and raised.value.retryable is False
     assert "cybersecurity" not in str(raised.value)
+
+
+def _fake_jsonrpc_error(code: int, message: str, data=None) -> Exception:
+    class JsonRpcError(Exception):
+        __module__ = "copilot._jsonrpc"
+
+        def __init__(self, rpc_code: int, rpc_message: str, rpc_data=None):
+            self.code = rpc_code
+            self.message = rpc_message
+            self.data = rpc_data
+            super().__init__(f"JSON-RPC Error {rpc_code}: {rpc_message}")
+
+    return JsonRpcError(code, message, data)
+
+
+def test_sdk_catalog_jsonrpc_timeout_becomes_retryable_and_recovers_in_worker_scope(sdk, monkeypatch):
+    import copilot
+
+    orig_client = copilot.CopilotClient
+    calls = {"list_models": 0}
+
+    class FlakyCatalogClient(orig_client):
+        async def list_models(self):
+            calls["list_models"] += 1
+            if calls["list_models"] == 1:
+                raise _fake_jsonrpc_error(
+                    -32603,
+                    'Request models.list failed with message: GenericFailure, '
+                    '{"kind":"network","message":"Model catalog request timed out after 30000ms secret-host"}',
+                )
+            return await super().list_models()
+
+    monkeypatch.setattr(copilot, "CopilotClient", FlakyCatalogClient)
+
+    with worker_scope():
+        with pytest.raises(ProviderError) as raised:
+            copilot_sdk.send(request(), timeout_seconds=5)
+        assert raised.value.code == "network" and raised.value.retryable is True
+        assert "secret-host" not in str(raised.value)
+        assert raised.value.client_reused is False
+
+        recovered = copilot_sdk.send(request(), timeout_seconds=5)
+        assert recovered.proposal == VALUE
+        assert sdk.starts == 2 and calls["list_models"] == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "data", "expected_code", "expected_retryable"),
+    [
+        (-32603, "GenericFailure: upstream socket closed internal-detail", None, "network", True),
+        (-32603, "GenericFailure: Too Many Requests secret-quota", {"status": 429}, "rate_limit", True),
+        (
+            -32603,
+            "Execution failed: 422 This content was flagged for possible cybersecurity risk.",
+            {"status": 422},
+            "content_filter",
+            False,
+        ),
+        (-32602, "Invalid params: unexpected model field internal-schema", None, "rpc_invalid_request", False),
+        (-32603, "Request failed: not authenticated token=ghu_secret123", {"status": 401}, "authentication_missing", False),
+    ],
+)
+def test_sdk_jsonrpc_errors_classify_without_leaking_raw_details(
+    sdk, code, message, data, expected_code, expected_retryable
+):
+    sdk.failure = _fake_jsonrpc_error(code, message, data)
+    with pytest.raises(ProviderError) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert raised.value.code == expected_code
+    assert raised.value.retryable is expected_retryable
+    for leaked in ("internal-detail", "secret-quota", "cybersecurity", "internal-schema", "ghu_secret123"):
+        assert leaked not in str(raised.value)
+    if expected_code == "content_filter":
+        assert raised.value.policy_detail is not None
+        assert raised.value.policy_detail["provider_error_code"] == "jsonrpc_error"
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_cls", "expected_code", "expected_retryable"),
+    [
+        (RuntimeError("Session error: Execution failed: 503 service unavailable host-a"), ProviderError, "upstream_error", True),
+        (
+            RuntimeError("Session error: Execution failed: 422 This content was flagged for possible cybersecurity risk."),
+            ProviderError,
+            "content_filter",
+            False,
+        ),
+        (RuntimeError("Session closed before structured output completed"), ProviderError, "network", True),
+        (RuntimeError("Session aborted before structured output completed"), ProviderError, "network", True),
+        (RuntimeError("Run completed without a structured assistant response"), ModelOutputError, None, None),
+    ],
+)
+def test_sdk_structured_output_runtime_errors_are_classified(
+    sdk, failure, expected_cls, expected_code, expected_retryable
+):
+    sdk.failure = failure
+    with pytest.raises(expected_cls) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    if expected_cls is ProviderError:
+        assert raised.value.code == expected_code
+        assert raised.value.retryable is expected_retryable
+        assert "host-a" not in str(raised.value) and "cybersecurity" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("startup_message", "expected_cls"),
+    [
+        ("CLI process exited before announcing port", ProviderError),
+        ("Process exited with code 1: stderr secret", ProviderError),
+        ("Timeout waiting for CLI server to start", ModelTimeout),
+    ],
+)
+def test_sdk_cli_startup_runtime_errors_become_typed_transport_errors(sdk, monkeypatch, startup_message, expected_cls):
+    import copilot
+
+    orig_client = copilot.CopilotClient
+
+    class BrokenStartClient(orig_client):
+        async def start(self):
+            await super().start()
+            raise RuntimeError(startup_message)
+
+    monkeypatch.setattr(copilot, "CopilotClient", BrokenStartClient)
+    with pytest.raises(expected_cls) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    if expected_cls is ProviderError:
+        assert raised.value.code == "network" and raised.value.retryable is True
+    assert "secret" not in str(raised.value)
