@@ -173,7 +173,7 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
     return state
 
 
-def test_profile_preserves_legacy_dev_bindings_and_only_increases_aggregate_budgets():
+def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets():
     dev = load_config(ROOT / "appsec-review.toml", profile="dev")
     copilot = load_config(ROOT / "appsec-review.toml", profile="copilot-dev")
     before, after = json.loads(dev.resolved_json), json.loads(copilot.resolved_json)
@@ -185,27 +185,30 @@ def test_profile_preserves_legacy_dev_bindings_and_only_increases_aggregate_budg
         original = before["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             settings, original = settings[key], original[key]
+        assert settings["max_input_tokens"] == 800000
+        assert settings["max_output_tokens"] == 64000
+        assert settings["timeout_seconds"] >= 600
         if item["provider"] == "claude-cli":
             inherited.append((item["job_id"], item["setting"]))
-            assert settings == original
+            assert (settings["provider"], settings["model"]) == (original["provider"], original["model"])
         else:
             assert (item["provider"], item["model"]) == ("copilot-sdk", "claude-haiku-5.5")
-            settings["provider"], settings["model"] = original["provider"], original["model"]
     assert sorted(inherited) == [
         ("job_inference_security_review", "settings.models.planner"),
         ("job_inference_security_review", "settings.models.verifier"),
     ]
-    budgets = after["jobs"]["job_inference_security_review"]["settings"]["budgets"]
+    assert after["jobs"]["job_owasp_control_assessment"]["settings"]["max_turns"] == 8
+    review_settings = after["jobs"]["job_inference_security_review"]["settings"]
+    assert review_settings["lanes"]["exploration_enabled"] is True
+    assert review_settings["lanes"]["exploration_reserve"] == 20
+    assert review_settings["teams"]["review_teams"] == 7
+    assert review_settings["rounds"]["max_active_claims"] == 1000
+    budgets = review_settings["budgets"]
     assert budgets == {
-        "max_input_tokens": 1920000000, "max_output_tokens": 192000000,
-        "max_model_turns": 48000, "max_retrieval_queries": 160000,
-        "budget_team_packages": 800, "timeout_seconds": 28800,
+        "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
+        "max_model_turns": 100000, "max_retrieval_queries": 400000,
+        "budget_team_packages": "all", "timeout_seconds": 86400,
     }
-    original_budgets = before["jobs"]["job_inference_security_review"]["settings"]["budgets"]
-    for key, value in original_budgets.items():
-        assert budgets[key] == value * (1 if key == "timeout_seconds" else 4)
-    after["jobs"]["job_inference_security_review"]["settings"]["budgets"] = original_budgets
-    assert after["jobs"] == before["jobs"]
     assert copilot.profile_sha256 and copilot.profile_sha256 != dev.profile_sha256
     assert PROVIDERS["copilot-sdk"] is copilot_sdk.send
     assert MODEL_CHECKS["copilot-sdk"] is copilot_sdk.models
@@ -229,25 +232,40 @@ def test_transport_is_tool_free_and_records_usage(sdk):
     assert sdk.closed
 
 
-def test_production_profile_preserves_all_prod_settings_except_transport():
+def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
     prod = load_config(ROOT / "appsec-review.toml", profile="prod")
     copilot = load_config(ROOT / "appsec-review.toml", profile="copilot-prod")
-    before, after = json.loads(prod.resolved_json), json.loads(copilot.resolved_json)
-    names = {"claude-sonnet-5-5": "claude-sonnet-5.5", "claude-opus-5-5": "claude-opus-5.5"}
-    for item in configured_models(before):
-        model = before["jobs"][item["job_id"]]
+    after = json.loads(copilot.resolved_json)
+    inherited = []
+    for item in configured_models(after):
+        model = after["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             model = model[key]
-        assert model["provider"] == "claude-cli"
-        model["provider"] = "copilot-sdk"
-        model["model"] = names[model["model"]]
-    assert after["jobs"] == before["jobs"]
+        assert model["max_input_tokens"] == 800000
+        assert model["max_output_tokens"] == 64000
+        assert model["timeout_seconds"] >= 600
+        if item["provider"] == "claude-cli":
+            inherited.append((item["job_id"], item["setting"]))
+        else:
+            assert item["provider"] == "copilot-sdk"
+            assert item["model"] in {"claude-sonnet-5.5", "claude-opus-5.5"}
+    assert sorted(inherited) == [
+        ("job_inference_security_review", "settings.models.planner"),
+        ("job_inference_security_review", "settings.models.verifier"),
+    ]
+    assert after["jobs"]["job_owasp_control_assessment"]["settings"]["max_turns"] == 8
     review = copilot.job("job_inference_security_review").typed_settings
     assert review.models["default"].model == "claude-sonnet-5.5"
     assert review.models["strong"].model == "claude-opus-5.5"
+    assert review.lanes.exploration_enabled is True and review.lanes.exploration_reserve == 20
+    assert review.teams.review_teams == 7 and review.rounds.max_active_claims == 1000
+    assert after["jobs"]["job_inference_security_review"]["settings"]["budgets"] == {
+        "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
+        "max_model_turns": 100000, "max_retrieval_queries": 400000,
+        "budget_team_packages": "all", "timeout_seconds": 86400,
+    }
     for role in ("independent_verifier", "adjudication_judge"):
         assert review.roles[role].model_profile == "strong"
-    assert {item["provider"] for item in configured_models(after)} == {"copilot-sdk"}
     assert copilot.profile_sha256 and copilot.profile_sha256 != prod.profile_sha256
     assert copilot.resolved_sha256 != prod.resolved_sha256
     record = after["configuration_profile"]

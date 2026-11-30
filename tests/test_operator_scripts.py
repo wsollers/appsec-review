@@ -1868,8 +1868,8 @@ def test_copilot_stack_keeps_its_overlay_image_and_account_probe(box: Sandbox, p
     if profile == "copilot-carbon-prod":
         assert "Gemini 4 Carbon high across all roles" in result.stdout
     if profile in {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}:
-        assert "4x development aggregate AI budgets" in result.stdout
-        assert "8h timeout unchanged" in result.stdout
+        assert "prod-like per-call token limits, timeouts, turns" in result.stdout
+        assert "24h review timeout, all packages" in result.stdout
     assert "model catalog  ok" in result.stdout
     probes = [call for call in box.docker_calls() if "exec" in call and "-c" in call]
     assert any("copilot_sdk import verify" in call[-1] for call in probes)
@@ -1900,7 +1900,7 @@ def test_comparison_profile_launch_uses_exact_tags_and_copilot_preflight(box, pr
     result = box.run("review-start", "--profile", profile, "--id-wait", "1")
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"profile:   {profile} (requested)" in result.stdout
-    assert model in result.stdout and "4x development aggregate AI budgets" in result.stdout
+    assert model in result.stdout and "prod-like per-call token limits, timeouts, turns" in result.stdout
     calls = box.docker_calls()
     probe = next(call for call in calls if "exec" in call and "-c" in call and "copilot_sdk" in call[-1])
     assert f"verify({profile!r})" in probe[-1]
