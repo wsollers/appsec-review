@@ -267,8 +267,11 @@ class NativeProposer:
             raise
         policy = RetryPolicy(self.model["retries"] + 1, on_timeout=False,
                              on_provider_error=True, on_invalid_output=True)
-        engine = Execution(timeout_seconds=self.model["timeout_seconds"], max_calls=policy.attempts,
-                           guidance_sha256=guidance_hash)
+        engine = Execution(
+            timeout_seconds=max(1, policy.attempts) * self.model["timeout_seconds"],
+            max_calls=policy.attempts,
+            guidance_sha256=guidance_hash,
+        )
         retry_reason = None
         for attempt in range(1, policy.attempts + 1):
             try:
@@ -316,7 +319,8 @@ class NativeProposer:
                     self.metrics["model_calls"] += int(engine.receipts[-1].dispatched)
                     usage = self._account_usage(engine.receipts[-1].usage)
             response_ref = None
-            cap_record = ({"output_tokens": over_cap.tokens, "max_output_tokens": over_cap.cap}
+            cap_record = ({f"{over_cap.dimension}_tokens": over_cap.tokens,
+                           f"max_{over_cap.dimension}_tokens": over_cap.cap}
                           if over_cap is not None else None)
             if error is None:
                 try:
@@ -333,7 +337,7 @@ class NativeProposer:
                 except NativeInferenceError as exc:
                     error = exc
                 if error is not None and over_cap is not None:
-                    error.add_note(f"reply used {over_cap.tokens} of {over_cap.cap} output tokens")
+                    error.add_note(f"reply used {over_cap.tokens} of {over_cap.cap} {over_cap.dimension} tokens")
             if error is not None and response_ref is None:
                 response_ref = self._persist(directory, "response",
                                              {**self._rejected_response(result, error, usage), "over_cap": cap_record})
@@ -366,7 +370,9 @@ class NativeProposer:
                                       served_provider=engine.receipts[-1].served_provider,
                                       over_cap=cap_record, **usage)
                 if over_cap is not None:
-                    raise NativeInferenceOverCap(proposal, tokens=over_cap.tokens, cap=over_cap.cap)
+                    raise NativeInferenceOverCap(
+                        proposal, tokens=over_cap.tokens, cap=over_cap.cap, dimension=over_cap.dimension
+                    )
                 return proposal
             self.metrics["model_failures"] += 1
             self._failure(error, stage=stage, request_id=request_id)

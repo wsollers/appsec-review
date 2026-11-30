@@ -98,9 +98,10 @@ def test_review_backoff_consumes_deadline_without_resetting_usage_or_receipts(tm
             raise ProviderError("temporary", retryable=True)
         return ModelResult({"schema": request.schema, **final(LEAD)}, 100, 10)
 
-    outcome = run(tmp_path, infer, max_attempts=2, backoff_seconds=(3,),
+    # cap.max_turns=1 * max_attempts=2 => whole-cell deadline is 120s while per-call cap stays 60s.
+    outcome = run(tmp_path, infer, cap=capability(max_turns=1), max_attempts=2, backoff_seconds=(63,),
                   clock=clock, sleep=clock.sleep)
-    assert calls == [(0, 60), (pytest.approx(3), 57)]
+    assert calls == [(0, 60), (pytest.approx(63), 57)]
     assert outcome.record.status is CellStatus.SUCCEEDED
     assert len(outcome.receipt_paths) == 2
     first, second = [json.loads(path.read_text()) for path in outcome.receipt_paths]
@@ -114,12 +115,64 @@ def test_review_backoff_consumes_deadline_without_resetting_usage_or_receipts(tm
 def test_retry_backoff_cannot_extend_cell_deadline(tmp_path):
     clock = Clock()
     infer = ScriptedInfer(ProviderError("temporary", retryable=True))
-    outcome = run(tmp_path, infer, max_attempts=3, backoff_seconds=(61,),
+    outcome = run(tmp_path, infer, cap=capability(max_turns=1), max_attempts=2, backoff_seconds=(121,),
                   clock=clock, sleep=clock.sleep)
     assert len(infer.requests) == 1
     assert outcome.record.status is CellStatus.TIMED_OUT
     assert outcome.gaps[-1].gap_class is GapClass.BUDGET_GAP
     assert json.loads(outcome.receipt_paths[-1].read_text())["turns"] == []
+
+
+def test_multi_turn_cell_and_review_planners_do_not_collide_on_single_call_deadline(tmp_path, monkeypatch):
+    from tests.review.test_cells import SINK, retrieve
+    from types import SimpleNamespace
+    from appsec_review.review import hunt_plan, lead_triage
+
+    clock = Clock()
+    seen_timeouts = []
+    steps = [
+        retrieve({"tool": "search", "parameters": {"query": "a"}}),
+        retrieve({"tool": "search", "parameters": {"query": "b"}}),
+        final(LEAD),
+    ]
+
+    def slow_multi_turn(request, *, timeout_seconds):
+        seen_timeouts.append(timeout_seconds)
+        clock.sleep(45)
+        return ModelResult({"schema": request.schema, **steps.pop(0)}, 100, 20)
+
+    outcome = run(tmp_path, slow_multi_turn, cap=capability(max_turns=4), max_attempts=2,
+                  clock=clock, sleep=clock.sleep)
+    assert outcome.record.status is CellStatus.SUCCEEDED
+    assert seen_timeouts == [60, 60, 60]
+    assert clock() == pytest.approx(135)
+
+    captured = []
+    for mod in (hunt_plan, lead_triage):
+        orig = mod.Execution
+        monkeypatch.setattr(mod, "Execution",
+                            lambda *a, _orig=orig, _mod=mod.__name__, **kw: (captured.append((_mod, kw["timeout_seconds"], kw["max_calls"])) or _orig(*a, **kw)))
+    # Verify hunt_plan and lead_triage scale Execution.timeout_seconds across RetryPolicy.attempts.
+    profile = SimpleNamespace(enabled=True, provider="p", model="m", reasoning="high",
+                              max_input_tokens=32_000, max_output_tokens=8_000, timeout_seconds=600)
+    from tests.test_bounded_execution import request as dummy_request
+
+    monkeypatch.setattr(hunt_plan, "plan_fingerprint", lambda *_a, **_kw: "fp")
+    monkeypatch.setattr(hunt_plan, "build_request", lambda *_a, **_kw: dummy_request())
+    monkeypatch.setattr(hunt_plan, "request_sha256", lambda *_a, **_kw: "a" * 64)
+    monkeypatch.setattr(lead_triage, "request_sha256", lambda *_a, **_kw: "b" * 64)
+    with pytest.raises(RuntimeError, match="stop"):
+        hunt_plan.run_planner(SimpleNamespace(), settings=SimpleNamespace(), profile=profile,
+                              infer=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("stop")),
+                              guidance=SimpleNamespace(), schemas=SimpleNamespace())
+    with pytest.raises(RuntimeError, match="stop"):
+        lead_triage._converse(dummy_request(), [], infer=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("stop")),
+                              profile=profile, settings=SimpleNamespace(), guidance=SimpleNamespace(),
+                              name="g", catalog={}, schemas=SimpleNamespace(), batch_id="b1")
+    assert captured == [
+        ("appsec_review.review.hunt_plan", 1200, 2),
+        ("appsec_review.review.lead_triage", 1200, 2),
+    ]
 
 
 def test_nontransient_provider_failure_never_retries(tmp_path):
@@ -181,16 +234,30 @@ def test_cell_replay_and_no_evidence_answer_are_not_new_spend(tmp_path):
 
 
 def test_cell_input_and_output_bounds_prevent_unbounded_transcript(tmp_path):
-    infer = ScriptedInfer(final(LEAD))
+    from tests.review.test_cells import retrieve
+
+    # Large prompts are admitted without a hidden 4-byte/token precheck, then governed by provider token caps:
+    # a retrieve turn exceeding spec.max_input_tokens stops at Turn 1 without growing the transcript further.
+    infer = ScriptedInfer(
+        ModelResult({"schema": "appsec-review/worker-turn/1",
+                     **retrieve({"tool": "search", "parameters": {"query": "a"}})}, 40_000, 20),
+        final(LEAD),
+    )
     outcome = run(tmp_path, infer, cell_spec=replace(spec(), task_input={"text": "x" * 128_000}))
-    assert not infer.requests
+    assert len(infer.requests) == 1
     assert outcome.record.status is CellStatus.TIMED_OUT
     assert outcome.gaps[-1].gap_class is GapClass.BUDGET_GAP
-    result = {"schema": "appsec-review/worker-turn/1", **final(LEAD)}
-    result["result"]["text"] = "x" * 64_001
-    outcome = run(tmp_path / "output", lambda *a, **kw: ModelResult(result, 10, 10))
-    assert outcome.record.status is CellStatus.INVALID
-    assert outcome.counts["input_tokens"] == 10
+    assert outcome.gaps[-1].reason == "cell_budget_exceeded:cell_token_cap"
+    # Large final payloads within token caps succeed without a 64 KiB output_byte_bound clamp, while
+    # malformed over-cap output still retains usage accounting.
+    large_final = {"schema": "appsec-review/worker-turn/1", **final(LEAD)}
+    large_final["result"]["text"] = "x" * 100_000
+    ok = run(tmp_path / "large-output", lambda *a, **kw: ModelResult(large_final, 10, 500))
+    assert ok.record.status is CellStatus.SUCCEEDED
+    malformed = {"schema": "appsec-review/worker-turn/1", "action": "unknown"}
+    bad = run(tmp_path / "malformed-output", lambda *a, **kw: ModelResult(malformed, 10, 9_000))
+    assert bad.record.status is CellStatus.TIMED_OUT
+    assert bad.counts["input_tokens"] == 10 and bad.counts["output_tokens"] == 9_000
 
 
 def test_first_error_mode_preserves_one_failed_receipt_and_no_retry(tmp_path, monkeypatch):

@@ -281,9 +281,7 @@ class Execution:
             timeout = self.deadline.timeout(timeout_seconds)
             if self.calls >= self.max_calls:
                 raise ExecutionLimit("model_call_bound")
-            request_bound = self.max_request_bytes if self.max_request_bytes is not None else \
-                min(4 * 1024 * 1024, request.max_input_tokens * 4)
-            if len(encoded) > request_bound:
+            if self.max_request_bytes is not None and len(encoded) > self.max_request_bytes:
                 raise ExecutionLimit("input_byte_bound")
             if self.accounting is not None:
                 queued = self.deadline.clock()
@@ -327,17 +325,20 @@ class Execution:
             except UnicodeError as exc:
                 raise ModelOutputError("model response is not valid UTF-8") from exc
             self.response_bytes += size
-            response_bound = self.max_response_bytes if self.max_response_bytes is not None else \
-                min(2 * 1024 * 1024, request.max_output_tokens * 8)
-            if size > response_bound:
+            if self.max_response_bytes is not None and size > self.max_response_bytes:
                 raise ModelOutputError("model reply exceeded response byte bound")
             if self.max_total_response_bytes is not None and self.response_bytes > self.max_total_response_bytes:
                 raise ExecutionLimit("cumulative_output_byte_bound")
             if usage.input_tokens is not None and usage.input_tokens > request.max_input_tokens:
-                raise ExecutionLimit("model_token_cap")
+                # A prompt that tokenized denser than the 4-byte/token precheck still produced a parsed reply.
+                raise ModelTokenCapExceeded(
+                    result, tokens=int(usage.input_tokens), cap=int(request.max_input_tokens), dimension="input"
+                )
             if usage.output_tokens is not None and usage.output_tokens > request.max_output_tokens:
                 # The reply is complete and parsed; only the accounting tripped. The caller keeps or drops it.
-                raise ModelTokenCapExceeded(result, tokens=int(usage.output_tokens), cap=int(request.max_output_tokens))
+                raise ModelTokenCapExceeded(
+                    result, tokens=int(usage.output_tokens), cap=int(request.max_output_tokens), dimension="output"
+                )
             self.deadline.remaining()
             return result
         except BaseException as exc:

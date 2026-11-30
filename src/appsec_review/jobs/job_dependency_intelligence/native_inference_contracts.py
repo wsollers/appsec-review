@@ -42,11 +42,14 @@ class NativeInferenceOverCap(NativeInferenceError):
     that validates is kept under a named budget gap, one that does not stays a conservative fallback.
     Run 2026-11-17-0003 (D-dependency_intelligence-1) discarded all 80 curation decisions this way."""
 
-    def __init__(self, proposal: Mapping[str, Any], *, tokens: int, cap: int) -> None:
-        super().__init__("bounds", f"model_token_cap: reply used {tokens} of {cap} output tokens")
+    def __init__(self, proposal: Mapping[str, Any], *, tokens: int, cap: int, dimension: str = "output") -> None:
+        if dimension not in {"input", "output"}:
+            raise ValueError(f"unknown token cap dimension {dimension!r}")
+        super().__init__("bounds", f"model_token_cap: reply used {tokens} of {cap} {dimension} tokens")
         self.proposal = proposal
         self.tokens = tokens
         self.cap = cap
+        self.dimension = dimension
 
 
 @dataclass(frozen=True)

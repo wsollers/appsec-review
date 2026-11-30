@@ -392,7 +392,7 @@ def _compact_cfg_page(core, candidate, later_functions, position, offset, reques
         # Reserve the configured duration width, not an arbitrary payload margin.
         preview["duration_ms"] = max(preview["duration_ms"], core.limits.timeout_ms)
         if (len(preview["results"]) != len(rows) or (row is None and page_gaps[0] not in preview["coverage_gaps"])
-                or len(canonical_json(preview)) > core.limits.max_response_bytes
+                or (core.limits.max_response_bytes is not None and len(canonical_json(preview)) > core.limits.max_response_bytes)
                 or (cell_fits and not cell_fits(preview))):
             return None
         core._check_deadline(deadline)

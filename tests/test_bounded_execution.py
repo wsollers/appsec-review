@@ -265,10 +265,16 @@ def test_input_output_transcript_and_call_bounds():
     engine.call(lambda *a, **kw: answer(), request(), timeout_seconds=20)
     with pytest.raises(ExecutionLimit, match="model_call_bound"):
         engine.call(lambda *a, **kw: pytest.fail("not admitted"), request(), timeout_seconds=20)
+    # Without explicit max_request_bytes/max_response_bytes, high-token prompts (> 4 MiB) and replies
+    # are governed by token limits rather than hidden byte clamps.
     engine = Execution(timeout_seconds=20, max_calls=1)
-    with pytest.raises(ExecutionLimit, match="input_byte_bound"):
-        engine.call(lambda *a, **kw: pytest.fail("not admitted"),
-                    request(transcript=({"text": "x" * 40_000},)), timeout_seconds=20)
+    large_reply = ModelResult({"answer": "y" * 20_000}, input_tokens=9_000, output_tokens=500)
+    got = engine.call(
+        lambda *a, **kw: large_reply,
+        request(transcript=({"text": "x" * (4 * 1024 * 1024 + 1024)},)),
+        timeout_seconds=20,
+    )
+    assert got.proposal == large_reply.proposal and engine.calls == 1
 
 
 def test_deadline_and_provider_overrun_preserve_actual_usage():
@@ -297,13 +303,50 @@ def test_an_output_token_cap_overrun_hands_the_parsed_reply_to_the_caller_and_st
     with pytest.raises(ModelTokenCapExceeded) as caught:
         engine.call(lambda *a, **kw: answer(output_tokens=2000), request(), timeout_seconds=20)
     assert caught.value.code == "model_token_cap" and caught.value.args == ("model_token_cap",)
+    assert caught.value.dimension == "output"
     assert caught.value.result.proposal == answer().proposal and (caught.value.tokens, caught.value.cap) == (2000, 1000)
     receipt = engine.receipts[0]
     assert receipt.status == "FAILED" and receipt.failure_code == "model_token_cap" and receipt.usage.output_tokens == 2000
-    # An input-token overrun is not a reply worth keeping: it stays a plain limit.
-    with pytest.raises(ExecutionLimit, match="model_token_cap") as plain:
+    # Run 2026-11-29-0001: dense JSON transcripts can pass the 4-byte/token precheck and exceed max_input_tokens
+    # post-call after a complete reply was already received and parsed.
+    with pytest.raises(ModelTokenCapExceeded) as input_over:
         engine.call(lambda *a, **kw: answer(input_tokens=20_000), request(), timeout_seconds=20)
-    assert not isinstance(plain.value, ModelTokenCapExceeded)
+    assert input_over.value.code == "model_token_cap" and input_over.value.args == ("model_token_cap",)
+    assert input_over.value.dimension == "input"
+    assert input_over.value.result.proposal == answer().proposal
+    assert (input_over.value.tokens, input_over.value.cap) == (20_000, 10_000)
+    input_receipt = engine.receipts[1]
+    assert input_receipt.status == "FAILED" and input_receipt.failure_code == "model_token_cap"
+    assert input_receipt.category == "budget" and input_receipt.usage.input_tokens == 20_000
+
+
+def test_input_token_cap_overrun_records_failed_telemetry_and_settles_accounting(tmp_path):
+    from appsec_review.inference.errors import ModelTokenCapExceeded
+
+    settled = []
+
+    class Accounting:
+        def reserve(self, req):
+            return "res-1"
+
+        def settle(self, token, *, usage, dispatched):
+            settled.append((token, usage.input_tokens, usage.output_tokens, dispatched))
+
+    context = CallContext(tmp_path, "run-1", "job_inference_security_review", "attempt-1", package_id="pkg-1", lane="lead")
+    engine = Execution(timeout_seconds=20, max_calls=1, context=context, accounting=Accounting(), guidance_sha256="b" * 64)
+    with pytest.raises(ModelTokenCapExceeded) as caught:
+        engine.call(lambda *a, **kw: answer(input_tokens=176_389, output_tokens=635), request(), timeout_seconds=20)
+    assert caught.value.dimension == "input"
+    assert (caught.value.tokens, caught.value.cap) == (176_389, 10_000)
+    assert caught.value.result.proposal == answer().proposal
+    assert settled == [("res-1", 176_389, 635, True)]
+    assert caught.value.code == "model_token_cap"
+    rows, _ = PipelineLog(tmp_path).read()
+    completed = [row for row in rows if row["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert len(completed) == 1
+    assert completed[0]["details"]["terminal_status"] == "FAILED"
+    assert completed[0]["details"]["failure_category"] == "budget"
+    assert completed[0]["details"]["input_tokens"] == 176_389
 
 
 def test_invalid_boundary_result_is_a_contract_error():

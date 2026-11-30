@@ -1344,3 +1344,35 @@ def test_domain_tool_declares_shards_candidate_and_cross_instance_indexes_equali
     finally:
         _QUERY.reset(token)
     assert work.shards_candidate == 4
+
+
+def test_default_retrieval_limits_do_not_truncate_excerpts_or_responses(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
+    from appsec_review.retrieval.source_resolution import MAX_SOURCE_BYTES
+
+    assert MAX_SOURCE_BYTES == 16 * 1024 * 1024
+    runs, ids = _fixture(tmp_path)
+    default_core = RetrievalCore(runs, RUN_ID)
+    assert default_core.limits.max_response_bytes is None
+    assert default_core.limits.max_excerpt_bytes is None
+
+    # 80 KiB source excerpt (> former 64 KiB max_excerpt_bytes) is returned untruncated by default:
+    padded_bytes = ("int authenticate(char *token) {\n" + ("  /* " + ("w" * 45_000) + " */\n") * 2 + "  return 1;\n}\n").encode("utf-8")
+    monkeypatch.setattr(default_core, "_source_data", lambda _loc: padded_bytes)
+
+    excerpt_env = default_core.read_excerpt(identity=ids["symbol"], context_lines=5)
+    assert excerpt_env["truncated"] is False
+    assert excerpt_env["results"][0]["excerpt_truncated"] is False
+    assert len(excerpt_env["results"][0]["excerpt"].encode("utf-8")) > 80_000
+
+    # Large response envelope (> former 256 KiB max_response_bytes) preserves all rows when uncapped:
+    big_rows = [{"idx": idx, "blob": "q" * 4000} for idx in range(80)]
+    env = default_core._envelope(tool="search", results=list(big_rows), gaps=(), started=0.0, request_hash="0" * 64)
+    assert env["truncated"] is False and len(env["results"]) == 80
+
+    # Explicit integer limits still enforce truncation when a caller configures them:
+    capped_core = RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(max_response_bytes=4096, max_excerpt_bytes=512))
+    monkeypatch.setattr(capped_core, "_source_data", lambda _loc: padded_bytes)
+    capped_excerpt = capped_core.read_excerpt(identity=ids["symbol"], context_lines=5)
+    assert capped_excerpt["results"][0]["excerpt_truncated"] is True
+    assert len(capped_excerpt["results"][0]["excerpt"].encode("utf-8")) <= 512

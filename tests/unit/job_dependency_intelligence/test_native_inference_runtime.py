@@ -529,6 +529,20 @@ def test_over_cap_reply_that_does_not_parse_remains_a_failure_naming_the_cap(tmp
     assert response["proposal"] == {"schema": "wrong"} and response["over_cap"] == attempt["over_cap"]
 
 
+def test_input_token_cap_overrun_preserves_proposal_and_records_input_dimension(tmp_path):
+    reply = {"schema": "appsec-review/native-component-curation/1", "decisions": []}
+    fake = FakeInfer(ModelResult(reply, input_tokens=45_000, output_tokens=200, cache_tokens=0))
+    instance = proposer(tmp_path, fake=fake, model={**MODEL, "max_input_tokens": 32_000})
+    with pytest.raises(NativeInferenceOverCap) as caught:
+        instance("curate", {})
+    assert caught.value.proposal == reply
+    assert (caught.value.tokens, caught.value.cap, caught.value.dimension) == (45_000, 32_000, "input")
+    assert "45000 of 32000 input tokens" in str(caught.value)
+    attempt, = documents(instance, "attempt")
+    assert attempt["status"] == "SUCCEEDED"
+    assert attempt["over_cap"] == {"input_tokens": 45_000, "max_input_tokens": 32_000}
+
+
 def test_within_cap_reply_records_no_over_cap(tmp_path):
     instance = proposer(tmp_path)
     instance("curate", {})

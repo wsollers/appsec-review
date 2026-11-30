@@ -593,7 +593,7 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     fingerprint = plan_fingerprint(brief, settings=settings, profile=profile, guidance=guidance)
     attempts: list[dict[str, Any]] = []
     policy = RetryPolicy(2, on_invalid_output=True)
-    execution = Execution(timeout_seconds=profile.timeout_seconds, max_calls=policy.attempts)
+    execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts)
     current, prior = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id), None
     plan: ValidatedPlan | None = None
     gap: str | None = None if profile.enabled else f"{FALLBACK_GAP}:model_profile_disabled"

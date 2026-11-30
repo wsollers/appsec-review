@@ -683,7 +683,7 @@ class _Curation:
         """Name the batch whose validated decisions were kept although the reply exceeded the output cap."""
         refs = {ref for identifier in identifiers for ref in self.sources[identifier]["evidence_ids"]}
         detail = (f"curation model_token_cap: kept the validated proposal for {len(identifiers)} candidates; "
-                  f"the reply used {over_cap.tokens} of {over_cap.cap} output tokens")
+                  f"the reply used {over_cap.tokens} of {over_cap.cap} {over_cap.dimension} tokens")
         self.gaps.append({
             "kind": "bounds", "scope": inference_identity("curation-batch", {"candidate_ids": sorted(identifiers)}),
             "detail": detail.encode()[:self.bounds.field_bytes].decode("utf-8", errors="ignore"),

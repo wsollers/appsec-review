@@ -442,7 +442,7 @@ def test_querying_attachment_source_tampering_is_refused_when_rendered_or_pinned
 @pytest.mark.parametrize("over_budget", (False, True), ids=["configured", "over-budget"])
 def test_querying_attachment_does_not_bypass_the_request_input_budget(taxonomy, over_budget):
     from appsec_review.config import load_config
-    from appsec_review.inference.errors import ExecutionLimit
+    from appsec_review.inference.errors import ExecutionLimit, ModelTokenCapExceeded
     from appsec_review.inference.execution import Execution
     from appsec_review.inference.request import ModelResult, ReviewModelRequest
     from appsec_review.jobs.job_inference_security_review.evidence_fulfillment import (
@@ -468,16 +468,21 @@ def test_querying_attachment_does_not_bypass_the_request_input_budget(taxonomy, 
     )
 
     def inert_transport(received, *, timeout_seconds):
-        assert not over_budget, "over-budget guidance must be refused before transport dispatch"
         assert received == request
-        return ModelResult(proposal={"fixture": "no model executed"})
+        return ModelResult(proposal={"fixture": "no model executed"}, input_tokens=100, output_tokens=5)
 
-    execution = Execution(timeout_seconds=10, max_calls=1)
     if over_budget:
+        byte_capped = Execution(timeout_seconds=10, max_calls=1, max_request_bytes=64)
         with pytest.raises(ExecutionLimit, match="input_byte_bound"):
-            execution.call(inert_transport, request, timeout_seconds=10)
-        assert execution.calls == 0
+            byte_capped.call(lambda *_a, **_kw: pytest.fail("explicit max_request_bytes must block pre-dispatch"),
+                             request, timeout_seconds=10)
+        assert byte_capped.calls == 0
+        token_capped = Execution(timeout_seconds=10, max_calls=1)
+        with pytest.raises(ModelTokenCapExceeded) as caught:
+            token_capped.call(inert_transport, request, timeout_seconds=10)
+        assert caught.value.dimension == "input" and caught.value.cap == 1
     else:
+        execution = Execution(timeout_seconds=10, max_calls=1)
         assert execution.call(inert_transport, request, timeout_seconds=10).proposal == {
             "fixture": "no model executed",
         }

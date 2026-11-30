@@ -65,8 +65,16 @@ def test_atomic_admission_prevents_simultaneous_oversubscription(tmp_path):
 
 
 def test_provider_overrun_is_settled_before_cell_is_rejected(tmp_path):
-    ctx = context(tmp_path, lambda request, **kw: replace(result(request), input_tokens=40_000),
-                  max_input_tokens=32_000)
+    from tests.review.test_cells import retrieve
+
+    ctx = context(
+        tmp_path / "retrieve",
+        lambda request, **kw: ModelResult(
+            {"schema": request.schema, **retrieve({"tool": "search", "parameters": {"query": "x"}})},
+            input_tokens=40_000, output_tokens=20,
+        ),
+        max_input_tokens=32_000,
+    )
     current = cell()
     _run(ctx, current, validate)
     assert current.record.status is CellStatus.TIMED_OUT
@@ -74,6 +82,16 @@ def test_provider_overrun_is_settled_before_cell_is_rejected(tmp_path):
     receipt = json.loads(current.outcome.receipt_paths[0].read_text())
     assert receipt["counts"]["input_tokens"] == 40_000
     assert ctx.budget.usage_exhausted() == "max_input_tokens"
+
+    # A valid final turn that overruns max_input_tokens still settles job budget while preserving its parsed answer.
+    final_ctx = context(tmp_path / "final", lambda request, **kw: replace(result(request), input_tokens=40_000),
+                        max_input_tokens=32_000)
+    final_cell = cell("final-overrun")
+    _run(final_ctx, final_cell, validate)
+    assert final_cell.record.status is CellStatus.SUCCEEDED
+    assert final_ctx.budget.snapshot().input_tokens == 40_000
+    assert final_ctx.budget.usage_exhausted() == "max_input_tokens"
+    assert any("40000 of 32000 input tokens" in gap.reason for gap in final_cell.outcome.gaps)
 
 
 def test_unknown_usage_is_not_a_free_budget_launch(tmp_path):

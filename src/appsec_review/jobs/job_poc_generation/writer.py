@@ -42,7 +42,6 @@ GOVERNING = Path("pipeline") / "prompt-fragments" / "governing-rules.md"
 ROLE_FILE = Path("pipeline") / "prompt-fragments" / "roles" / "poc_writer.md"
 MAX_REQUESTS_PER_TURN = 3
 MAX_WINDOW_LINES = 120
-MAX_RESPONSE_BYTES = 12_000
 ANSWER_NAME = "writer-answer"
 
 
@@ -187,19 +186,6 @@ def _answer_request(attempt: Attempt, request: Any, reader: Reader) -> tuple[dic
     return {"status": "ok", "tool": tool, "name": name, "rows": reader.find_declaration(name)[:8]}, None
 
 
-def _bounded(response: dict[str, Any]) -> dict[str, Any]:
-    while len(canonical_json(response)) > MAX_RESPONSE_BYTES:
-        rows = response.get("rows") or response.get("text")
-        if not rows:
-            break
-        if "rows" in response:
-            response["rows"] = response["rows"][:-1]
-        else:
-            response["text"] = response["text"][:-1]
-        response["truncated"] = True
-    return response
-
-
 def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfile, infer: Callable[..., Any],
              reader: Reader, schemas: Any, repair: tuple[str, ...], claim_id: str,
              engine: Execution, retry_reason: str | None, *,
@@ -317,7 +303,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                     attempt.status, attempt.reason = "invalid", f"repeated_denial:{denial}"
                     attempt.repair_errors = ("the same request was denied twice",)
                     return attempt
-            responses.append({"index": index, **_bounded(outcome)})
+            responses.append({"index": index, **outcome})
         transcript.append({"turn": turn_number, "from": "worker", "content": turn})
         transcript.append({"turn": turn_number, "from": "application", "responses": responses,
                            "remaining_queries": max(0, profile.max_queries - attempt.queries),
@@ -339,7 +325,8 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
     profile = settings.writer
     policy = RetryPolicy(settings.max_attempts, settings.retry_on_timeout,
                          settings.retry_on_provider_error, settings.retry_on_invalid_output)
-    engine = Execution(timeout_seconds=profile.timeout_seconds,
+    max_calls = max(1, policy.attempts * profile.max_turns)
+    engine = Execution(timeout_seconds=max_calls * profile.timeout_seconds,
                        max_calls=policy.attempts * profile.max_turns)
     attempts: list[Attempt] = []
     repair: tuple[str, ...] = ()

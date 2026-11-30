@@ -702,7 +702,7 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
     expected = [entry.lead.observation_id for entry in group]
     current, prior = request, None
     policy = RetryPolicy(2, on_invalid_output=True)
-    execution = Execution(timeout_seconds=profile.timeout_seconds, max_calls=policy.attempts)
+    execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts)
     for turn in range(1, policy.attempts + 1):
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
         attempts.append(attempt)

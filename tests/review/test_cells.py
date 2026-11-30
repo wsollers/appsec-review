@@ -74,9 +74,9 @@ class ScriptedInfer:
         return ModelResult({"schema": TURN_SCHEMA, **step}, input_tokens=100, output_tokens=10)
 
 
-def over_cap(turn: dict[str, Any], output_tokens: int = 9000) -> ModelResult:
-    """A reply whose output usage exceeds the spec's max_output_tokens (8000) after it was parsed."""
-    return ModelResult({"schema": TURN_SCHEMA, **turn}, input_tokens=100, output_tokens=output_tokens)
+def over_cap(turn: dict[str, Any], output_tokens: int = 9000, *, input_tokens: int = 100) -> ModelResult:
+    """A reply whose token usage exceeds the spec's per-call cap after it was parsed."""
+    return ModelResult({"schema": TURN_SCHEMA, **turn}, input_tokens=input_tokens, output_tokens=output_tokens)
 
 
 def retrieve(*requests: dict[str, Any]) -> dict[str, Any]:
@@ -528,6 +528,107 @@ def test_a_retrieve_turn_over_the_output_cap_ends_the_cell_as_a_token_cap_timeou
     receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
     assert receipt["reason"] == "cell_budget_exceeded:cell_token_cap"
     assert [gap["reason"] for gap in receipt["gaps"]] == [gap.reason for gap in outcome.gaps]
+
+
+def test_an_input_token_cap_overrun_keeps_a_valid_final_and_stops_retrieve(tmp_path: Path) -> None:
+    """Run 2026-11-29-0001: dense JSON transcripts exceeded max_input_tokens post-call after valid final replies."""
+    kept = run(tmp_path / "final", ScriptedInfer(over_cap(final(LEAD), output_tokens=6357, input_tokens=176_389)),
+               cell_spec=spec(max_input_tokens=128_000), max_attempts=3, retry_on_timeout=True)
+    assert kept.record.status is CellStatus.SUCCEEDED and kept.result == final(LEAD)["result"]
+    assert kept.record.attempts == 1
+    assert [(gap.gap_class, gap.reason) for gap in kept.gaps] == [
+        (GapClass.BUDGET_GAP, "model_token_cap: final turn used 176389 of 128000 input tokens")]
+    receipt = json.loads(kept.receipt_paths[0].read_text(encoding="utf-8"))
+    assert receipt["counts"]["input_tokens"] == 176_389 and receipt["turns"][0]["execution"]["failure_category"] == "budget"
+
+    stopped_infer = ScriptedInfer(
+        over_cap(retrieve({"tool": "search", "parameters": {"query": "memcpy"}}),
+                 output_tokens=7270, input_tokens=209_906),
+        final(LEAD),
+    )
+    stopped = run(tmp_path / "retrieve", stopped_infer, cell_spec=spec(max_input_tokens=128_000),
+                  max_attempts=3, retry_on_timeout=True, retry_on_invalid_output=True)
+    assert stopped.record.status is CellStatus.TIMED_OUT and stopped.record.attempts == 1 and stopped.result is None
+    assert stopped_infer.script == [final(LEAD)]
+    assert [(gap.gap_class, gap.reason) for gap in stopped.gaps] == [
+        (GapClass.BUDGET_GAP, "model_token_cap: retrieve turn used 209906 of 128000 input tokens"),
+        (GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")]
+
+
+def test_default_cell_capability_and_retrieval_do_not_truncate_tool_response_bytes(tmp_path: Path) -> None:
+    """Model-facing tool responses are uncapped by bytes by default while preserving scope filtering."""
+    from appsec_review.jobs.job_inference_security_review.teams import MAX_RESULT_BYTES
+    from appsec_review.retrieval.core import RetrievalLimits
+
+    assert MAX_RESULT_BYTES is None
+    limits = RetrievalLimits()
+    assert limits.max_response_bytes is None and limits.max_excerpt_bytes is None
+
+    default_cap = CellCapability.issue(
+        run_id="run-1", manifest_sha256=MANIFEST, package_id="package-1", package_sha256="3" * 64,
+        role=Role.HYPOTHESIS_HUNTER, round=0, tools=("search", "read_excerpt", "query_cfg_function"),
+        indexes=("source",), entities=(SPAN, SINK, LEAD), max_queries=8, max_turns=4, page_size=10, max_depth=2,
+    )
+    assert default_cap.max_result_bytes is None
+    assert default_cap.body()["max_result_bytes"] is None
+    assert cell_fingerprint(spec(), default_cap) == cell_fingerprint(spec(), default_cap)
+
+    large_blob = "z" * 120_000
+
+    class UncappedCore(FakeCore):
+        def search(self, *, query, **kw):
+            return self._envelope("search", [
+                {"identity": SINK, "index": "source", "kind": "snippet", "text": large_blob},
+                {"identity": OUTSIDE, "index": "source", "kind": "snippet", "text": "out-of-scope"},
+            ])
+
+    infer = ScriptedInfer(
+        retrieve({"tool": "search", "parameters": {"query": "large"}}),
+        final(SINK),
+    )
+    outcome = run(tmp_path / "uncapped", infer, core=UncappedCore(), cap=default_cap)
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.result == final(SINK)["result"]
+    response = infer.requests[1].transcript[-1]["responses"][0]
+    assert response["truncated"] is False
+    assert len(response["results"]) == 1
+    assert response["results"][0]["text"] == large_blob
+
+
+def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_truncating_responses(tmp_path: Path) -> None:
+    """When provider-reported input_tokens reaches >= 85% of max_input_tokens, final_required is set without byte truncation."""
+    large_blob = "abcd " * 20_000
+
+    class LargeCore(FakeCore):
+        def search(self, *, query, **kw):
+            return self._envelope("search", [{"identity": SINK, "index": "source", "kind": "snippet", "text": large_blob}])
+
+    default_cap = CellCapability.issue(
+        run_id="run-1", manifest_sha256=MANIFEST, package_id="package-1", package_sha256="3" * 64,
+        role=Role.HYPOTHESIS_HUNTER, round=0, tools=("search",), indexes=("source",),
+        entities=(SPAN, SINK, LEAD), max_queries=16, max_turns=4, page_size=10, max_depth=2,
+    )
+    near_cap_infer = ScriptedInfer(
+        ModelResult({"schema": TURN_SCHEMA, **retrieve({"tool": "search", "parameters": {"query": "q1"}})},
+                    input_tokens=27_200, output_tokens=400),
+        final(SINK),
+    )
+    succeeded = run(tmp_path / "near-cap", near_cap_infer, core=LargeCore(), cap=default_cap,
+                    cell_spec=spec(max_input_tokens=32_000))
+    assert succeeded.record.status is CellStatus.SUCCEEDED and succeeded.result == final(SINK)["result"]
+    app_turn = near_cap_infer.requests[1].transcript[-1]
+    assert app_turn["final_required"] is True
+    assert app_turn["responses"][0]["results"][0]["text"] == large_blob
+
+    ignored_infer = ScriptedInfer(
+        ModelResult({"schema": TURN_SCHEMA, **retrieve({"tool": "search", "parameters": {"query": "q1"}})},
+                    input_tokens=27_200, output_tokens=400),
+        retrieve({"tool": "search", "parameters": {"query": "extra"}}),
+    )
+    ignored = run(tmp_path / "ignored", ignored_infer, core=LargeCore(), cap=default_cap,
+                  cell_spec=spec(max_input_tokens=32_000))
+    assert ignored.record.status is CellStatus.TIMED_OUT
+    assert [(gap.gap_class, gap.reason) for gap in ignored.gaps] == [
+        (GapClass.BUDGET_GAP, "cap_reached_without_final")]
 
 
 def test_reuse_basis_replaces_manifest_and_package_identity_in_the_fingerprint() -> None:

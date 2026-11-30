@@ -222,8 +222,9 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
     repair: tuple[str, ...] = ()
     policy = RetryPolicy(max_attempts, retry_on_timeout, retry_on_provider_error,
                          retry_on_invalid_output, backoff_seconds)
-    execution = Execution(timeout_seconds=spec.timeout_seconds,
-                          max_calls=capability.max_turns * policy.attempts,
+    max_calls = max(1, capability.max_turns * policy.attempts)
+    execution = Execution(timeout_seconds=max_calls * spec.timeout_seconds,
+                          max_calls=max_calls,
                           context=execution_context, accounting=accounting, clock=clock or time.monotonic,
                           sleep=sleep or time.sleep)
     for retry_index in range(policy.attempts):
@@ -449,7 +450,11 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         task_input["artifact_admission"]["view_omitted"] = dict(view.document.get("omitted", {}))
     previous_catalog_sha256 = None
     for turn_number in range(1, capability.max_turns + 1):
-        final_required = turn_number == capability.max_turns or attempt.queries >= capability.max_queries
+        final_required = (
+            turn_number == capability.max_turns
+            or attempt.queries >= capability.max_queries
+            or bool(transcript and transcript[-1].get("final_required"))
+        )
         request = ReviewModelRequest(
             schema=TURN_SCHEMA, role=Role(spec.role).value, persona=spec.persona,
             stack_profile=spec.stack_profile, guidance_bundle_sha256=spec.guidance_bundle_sha256,
@@ -514,7 +519,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             kept = not error and turn["action"] == "final"
             attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
                                      f"model_token_cap: {'final' if kept else 'retrieve'} turn used {over_cap.tokens} "
-                                     f"of {over_cap.cap} output tokens"))
+                                     f"of {over_cap.cap} {over_cap.dimension} tokens"))
             if not kept:
                 # Only a final answer is worth keeping over the cap: the cell cannot continue after this turn.
                 attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
@@ -564,12 +569,17 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
             return attempt
         transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+        input_near_cap = (
+            type(entry.get("input_tokens")) is int
+            and entry["input_tokens"] >= int(spec.max_input_tokens * 0.85)
+        )
         transcript.append({
             "turn": turn_number, "from": "application", "responses": responses,
             "remaining_queries": max(0, capability.max_queries - attempt.queries),
             "remaining_turns": capability.max_turns - turn_number,
-            "final_required": (turn_number + 1 == capability.max_turns or
-                               attempt.queries >= capability.max_queries)})
+            "final_required": (turn_number + 1 == capability.max_turns
+                               or attempt.queries >= capability.max_queries
+                               or input_near_cap)})
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 
@@ -617,9 +627,11 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         elif decision.tool == "query_cfg_function":
             # Only the application supplies the fit predicate. Charge the same JSON the
             # worker sees, including escaped Unicode, the citation label and wrapper.
-            preview_labels = deepcopy(attempt.labels)
+            preview_labels = deepcopy(attempt.labels) if capability.max_result_bytes is not None else None
 
             def fits(page: dict) -> bool:
+                if capability.max_result_bytes is None:
+                    return True
                 preview, _ = _bound(tool, page, capability, attempt.seen,
                                     locator_paths=view.locator_paths if view is not None else None, trim=False)
                 _label_rows(preview["results"], preview_labels)
@@ -852,7 +864,7 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
     def size(value: Any) -> int:
         return len(json.dumps(value, sort_keys=True, default=str).encode())
 
-    while trim and size(bounded) > capability.max_result_bytes:
+    while trim and capability.max_result_bytes is not None and size(bounded) > capability.max_result_bytes:
         if bounded["coverage_gaps"]:
             bounded["coverage_gaps"].pop()
             bounded["gaps_truncated"] = True
