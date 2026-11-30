@@ -1525,8 +1525,18 @@ def build_detailed_finding_report(
     for item in (*synthesized_limitations, *extra_limitations, *(gate.get("limitations") or ())):
         if not isinstance(item, Mapping):
             continue
-        code = sanitize_report_text(item.get("code") or item.get("kind") or "limitation", max_len=96) or "limitation"
-        reason = sanitize_report_text(item.get("reason") or item.get("summary") or item.get("description") or code, max_len=800)
+        code = sanitize_report_text(
+            item.get("code") or item.get("limitation_id") or item.get("kind") or "limitation",
+            max_len=96,
+        ) or "limitation"
+        reason = sanitize_report_text(
+            item.get("reason")
+            or item.get("statement")
+            or item.get("summary")
+            or item.get("description")
+            or code,
+            max_len=800,
+        )
         if reason and (code, reason) not in seen_lim:
             seen_lim.add((code, reason))
             limitations.append({"code": code, "reason": reason})
