@@ -14,7 +14,7 @@ from appsec_review.inference import PROVIDERS, MODEL_CHECKS, _copilot_worker, wo
 from appsec_review.inference import copilot_sdk
 from appsec_review.inference.claude_cli import ModelOutputError
 from appsec_review.inference.request import ModelRequest, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
+from appsec_review.inference.errors import ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled, ModelTimeout, ProviderError, failure_category
 from appsec_review.jobs.job_review_intake.job import configured_models
 
 
@@ -76,7 +76,7 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
                             abort_error=None, exit_error=None, exit_delay=0, abort_delay=0,
                             exit_started=False, client_closed=False, raw_prompt=None,
                             starts=0, stops=0, listings=0, session_count=0, sends=0, loops=[],
-                            working_dirs=[], deleted=[], stop_error=None, delete_error=None, ping_error=None)
+                            working_dirs=[], deleted=[], stop_error=None, delete_error=None, ping_error=None, billing=None)
 
     def emit(events):
         for data in events:
@@ -156,7 +156,8 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
         async def list_models(self):
             state.listings += 1
             return [SimpleNamespace(id=name, policy=SimpleNamespace(state=state.policy),
-                                    supported_reasoning_efforts=state.reasoning) for name in state.models]
+                                    supported_reasoning_efforts=state.reasoning,
+                                    billing=state.billing) for name in state.models]
 
         async def create_session(self, **options):
             state.options = options
@@ -1271,3 +1272,60 @@ def test_sdk_cli_startup_runtime_errors_become_typed_transport_errors(sdk, monke
     if expected_cls is ProviderError:
         assert raised.value.code == "network" and raised.value.retryable is True
     assert "secret" not in str(raised.value)
+
+
+
+def test_long_context_tier_selected_when_request_exceeds_standard_prompt_limit(sdk):
+    sdk.billing = SimpleNamespace(
+        token_prices=SimpleNamespace(
+            max_prompt_tokens=200_000,
+            long_context=SimpleNamespace(max_prompt_tokens=936_000),
+        )
+    )
+    copilot_sdk.send(replace(request(), max_input_tokens=800_000), timeout_seconds=5)
+    assert sdk.options["context_tier"] == "long_context"
+
+    copilot_sdk.send(replace(request(), max_input_tokens=128_000), timeout_seconds=5)
+    assert "context_tier" not in sdk.options
+
+    sdk.billing = SimpleNamespace(token_prices=SimpleNamespace(max_prompt_tokens=272_000, long_context=None))
+    copilot_sdk.send(replace(request(), max_input_tokens=800_000), timeout_seconds=5)
+    assert "context_tier" not in sdk.options
+
+
+@pytest.mark.parametrize(
+    ("session_error_kwargs", "failure"),
+    [
+        (
+            {"status_code": 400, "error_code": "context_length_exceeded", "message": "Prompt is too long: 280000 > 200000 secret-prompt"},
+            RuntimeError("Session error: Prompt is too long: 280000 > 200000 secret-prompt"),
+        ),
+        (
+            {"status_code": 413, "message": "Request exceeds the limit of max_prompt_tokens secret-prompt"},
+            RuntimeError("Session closed before structured output completed"),
+        ),
+    ],
+)
+def test_sdk_context_length_errors_map_to_model_token_cap_budget_limit(sdk, session_error_kwargs, failure):
+    from copilot.session_events import SessionErrorData
+
+    sdk.session_events = (SessionErrorData(**session_error_kwargs),)
+    sdk.failure = failure
+    with pytest.raises(ExecutionLimit) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert raised.value.code == "model_token_cap"
+    assert failure_category(raised.value) is FailureCategory.BUDGET
+    assert "secret-prompt" not in str(raised.value)
+
+
+def test_sdk_jsonrpc_context_length_error_maps_to_model_token_cap(sdk):
+    sdk.failure = _fake_jsonrpc_error(
+        -32602,
+        "Invalid params: prompt tokens exceed context window secret-prompt",
+        {"kind": "context_length_exceeded"},
+    )
+    with pytest.raises(ExecutionLimit) as raised:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert raised.value.code == "model_token_cap"
+    assert failure_category(raised.value) is FailureCategory.BUDGET
+    assert "secret-prompt" not in str(raised.value)

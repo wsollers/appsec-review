@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from .errors import ExecutionContractError, FailureCategory, ModelTimeout, ProviderError, failure_category
+from .errors import ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError, failure_category
 
 
 _CLEANUP_SECONDS = 5
@@ -183,7 +183,29 @@ _AUTH_ERROR_MARKERS = (
 )
 
 
-def _classify_jsonrpc_error(error: BaseException) -> ProviderError:
+_RPC_CONTEXT_LENGTH_CODES = frozenset({
+    "context_length_exceeded",
+    "prompt_too_long",
+    "max_tokens_exceeded",
+    "token_limit_exceeded",
+    "invalid_prompt_length",
+})
+_RPC_CONTEXT_LENGTH_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "maximum context",
+    "max_prompt_tokens",
+    "prompt token limit",
+    "prompt tokens exceed",
+    "prompt is too long",
+    "too many tokens",
+    "input tokens exceed",
+    "exceeds the limit of",
+)
+
+
+def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLimit:
     from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 
     rpc_code = getattr(error, "code", None)
@@ -233,6 +255,12 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError:
                 raw_message=raw_combined or "jsonrpc_error",
             ),
         )
+    if (
+        status_code == 413
+        or kind in _RPC_CONTEXT_LENGTH_CODES
+        or any(marker in lower_msg for marker in _RPC_CONTEXT_LENGTH_MARKERS)
+    ):
+        return ExecutionLimit("model_token_cap")
     if isinstance(rpc_code, int) and not isinstance(rpc_code, bool) and rpc_code in _JSONRPC_CALLER_ERROR_CODES:
         return ProviderError(
             "Copilot RPC request was rejected",

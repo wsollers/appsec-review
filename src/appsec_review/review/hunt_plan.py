@@ -36,7 +36,9 @@ import re
 import subprocess
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from appsec_review.inference.errors import ExecutionLimit, FailureCategory, ModelOutputError, ProviderError
+from appsec_review.inference.errors import (
+    ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+)
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.identity import sha256_hex
@@ -592,54 +594,77 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     """
     fingerprint = plan_fingerprint(brief, settings=settings, profile=profile, guidance=guidance)
     attempts: list[dict[str, Any]] = []
-    policy = RetryPolicy(2, on_invalid_output=True)
+    policy = RetryPolicy(2, on_timeout=True, on_provider_error=True, on_invalid_output=True)
     execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts)
     current, prior = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id), None
+    errors: list[str] = []
+    retry_reason: str | None = None
     plan: ValidatedPlan | None = None
     gap: str | None = None if profile.enabled else f"{FALLBACK_GAP}:model_profile_disabled"
     turn = 0
     for turn in range(1, policy.attempts + 1) if profile.enabled else ():
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
         attempts.append(attempt)
+        over_cap: ModelTokenCapExceeded | None = None
+        result = None
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
-                                    retry_count=turn - 1, retry_reason="schema" if turn > 1 else None)
+                                    retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
             attempt["error"] = type(exc).__name__
-            gap = f"{FALLBACK_GAP}:timeout"
-            break
+            category, candidate_gap = FailureCategory.TIMEOUT, f"{FALLBACK_GAP}:timeout"
+        except ModelTokenCapExceeded as exc:
+            over_cap, result = exc, exc.result
         except ExecutionLimit as exc:
             attempt["error"] = exc.code
             gap = f"{FALLBACK_GAP}:budget"
             break
         except ProviderError as exc:
             attempt["error"] = type(exc).__name__
-            gap = f"{FALLBACK_GAP}:provider_error"
-            break
+            if not exc.retryable:
+                gap = f"{FALLBACK_GAP}:provider_error"
+                break
+            category, candidate_gap = FailureCategory.PROVIDER, f"{FALLBACK_GAP}:provider_error"
         except ModelOutputError:
             attempt["error"] = "ModelOutputError"
             errors, prior = [f"the reply was not one bounded {RESULT_SCHEMA} JSON object"], None
             attempt["errors"] = errors
-        else:
+            category, candidate_gap = FailureCategory.SCHEMA, None
+        if result is not None:
             usage = execution.receipts[-1].usage
             attempt["usage"] = {**usage.actual, "source": usage.source, "unavailable_reason": usage.unavailable_reason}
-            last = turn == policy.attempts
+            if over_cap is not None:
+                attempt["over_cap"] = {
+                    "dimension": over_cap.dimension,
+                    "tokens": over_cap.tokens,
+                    "cap": over_cap.cap,
+                }
+            last = turn == policy.attempts or over_cap is not None
             plan, errors = validate_plan(result.proposal, brief, settings, schemas=schemas, salvage=last)
             if plan is not None:
                 attempt["valid"] = True
                 attempt["notes"] = list(plan.notes)
                 break
             attempt["errors"] = errors
+            if over_cap is not None:
+                attempt["error"] = over_cap.code
+                gap = f"{FALLBACK_GAP}:budget"
+                break
             prior = json.dumps(result.proposal, sort_keys=True, default=str)
+            category, candidate_gap = FailureCategory.SCHEMA, None
         try:
-            retry = execution.retry(turn, FailureCategory.SCHEMA, policy)
+            retry = execution.retry(turn, category, policy)
         except ExecutionLimit:
             gap = f"{FALLBACK_GAP}:budget"
             break
         if not retry:
+            if candidate_gap is not None:
+                gap = candidate_gap
             break
-        current = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id,
-                                repair_errors=errors, prior=prior)
+        retry_reason = category.value
+        if category is FailureCategory.SCHEMA:
+            current = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id,
+                                    repair_errors=errors, prior=prior)
     if plan is None and gap is None:
         gap = f"{FALLBACK_GAP}:{'empty_plan' if any('assigns nothing' in error for attempt in attempts for error in attempt.get('errors', ())) else 'invalid_output'}"
     plan_id = f"plan-{sha256_hex({'fingerprint': fingerprint, 'plan': plan.record()})}" if plan is not None else None

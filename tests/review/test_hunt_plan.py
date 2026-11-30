@@ -240,6 +240,35 @@ def test_run_planner_treats_provider_outages_as_gaps_and_programming_errors_as_f
 
     outcome = run_planner(current, settings=SETTINGS, profile=PROFILE, infer=outage, guidance=GUIDANCE, schemas=SCHEMAS)
     assert outcome.document["status"] == "fallback" and outcome.document["gap"] == "hunt_plan_unavailable:provider_error"
+    assert len(outcome.document["attempts"]) == 2
+
+    calls = 0
+    valid_plan = plan([area("ingress", 1, 1, files=["F1"], functions=["N1"])])
+
+    def transient_timeout(request, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TimeoutError("turn 1 timed out")
+        return ModelResult(valid_plan)
+
+    recovered = run_planner(current, settings=SETTINGS, profile=PROFILE, infer=transient_timeout,
+                            guidance=GUIDANCE, schemas=SCHEMAS)
+    assert recovered.planned and len(recovered.document["attempts"]) == 2
+    assert recovered.document["attempts"][0]["error"] == "TimeoutError"
+
+    always_timeout = run_planner(current, settings=SETTINGS, profile=PROFILE,
+                                 infer=lambda request, **kwargs: (_ for _ in ()).throw(TimeoutError("slow")),
+                                 guidance=GUIDANCE, schemas=SCHEMAS)
+    assert not always_timeout.planned and always_timeout.document["gap"] == "hunt_plan_unavailable:timeout"
+    assert len(always_timeout.document["attempts"]) == 2
+
+    over_cap_plan = run_planner(
+        current, settings=SETTINGS, profile=PROFILE,
+        infer=lambda request, **kwargs: ModelResult(valid_plan, input_tokens=100, output_tokens=PROFILE.max_output_tokens + 500),
+        guidance=GUIDANCE, schemas=SCHEMAS,
+    )
+    assert over_cap_plan.planned and over_cap_plan.document["attempts"][0]["over_cap"]["dimension"] == "output"
 
     def bug(request, **kwargs):
         raise TypeError("contract bug")

@@ -630,6 +630,26 @@ def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_tru
     assert [(gap.gap_class, gap.reason) for gap in ignored.gaps] == [
         (GapClass.BUDGET_GAP, "cap_reached_without_final")]
 
+    # Turn 1 starts well below 85% (15,000 / 128,000), but newly retrieved uncapped payload (~100K tokens)
+    # projects Turn 2 >= 85% of 128,000 so Turn 2 immediately receives final_required=True without byte truncation.
+    huge_blob = "efgh " * 40_000
+
+    class HugeCore(FakeCore):
+        def search(self, *, query, **kw):
+            return self._envelope("search", [{"identity": SINK, "index": "source", "kind": "snippet", "text": huge_blob}])
+
+    projected_infer = ScriptedInfer(
+        ModelResult({"schema": TURN_SCHEMA, **retrieve({"tool": "search", "parameters": {"query": "q1"}})},
+                    input_tokens=15_000, output_tokens=400),
+        final(SINK),
+    )
+    projected = run(tmp_path / "projected-near-cap", projected_infer, core=HugeCore(), cap=default_cap,
+                    cell_spec=spec(max_input_tokens=128_000))
+    assert projected.record.status is CellStatus.SUCCEEDED and projected.result == final(SINK)["result"]
+    projected_turn = projected_infer.requests[1].transcript[-1]
+    assert projected_turn["final_required"] is True
+    assert projected_turn["responses"][0]["results"][0]["text"] == huge_blob
+
 
 def test_reuse_basis_replaces_manifest_and_package_identity_in_the_fingerprint() -> None:
     base = cell_fingerprint(spec(reuse_basis="9" * 64), capability())

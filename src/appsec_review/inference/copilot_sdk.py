@@ -15,7 +15,7 @@ from typing import Any, Sequence
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
-from .errors import ModelTimeout, ProviderError
+from .errors import ExecutionLimit, ModelTimeout, ProviderError
 from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _run, auth_home
 from .usage import Usage, reported_cache_write, token_count, total_reported
 
@@ -151,10 +151,49 @@ _TRANSIENT_MARKERS = (
     "etimedout",
     "socket hang up",
 )
+_CONTEXT_LENGTH_CODES = frozenset({
+    "context_length_exceeded",
+    "prompt_too_long",
+    "max_tokens_exceeded",
+    "token_limit_exceeded",
+    "invalid_prompt_length",
+})
+_CONTEXT_LENGTH_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "maximum context",
+    "max_prompt_tokens",
+    "prompt token limit",
+    "prompt tokens exceed",
+    "prompt is too long",
+    "too many tokens",
+    "input tokens exceed",
+    "exceeds the limit of",
+)
 _EXECUTION_STATUS_RE = re.compile(r"(?:^|\bExecution failed:\s*)([1-5]\d\d)\b")
 
 
-def _classify_session_error(error_data: Any | None, raw_message: str | None = None) -> ProviderError:
+def _context_tier_for_request(model: Any, max_input_tokens: int) -> str | None:
+    token_prices = getattr(getattr(model, "billing", None), "token_prices", None)
+    long_context = getattr(token_prices, "long_context", None) if token_prices is not None else None
+    if long_context is None:
+        return None
+    std_max = getattr(token_prices, "max_prompt_tokens", None)
+    lc_max = getattr(long_context, "max_prompt_tokens", None)
+    if (
+        isinstance(std_max, int)
+        and not isinstance(std_max, bool)
+        and isinstance(lc_max, int)
+        and not isinstance(lc_max, bool)
+        and lc_max > std_max
+        and max_input_tokens > std_max
+    ):
+        return "long_context"
+    return None
+
+
+def _classify_session_error(error_data: Any | None, raw_message: str | None = None) -> ProviderError | ExecutionLimit:
     event_message = str(getattr(error_data, "message", None) or "")
     if raw_message is None:
         raw_message = event_message
@@ -194,6 +233,11 @@ def _classify_session_error(error_data: Any | None, raw_message: str | None = No
                 raw_message=raw_combined,
             ),
         )
+    if (status_code == 413
+            or error_code in _CONTEXT_LENGTH_CODES
+            or provider_error_type in _CONTEXT_LENGTH_CODES
+            or any(marker in combined_msg for marker in _CONTEXT_LENGTH_MARKERS)):
+        return ExecutionLimit("model_token_cap")
     if (status_code == 429
             or error_code in _RATE_LIMIT_CODES
             or provider_error_type in _RATE_LIMIT_CODES
@@ -276,6 +320,10 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                     ),
                 )
 
+        session_kwargs: dict[str, Any] = {}
+        context_tier = _context_tier_for_request(model, request.max_input_tokens)
+        if context_tier is not None:
+            session_kwargs["context_tier"] = context_tier
         session = await client.create_session(
             model=request.model, reasoning_effort=request.reasoning,
             working_directory=working, config_directory=working,
@@ -290,6 +338,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
             model_capabilities=ModelCapabilitiesOverride(limits=ModelLimitsOverride(
                 max_prompt_tokens=request.max_input_tokens, max_output_tokens=request.max_output_tokens)),
             on_event=observe,
+            **session_kwargs,
         )
         session_state = {"entered": False, "disconnected": False}
         async with (
@@ -380,7 +429,7 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         # ordinary turn outcomes, never cancellation, unconfirmed cleanup or programming errors.
         failure = error
         if (observation.policy_refusal is not None
-                and isinstance(error, (ProviderError, ModelTimeout, ModelOutputError))):
+                and isinstance(error, (ProviderError, ModelTimeout, ModelOutputError, ExecutionLimit))):
             failure = observation.policy_refusal
         failure.client_reused = observation.client_reused
         failure.client_cold_start_ms = observation.client_cold_start_ms
