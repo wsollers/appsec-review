@@ -38,7 +38,9 @@ from pathlib import Path
 import subprocess
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from appsec_review.inference.errors import ExecutionLimit, FailureCategory, ModelOutputError, ProviderError
+from appsec_review.inference.errors import (
+    ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+)
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.review import advisories as advisory_reference
@@ -706,12 +708,16 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
     for turn in range(1, policy.attempts + 1):
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
         attempts.append(attempt)
+        over_cap: ModelTokenCapExceeded | None = None
+        result = None
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
                                     retry_count=turn - 1, retry_reason="schema" if turn > 1 else None)
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
             attempt["error"] = f"{type(exc).__name__}"
             return None, attempts, "triage_failed:timeout", turn
+        except ModelTokenCapExceeded as exc:
+            over_cap, result = exc, exc.result
         except ExecutionLimit as exc:
             attempt["error"] = exc.code
             return None, attempts, "triage_failed:budget", turn
@@ -722,10 +728,16 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             attempt["error"] = "ModelOutputError"
             errors, prior = [f"the reply was not one bounded {RESULT_SCHEMA} JSON object"], None
             attempt["errors"] = errors
-        else:
+        if result is not None:
             usage = execution.receipts[-1].usage
             attempt["usage"] = {**usage.actual, "source": usage.source,
                                 "unavailable_reason": usage.unavailable_reason}
+            if over_cap is not None:
+                attempt["over_cap"] = {
+                    "dimension": over_cap.dimension,
+                    "tokens": over_cap.tokens,
+                    "cap": over_cap.cap,
+                }
             if usage.source == "replay":
                 attempt["replayed_usage"] = {"input_tokens": usage.input_tokens,
                                             "output_tokens": usage.output_tokens,
@@ -738,6 +750,9 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 attempt["valid"] = True
                 return items, attempts, None, turn
             attempt["errors"] = errors
+            if over_cap is not None:
+                attempt["error"] = over_cap.code
+                return None, attempts, "triage_failed:budget", turn
             prior = json.dumps(result.proposal, sort_keys=True, default=str)
         try:
             retry = execution.retry(turn, FailureCategory.SCHEMA, policy)

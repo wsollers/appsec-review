@@ -23,7 +23,9 @@ import subprocess
 from typing import Any, Protocol
 
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionContractError, ExecutionLimit, FailureCategory, ProviderError
+from appsec_review.inference.errors import (
+    ExecutionContractError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
+)
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.inference.usage import total_reported
 from appsec_review.storage import atomic_bytes, canonical_json
@@ -210,7 +212,11 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                           "tool_catalog": tool_catalog(), "max_queries": profile.max_queries,
                           "max_turns": profile.max_turns}}
     for turn_number in range(1, profile.max_turns + 1):
-        final_required = turn_number == profile.max_turns or attempt.queries >= profile.max_queries
+        final_required = (
+            turn_number == profile.max_turns
+            or attempt.queries >= profile.max_queries
+            or bool(transcript and transcript[-1].get("final_required"))
+        )
         request = ReviewModelRequest(
             schema=TURN_SCHEMA, role=ROLE, persona="", stack_profile="", guidance_bundle_sha256=guidance.sha256,
             guidance_text=guidance.text, task_input=task_input, transcript=tuple(transcript),
@@ -222,6 +228,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                                  "retrievals": []}
         attempt.turns.append(entry)
         receipt_count = len(engine.receipts)
+        over_cap: ModelTokenCapExceeded | None = None
         try:
             response = engine.call(infer, request, timeout_seconds=profile.timeout_seconds,
                                    retry_count=number - 1, retry_reason=retry_reason)
@@ -237,6 +244,8 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             attempt.status, attempt.reason = "failed", f"provider_error:{type(exc).__name__}"
             attempt.failure = exc
             return attempt
+        except ModelTokenCapExceeded as exc:
+            over_cap, response = exc, exc.result
         except ExecutionLimit as exc:
             attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
             return attempt
@@ -250,6 +259,16 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
         entry["response_sha256"] = _sha(response.raw_response if response.raw_response is not None
                                         else response.proposal)
         turn, error = _parse_turn(response.proposal)
+        if over_cap is not None:
+            entry["over_cap"] = {
+                "dimension": over_cap.dimension,
+                "tokens": over_cap.tokens,
+                "cap": over_cap.cap,
+            }
+            attempt.failure = over_cap
+            if error or turn.get("action") != "final":
+                attempt.status, attempt.reason = "cap_reached", over_cap.code
+                return attempt
         if error:
             attempt.status, attempt.reason, attempt.repair_errors = "invalid", "malformed_turn", (error,)
             return attempt
@@ -305,11 +324,23 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                     return attempt
             responses.append({"index": index, **outcome})
         transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+        added_bytes = len(json.dumps({"turn": turn, "responses": responses}, default=str).encode("utf-8"))
+        projected_input_tokens = (
+            (entry["input_tokens"] + (added_bytes + 1) // 2)
+            if isinstance(entry.get("input_tokens"), int)
+            else None
+        )
+        input_near_cap = (
+            projected_input_tokens is not None
+            and profile.max_input_tokens > 0
+            and projected_input_tokens >= int(profile.max_input_tokens * 0.85)
+        )
         transcript.append({"turn": turn_number, "from": "application", "responses": responses,
                            "remaining_queries": max(0, profile.max_queries - attempt.queries),
                            "remaining_turns": profile.max_turns - turn_number,
-                           "final_required": turn_number + 1 == profile.max_turns
-                           or attempt.queries >= profile.max_queries})
+                           "final_required": (turn_number + 1 == profile.max_turns
+                                              or attempt.queries >= profile.max_queries
+                                              or input_near_cap)})
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 

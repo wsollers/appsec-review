@@ -409,6 +409,13 @@ def test_poc_large_declaration_response_is_not_truncated_and_token_cap_stops_att
     assert stopped.status == "failed" and len(over_script.calls) == 1
     assert stopped.attempts[-1].reason == "model_token_cap"
 
+    over_final = Script(ModelResult(relay.answer(), input_tokens=1500, output_tokens=20_000))
+    kept = writer.run_writer(BRIEF, guidance=writer.Guidance("", "a" * 64),
+        settings=with_models(max_input_tokens=2000, max_output_tokens=8000),
+        infer=over_final, reader=reader, schemas=SCHEMAS, claim_id=CLAIM)
+    assert kept.status == "answered" and len(over_final.calls) == 1
+    assert kept.attempts[-1].turns[-1]["over_cap"] == {"dimension": "output", "tokens": 20_000, "cap": 8000}
+
 
 def test_remediation_output_token_cap_retains_usage_of_rejected_final():
     from appsec_review.config.remediation import RemediationModel

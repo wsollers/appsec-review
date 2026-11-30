@@ -569,9 +569,24 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
             return attempt
         transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+        added_bytes = len(
+            json.dumps(
+                {"turn": turn, "responses": responses},
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            ).encode("utf-8")
+        )
+        added_tokens = (added_bytes + 1) // 2
+        reported_input_tokens = entry.get("input_tokens")
+        projected_input_tokens = (
+            reported_input_tokens + added_tokens
+            if type(reported_input_tokens) is int
+            else added_tokens
+        )
         input_near_cap = (
-            type(entry.get("input_tokens")) is int
-            and entry["input_tokens"] >= int(spec.max_input_tokens * 0.85)
+            (type(reported_input_tokens) is int or added_tokens >= int(spec.max_input_tokens * 0.85))
+            and projected_input_tokens >= int(spec.max_input_tokens * 0.85)
         )
         transcript.append({
             "turn": turn_number, "from": "application", "responses": responses,
