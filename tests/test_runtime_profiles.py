@@ -162,6 +162,7 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
         assert actual["max_output_tokens"] == 64000, item
         assert actual["timeout_seconds"] >= 600, item
     assert after["jobs"]["job_owasp_control_assessment"]["settings"]["max_turns"] == 8
+    assert after["jobs"]["job_project_build"]["settings"]["model"]["retries"] == 2
     review_settings = after["jobs"][JOB]["settings"]
     assert review_settings["lanes"] == {
         **before["jobs"][JOB]["settings"]["lanes"],
@@ -533,3 +534,66 @@ def test_run_profile_reads_the_frozen_configuration(tmp_path: Path) -> None:
     assert model_contract.run_profile(tmp_path) == "dev"
     with pytest.raises(ValueError):
         model_contract.run_profile(tmp_path / "missing")
+
+
+@pytest.mark.parametrize("profile", [
+    "dev", "prod", "wsollers1-dev",
+    "copilot-dev", "copilot-prod", "copilot-carbon-prod",
+    "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5",
+])
+def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
+    tmp_path: Path, monkeypatch, profile: str
+) -> None:
+    from types import SimpleNamespace
+    from appsec_review.config.loader import PROFILES
+    from appsec_review.jobs.job_ci_configuration_analysis import job as ci_job
+    from appsec_review.jobs.job_evidence_collection import job as evidence_job
+    from appsec_review.jobs.job_security_tagging import job as tagging_job
+    from appsec_review.orchestration.topology import enabled_wave1_dependencies
+    from appsec_review.runtime.registry import builtin_registry
+    from appsec_review.runtime.runner import JobRunner
+    from appsec_review.runtime.selection import active_job_ids
+
+    assert profile in PROFILES
+    fingerprint = "a" * 64
+    monkeypatch.setattr(ci_job, "load_target_catalog",
+                        lambda *_a, **_kw: SimpleNamespace(source_fingerprint=fingerprint))
+    monkeypatch.setattr(evidence_job, "load_target_catalog",
+                        lambda *_a, **_kw: SimpleNamespace(source_fingerprint=fingerprint))
+    monkeypatch.setattr(evidence_job, "load_accepted_plan",
+                        lambda *_a, **_kw: {"source_fingerprint": fingerprint})
+    monkeypatch.setattr(tagging_job, "resolve_context_manifest", lambda *_a, **_kw: {})
+
+    registry = builtin_registry()
+    loaded = load_config(ROOT / "appsec-review.toml", profile=profile)
+    runs_dir = tmp_path / f"runs-{profile}"
+    config = replace(loaded, runtime=replace(loaded.runtime, runs_dir=runs_dir))
+    deps = enabled_wave1_dependencies(set(active_job_ids(config, config.jobs)), set(registry.job_ids()))
+    assert deps is not None
+    enabled = sorted(deps)
+    assert len(enabled) == 44
+
+    runner = JobRunner(config)
+    run_id = "2026-11-30-0001"
+    run_root = runs_dir / run_id
+    target = tmp_path / "target"
+    target.mkdir(exist_ok=True)
+    for job_id in enabled:
+        job = registry.build(job_id)
+        attempt_rel = f"data/jobs/{job_id}/attempts/attempt_0001"
+        (run_root / attempt_rel / "logs").mkdir(parents=True, exist_ok=True)
+        context = runner._context(
+            job,
+            {
+                "run_id": run_id,
+                "attempt_id": "attempt_0001",
+                "attempt_path": attempt_rel,
+                "trigger": "dagster",
+                "resolved_config_sha256": config.resolved_sha256,
+                "target_root": str(target),
+                "source_fingerprint": fingerprint,
+                "upstream_handoffs": {dep: {} for dep in deps[job_id]},
+            },
+        )
+        for validator in job.input_validators:
+            validator(context, None)

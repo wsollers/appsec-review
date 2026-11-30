@@ -733,8 +733,11 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                   dockerfile: bytes, diagnostics: Mapping[str, Any], attempts: list[Mapping[str, Any]],
                   repair_number: int, infer: Infer) -> Mapping[str, Any]:
     model = unit.job.config.settings["model"]
-    from appsec_review.inference.errors import ModelOutputError
-    from appsec_review.inference.execution import CallContext, Execution
+    from dataclasses import replace
+    from appsec_review.inference.errors import (
+        ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+    )
+    from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
     persona, role, guidance, guidance_sha = _repair_guidance(unit, str(action["family"]), model)
     summary = {
         "schema": "appsec-review/build-image-repair-request/1",
@@ -751,7 +754,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
         "prior_attempts": attempts[-10:],
         "guidance_bundle_sha256": guidance_sha,
     }
-    request = ModelRequest(
+    base_request = ModelRequest(
         schema=REPAIR_SCHEMA, persona=persona, role=role, guidance=guidance, summary=summary,
         allowed_scanners=(), allowed_build_systems=(str(action["build_system"]),),
         allowed_components=(), allowed_paths=tuple(str(value) for value in recipe.get("dependency_files", ())),
@@ -759,21 +762,45 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
         model=str(model["model"]), reasoning=str(model["reasoning"]),
         max_input_tokens=int(model["max_input_tokens"]), max_output_tokens=int(model["max_output_tokens"]),
     )
-    engine = Execution(timeout_seconds=int(model["timeout_seconds"]), max_calls=1,
+    retries = int(model.get("retries", 0))
+    timeout_seconds = int(model["timeout_seconds"])
+    policy = RetryPolicy(retries + 1, True, True, True)
+    engine = Execution(timeout_seconds=max(1, policy.attempts) * timeout_seconds,
+                       max_calls=policy.attempts,
                        guidance_sha256=guidance_sha,
                        context=CallContext(unit.job.run_root, unit.job.run_id, "job_project_build",
                                            unit.job.attempt_id, "repair", str(action["build_unit_id"]),
                                            build_unit_id=str(action["build_unit_id"])))
-    result = engine.call(infer, request, timeout_seconds=int(model["timeout_seconds"]))
-    if result.raw_response is not None:
-        atomic_bytes(unit.unit_root / str(action["build_unit_id"]) /
-                     f"repair-{repair_number:03d}" / "model-response.txt",
-                     result.raw_response.encode("utf-8")[:2 * 1024 * 1024])
-    errors = validate_repair_proposal(result.proposal, recipe=recipe,
-                                      build_system=str(action["build_system"]))
-    if errors:
-        raise ModelOutputError("; ".join(errors))
-    return result.proposal
+    request = base_request
+    retry_reason: str | None = None
+    last_error: BaseException | None = None
+    for attempt in range(1, policy.attempts + 1):
+        validation_errors: tuple[str, ...] = ()
+        try:
+            result = engine.call(infer, request, timeout_seconds=timeout_seconds,
+                                 retry_count=attempt - 1, retry_reason=retry_reason)
+            if result.raw_response is not None:
+                atomic_bytes(unit.unit_root / str(action["build_unit_id"]) /
+                             f"repair-{repair_number:03d}" / "model-response.txt",
+                             result.raw_response.encode("utf-8")[:2 * 1024 * 1024])
+            errors = validate_repair_proposal(result.proposal, recipe=recipe,
+                                              build_system=str(action["build_system"]))
+            if errors:
+                validation_errors = tuple(errors[:8])
+                raise ModelOutputError("; ".join(errors))
+            return result.proposal
+        except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+            last_error = exc
+            if not engine.retry(attempt, exc, policy):
+                raise
+            retry_reason = failure_category(exc).value
+            if isinstance(exc, ModelOutputError):
+                feedback = validation_errors or ("response did not match the build-image-repair JSON contract",)
+                request = replace(base_request, repair_errors=feedback)
+            else:
+                request = base_request
+    assert last_error is not None
+    raise last_error
 
 
 def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile: BuildProfile,
@@ -986,13 +1013,21 @@ def _validate_config(context, _result) -> None:
     model = context.config.settings.get("model")
     required_model = {"enabled", "provider", "model", "reasoning", "max_input_tokens",
                       "max_output_tokens", "timeout_seconds"}
-    if not isinstance(model, Mapping) or set(model) != required_model:
+    optional_model = {"retries"}
+    if (not isinstance(model, Mapping)
+            or not required_model <= set(model)
+            or not set(model) <= (required_model | optional_model)):
         raise ValueError("project-build repair model settings are invalid")
+    if any(not isinstance(model[key], str) or not model[key].strip()
+           for key in ("provider", "model", "reasoning")):
+        raise ValueError("project-build repair model identity fields must be non-empty strings")
     if type(model["enabled"]) is not bool:
         raise ValueError("project-build repair model enabled must be boolean")
     if any(type(model[key]) is not int or model[key] <= 0 for key in
            ("max_input_tokens", "max_output_tokens", "timeout_seconds")):
         raise ValueError("project-build repair model limits must be positive integers")
+    if "retries" in model and (type(model["retries"]) is not int or not 0 <= model["retries"] <= 10):
+        raise ValueError("project-build repair model retries must be an integer between 0 and 10")
 
 
 def _image_dict(image: Any, user: str) -> dict[str, Any]:

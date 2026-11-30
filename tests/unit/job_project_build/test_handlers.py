@@ -901,3 +901,105 @@ def test_step_handlers_plan_image_static_probe_build_dispatch_and_publish(
     }
     connected_probe = err_units["probe.native"].handler(err_ctx)
     assert connected_probe["terminal_status"] == "NOT_APPLICABLE" and connected_probe["probe_count"] == 0
+
+def test_infer_repair_honors_optional_model_retries(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.inference.errors import ProviderError
+    from appsec_review.observability import PipelineLog
+    from appsec_review.runtime import execution_safety as safety
+
+    ctx = _unit_context(tmp_path)
+    (ctx.job.target_root / "requirements.txt").write_text("pytest==8.0.0\n", encoding="utf-8")
+    recipe = _sample_recipe("python")
+    action = {
+        "build_unit_id": BUILD_UNIT, "family": "python", "root": ".", "build_system": "python",
+        "recipe": recipe, "package_hints": ["libssl-dev"],
+    }
+    valid_proposal = {
+        "schema": REPAIR_SCHEMA,
+        "system_packages": ["libssl-dev"],
+        "environment": {},
+        "package_manager": None,
+        "dependency_restores": [],
+        "reason": "install libssl-dev",
+    }
+
+    # Default model settings omit 'retries' -> 0 retries (single call)
+    single_calls = []
+
+    def _transient_fail(req, *, timeout_seconds):
+        single_calls.append(req)
+        raise ProviderError("transient transport blip", retryable=True)
+
+    with pytest.raises(ProviderError, match="transient transport blip"):
+        _infer_repair(
+            ctx, action=action, recipe=recipe, dockerfile=b"FROM base\n",
+            diagnostics={"terminal_status": "FAILED"}, attempts=[], repair_number=1, infer=_transient_fail,
+        )
+    assert len(single_calls) == 1
+
+    # With retries=2: retries transient provider error and invalid proposal, succeeding on attempt 3
+    retry_ctx = _unit_context(tmp_path / "with-retries")
+    retry_ctx.job.config.settings["model"] = {**retry_ctx.job.config.settings["model"], "retries": 2}
+    retry_calls = []
+    secret = "private-provider-diagnostic-payload"
+
+    def _flaky_infer(req, *, timeout_seconds):
+        retry_calls.append(req)
+        if len(retry_calls) == 1:
+            raise ProviderError(secret, retryable=True)
+        if len(retry_calls) == 2:
+            return ModelResult(
+                proposal={**valid_proposal, "system_packages": ["bad;pkg"]},
+                input_tokens=4, output_tokens=4, cache_tokens=0,
+            )
+        return ModelResult(proposal=valid_proposal, input_tokens=6, output_tokens=6, cache_tokens=0)
+
+    got = _infer_repair(
+        retry_ctx, action=action, recipe=recipe, dockerfile=b"FROM base\n",
+        diagnostics={"terminal_status": "FAILED"}, attempts=[], repair_number=1, infer=_flaky_infer,
+    )
+    assert got == valid_proposal
+    assert len(retry_calls) == 3
+    assert retry_calls[0].repair_errors == ()
+    assert retry_calls[1].repair_errors == ()
+    assert retry_calls[2].repair_errors and "system_packages" in retry_calls[2].repair_errors[0]
+    receipts = [
+        json.loads(p.read_bytes())
+        for p in sorted((retry_ctx.job.run_root / "data" / "inference-executions").rglob("*.json"))
+    ]
+    assert [item["retry_count"] for item in receipts] == [0, 1, 2]
+    assert [item["retry_reason"] for item in receipts] == [None, "provider", "schema"]
+    assert secret not in PipelineLog(retry_ctx.job.run_root).path.read_text(encoding="utf-8")
+
+    # Non-retryable ProviderError is never retried even when retries > 0
+    fatal_ctx = _unit_context(tmp_path / "fatal-provider")
+    fatal_ctx.job.config.settings["model"] = {**fatal_ctx.job.config.settings["model"], "retries": 2}
+    fatal_calls = []
+
+    def _fatal_infer(req, *, timeout_seconds):
+        fatal_calls.append(req)
+        raise ProviderError("auth rejected", retryable=False)
+
+    with pytest.raises(ProviderError, match="auth rejected"):
+        _infer_repair(
+            fatal_ctx, action=action, recipe=recipe, dockerfile=b"FROM base\n",
+            diagnostics={"terminal_status": "FAILED"}, attempts=[], repair_number=1, infer=_fatal_infer,
+        )
+    assert len(fatal_calls) == 1
+
+    # First-error mode (safety.active()) suppresses retries even when retries > 0
+    first_err_ctx = _unit_context(tmp_path / "first-error")
+    first_err_ctx.job.config.settings["model"] = {**first_err_ctx.job.config.settings["model"], "retries": 2}
+    monkeypatch.setattr(safety, "active", lambda: True)
+    first_err_calls = []
+
+    def _schema_err(req, *, timeout_seconds):
+        first_err_calls.append(req)
+        raise ModelOutputError("malformed reply")
+
+    with pytest.raises(ModelOutputError, match="malformed reply"):
+        _infer_repair(
+            first_err_ctx, action=action, recipe=recipe, dockerfile=b"FROM base\n",
+            diagnostics={"terminal_status": "FAILED"}, attempts=[], repair_number=1, infer=_schema_err,
+        )
+    assert len(first_err_calls) == 1

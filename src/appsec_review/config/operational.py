@@ -389,6 +389,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_project_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'model', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'model', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_project_build', ('settings', 'model', 'retries'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_project_build', ('settings', 'model', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'output_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'repair_attempts'), category='coverage', value_type='positive_integer'),

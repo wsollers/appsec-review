@@ -77,6 +77,23 @@ def test_shipped_configuration_passes_validation() -> None:
     _validate_config(_context(_real_job()), None)
 
 
+@pytest.mark.parametrize("profile", ["dev", "prod", "copilot-dev-astra-6.2", "copilot-dev-opus-5.5"])
+def test_validation_accepts_shipped_and_copilot_profiles(profile: str) -> None:
+    job = load_config(ROOT / "appsec-review.toml", profile=profile).job("job_project_build")
+    if profile.startswith("copilot-"):
+        assert job.settings["model"]["retries"] == 2
+    else:
+        assert "retries" not in job.settings["model"]
+    _validate_config(_context(job), None)
+
+
+@pytest.mark.parametrize("retries", [0, 2, 10])
+def test_validation_accepts_optional_model_retries_bounds(retries: int) -> None:
+    job = _real_job()
+    settings = {**job.settings, "model": {**job.settings["model"], "retries": retries}}
+    _validate_config(_context(SimpleNamespace(settings=settings, steps=job.steps, step=job.step)), None)
+
+
 def test_validation_refuses_a_changed_topology_or_task_order() -> None:
     job = _real_job()
     reordered = SimpleNamespace(settings=job.settings, steps={k: job.steps[k] for k in reversed(list(job.steps))},
@@ -101,11 +118,20 @@ def test_validation_refuses_a_changed_topology_or_task_order() -> None:
     ({"repair_attempts": True}, "repair_attempts must be an integer between 3 and 10"),
     ({"model": {"enabled": True}}, "repair model settings are invalid"),
     ({"model": "__drop_timeout__"}, "repair model settings are invalid"),
+    ({"model": {"__set__": {"unknown_key": 1}}}, "repair model settings are invalid"),
+    ({"model": {"__set__": {"provider": "  "}}}, "repair model identity fields must be non-empty strings"),
+    ({"model": {"__set__": {"model": 123}}}, "repair model identity fields must be non-empty strings"),
     ({"model": {"__set__": {"enabled": "true"}}}, "repair model enabled must be boolean"),
     ({"model": {"__set__": {"max_output_tokens": 0}}}, "repair model limits must be positive integers"),
     ({"model": {"__set__": {"timeout_seconds": "180"}}}, "repair model limits must be positive integers"),
+    ({"model": {"__set__": {"retries": True}}}, "repair model retries must be an integer between 0 and 10"),
+    ({"model": {"__set__": {"retries": -1}}}, "repair model retries must be an integer between 0 and 10"),
+    ({"model": {"__set__": {"retries": 11}}}, "repair model retries must be an integer between 0 and 10"),
+    ({"model": {"__set__": {"retries": "2"}}}, "repair model retries must be an integer between 0 and 10"),
 ], ids=["force-string", "attempts-low", "attempts-high", "attempts-bool", "model-partial", "model-missing-key",
-        "model-enabled", "model-zero", "model-string"])
+        "model-unknown-key", "model-empty-provider", "model-nonstring-name",
+        "model-enabled", "model-zero", "model-string",
+        "model-retries-bool", "model-retries-negative", "model-retries-high", "model-retries-string"])
 def test_validation_refuses_malformed_settings(settings_change, message) -> None:
     job = _real_job()
     settings = dict(job.settings)
