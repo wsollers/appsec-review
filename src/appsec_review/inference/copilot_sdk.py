@@ -110,6 +110,8 @@ async def _delete_after_use(client, session_id: str, working: str, state: dict[s
 _DISCONNECTED_SESSION_MESSAGES = frozenset({
     "Session closed before response completed",
     "Session aborted before response completed",
+    "Session closed before structured output completed",
+    "Session aborted before structured output completed",
     "Autopilot request failed",
     "Session is disconnected",
 })
@@ -226,13 +228,8 @@ def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
     return review_user_text(request)
 
 
-@dataclass
-class _TurnObservation(ConnectionObservation):
-    policy_refusal: ProviderError | None = None
-
-
 async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int,
-                observation: _TurnObservation) -> ModelResult:
+                observation: ConnectionObservation) -> ModelResult:
     client, catalog = await _connection(observation)
     async with _managed(_private_directory("appsec-copilot-turn-"), "turn directory") as working:
         from copilot.session import (
@@ -313,14 +310,22 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                     raise original from failure
                 raise
             except RuntimeError as exc:
-                if type(exc) is RuntimeError and str(exc) in _DISCONNECTED_SESSION_MESSAGES:
-                    if last_session_error is not None:
-                        raise _classify_session_error(last_session_error) from None
-                    raise ProviderError(
-                        "Copilot session disconnected before response completed",
-                        retryable=True,
-                        code="network",
-                    ) from None
+                if type(exc) is RuntimeError:
+                    msg = str(exc)
+                    if msg in _DISCONNECTED_SESSION_MESSAGES:
+                        if last_session_error is not None:
+                            raise _classify_session_error(last_session_error) from None
+                        raise ProviderError(
+                            "Copilot session disconnected before response completed",
+                            retryable=True,
+                            code="network",
+                        ) from None
+                    if msg.startswith("Session error:"):
+                        raise _classify_session_error(last_session_error, msg) from None
+                    if msg == "Run completed without a structured assistant response":
+                        if last_session_error is not None:
+                            raise _classify_session_error(last_session_error) from None
+                        raise ModelOutputError("Copilot returned no final assistant message") from None
                 raise
             except Exception as exc:
                 if type(exc) is Exception and (last_session_error is not None or str(exc).startswith("Session error:")):
@@ -365,7 +370,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
             return Usage.from_result(result).normalize(result)
 
 def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
-    observation = _TurnObservation()
+    observation = ConnectionObservation()
     try:
         result = _run(_send(request, timeout_seconds, observation), timeout_seconds)
         if observation.policy_refusal is not None:

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+import json
 import math
 import os
 from pathlib import Path
@@ -87,7 +89,20 @@ async def _client():
         )
         # Register stop before startup: cancellation can interrupt __aenter__ after spawning the CLI.
         async with _managed(_stopping(client), "client"):
-            await client.start()
+            try:
+                await client.start()
+            except RuntimeError as exc:
+                if type(exc) is RuntimeError:
+                    msg = str(exc)
+                    if msg == "Timeout waiting for CLI server to start":
+                        raise ModelTimeout("Copilot CLI startup timed out") from None
+                    if (
+                        msg == "CLI process exited before announcing port"
+                        or msg.startswith("Process exited with ")
+                        or isinstance(exc.__cause__, BrokenPipeError)
+                    ):
+                        raise ProviderError("Copilot connection failed", code="network", retryable=True) from None
+                raise
             status = await client.get_auth_status()
             if not status.isAuthenticated:
                 raise ProviderError("Copilot worker subscription login is required in APPSEC_COPILOT_HOME",
@@ -155,13 +170,113 @@ def _cancel_tasks(loop, tasks, deadline):
 class ConnectionObservation:
     client_reused: bool | None = None
     client_cold_start_ms: int | None = None
+    policy_refusal: ProviderError | None = None
 
 
-def _is_sdk_transport_error(error: BaseException) -> bool:
+_JSONRPC_CALLER_ERROR_CODES = frozenset({-32700, -32600, -32601, -32602})
+_AUTH_ERROR_MARKERS = (
+    "not authenticated",
+    "unauthenticated",
+    "unauthorized",
+    "authentication failed",
+    "invalid token",
+)
+
+
+def _classify_jsonrpc_error(error: BaseException) -> ProviderError:
+    from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
+
+    rpc_code = getattr(error, "code", None)
+    message = str(getattr(error, "message", None) or "").strip()
+    data = getattr(error, "data", None)
+    data_text = ""
+    kind = ""
+    status_code: int | None = None
+    if isinstance(data, Mapping):
+        kind = str(data.get("kind") or "").strip().lower()
+        raw_status = data.get("status_code") if "status_code" in data else data.get("status")
+        if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+            status_code = raw_status
+        data_text = json.dumps(data, sort_keys=True, default=str)
+    elif data is not None:
+        data_text = str(data).strip()
+
+    if not kind and "{" in message:
+        tail = message[message.find("{"):]
+        try:
+            parsed = json.loads(tail)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, Mapping):
+            kind = str(parsed.get("kind") or "").strip().lower()
+            raw_status = parsed.get("status_code") if "status_code" in parsed else parsed.get("status")
+            if status_code is None and isinstance(raw_status, int) and not isinstance(raw_status, bool):
+                status_code = raw_status
+
+    raw_combined = f"{message}\n{data_text}".strip() if data_text else message
+    lower_msg = raw_combined.lower()
+
+    if is_cyber_policy_rejection(
+        status_code=status_code,
+        error_code=kind or None,
+        message=raw_combined,
+    ):
+        return ProviderError(
+            "Copilot provider blocked the request under content policy",
+            retryable=False,
+            code="content_filter",
+            policy_detail=build_policy_detail(
+                provider="copilot-sdk",
+                status_code=status_code,
+                error_code="jsonrpc_error",
+                error_type=kind or None,
+                raw_message=raw_combined or "jsonrpc_error",
+            ),
+        )
+    if isinstance(rpc_code, int) and not isinstance(rpc_code, bool) and rpc_code in _JSONRPC_CALLER_ERROR_CODES:
+        return ProviderError(
+            "Copilot RPC request was rejected",
+            retryable=False,
+            code="rpc_invalid_request",
+        )
+    if (
+        status_code in (401, 403)
+        or kind in {"auth", "authentication", "authorization"}
+        or any(marker in lower_msg for marker in _AUTH_ERROR_MARKERS)
+    ):
+        return ProviderError(
+            "Copilot worker authentication failed",
+            retryable=False,
+            code="authentication_missing",
+        )
+    if (
+        status_code == 429
+        or kind in {"rate_limit", "rate_limit_exceeded", "too_many_requests"}
+        or "rate limit" in lower_msg
+        or "too many requests" in lower_msg
+    ):
+        return ProviderError(
+            "Copilot provider rate limit exceeded",
+            retryable=True,
+            code="rate_limit",
+        )
+    return ProviderError(
+        "Copilot RPC request failed",
+        retryable=True,
+        code="network",
+    )
+
+
+def _classify_sdk_error(error: BaseException) -> BaseException:
     if isinstance(error, (ConnectionError, EOFError)):
-        return True
+        return ProviderError("Copilot connection failed", code="network", retryable=True)
     cls = type(error)
-    return cls.__module__.startswith("copilot") and cls.__name__ == "ProcessExitedError"
+    if cls.__module__.startswith("copilot"):
+        if cls.__name__ == "ProcessExitedError":
+            return ProviderError("Copilot connection failed", code="network", retryable=True)
+        if cls.__name__ == "JsonRpcError":
+            return _classify_jsonrpc_error(error)
+    return error
 
 
 class _Worker:
@@ -282,8 +397,7 @@ class _Worker:
             original = (error.__cause__ if isinstance(error.__cause__, _UnconfirmedTeardown)
                         else ModelTimeout("Copilot call timed out"))
         except BaseException as error:
-            original = (ProviderError("Copilot connection failed", code="network", retryable=True)
-                        if _is_sdk_transport_error(error) else error)
+            original = _classify_sdk_error(error)
         else:
             original = None
 
