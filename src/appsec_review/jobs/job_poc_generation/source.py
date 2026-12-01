@@ -14,7 +14,14 @@ import re
 from typing import Any, Protocol
 
 from .policy import ENTRY_NAMES, Violation
-from .settings import PocGenerationSettings
+from .settings import (
+    Bounds,
+    Brief as BriefSettings,
+    Build as BuildSettings,
+    ModelProfile,
+    PocGenerationSettings,
+    Policy,
+)
 from .statuses import DECLINES
 
 ANSWER_SCHEMA_NAME = "writer-answer"
@@ -116,6 +123,104 @@ def assemble(answer: WriterAnswer, settings: PocGenerationSettings, *, claim_id:
     return "\n".join([*lines, "", answer.test_source.strip("\n"), "", answer.control_source.strip("\n"), ""])
 
 
+_DEFAULT_PACKAGE_ID = "finding_lead-" + "0" * 64
+_DEFAULT_STD_HEADERS = (
+    "array", "cstddef", "cstdint", "cstring", "limits", "string", "string_view",
+    "utility", "vector", "stddef.h", "stdint.h", "stdbool.h", "string.h", "limits.h",
+)
+_DEFAULT_PROJECT_HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx")
+
+
+def default_writer_settings() -> PocGenerationSettings:
+    """Fallback settings matching ``appsec-review.toml`` when ``writer`` helpers run standalone."""
+    return PocGenerationSettings(
+        enabled=True,
+        workers=1,
+        max_candidates=16,
+        accepted_judge_verdicts=("red_correct", "not_convened"),
+        models={
+            "default": ModelProfile(
+                provider="claude-cli",
+                model="claude-haiku-5-5",
+                reasoning="high",
+                max_input_tokens=32000,
+                max_output_tokens=8000,
+                max_queries=8,
+                max_turns=6,
+                timeout_seconds=600,
+            ),
+        },
+        writer_profile="default",
+        max_attempts=2,
+        retry_on_timeout=True,
+        retry_on_provider_error=True,
+        retry_on_invalid_output=True,
+        bounds=Bounds(
+            max_function_lines=80,
+            max_file_bytes=16384,
+            max_includes=12,
+            max_list_items=8,
+            max_text_chars=600,
+            max_string_literal_bytes=256,
+            max_loop_iterations=4096,
+            max_array_elements=65536,
+            max_violations=50,
+        ),
+        policy=Policy(
+            allowed_std_headers=_DEFAULT_STD_HEADERS,
+            project_header_suffixes=_DEFAULT_PROJECT_HEADER_SUFFIXES,
+            call_allowlist=(),
+            type_allowlist=(),
+            call_denylist={},
+            project_calls="sink_and_path",
+        ),
+        build=BuildSettings(
+            compile_check=False,
+            command_timeout_seconds=60,
+            output_bytes=65536,
+            workspace_file_limit=10000,
+            workspace_bytes_limit=104857600,
+            ast_compilers={"c": "clang", "cxx": "clang++"},
+            debug_flags=("-g",),
+            sanitizer_flags=("-fsanitize=address",),
+            runtime_libraries=(),
+            runtime_symbol_prefixes=(),
+            object_limit=1024,
+            scratch_directory=".appsec-poc",
+        ),
+        brief=BriefSettings(
+            view_bytes=16384,
+            view_source_lines=80,
+            view_type_declarations=8,
+            declaration_lines=30,
+            max_brief_bytes=49152,
+            max_source_files=16,
+        ),
+    )
+
+
+def _prose_fields(answer: WriterAnswer) -> tuple[tuple[str, str], ...]:
+    return (
+        *((f"setup[{index}]", text) for index, text in enumerate(answer.setup)),
+        ("expected_observation", answer.expected_observation),
+        ("notes", answer.notes),
+        *(
+            (f"breakpoints[{index}]", f"{item['function']} {item['why']}")
+            for index, item in enumerate(answer.breakpoints)
+        ),
+    )
+
+
+def _include_syntax_error(include: str, settings: PocGenerationSettings) -> str | None:
+    if include in settings.policy.allowed_std_headers:
+        return None
+    if not _HEADER_NAME.match(include) or ".." in include.split("/") or len(include) > 128:
+        return f"{include[:80]!r} is not a plain relative header name"
+    if not any(include.endswith(suffix) for suffix in settings.policy.project_header_suffixes):
+        return f"{include} is neither an allowed standard header nor a project header name"
+    return None
+
+
 def check_answer(answer: WriterAnswer, settings: PocGenerationSettings, resolver: HeaderResolver | None
                  ) -> list[Violation]:
     """Violations that need no compiler: names, sizes, encoding, preprocessing and includes."""
@@ -158,19 +263,21 @@ def check_answer(answer: WriterAnswer, settings: PocGenerationSettings, resolver
         seen.add(include)
         if include in settings.policy.allowed_std_headers:
             continue
-        if not _HEADER_NAME.match(include) or ".." in include.split("/") or len(include) > 128:
-            add("include", f"{include[:80]!r} is not a plain relative header name")
-        elif not any(include.endswith(suffix) for suffix in settings.policy.project_header_suffixes):
-            add("include", f"{include} is neither an allowed standard header nor a project header name")
+        syntax_error = _include_syntax_error(include, settings)
+        if syntax_error is not None:
+            add("include", syntax_error)
         elif resolver is None or resolver.resolve(include) is None:
             add("include", f"{include} is not a header of the project build that contains the sink")
     for label, items in (("setup", answer.setup), ("breakpoints", answer.breakpoints)):
         if len(items) > bounds.max_list_items:
             add("size", f"{label} has {len(items)} items; the bound is {bounds.max_list_items}")
-    for text in (*answer.setup, answer.expected_observation, answer.notes,
-                 *(f"{item['function']} {item['why']}" for item in answer.breakpoints)):
+    for field_name, text in _prose_fields(answer):
         if len(text) > bounds.max_text_chars:
-            add("size", f"a prose field exceeds {bounds.max_text_chars} characters")
+            add(
+                "size",
+                f"a prose field exceeds {bounds.max_text_chars} characters "
+                f"({field_name} has {len(text)} characters)",
+            )
             break
     return found
 
@@ -179,6 +286,92 @@ def file_violations(text: str, settings: PocGenerationSettings) -> list[Violatio
     if len(text.encode("utf-8")) > settings.bounds.max_file_bytes:
         return [Violation("size", f"the generated file exceeds {settings.bounds.max_file_bytes} bytes")]
     return []
+
+
+def prebuild_answer_errors(
+    result: Any,
+    settings: PocGenerationSettings | None = None,
+    *,
+    claim_id: str = "",
+    package_id: str = "",
+) -> list[str]:
+    """Deterministic pre-build bounds and syntax errors repairable inside ``write.poc_writer``.
+
+    Security validator verdicts (such as ``ENTRY_NAMES`` like ``main``, inline assembly, and
+    build-resolved header membership) remain non-repairable ``policy_denied`` checks in
+    ``validate.policy``. Valid project header spellings are accepted here without a ``HeaderResolver``.
+    """
+    if not isinstance(result, Mapping) or decline_of(result) is not None:
+        return []
+    active = settings if settings is not None else default_writer_settings()
+    bounds = active.bounds
+    answer = WriterAnswer.from_result(result)
+    errors: list[str] = []
+
+    max_functions = getattr(bounds, "max_functions", 2)
+    if isinstance(max_functions, int) and len(answer.functions) > max_functions:
+        errors.append(f"answer defines {len(answer.functions)} functions; bounds.max_functions is {max_functions}")
+
+    for field_name, name in (("test_function.name", answer.test_name), ("negative_control.name", answer.control_name)):
+        if name in ENTRY_NAMES:
+            continue
+        if not NAME.fullmatch(name):
+            errors.append(f"{field_name} must match poc_<lowercase_words>; got {name[:80]!r}")
+    if answer.test_name == answer.control_name and answer.test_name not in ENTRY_NAMES:
+        errors.append("test_function.name and negative_control.name must be different")
+
+    for field_name, name, text in (
+        ("test_function", answer.test_name, answer.test_source),
+        ("negative_control", answer.control_name, answer.control_source),
+    ):
+        lines = text.strip("\n").count("\n") + 1 if text.strip() else 0
+        if not text.strip():
+            errors.append(f"{field_name}.source ({name}) has no source")
+        if lines > bounds.max_function_lines:
+            errors.append(
+                f"{field_name}.source ({name}) has {lines} lines; bounds.max_function_lines is {bounds.max_function_lines}"
+            )
+        if _CONTROL.search(text) or any(ord(character) > 126 for character in text):
+            errors.append(f"{field_name}.source ({name}) contains a control or non-ASCII character; use plain ASCII only")
+        if "#" in text or "%:" in text or "??" in text:
+            errors.append(
+                f"{field_name}.source ({name}) contains preprocessor syntax; list headers in test_function.includes instead"
+            )
+        if _PRAGMA.search(text):
+            errors.append(f"{field_name}.source ({name}) uses a pragma operator")
+        if name not in ENTRY_NAMES and text.strip() and not re.search(rf"\b{re.escape(name)}\s*\(", text):
+            errors.append(f"the source of {name} does not define a function of that name")
+
+    seen: set[str] = set()
+    if len(answer.includes) > bounds.max_includes:
+        errors.append(f"test_function.includes has {len(answer.includes)} items; bounds.max_includes is {bounds.max_includes}")
+    for include in answer.includes:
+        if include in seen:
+            errors.append(f"include {include} is listed twice")
+        seen.add(include)
+        syntax_error = _include_syntax_error(include, active)
+        if syntax_error is not None:
+            errors.append(f"include {syntax_error}")
+
+    for label, items in (("setup", answer.setup), ("breakpoints", answer.breakpoints)):
+        if len(items) > bounds.max_list_items:
+            errors.append(f"{label} has {len(items)} items; bounds.max_list_items is {bounds.max_list_items}")
+
+    for field_name, text in _prose_fields(answer):
+        if len(text) > bounds.max_text_chars:
+            detail = (
+                f"{field_name} (function + ' ' + why)"
+                if field_name.startswith("breakpoints[")
+                else field_name
+            )
+            errors.append(f"{detail} is {len(text)} characters; bounds.max_text_chars is {bounds.max_text_chars}")
+
+    effective_package_id = package_id or _DEFAULT_PACKAGE_ID
+    assembled = assemble(answer, active, claim_id=claim_id, package_id=effective_package_id)
+    if file_violations(assembled, active):
+        byte_count = len(assembled.encode("utf-8"))
+        errors.append(f"assembled PoC file is {byte_count} bytes; bounds.max_file_bytes is {bounds.max_file_bytes}")
+    return errors
 
 
 def answer_errors(result: Any) -> list[str]:

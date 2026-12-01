@@ -281,3 +281,198 @@ def test_the_receipt_holds_hashes_and_counts_never_prompts_or_source(reader, gui
     text = json.dumps(receipt)
     assert "memset" not in text and "parse_header" not in text and "Proof-of-concept" not in text
     assert all(len(turn["request_sha256"]) == 64 and len(turn["response_sha256"]) == 64 for turn in attempt["turns"])
+
+
+# ------------------------------------------------------------------------------ pre-build bounds & repair
+
+
+def with_bounds(**changes) -> PocGenerationSettings:
+    table = deepcopy(poc_support.settings_table())
+    table["bounds"].update(changes)
+    return PocGenerationSettings.from_mapping(table)
+
+
+def test_task_input_discloses_poc_bounds_on_turn_one(reader, guidance) -> None:
+    script = Script(relay.answer())
+    outcome = run(script, reader, guidance)
+    assert outcome.status == "answered"
+    (request, _timeout), = script.requests
+    bounds = request.task_input["bounds"]
+    assert bounds["max_text_chars"] == SETTINGS.bounds.max_text_chars == 600
+    assert bounds["max_list_items"] == SETTINGS.bounds.max_list_items == 8
+    assert bounds["max_includes"] == SETTINGS.bounds.max_includes == 12
+    assert bounds["max_functions"] == 2
+    assert bounds["max_function_lines"] == SETTINGS.bounds.max_function_lines == 80
+    assert bounds["max_file_bytes"] == SETTINGS.bounds.max_file_bytes == 16384
+    assert "600 characters" in request.task_input["fixture_contract"]
+
+
+@pytest.mark.parametrize(
+    ("mutate_field", "expected_label", "expected_len"),
+    [
+        ("expected_observation", "expected_observation", 642),
+        ("notes", "notes", 615),
+        ("setup", "setup[1]", 608),
+        ("breakpoints", "breakpoints[0]", len(f"{relay.SINK} " + ("w" * 610))),
+    ],
+)
+def test_overlong_prose_on_attempt_one_triggers_attempt_two_repair_with_field_specific_feedback(
+    reader, guidance, mutate_field: str, expected_label: str, expected_len: int
+) -> None:
+    overlong = deepcopy(relay.answer())
+    if mutate_field == "expected_observation":
+        overlong["result"]["expected_observation"] = "x" * expected_len
+    elif mutate_field == "notes":
+        overlong["result"]["notes"] = "n" * expected_len
+    elif mutate_field == "setup":
+        overlong["result"]["setup"] = ["short step", "s" * expected_len]
+    elif mutate_field == "breakpoints":
+        overlong["result"]["breakpoints"] = [{"function": relay.SINK, "line": 9, "why": "w" * 610}]
+
+    # Mirror run 2026-12-01-0001: attempt 1 retrieves once then emits a final answer whose prose > 600 chars.
+    script = Script(
+        retrieve({"tool": "find_declaration", "parameters": {"name": "Header"}}),
+        overlong,
+        relay.answer(),
+    )
+    outcome = run(script, reader, guidance)
+    assert outcome.status == "answered"
+    assert [attempt.status for attempt in outcome.attempts] == ["invalid", "answered"]
+    assert outcome.attempts[0].reason == "final_result_rejected"
+    repair = outcome.attempts[0].repair_errors
+    assert any(
+        expected_label in item and str(expected_len) in item and "bounds.max_text_chars is 600" in item
+        for item in repair
+    ), repair
+    attempt_two_turn_one, _ = script.requests[2]
+    assert attempt_two_turn_one.repair_errors == repair
+
+
+def test_list_include_line_and_assembled_file_bounds_repair_cleanly_before_validate_policy(
+    reader, guidance
+) -> None:
+    # 1. max_list_items on setup/breakpoints
+    too_many_steps = deepcopy(relay.answer())
+    too_many_steps["result"]["setup"] = [f"step {idx}" for idx in range(9)]
+    script = Script(too_many_steps, relay.answer())
+    outcome = run(script, reader, guidance)
+    assert outcome.status == "answered" and outcome.attempts[0].reason == "final_result_rejected"
+    assert any("setup has 9 items; bounds.max_list_items is 8" in item for item in outcome.attempts[0].repair_errors)
+
+    # 2. Malformed/duplicate/excess includes are rejected in writer, while valid project header spellings pass
+    bad_includes = relay.answer(includes=("cstring", "cstring", "../escape.hpp", "notes.txt"))
+    with_workspace_hdr = relay.answer(includes=("cstring", "include/relay/relay.hpp"))
+    script = Script(bad_includes, with_workspace_hdr)
+    outcome = writer.run_writer(
+        BRIEF, guidance=guidance, settings=None, infer=script, reader=reader, schemas=SCHEMAS, claim_id=CLAIM
+    )
+    assert outcome.status == "answered" and [a.status for a in outcome.attempts] == ["invalid", "answered"]
+    joined = " | ".join(outcome.attempts[0].repair_errors)
+    assert "listed twice" in joined and "plain relative header name" in joined and "project header name" in joined
+
+    # 3. max_function_lines and assembled max_file_bytes
+    padded_body = "void poc_parse_header_overlong_name() {\n" + ("    int x = 0; (void)x;\n" * 12) + "}"
+    line_bound = with_bounds(max_function_lines=10)
+    script = Script(relay.answer(test=padded_body), relay.answer())
+    outcome = run(script, reader, guidance, line_bound)
+    assert outcome.status == "answered" and outcome.attempts[0].reason == "final_result_rejected"
+    assert any("bounds.max_function_lines is 10" in item for item in outcome.attempts[0].repair_errors)
+
+    byte_bound = with_bounds(max_file_bytes=520)
+    compact_test = "void poc_parse_header_overlong_name() {}"
+    compact_ctrl = "void poc_parse_header_name_fits() {}"
+    script = Script(relay.answer(), relay.answer(test=compact_test, control=compact_ctrl, includes=("cstring",)))
+    outcome = run(script, reader, guidance, byte_bound)
+    assert outcome.status == "answered" and outcome.attempts[0].reason == "final_result_rejected"
+    assert any("bounds.max_file_bytes is 520" in item for item in outcome.attempts[0].repair_errors)
+
+
+def test_check_answer_and_file_violations_stay_intact_as_validate_policy_defense_in_depth(tmp_path) -> None:
+    from appsec_review.jobs.job_poc_generation.source import WriterAnswer, assemble, check_answer, file_violations
+
+    workspace, manifest = poc_support.relay_workspace(tmp_path / "w")
+    headers = Headers(poc_support.relay_unit(workspace, manifest))
+    overlong = deepcopy(relay.answer()["result"])
+    overlong["expected_observation"] = "z" * 601
+    parsed = WriterAnswer.from_result(overlong)
+    violations = check_answer(parsed, SETTINGS, headers)
+    assert [v.rule for v in violations] == ["size"]
+    assert "expected_observation has 601 characters" in violations[0].message
+
+    tiny_file_settings = with_bounds(max_file_bytes=400)
+    assembled = assemble(WriterAnswer.from_result(relay.answer()["result"]), tiny_file_settings,
+                         claim_id=CLAIM, package_id="finding_lead-" + "1" * 64)
+    assert [v.rule for v in file_violations(assembled, tiny_file_settings)] == ["size"]
+
+
+def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(tmp_path) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from appsec_review.jobs.job_poc_generation import job as poc_job
+    from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
+    from appsec_review.jobs.job_poc_generation.statuses import COMPILE_VERIFIED, POLICY_DENIED
+    from tests.unit.job_poc_generation.test_job_units import (
+        _candidate_dict,
+        _compiling_config,
+        _fast_workspace,
+        _job_context,
+        _verified_inputs,
+        _view_with_resolved_labels,
+    )
+
+    workspace, manifest = _fast_workspace(tmp_path / "ws")
+    unit = poc_support.relay_unit(workspace, manifest)
+    fake_exec = poc_support.FakeExecutor(ast=poc_support.ast_document("good"))
+    ctx = _job_context(tmp_path / "job_run", config=_compiling_config())
+    candidate = _candidate_dict(1)
+    pkg = {
+        "package_id": candidate["package_id"],
+        "neighborhood": {"function": {"name": relay.SINK, "path": "src/packet.cpp", "start_line": 8, "end_line": 20}},
+    }
+    verified = _verified_inputs(ctx.run_root, [candidate], {1: pkg})
+    fake_builds = AcceptedBuilds(
+        unit.workspace.parent,
+        loader=lambda _r: {"receipts": [], "language_build_handoff_sha256": "b" * 64},
+    )
+    fake_builds.locate = lambda _p: SimpleNamespace(unit=unit, reason="", code="found")  # type: ignore[method-assign]
+
+    good_attempt_two = deepcopy(relay.answer())
+    good_attempt_two["result"]["claim"] = candidate["claim_id"]
+    overlong_attempt_one = deepcopy(good_attempt_two)
+    overlong_attempt_one["result"]["expected_observation"] = "e" * 650
+    script = Script(
+        retrieve({"tool": "find_declaration", "parameters": {"name": "Header"}}),
+        overlong_attempt_one,
+        good_attempt_two,
+    )
+
+    built_job = poc_job.build_job(
+        infer=script,
+        executor_factory=lambda _u, _p: fake_exec,
+        builds_factory=lambda _r: fake_builds,
+        core_factory=lambda _r, _m: SimpleNamespace(),
+        view_factory=lambda *_a, **_kw: _view_with_resolved_labels(),
+        repository_root=ROOT,
+    )
+    accepted_ptr = SimpleNamespace(path="jobs/rev/latest.json", sha256="a" * 64)
+    with (
+        patch("appsec_review.jobs.job_poc_generation.inputs.verify_inputs", return_value=verified),
+        patch("appsec_review.jobs.job_poc_generation.job.accepted_handoff", return_value=accepted_ptr),
+    ):
+        result = built_job.handler(ctx)
+
+    assert result["status"] != "FAILED", result.get("failed_units")
+    pub = result["outputs"]["publish.publish_handoff"]
+    assert pub["terminal_status"] == "SUCCEEDED"
+    assert pub["counts"]["by_status"][COMPILE_VERIFIED] == 1
+    assert pub["counts"]["by_status"][POLICY_DENIED] == 0
+    write_doc = poc_job.read_bound_json(ctx.run_root, result["outputs"]["write.poc_writer"]["artifact"])
+    receipt_ref = write_doc["entries"][candidate["claim_id"]]["receipt"]
+    receipt = poc_job.read_bound_json(ctx.run_root, receipt_ref)
+    assert [a["status"] for a in receipt["attempts"]] == ["invalid", "answered"]
+    assert receipt["attempts"][0]["reason"] == "final_result_rejected"
+    assert any(
+        "expected_observation is 650 characters; bounds.max_text_chars is 600" in err
+        for err in receipt["attempts"][0]["repair_errors"]
+    )
