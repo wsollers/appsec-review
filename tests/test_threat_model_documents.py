@@ -129,7 +129,9 @@ def test_counts_match_the_documents() -> None:
     assert result["counts"] == {
         "processes": kinds.count("process"), "data_stores": kinds.count("data_store"),
         "external_entities": kinds.count("external_entity"), "flows": len(dfd["flows"]),
-        "boundaries": len(dfd["boundaries"]), "entry_points": len(model["entry_points"]),
+        "boundaries": len(dfd["boundaries"]), "pieces": len(model["pieces"]),
+        "roles": len(model["roles"]), "assumptions": len(model["assumptions"]),
+        "entry_points": len(model["entry_points"]),
         "actors": len(model["actors"]), "assets": 0, "threats": len(model["threats"]),
         "unknowns": len(dfd["unknowns"]) + len(model["unknowns"]), "gaps": len(result["gaps"]),
         "evidence_references": len(evidence["references"]),

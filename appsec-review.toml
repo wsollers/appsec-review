@@ -1089,14 +1089,15 @@ workers = 1
 [jobs.job_review_prioritization.steps.publish.tasks.index_priority]
 [jobs.job_review_prioritization.steps.publish.tasks.publish_handoff]
 
-# Generated DFD and threat model (docs/operations/threat-model-generation.md): deterministic, reads
-# accepted evidence only, publishes artifact-only routing context. Disabled until the owner enables it.
+# Generated DFD and STRIDE threat model (docs/operations/threat-model-generation.md): deterministic,
+# reads accepted evidence only, publishes overall and per-piece threat models, SVG diagrams, TMT .tm7,
+# and OTM v0.2.0 routing context.
 [jobs.job_threat_model_generation]
 name = "threat_model_generation"
 workers = 2
 
 [jobs.job_threat_model_generation.settings]
-enabled = false
+enabled = true
 max_processes = 200
 max_entry_points = 4000
 max_flows = 8000
@@ -1104,6 +1105,33 @@ max_threats = 4000
 max_query_rows = 2000
 max_evidence_refs_per_element = 8
 max_render_nodes = 120
+max_data_stores = 200
+max_external_entities = 200
+max_boundaries = 200
+max_assets = 500
+max_roles = 100
+max_assumptions = 300
+max_pieces = 32
+min_piece_elements = 1
+max_threats_per_piece = 500
+max_evidence_refs_per_threat = 6
+max_mitigation_refs_per_threat = 6
+max_link_depth = 16
+max_callee_queries = 256
+max_owasp_records = 4000
+max_declaration_records = 4000
+max_svg_nodes = 120
+max_svg_edges = 300
+svg_canvas_max_width = 3200
+svg_canvas_max_height = 2400
+max_tm7_threats = 4000
+max_core_bundle_kb = 6144
+emit_element_stride_threats = true
+emit_piece_models = true
+emit_tm7 = true
+emit_otm = true
+emit_svg = true
+require_deployment_inventory = false
 
 [jobs.job_threat_model_generation.settings.reservation]
 cpu = 2

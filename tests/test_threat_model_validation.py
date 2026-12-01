@@ -229,3 +229,43 @@ def test_schema_violation_is_rejected_before_the_cross_checks() -> None:
     del dfd["elements"][0]["evidence"][:]
     with pytest.raises(ValueError, match="violates its schema"):
         validate_documents(dfd, model, evidence, result)
+
+
+def test_storage_and_subsystem_boundaries_allow_uncrossed_enclosures_while_pieces_roles_and_assumptions_check_refs() -> None:
+    dfd, model, evidence, result = _published()
+    proc_id = dfd["elements"][0]["id"]
+    ev = dfd["elements"][0]["evidence"][0]
+    storage_tb = {
+        "id": "tb:" + "a" * 16,
+        "kind": "storage",
+        "inside": [proc_id],
+        "basis": "derived",
+        "evidence": [ev],
+        "name": "Storage zone",
+    }
+    dfd["boundaries"] = sorted([*dfd["boundaries"], storage_tb], key=lambda item: item["id"])
+    result["counts"]["boundaries"] = len(dfd["boundaries"])
+    validate_documents(dfd, model, evidence, result)
+
+    # A network boundary with no crossing flow is rejected.
+    bad_dfd = copy.deepcopy(dfd)
+    for item in bad_dfd["boundaries"]:
+        if item["id"] == storage_tb["id"]:
+            item["kind"] = "network"
+    with pytest.raises(ValueError, match="no flow crosses"):
+        validate_documents(bad_dfd, model, evidence, result)
+
+    # Duplicate piece slugs are rejected.
+    p1 = {
+        "id": "piece:" + "1" * 16, "slug": "auth", "kind": "authentication", "name": "Auth 1",
+        "summary": "Auth", "element_ids": [proc_id], "flow_ids": [], "boundary_ids": [],
+        "entry_point_ids": [], "asset_ids": [], "role_ids": [], "assumption_ids": [], "threat_ids": [],
+        "basis": "derived", "evidence": [ev],
+    }
+    p2 = {**copy.deepcopy(p1), "id": "piece:" + "2" * 16, "kind": "authorization"}
+    dup_model = copy.deepcopy(model)
+    dup_result = copy.deepcopy(result)
+    dup_model["pieces"] = [p1, p2]
+    dup_result["counts"]["pieces"] = 2
+    with pytest.raises(ValueError, match="repeats the slug auth"):
+        validate_documents(dfd, dup_model, evidence, dup_result)

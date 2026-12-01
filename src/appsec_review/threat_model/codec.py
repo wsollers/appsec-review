@@ -14,9 +14,10 @@ from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Actor, Asset, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow,
-    InputLedgerRow, InputState, Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, Publication,
-    Stride, Threat, ThreatState, Unknown, UnknownKind,
+    Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
+    BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow, InputLedgerRow, InputState,
+    Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, PieceKind, Publication, Role, RoleKind,
+    SecurityProperty, Stride, SystemPiece, Threat, ThreatPriority, ThreatState, TrustLevel, Unknown, UnknownKind,
 )
 
 T = TypeVar("T")
@@ -97,20 +98,20 @@ def element_from_plain(value: Any) -> Element:
     record = _object(value, Element)
     return Element(record["id"], ElementKind(record["kind"]), record["name"], NameBasis(record["name_basis"]),
                    Basis(record["basis"]), _evidence(record["evidence"]), record["attributes"],
-                   _texts(record["component_ids"], "component_ids"))
+                   _texts(record["component_ids"], "component_ids"), _texts(record["piece_ids"], "piece_ids"))
 
 
 def flow_from_plain(value: Any) -> Flow:
     record = _object(value, Flow)
     return Flow(record["id"], record["source"], record["target"], Interaction(record["interaction"]),
                 Basis(record["basis"]), _evidence(record["evidence"]), _texts(record["crosses"], "crosses"),
-                record["data"], record["attributes"])
+                record["data"], record["attributes"], _texts(record["piece_ids"], "piece_ids"))
 
 
 def boundary_from_plain(value: Any) -> Boundary:
     record = _object(value, Boundary)
     return Boundary(record["id"], BoundaryKind(record["kind"]), _texts(record["inside"], "inside"),
-                    Basis(record["basis"]), _evidence(record["evidence"]))
+                    Basis(record["basis"]), _evidence(record["evidence"]), record["name"])
 
 
 def entry_point_from_plain(value: Any) -> EntryPoint:
@@ -128,8 +129,44 @@ def actor_from_plain(value: Any) -> Actor:
 
 def asset_from_plain(value: Any) -> Asset:
     record = _object(value, Asset)
-    return Asset(record["id"], record["name"], _texts(record["held_by"], "held_by"), Basis(record["basis"]),
-                 _evidence(record["evidence"]))
+    return Asset(
+        record["id"], record["name"], _texts(record["held_by"], "held_by"), Basis(record["basis"]),
+        _evidence(record["evidence"]), AssetKind(record["asset_kind"]), AssetSensitivity(record["sensitivity"]),
+        _each(record["cia_concerns"], "cia_concerns", SecurityProperty),
+    )
+
+
+def role_from_plain(value: Any) -> Role:
+    record = _object(value, Role)
+    return Role(
+        record["id"], record["name"], RoleKind(record["kind"]), TrustLevel(record["trust_level"]),
+        record["description"], _texts(record["actor_ids"], "actor_ids"),
+        _texts(record["allowed_entry_point_ids"], "allowed_entry_point_ids"),
+        _texts(record["boundary_ids"], "boundary_ids"), _texts(record["piece_ids"], "piece_ids"),
+        Basis(record["basis"]), _evidence(record["evidence"]),
+    )
+
+
+def assumption_from_plain(value: Any) -> Assumption:
+    record = _object(value, Assumption)
+    return Assumption(
+        record["id"], AssumptionCategory(record["category"]), AssumptionState(record["state"]),
+        record["statement"], record["rationale"], record["impact_if_false"], record["validation_guidance"],
+        _texts(record["subject_ids"], "subject_ids"), _texts(record["piece_ids"], "piece_ids"),
+        Basis(record["basis"]), _evidence(record["evidence"]),
+    )
+
+
+def piece_from_plain(value: Any) -> SystemPiece:
+    record = _object(value, SystemPiece)
+    return SystemPiece(
+        record["id"], record["slug"], PieceKind(record["kind"]), record["name"], record["summary"],
+        _texts(record["element_ids"], "element_ids"), _texts(record["flow_ids"], "flow_ids"),
+        _texts(record["boundary_ids"], "boundary_ids"), _texts(record["entry_point_ids"], "entry_point_ids"),
+        _texts(record["asset_ids"], "asset_ids"), _texts(record["role_ids"], "role_ids"),
+        _texts(record["assumption_ids"], "assumption_ids"), _texts(record["threat_ids"], "threat_ids"),
+        Basis(record["basis"]), _evidence(record["evidence"]),
+    )
 
 
 def mitigation_from_plain(value: Any) -> Mitigation:
@@ -139,12 +176,17 @@ def mitigation_from_plain(value: Any) -> Mitigation:
 
 def threat_from_plain(value: Any) -> Threat:
     record = _object(value, Threat)
-    return Threat(record["id"], ThreatState(record["state"]), Stride(record["stride"]), record["template_id"],
-                  record["title"], record["question"], _texts(record["element_ids"], "element_ids"),
-                  _texts(record["flow_ids"], "flow_ids"), _texts(record["boundary_ids"], "boundary_ids"),
-                  _evidence(record["evidence"]), _texts(record["obligations"], "obligations"),
-                  mitigation_from_plain(record["mitigation"]),
-                  tuple(_array(record["related_controls"], "related_controls")), record["crosswalk"])
+    return Threat(
+        record["id"], ThreatState(record["state"]), Stride(record["stride"]), record["template_id"],
+        record["title"], record["question"], _texts(record["element_ids"], "element_ids"),
+        _texts(record["flow_ids"], "flow_ids"), _texts(record["boundary_ids"], "boundary_ids"),
+        _evidence(record["evidence"]), _texts(record["obligations"], "obligations"),
+        mitigation_from_plain(record["mitigation"]),
+        tuple(_array(record["related_controls"], "related_controls")), record["crosswalk"],
+        _texts(record["asset_ids"], "asset_ids"), _texts(record["role_ids"], "role_ids"),
+        _texts(record["assumption_ids"], "assumption_ids"), _texts(record["piece_ids"], "piece_ids"),
+        ThreatPriority(record["priority"]), record["precondition"], record["impact_summary"],
+    )
 
 
 def threats_from_plain(value: Any) -> tuple[Threat, ...]:
@@ -157,17 +199,26 @@ def origin_from_plain(value: Any) -> Origin:
 
 def assembly_from_plain(value: Any) -> Assembly:
     record = _object(value, Assembly)
-    return Assembly(_each(record["elements"], "elements", element_from_plain),
-                    _each(record["flows"], "flows", flow_from_plain),
-                    _each(record["boundaries"], "boundaries", boundary_from_plain),
-                    _each(record["entry_points"], "entry_points", entry_point_from_plain),
-                    _each(record["actors"], "actors", actor_from_plain),
-                    _each(record["unknowns"], "unknowns", unknown_from_plain), _gaps(record["gaps"], "gaps"))
+    return Assembly(
+        _each(record["elements"], "elements", element_from_plain),
+        _each(record["flows"], "flows", flow_from_plain),
+        _each(record["boundaries"], "boundaries", boundary_from_plain),
+        _each(record["entry_points"], "entry_points", entry_point_from_plain),
+        _each(record["actors"], "actors", actor_from_plain),
+        _each(record["unknowns"], "unknowns", unknown_from_plain),
+        _gaps(record["gaps"], "gaps"),
+        _each(record["assets"], "assets", asset_from_plain),
+        _each(record["roles"], "roles", role_from_plain),
+        _each(record["assumptions"], "assumptions", assumption_from_plain),
+        _each(record["pieces"], "pieces", piece_from_plain),
+        _texts(record["supplied_documents"], "supplied_documents"),
+    )
 
 
 __all__ = [
-    "actor_from_plain", "assembly_from_plain", "asset_from_plain", "boundary_from_plain", "element_from_plain",
-    "entry_point_from_plain", "evidence_ref_from_plain", "fact_from_plain", "flow_from_plain", "lane_result_from_plain",
-    "ledger_row_from_plain", "mitigation_from_plain", "origin_from_plain", "publication_from_plain",
-    "threat_from_plain", "threats_from_plain", "unknown_from_plain",
+    "actor_from_plain", "assembly_from_plain", "asset_from_plain", "assumption_from_plain", "boundary_from_plain",
+    "element_from_plain", "entry_point_from_plain", "evidence_ref_from_plain", "fact_from_plain", "flow_from_plain",
+    "lane_result_from_plain", "ledger_row_from_plain", "mitigation_from_plain", "origin_from_plain",
+    "piece_from_plain", "publication_from_plain", "role_from_plain", "threat_from_plain", "threats_from_plain",
+    "unknown_from_plain",
 ]

@@ -21,12 +21,12 @@
     "path_access": "file_read",
     "sql_query": "datastore_query",
     "code_injection": "code_load",
-    "deserialization": null,
+    "deserialization": "deserialize",
     "integer_conversion": null,
     "crypto_misuse": null,
     "log_output": null,
     "server_side_request": "network_connect",
-    "xml_external_entity": null,
+    "xml_external_entity": "deserialize",
     "ldap_query": "datastore_query",
     "xpath_query": null,
     "html_output": null,
@@ -51,6 +51,26 @@
       "interaction": "network_receive"
     },
     {
+      "category": "middleware",
+      "surface": "request_pipeline",
+      "interaction": "http_request_handle"
+    },
+    {
+      "category": "parser",
+      "surface": "protobuf",
+      "interaction": "deserialize"
+    },
+    {
+      "category": "parser",
+      "surface": "yaml",
+      "interaction": "deserialize"
+    },
+    {
+      "category": "privilege_shift",
+      "surface": "access_control_bypass",
+      "interaction": "auth_verify"
+    },
+    {
       "category": "privilege_shift",
       "surface": "impersonation",
       "interaction": "privilege_change"
@@ -67,8 +87,23 @@
     },
     {
       "category": "sensitive_wrapper",
+      "surface": "crypto",
+      "interaction": "secret_read"
+    },
+    {
+      "category": "sensitive_wrapper",
+      "surface": "deserialization",
+      "interaction": "deserialize"
+    },
+    {
+      "category": "sensitive_wrapper",
       "surface": "ffi",
       "interaction": "code_load"
+    },
+    {
+      "category": "sensitive_wrapper",
+      "surface": "xml",
+      "interaction": "deserialize"
     },
     {
       "category": "sink",
@@ -79,6 +114,11 @@
       "category": "sink",
       "surface": "command_exec",
       "interaction": "process_spawn"
+    },
+    {
+      "category": "sink",
+      "surface": "deserialization",
+      "interaction": "deserialize"
     },
     {
       "category": "sink",
@@ -118,6 +158,21 @@
   ],
   "callees": [
     {
+      "name": "BinaryFormatter",
+      "interaction": "deserialize",
+      "languages": [
+        "csharp"
+      ]
+    },
+    {
+      "name": "CheckPasswordHash",
+      "interaction": "auth_verify",
+      "languages": [
+        "go",
+        "python"
+      ]
+    },
+    {
       "name": "CreateProcessA",
       "interaction": "process_spawn",
       "languages": [
@@ -150,6 +205,20 @@
       ]
     },
     {
+      "name": "GetSecretAsync",
+      "interaction": "secret_read",
+      "languages": [
+        "csharp"
+      ]
+    },
+    {
+      "name": "HandleFunc",
+      "interaction": "http_request_handle",
+      "languages": [
+        "go"
+      ]
+    },
+    {
       "name": "LoadLibraryA",
       "interaction": "code_load",
       "languages": [
@@ -160,6 +229,28 @@
     {
       "name": "LoadLibraryW",
       "interaction": "code_load",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "MapGrpcService",
+      "interaction": "rpc_handle",
+      "languages": [
+        "csharp"
+      ]
+    },
+    {
+      "name": "ObjectInputStream",
+      "interaction": "deserialize",
+      "languages": [
+        "java"
+      ]
+    },
+    {
+      "name": "PEM_read_PrivateKey",
+      "interaction": "secret_read",
       "languages": [
         "c",
         "cpp"
@@ -198,11 +289,33 @@
       ]
     },
     {
+      "name": "RegisterServer",
+      "interaction": "rpc_handle",
+      "languages": [
+        "go"
+      ]
+    },
+    {
       "name": "SSL_read",
       "interaction": "network_receive",
       "languages": [
         "c",
         "cpp"
+      ]
+    },
+    {
+      "name": "SSL_write",
+      "interaction": "network_send",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "ServeHTTP",
+      "interaction": "http_request_handle",
+      "languages": [
+        "go"
       ]
     },
     {
@@ -214,8 +327,31 @@
       ]
     },
     {
+      "name": "Unmarshal",
+      "interaction": "deserialize",
+      "languages": [
+        "go"
+      ]
+    },
+    {
+      "name": "VerifyToken",
+      "interaction": "auth_verify",
+      "languages": [
+        "csharp",
+        "go"
+      ]
+    },
+    {
       "name": "WSARecv",
       "interaction": "network_receive",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "WSASend",
+      "interaction": "network_send",
       "languages": [
         "c",
         "cpp"
@@ -243,6 +379,13 @@
       "languages": [
         "c",
         "cpp"
+      ]
+    },
+    {
+      "name": "add_secure_port",
+      "interaction": "rpc_handle",
+      "languages": [
+        "python"
       ]
     },
     {
@@ -283,6 +426,20 @@
       "languages": [
         "c",
         "cpp"
+      ]
+    },
+    {
+      "name": "doGet",
+      "interaction": "http_request_handle",
+      "languages": [
+        "java"
+      ]
+    },
+    {
+      "name": "doPost",
+      "interaction": "http_request_handle",
+      "languages": [
+        "java"
       ]
     },
     {
@@ -510,6 +667,14 @@
       ]
     },
     {
+      "name": "pam_authenticate",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "pipe",
       "interaction": "local_ipc",
       "languages": [
@@ -539,6 +704,14 @@
       "languages": [
         "c",
         "cpp"
+      ]
+    },
+    {
+      "name": "read_private_key",
+      "interaction": "secret_read",
+      "languages": [
+        "python",
+        "rust"
       ]
     },
     {
@@ -662,6 +835,13 @@
       ]
     },
     {
+      "name": "unserialize",
+      "interaction": "deserialize",
+      "languages": [
+        "php"
+      ]
+    },
+    {
       "name": "write",
       "interaction": "file_write",
       "languages": [
@@ -680,12 +860,20 @@
       "category": "scripting"
     },
     {
+      "match": "argon2*",
+      "category": "auth"
+    },
+    {
       "match": "avro*",
       "category": "serialization"
     },
     {
       "match": "axios",
       "category": "http_client"
+    },
+    {
+      "match": "bcrypt*",
+      "category": "auth"
     },
     {
       "match": "bearssl",
@@ -734,6 +922,10 @@
     {
       "match": "cpr",
       "category": "http_client"
+    },
+    {
+      "match": "cryptography",
+      "category": "crypto"
     },
     {
       "match": "curl",
@@ -792,6 +984,10 @@
       "category": "serialization"
     },
     {
+      "match": "jose*",
+      "category": "auth"
+    },
+    {
       "match": "json-c",
       "category": "serialization"
     },
@@ -800,12 +996,24 @@
       "category": "serialization"
     },
     {
+      "match": "jsonwebtoken",
+      "category": "auth"
+    },
+    {
+      "match": "jwt*",
+      "category": "auth"
+    },
+    {
       "match": "leveldb",
       "category": "database"
     },
     {
       "match": "libarchive*",
       "category": "compression"
+    },
+    {
+      "match": "libargon2*",
+      "category": "auth"
     },
     {
       "match": "libbrotli*",
@@ -828,6 +1036,10 @@
       "category": "serialization"
     },
     {
+      "match": "libgcrypt*",
+      "category": "crypto"
+    },
+    {
       "match": "libgnutls*",
       "category": "tls"
     },
@@ -846,6 +1058,10 @@
     {
       "match": "libjsoncpp*",
       "category": "serialization"
+    },
+    {
+      "match": "libjwt*",
+      "category": "auth"
     },
     {
       "match": "liblua*",
@@ -906,6 +1122,10 @@
     {
       "match": "libsnappy*",
       "category": "compression"
+    },
+    {
+      "match": "libsodium*",
+      "category": "crypto"
     },
     {
       "match": "libsoup*",
@@ -1016,8 +1236,16 @@
       "category": "tls"
     },
     {
+      "match": "oauth*",
+      "category": "auth"
+    },
+    {
       "match": "odbc",
       "category": "database"
+    },
+    {
+      "match": "oidc*",
+      "category": "auth"
     },
     {
       "match": "okhttp*",
@@ -1026,6 +1254,14 @@
     {
       "match": "openssl*",
       "category": "tls"
+    },
+    {
+      "match": "pam*",
+      "category": "auth"
+    },
+    {
+      "match": "passport*",
+      "category": "auth"
     },
     {
       "match": "pg",
@@ -1050,6 +1286,10 @@
     {
       "match": "pugixml",
       "category": "serialization"
+    },
+    {
+      "match": "pyjwt",
+      "category": "auth"
     },
     {
       "match": "pymysql",
@@ -1092,6 +1332,10 @@
       "category": "http_client"
     },
     {
+      "match": "ring",
+      "category": "crypto"
+    },
+    {
       "match": "rocksdb",
       "category": "database"
     },
@@ -1110,6 +1354,10 @@
     {
       "match": "snappy*",
       "category": "compression"
+    },
+    {
+      "match": "sodium*",
+      "category": "crypto"
     },
     {
       "match": "sqlalchemy",
@@ -1272,6 +1520,54 @@
       "external_entity": {
         "key": "local_operator",
         "name": "Local operator"
+      },
+      "direction": "inbound"
+    },
+    "network_send": {
+      "boundary_kind": "network",
+      "external_entity": {
+        "key": "remote_network_peer",
+        "name": "Remote network peer"
+      },
+      "direction": "outbound"
+    },
+    "http_request_handle": {
+      "boundary_kind": "network",
+      "external_entity": {
+        "key": "remote_network_peer",
+        "name": "Remote network peer"
+      },
+      "direction": "inbound"
+    },
+    "rpc_handle": {
+      "boundary_kind": "network",
+      "external_entity": {
+        "key": "remote_network_peer",
+        "name": "Remote network peer"
+      },
+      "direction": "inbound"
+    },
+    "auth_verify": {
+      "boundary_kind": "privilege",
+      "external_entity": {
+        "key": "remote_network_peer",
+        "name": "Remote network peer"
+      },
+      "direction": "inbound"
+    },
+    "secret_read": {
+      "boundary_kind": "storage",
+      "external_entity": {
+        "key": "secret_supplier",
+        "name": "Secret supplier"
+      },
+      "direction": "inbound"
+    },
+    "deserialize": {
+      "boundary_kind": "file_content",
+      "external_entity": {
+        "key": "serialized_payload_supplier",
+        "name": "Serialized payload supplier"
       },
       "direction": "inbound"
     }

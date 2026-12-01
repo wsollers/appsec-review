@@ -18,11 +18,17 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    BASIS_PRECEDENCE, DFD_SCHEMA, EVIDENCE_SCHEMA, RESULT_SCHEMA, THREAT_MODEL_SCHEMA, ElementKind, EvidenceRef,
-    InputLedgerRow, Origin, Threat, UnknownKind, canonical, sorted_records, unknown,
+    AssetSensitivity, BASIS_PRECEDENCE, DFD_SCHEMA, EVIDENCE_SCHEMA, RESULT_SCHEMA, THREAT_MODEL_SCHEMA, ElementKind,
+    EvidenceRef, InputLedgerRow, Origin, Threat, UnknownKind, canonical, sorted_records, unknown,
 )
 
 RESOLVE_ASSET = ("job_dependency_intelligence/dependency_context", "job_deployment_inventory/deployment_inventory")
+MODEL_UNKNOWN_KINDS = frozenset({
+    UnknownKind.ASSET_SENSITIVITY_UNKNOWN,
+    UnknownKind.UNCITED_MODEL_INFERENCE, UnknownKind.EVIDENCE_REQUEST_UNSERVED,
+    UnknownKind.ASSUMPTION_UNVERIFIED, UnknownKind.ROLE_PRIVILEGE_AMBIGUOUS,
+    UnknownKind.PIECE_ASSIGNMENT_HEURISTIC,
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,19 +86,41 @@ def build_documents(origin: Origin, assembly: Assembly, threats: Sequence[Threat
                     gaps: Sequence[Mapping[str, Any]], *, artifacts: Mapping[str, Mapping[str, Any]] | None = None,
                     supplied_documents: Sequence[str] = ()) -> Documents:
     """The DFD, threat model, evidence and result documents of one attempt."""
-    stores = [element for element in assembly.elements if element.kind is ElementKind.DATA_STORE]
-    model_unknowns = [unknown(UnknownKind.ASSET_SENSITIVITY_UNKNOWN,
-                              f"how sensitive the data held by {store.name} is, is not established",
-                              subject_ids=(store.id,), would_resolve=RESOLVE_ASSET) for store in stores]
+    classified_holders = {
+        holder
+        for asset in assembly.assets
+        if asset.sensitivity is not AssetSensitivity.UNCLASSIFIED
+        for holder in asset.held_by
+    }
+    stores = [element for element in assembly.elements
+              if element.kind is ElementKind.DATA_STORE and element.id not in classified_holders]
+    dfd_unknowns = [item for item in assembly.unknowns if item.kind not in MODEL_UNKNOWN_KINDS]
+    model_unknowns_map = {item.id: item for item in assembly.unknowns if item.kind in MODEL_UNKNOWN_KINDS}
+    for store in stores:
+        unk = unknown(UnknownKind.ASSET_SENSITIVITY_UNKNOWN,
+                      f"how sensitive the data held by {store.name} is, is not established",
+                      subject_ids=(store.id,), would_resolve=RESOLVE_ASSET)
+        model_unknowns_map.setdefault(unk.id, unk)
     dfd = {"schema": DFD_SCHEMA, "origin": origin, "elements": sorted_records(assembly.elements),
            "flows": sorted_records(assembly.flows), "boundaries": sorted_records(assembly.boundaries),
-           "unknowns": sorted_records(assembly.unknowns)}
-    threat_model = {"schema": THREAT_MODEL_SCHEMA, "origin": origin, "assets": [],
-                    "actors": sorted_records(assembly.actors), "entry_points": sorted_records(assembly.entry_points),
-                    "threats": sorted_records(threats), "supplied_documents": sorted(set(supplied_documents)),
-                    "unknowns": sorted_records(model_unknowns)}
-    references = _references((*assembly.elements, *assembly.flows, *assembly.boundaries, *assembly.actors,
-                              *assembly.entry_points, *threats))
+           "unknowns": sorted_records(dfd_unknowns)}
+    supplied = sorted(set(supplied_documents) | set(assembly.supplied_documents))
+    threat_model = {
+        "schema": THREAT_MODEL_SCHEMA, "origin": origin,
+        "pieces": sorted_records(assembly.pieces),
+        "roles": sorted_records(assembly.roles),
+        "assumptions": sorted_records(assembly.assumptions),
+        "assets": sorted_records(assembly.assets),
+        "actors": sorted_records(assembly.actors),
+        "entry_points": sorted_records(assembly.entry_points),
+        "threats": sorted_records(threats),
+        "supplied_documents": supplied,
+        "unknowns": sorted_records(list(model_unknowns_map.values())),
+    }
+    references = _references((
+        *assembly.elements, *assembly.flows, *assembly.boundaries, *assembly.pieces, *assembly.roles,
+        *assembly.assumptions, *assembly.assets, *assembly.actors, *assembly.entry_points, *threats,
+    ))
     evidence = {"schema": EVIDENCE_SCHEMA, "origin": origin, "references": references}
     joined = _gaps(gaps)
     kinds = [element.kind for element in assembly.elements]
@@ -102,6 +130,9 @@ def build_documents(origin: Origin, assembly: Assembly, threats: Sequence[Threat
         "external_entities": kinds.count(ElementKind.EXTERNAL_ENTITY),
         "flows": len(dfd["flows"]),
         "boundaries": len(dfd["boundaries"]),
+        "pieces": len(threat_model["pieces"]),
+        "roles": len(threat_model["roles"]),
+        "assumptions": len(threat_model["assumptions"]),
         "entry_points": len(threat_model["entry_points"]),
         "actors": len(threat_model["actors"]),
         "assets": len(threat_model["assets"]),

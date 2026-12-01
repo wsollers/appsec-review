@@ -37,9 +37,9 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model.contract import (
-    BASIS_PRECEDENCE, Actor, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact,
-    FactKind, Flow, Interaction, LaneResult, Limits, NameBasis, Unknown, UnknownKind, canonical, element_id,
-    merge_evidence, strongest, unknown,
+    BASIS_PRECEDENCE, Actor, Asset, Assumption, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint,
+    EvidenceRef, Fact, FactKind, Flow, Interaction, LaneResult, Limits, NameBasis, Role, SystemPiece, Unknown,
+    UnknownKind, canonical, element_id, merge_evidence, strongest, unknown,
 )
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
@@ -73,6 +73,11 @@ class Assembly:
     actors: tuple[Actor, ...] = ()
     unknowns: tuple[Unknown, ...] = ()
     gaps: tuple[Mapping[str, Any], ...] = ()
+    assets: tuple[Asset, ...] = ()
+    roles: tuple[Role, ...] = ()
+    assumptions: tuple[Assumption, ...] = ()
+    pieces: tuple[SystemPiece, ...] = ()
+    supplied_documents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

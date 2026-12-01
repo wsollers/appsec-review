@@ -25,10 +25,12 @@ RESULT_SCHEMA = "appsec-review/threat-model-generation/1"
 INTERACTION_CATALOG_SCHEMA = "appsec-review/interaction-catalog/1"
 THREAT_TEMPLATES_SCHEMA = "appsec-review/threat-templates/1"
 CROSSWALK_SCHEMA = "appsec-review/threat-crosswalk/1"
+FUNCTIONAL_PIECES_SCHEMA = "appsec-review/functional-pieces/1"
 AUTHORITY = "routing_context"
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _ID = re.compile(r"[a-z]+:[0-9a-f]{16}")
+_SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
 class ElementKind(StrEnum):
@@ -41,6 +43,12 @@ class Interaction(StrEnum):
     NETWORK_LISTEN = "network_listen"
     NETWORK_RECEIVE = "network_receive"
     NETWORK_CONNECT = "network_connect"
+    NETWORK_SEND = "network_send"
+    HTTP_REQUEST_HANDLE = "http_request_handle"
+    RPC_HANDLE = "rpc_handle"
+    AUTH_VERIFY = "auth_verify"
+    SECRET_READ = "secret_read"
+    DESERIALIZE = "deserialize"
     FILE_READ = "file_read"
     FILE_WRITE = "file_write"
     DATASTORE_QUERY = "datastore_query"
@@ -72,6 +80,9 @@ class BoundaryKind(StrEnum):
     DEPLOYMENT_EXPOSURE = "deployment_exposure"
     PRIVILEGE = "privilege"
     LOADED_CODE = "loaded_code"
+    STORAGE = "storage"
+    SUBSYSTEM = "subsystem"
+    SUPPLY_CHAIN = "supply_chain"
 
 
 class Stride(StrEnum):
@@ -90,8 +101,87 @@ class ThreatState(StrEnum):
 
 class MitigationState(StrEnum):
     EVIDENCE_FOUND = "evidence_found"
+    PARTIALLY_MITIGATED = "partially_mitigated"
+    GAP_IDENTIFIED = "gap_identified"
     NOT_FOUND_IN_EVIDENCE = "not_found_in_evidence"
     NOT_EXAMINED = "not_examined"
+
+
+class ThreatPriority(StrEnum):
+    PRIORITY_1_IMMEDIATE = "priority_1_immediate"
+    PRIORITY_2_ELEVATED = "priority_2_elevated"
+    PRIORITY_3_STANDARD = "priority_3_standard"
+    PRIORITY_4_BACKGROUND = "priority_4_background"
+
+
+class PieceKind(StrEnum):
+    AUTHENTICATION = "authentication"
+    AUTHORIZATION = "authorization"
+    API_INGRESS = "api_ingress"
+    DATA_PERSISTENCE = "data_persistence"
+    CRYPTOGRAPHY_SECRETS = "cryptography_secrets"
+    EXTERNAL_INTEGRATION = "external_integration"
+    EXECUTION_PLUGINS = "execution_plugins"
+    ADMINISTRATION_OPERATIONS = "administration_operations"
+    BACKGROUND_PROCESSING = "background_processing"
+    SUPPLY_CHAIN_BUILD = "supply_chain_build"
+    CORE_APPLICATION = "core_application"
+
+
+class RoleKind(StrEnum):
+    UNAUTHENTICATED_EXTERNAL = "unauthenticated_external"
+    AUTHENTICATED_USER = "authenticated_user"
+    PRIVILEGED_ADMINISTRATOR = "privileged_administrator"
+    SERVICE_IDENTITY = "service_identity"
+    LOCAL_OPERATOR = "local_operator"
+    BUILD_AUTOMATION = "build_automation"
+    THIRD_PARTY_SYSTEM = "third_party_system"
+
+
+class TrustLevel(StrEnum):
+    UNTRUSTED = "untrusted"
+    AUTHENTICATED = "authenticated"
+    PRIVILEGED = "privileged"
+    SYSTEM_INTERNAL = "system_internal"
+
+
+class AssumptionCategory(StrEnum):
+    TRUST_BOUNDARY = "trust_boundary"
+    DEPLOYMENT_ENVIRONMENT = "deployment_environment"
+    CRYPTOGRAPHY_KEY_MANAGEMENT = "cryptography_key_management"
+    IDENTITY_AUTHENTICATION = "identity_authentication"
+    DATA_PROTECTION = "data_protection"
+    EXTERNAL_DEPENDENCY = "external_dependency"
+    OBSERVABILITY_AUDIT = "observability_audit"
+
+
+class AssumptionState(StrEnum):
+    EVIDENCE_SUPPORTED = "evidence_supported"
+    UNVERIFIED_STATIC_SCOPE = "unverified_static_scope"
+    CONTRADICTED_BY_EVIDENCE = "contradicted_by_evidence"
+
+
+class AssetKind(StrEnum):
+    CREDENTIAL_SECRET = "credential_secret"
+    CRYPTOGRAPHIC_MATERIAL = "cryptographic_material"
+    SESSION_TOKEN = "session_token"
+    APPLICATION_DATA = "application_data"
+    CONFIGURATION_POLICY = "configuration_policy"
+    CODE_EXECUTION_INTEGRITY = "code_execution_integrity"
+    AUDIT_TELEMETRY = "audit_telemetry"
+
+
+class AssetSensitivity(StrEnum):
+    RESTRICTED_SECRET = "restricted_secret"
+    CONFIDENTIAL = "confidential"
+    INTERNAL = "internal"
+    UNCLASSIFIED = "unclassified"
+
+
+class SecurityProperty(StrEnum):
+    CONFIDENTIALITY = "confidentiality"
+    INTEGRITY = "integrity"
+    AVAILABILITY = "availability"
 
 
 class UnknownKind(StrEnum):
@@ -108,6 +198,9 @@ class UnknownKind(StrEnum):
     EVIDENCE_REQUEST_UNSERVED = "evidence_request_unserved"
     NO_ELEMENT_ESTABLISHED = "no_element_established"
     CITATION_UNRESOLVED = "citation_unresolved"
+    ASSUMPTION_UNVERIFIED = "assumption_unverified"
+    ROLE_PRIVILEGE_AMBIGUOUS = "role_privilege_ambiguous"
+    PIECE_ASSIGNMENT_HEURISTIC = "piece_assignment_heuristic"
 
 
 class InputState(StrEnum):
@@ -125,6 +218,13 @@ class FactKind(StrEnum):
     LIBRARY = "library"
     LINK = "link"
     INTERACTION = "interaction"
+    DATA_STORE = "data_store"
+    EXTERNAL_ENTITY = "external_entity"
+    BOUNDARY_HINT = "boundary_hint"
+    ASSET_HINT = "asset_hint"
+    ROLE_HINT = "role_hint"
+    ASSUMPTION_HINT = "assumption_hint"
+    MITIGATION_HINT = "mitigation_hint"
 
 
 class NameBasis(StrEnum):
@@ -281,6 +381,13 @@ def cite(record: EvidenceRecord, basis: Basis, rule: str) -> EvidenceRef:
                        basis, rule)
 
 
+def cite_artifact(record: EvidenceRecord, basis: Basis, rule: str, *, locator: str | None = None) -> EvidenceRef:
+    effective_locator = locator if locator is not None else (record.span.locator if record.span is not None else None)
+    return EvidenceRef(element_id("ev", [record.entity_id, record.publication.sha256, effective_locator]),
+                       "run_artifact", record.entity_id, record.entity_kind, record.publication, effective_locator,
+                       record.content_sha256, basis, rule)
+
+
 def _evidence(values: Any, label: str) -> None:
     _require(isinstance(values, tuple) and values and all(isinstance(item, EvidenceRef) for item in values),
              f"{label} requires at least one evidence reference")
@@ -352,12 +459,14 @@ class Element:
     evidence: tuple[EvidenceRef, ...]
     attributes: Mapping[str, Any] = field(default_factory=dict)
     component_ids: tuple[str, ...] = ()
+    piece_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require(isinstance(self.kind, ElementKind) and isinstance(self.basis, Basis)
                  and isinstance(self.name_basis, NameBasis), "unknown element vocabulary value")
         _require(bool(_ID.fullmatch(self.id)), "invalid element identity")
         _text(self.name, "element name")
+        _ids(self.piece_ids, "element pieces")
         _evidence(self.evidence, "element")
         object.__setattr__(self, "attributes", _freeze(self.attributes))
 
@@ -373,11 +482,13 @@ class Flow:
     crosses: tuple[str, ...] = ()
     data: str | None = None
     attributes: Mapping[str, Any] = field(default_factory=dict)
+    piece_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require(isinstance(self.interaction, Interaction) and isinstance(self.basis, Basis), "unknown flow vocabulary value")
         _each_id((self.id, self.source, self.target), "flow identities")
         _ids(self.crosses, "flow crossings")
+        _ids(self.piece_ids, "flow pieces")
         _evidence(self.evidence, "flow")
         object.__setattr__(self, "attributes", _freeze(self.attributes))
 
@@ -389,11 +500,14 @@ class Boundary:
     inside: tuple[str, ...]
     basis: Basis
     evidence: tuple[EvidenceRef, ...]
+    name: str | None = None
 
     def __post_init__(self) -> None:
         _require(isinstance(self.kind, BoundaryKind) and isinstance(self.basis, Basis), "unknown boundary vocabulary value")
         _each_id((self.id,), "boundary identity")
         _ids(self.inside, "boundary members")
+        if self.name is not None:
+            _text(self.name, "boundary name")
         _evidence(self.evidence, "boundary")
 
 
@@ -432,12 +546,115 @@ class Asset:
     held_by: tuple[str, ...]
     basis: Basis
     evidence: tuple[EvidenceRef, ...]
+    asset_kind: AssetKind = AssetKind.APPLICATION_DATA
+    sensitivity: AssetSensitivity = AssetSensitivity.UNCLASSIFIED
+    cia_concerns: tuple[SecurityProperty, ...] = (
+        SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY, SecurityProperty.AVAILABILITY,
+    )
 
     def __post_init__(self) -> None:
+        _require(isinstance(self.basis, Basis) and isinstance(self.asset_kind, AssetKind)
+                 and isinstance(self.sensitivity, AssetSensitivity), "unknown asset vocabulary value")
+        _require(isinstance(self.cia_concerns, tuple) and bool(self.cia_concerns)
+                 and all(isinstance(item, SecurityProperty) for item in self.cia_concerns)
+                 and len(self.cia_concerns) == len(set(self.cia_concerns)),
+                 "asset CIA concerns must be distinct SecurityProperty values")
         _each_id((self.id,), "asset identity")
         _ids(self.held_by, "asset holders")
         _text(self.name, "asset name")
         _evidence(self.evidence, "asset")
+
+
+@dataclass(frozen=True, slots=True)
+class Role:
+    id: str
+    name: str
+    kind: RoleKind
+    trust_level: TrustLevel
+    description: str
+    actor_ids: tuple[str, ...]
+    allowed_entry_point_ids: tuple[str, ...]
+    boundary_ids: tuple[str, ...]
+    piece_ids: tuple[str, ...]
+    basis: Basis
+    evidence: tuple[EvidenceRef, ...]
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.kind, RoleKind) and isinstance(self.trust_level, TrustLevel)
+                 and isinstance(self.basis, Basis), "unknown role vocabulary value")
+        _each_id((self.id,), "role identity")
+        for values, label in ((self.actor_ids, "role actors"), (self.allowed_entry_point_ids, "role entry points"),
+                              (self.boundary_ids, "role boundaries"), (self.piece_ids, "role pieces")):
+            _ids(values, label)
+        _text(self.name, "role name")
+        _text(self.description, "role description")
+        _evidence(self.evidence, "role")
+
+
+@dataclass(frozen=True, slots=True)
+class Assumption:
+    id: str
+    category: AssumptionCategory
+    state: AssumptionState
+    statement: str
+    rationale: str
+    impact_if_false: str
+    validation_guidance: str
+    subject_ids: tuple[str, ...]
+    piece_ids: tuple[str, ...]
+    basis: Basis
+    evidence: tuple[EvidenceRef, ...]
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.category, AssumptionCategory) and isinstance(self.state, AssumptionState)
+                 and isinstance(self.basis, Basis), "unknown assumption vocabulary value")
+        _each_id((self.id,), "assumption identity")
+        _ids(self.subject_ids, "assumption subjects")
+        _ids(self.piece_ids, "assumption pieces")
+        for value, label in ((self.statement, "assumption statement"), (self.rationale, "assumption rationale"),
+                             (self.impact_if_false, "assumption impact"),
+                             (self.validation_guidance, "assumption validation guidance")):
+            _text(value, label)
+        _evidence(self.evidence, "assumption")
+
+
+@dataclass(frozen=True, slots=True)
+class SystemPiece:
+    id: str
+    slug: str
+    kind: PieceKind
+    name: str
+    summary: str
+    element_ids: tuple[str, ...]
+    flow_ids: tuple[str, ...]
+    boundary_ids: tuple[str, ...]
+    entry_point_ids: tuple[str, ...]
+    asset_ids: tuple[str, ...]
+    role_ids: tuple[str, ...]
+    assumption_ids: tuple[str, ...]
+    threat_ids: tuple[str, ...]
+    basis: Basis
+    evidence: tuple[EvidenceRef, ...]
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.kind, PieceKind) and isinstance(self.basis, Basis),
+                 "unknown system-piece vocabulary value")
+        _each_id((self.id,), "piece identity")
+        _require(isinstance(self.slug, str) and bool(_SLUG.fullmatch(self.slug)), "invalid piece slug")
+        _text(self.name, "piece name")
+        _text(self.summary, "piece summary")
+        for values, label in ((self.element_ids, "piece elements"), (self.flow_ids, "piece flows"),
+                              (self.boundary_ids, "piece boundaries"), (self.entry_point_ids, "piece entry points"),
+                              (self.asset_ids, "piece assets"), (self.role_ids, "piece roles"),
+                              (self.assumption_ids, "piece assumptions"), (self.threat_ids, "piece threats")):
+            _ids(values, label)
+        _require(bool(self.element_ids), "a system piece must include at least one element")
+        _evidence(self.evidence, "system piece")
+
+
+_EVIDENCED_MITIGATION_STATES = frozenset({
+    MitigationState.EVIDENCE_FOUND, MitigationState.PARTIALLY_MITIGATED, MitigationState.GAP_IDENTIFIED,
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,8 +664,10 @@ class Mitigation:
 
     def __post_init__(self) -> None:
         _require(isinstance(self.state, MitigationState), "unknown mitigation state")
-        _require((self.state is MitigationState.EVIDENCE_FOUND) == bool(self.evidence),
+        _require((self.state in _EVIDENCED_MITIGATION_STATES) == bool(self.evidence),
                  "mitigation evidence is required exactly when evidence was found")
+        _require(isinstance(self.evidence, tuple) and all(isinstance(item, EvidenceRef) for item in self.evidence),
+                 "invalid mitigation evidence references")
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,17 +686,31 @@ class Threat:
     mitigation: Mitigation
     related_controls: tuple[Mapping[str, Any], ...] = ()
     crosswalk: Mapping[str, Any] = field(default_factory=dict)
+    asset_ids: tuple[str, ...] = ()
+    role_ids: tuple[str, ...] = ()
+    assumption_ids: tuple[str, ...] = ()
+    piece_ids: tuple[str, ...] = ()
+    priority: ThreatPriority = ThreatPriority.PRIORITY_3_STANDARD
+    precondition: str | None = None
+    impact_summary: str | None = None
 
     def __post_init__(self) -> None:
         _require(isinstance(self.state, ThreatState) and isinstance(self.stride, Stride)
-                 and isinstance(self.mitigation, Mitigation), "unknown threat vocabulary value")
+                 and isinstance(self.mitigation, Mitigation) and isinstance(self.priority, ThreatPriority),
+                 "unknown threat vocabulary value")
         _require(self.state is not ThreatState.CANDIDATE or bool(self.template_id), "a candidate threat names its template")
         _each_id((self.id,), "threat identity")
         for values, label in ((self.element_ids, "threat elements"), (self.flow_ids, "threat flows"),
-                              (self.boundary_ids, "threat boundaries")):
+                              (self.boundary_ids, "threat boundaries"), (self.asset_ids, "threat assets"),
+                              (self.role_ids, "threat roles"), (self.assumption_ids, "threat assumptions"),
+                              (self.piece_ids, "threat pieces")):
             _ids(values, label)
         _text(self.title, "threat title")
         _text(self.question, "threat question")
+        if self.precondition is not None:
+            _text(self.precondition, "threat precondition")
+        if self.impact_summary is not None:
+            _text(self.impact_summary, "threat impact summary")
         _evidence(self.evidence, "threat")
         object.__setattr__(self, "related_controls", _freeze(self.related_controls))
         object.__setattr__(self, "crosswalk", _freeze(self.crosswalk))
@@ -511,13 +744,49 @@ class Origin:
     target_supplied: bool = False
     producer: str = JOB_ID
     authority: str = AUTHORITY
+    settings_sha256: str | None = None
 
     def __post_init__(self) -> None:
         _require(self.kind == "generated" and self.target_supplied is False and self.producer == JOB_ID
                  and self.authority == AUTHORITY, "a generated model is never target-supplied or authoritative")
+        if self.settings_sha256 is not None:
+            _require(isinstance(self.settings_sha256, str) and bool(_SHA256.fullmatch(self.settings_sha256)),
+                     "origin settings digest must be a SHA-256")
         object.__setattr__(self, "reference_data", _freeze(self.reference_data))
         if self.model is not None:
             object.__setattr__(self, "model", _freeze(self.model))
+
+
+LIMIT_RANGES: Mapping[str, tuple[int, int]] = MappingProxyType({
+    "max_processes": (1, 100_000),
+    "max_entry_points": (1, 100_000),
+    "max_flows": (1, 100_000),
+    "max_threats": (1, 100_000),
+    "max_query_rows": (1, 100_000),
+    "max_evidence_refs_per_element": (1, 100_000),
+    "max_render_nodes": (1, 100_000),
+    "max_data_stores": (1, 100_000),
+    "max_external_entities": (1, 100_000),
+    "max_boundaries": (1, 100_000),
+    "max_assets": (1, 100_000),
+    "max_roles": (1, 100_000),
+    "max_assumptions": (1, 100_000),
+    "max_pieces": (1, 256),
+    "min_piece_elements": (1, 100),
+    "max_threats_per_piece": (1, 100_000),
+    "max_evidence_refs_per_threat": (1, 64),
+    "max_mitigation_refs_per_threat": (1, 64),
+    "max_link_depth": (1, 256),
+    "max_callee_queries": (1, 10_000),
+    "max_owasp_records": (1, 100_000),
+    "max_declaration_records": (1, 100_000),
+    "max_svg_nodes": (1, 2_000),
+    "max_svg_edges": (1, 10_000),
+    "svg_canvas_max_width": (400, 16_000),
+    "svg_canvas_max_height": (300, 16_000),
+    "max_tm7_threats": (1, 100_000),
+    "max_core_bundle_kb": (64, 8_000),
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,11 +798,34 @@ class Limits:
     max_query_rows: int = 2000
     max_evidence_refs_per_element: int = 8
     max_render_nodes: int = 120
+    max_data_stores: int = 200
+    max_external_entities: int = 200
+    max_boundaries: int = 200
+    max_assets: int = 500
+    max_roles: int = 100
+    max_assumptions: int = 300
+    max_pieces: int = 32
+    min_piece_elements: int = 1
+    max_threats_per_piece: int = 500
+    max_evidence_refs_per_threat: int = 6
+    max_mitigation_refs_per_threat: int = 6
+    max_link_depth: int = 16
+    max_callee_queries: int = 256
+    max_owasp_records: int = 4000
+    max_declaration_records: int = 4000
+    max_svg_nodes: int = 120
+    max_svg_edges: int = 300
+    svg_canvas_max_width: int = 3200
+    svg_canvas_max_height: int = 2400
+    max_tm7_threats: int = 4000
+    max_core_bundle_kb: int = 6144
 
     def __post_init__(self) -> None:
         for item in fields(self):
+            low, high = LIMIT_RANGES[item.name]
             value = getattr(self, item.name)
-            _require(type(value) is int and 1 <= value <= 100_000, f"{item.name} must be an integer from 1 to 100000")
+            _require(type(value) is int and low <= value <= high,
+                     f"{item.name} must be an integer from {low} to {high}")
 
 
 @dataclass(frozen=True, slots=True)

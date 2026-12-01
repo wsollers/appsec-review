@@ -8,15 +8,20 @@ import pytest
 from appsec_review.interchange import GAP_SCHEMA, GapCode
 from appsec_review.threat_model import contract
 from appsec_review.threat_model.contract import (
-    Basis, Boundary, BoundaryKind, Element, ElementKind, Fact, FactKind, Flow, InputState, Interaction, Limits,
-    Mitigation, MitigationState, NameBasis, Origin, Stride, Threat, ThreatState, UnknownKind, canonical, cite,
-    element_id, merge_evidence, strongest, unknown,
+    Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary, BoundaryKind,
+    Element, ElementKind, Fact, FactKind, Flow, InputState, Interaction, LIMIT_RANGES, Limits, Mitigation,
+    MitigationState, NameBasis, Origin, PieceKind, Role, RoleKind, SecurityProperty, Stride, SystemPiece, Threat,
+    ThreatPriority, ThreatState, TrustLevel, UnknownKind, canonical, cite, cite_artifact, element_id, merge_evidence,
+    strongest, unknown,
 )
 from appsec_review.threat_model.view import open_input, truncated_gap
-from tests.threat_model_support import SHA_A, FakeEvidenceView, record, span
+from tests.threat_model_support import SHA_A, SHA_B, FakeEvidenceView, record, span
 
-ENUMS = sorted(name for name in ("Basis", "BoundaryKind", "ElementKind", "FactKind", "InputState", "Interaction",
-                                 "MitigationState", "NameBasis", "Stride", "ThreatState", "UnknownKind"))
+ENUMS = sorted(name for name in (
+    "AssetKind", "AssetSensitivity", "AssumptionCategory", "AssumptionState", "Basis", "BoundaryKind", "ElementKind",
+    "FactKind", "InputState", "Interaction", "MitigationState", "NameBasis", "PieceKind", "RoleKind",
+    "SecurityProperty", "Stride", "ThreatPriority", "ThreatState", "TrustLevel", "UnknownKind",
+))
 
 
 def _ref(entity_id: str = "artifact:server", basis: Basis = Basis.DECLARED, *, line: int = 3):
@@ -109,10 +114,51 @@ def test_unknowns_are_identified_by_their_content() -> None:
 
 
 def test_limits_are_bounded_integers() -> None:
-    assert Limits().max_query_rows == 2000
+    defaults = Limits()
+    assert defaults.max_query_rows == 2000 and defaults.max_pieces == 32
     for value in (0, -1, 100_001, True, "5"):
         with pytest.raises(ValueError):
             Limits(max_flows=value)  # type: ignore[arg-type]
+    for field_name, (low, high) in LIMIT_RANGES.items():
+        with pytest.raises(ValueError, match=field_name):
+            Limits(**{field_name: low - 1})
+        with pytest.raises(ValueError, match=field_name):
+            Limits(**{field_name: high + 1})
+
+
+def test_roles_assumptions_pieces_assets_and_artifact_citations_enforce_invariants() -> None:
+    obs = record("job_dependency_intelligence", "sbom", "artifact", "sbom.cdx.json")
+    art_ref = cite_artifact(obs, Basis.DECLARED, "declarations.sbom")
+    assert art_ref.kind == "run_artifact" and art_ref.publication.sha256 == SHA_A
+    proc = _process()
+    asset = Asset(element_id("asset", "keys"), "Signing keys", (proc.id,), Basis.DECLARED, (art_ref,),
+                  AssetKind.CRYPTOGRAPHIC_MATERIAL, AssetSensitivity.RESTRICTED_SECRET,
+                  (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY))
+    assert asset.cia_concerns == (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY)
+    with pytest.raises(ValueError, match="distinct SecurityProperty"):
+        Asset(element_id("asset", "dup"), "Signing keys", (proc.id,), Basis.DECLARED, (art_ref,),
+              AssetKind.CRYPTOGRAPHIC_MATERIAL, AssetSensitivity.RESTRICTED_SECRET,
+              (SecurityProperty.INTEGRITY, SecurityProperty.INTEGRITY))
+    tb_id = element_id("tb", "storage")
+    role = Role(element_id("role", "svc"), "Worker service", RoleKind.SERVICE_IDENTITY, TrustLevel.SYSTEM_INTERNAL,
+                "Internal worker role", (), (), (tb_id,), (), Basis.DERIVED, (_ref(),))
+    assert role.boundary_ids == (tb_id,)
+    assumption = Assumption(element_id("assumption", "kms"), AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+                            AssumptionState.UNVERIFIED_STATIC_SCOPE, "KMS key rotation is enforced externally",
+                            "No KMS config in repo", "Compromised long-lived key",
+                            "Inspect deployment KMS policy", (asset.id,), (), Basis.DERIVED, (art_ref,))
+    assert assumption.subject_ids == (asset.id,)
+    piece = SystemPiece(element_id("piece", "crypto"), "cryptography-secrets", PieceKind.CRYPTOGRAPHY_SECRETS,
+                        "Cryptography", "Key custody", (proc.id,), (), (tb_id,), (), (asset.id,), (role.id,),
+                        (assumption.id,), (), Basis.DERIVED, (art_ref,))
+    assert piece.slug == "cryptography-secrets"
+    with pytest.raises(ValueError, match="invalid piece slug"):
+        SystemPiece(element_id("piece", "bad"), "Bad_Slug", PieceKind.CRYPTOGRAPHY_SECRETS,
+                    "Cryptography", "Key custody", (proc.id,), (), (), (), (), (), (), (), Basis.DERIVED, (art_ref,))
+    for state in (MitigationState.PARTIALLY_MITIGATED, MitigationState.GAP_IDENTIFIED):
+        assert Mitigation(state, (_ref(),)).state is state
+        with pytest.raises(ValueError, match="exactly when evidence was found"):
+            Mitigation(state)
 
 
 @pytest.mark.parametrize(("state", "readable", "code"), [

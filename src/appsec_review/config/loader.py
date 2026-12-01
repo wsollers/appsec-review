@@ -544,9 +544,20 @@ def parse_bounded_settings(value, kind):
     return kind(**values)
 
 
-THREAT_MODEL_BOUNDS = ("max_processes", "max_entry_points", "max_flows", "max_threats", "max_query_rows",
-                       "max_evidence_refs_per_element", "max_render_nodes")
-# Admission-ledger reservation of the two index-reading lanes: (minimum, maximum) per key.
+THREAT_MODEL_BOUNDS = (
+    "max_processes", "max_entry_points", "max_flows", "max_threats", "max_query_rows",
+    "max_evidence_refs_per_element", "max_render_nodes", "max_data_stores", "max_external_entities",
+    "max_boundaries", "max_assets", "max_roles", "max_assumptions", "max_pieces", "min_piece_elements",
+    "max_threats_per_piece", "max_evidence_refs_per_threat", "max_mitigation_refs_per_threat",
+    "max_link_depth", "max_callee_queries", "max_owasp_records", "max_declaration_records",
+    "max_svg_nodes", "max_svg_edges", "svg_canvas_max_width", "svg_canvas_max_height",
+    "max_tm7_threats", "max_core_bundle_kb",
+)
+THREAT_MODEL_SWITCHES = (
+    "emit_element_stride_threats", "emit_piece_models", "emit_tm7", "emit_otm", "emit_svg",
+    "require_deployment_inventory",
+)
+# Admission-ledger reservation of the index-reading lanes: (minimum, maximum) per key.
 THREAT_MODEL_RESERVATION = {"cpu": (1, 256), "memory_mb": (1, 1024 * 1024), "io_slots": (0, 256),
                             "admission_timeout_seconds": (1, 7 * 24 * 3600)}
 
@@ -571,23 +582,64 @@ class ThreatModelSettings:
     max_evidence_refs_per_element: int
     max_render_nodes: int
     reservation: ThreatModelReservation
+    max_data_stores: int = 200
+    max_external_entities: int = 200
+    max_boundaries: int = 200
+    max_assets: int = 500
+    max_roles: int = 100
+    max_assumptions: int = 300
+    max_pieces: int = 32
+    min_piece_elements: int = 1
+    max_threats_per_piece: int = 500
+    max_evidence_refs_per_threat: int = 6
+    max_mitigation_refs_per_threat: int = 6
+    max_link_depth: int = 16
+    max_callee_queries: int = 256
+    max_owasp_records: int = 4000
+    max_declaration_records: int = 4000
+    max_svg_nodes: int = 120
+    max_svg_edges: int = 300
+    svg_canvas_max_width: int = 3200
+    svg_canvas_max_height: int = 2400
+    max_tm7_threats: int = 4000
+    max_core_bundle_kb: int = 6144
+    emit_element_stride_threats: bool = True
+    emit_piece_models: bool = True
+    emit_tm7: bool = True
+    emit_otm: bool = True
+    emit_svg: bool = True
+    require_deployment_inventory: bool = False
 
     @property
     def limits(self):
         from appsec_review.threat_model.contract import Limits
         return Limits(**{name: getattr(self, name) for name in THREAT_MODEL_BOUNDS})
 
+    @property
+    def settings_sha256(self) -> str:
+        from appsec_review.threat_model.contract import canonical
+        payload = {
+            **{name: getattr(self, name) for name in THREAT_MODEL_BOUNDS},
+            **{name: getattr(self, name) for name in THREAT_MODEL_SWITCHES},
+        }
+        return hashlib.sha256(canonical(payload).encode("utf-8")).hexdigest()
+
 
 def parse_threat_model_settings(value) -> ThreatModelSettings:
     """Parse the threat-model job settings; an unknown, missing, mistyped or out-of-range key is refused."""
     label = "jobs.job_threat_model_generation.settings"
-    expected = {"enabled", "reservation", *THREAT_MODEL_BOUNDS}
+    expected = {"enabled", "reservation", *THREAT_MODEL_BOUNDS, *THREAT_MODEL_SWITCHES}
     if not isinstance(value, Mapping) or set(value) != expected:
         found = set(value) if isinstance(value, Mapping) else set()
         raise ValueError(f"{label} must define exactly {sorted(expected)}: "
                          f"unknown={sorted(map(str, found - expected))}, missing={sorted(expected - found)}")
     if type(value["enabled"]) is not bool:
         raise ValueError(f"{label}.enabled must be a boolean")
+    switches: dict[str, bool] = {}
+    for name in THREAT_MODEL_SWITCHES:
+        if type(value[name]) is not bool:
+            raise ValueError(f"{label}.{name} must be a boolean")
+        switches[name] = value[name]
     bounds = {name: value[name] for name in THREAT_MODEL_BOUNDS}
     from appsec_review.threat_model.contract import Limits
     try:
@@ -600,7 +652,7 @@ def parse_threat_model_settings(value) -> ThreatModelSettings:
     for key, (low, high) in THREAT_MODEL_RESERVATION.items():
         if type(reservation[key]) is not int or not low <= reservation[key] <= high:
             raise ValueError(f"{label}.reservation.{key} must be an integer from {low} to {high}")
-    return ThreatModelSettings(enabled=value["enabled"], **bounds,
+    return ThreatModelSettings(enabled=value["enabled"], **bounds, **switches,
                                reservation=ThreatModelReservation(**{key: reservation[key]
                                                                     for key in THREAT_MODEL_RESERVATION}))
 
