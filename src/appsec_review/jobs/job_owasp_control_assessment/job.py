@@ -47,6 +47,33 @@ _EVENT_COUNTERS = (
     "known_output_tokens_subtotal", "unknown_usage_attempts", "cost_usd", "duration_ms", "retries",
 )
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
+HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
+ASSESSMENT_HIGH_REASONING_TOKENS_PER_SUBJECT = 1_250
+ASSESSMENT_STANDARD_TOKENS_PER_SUBJECT = 250
+MAX_ASSESSMENT_OBLIGATIONS_PER_BATCH = 48
+
+
+def _effective_max_batch_size(settings: Mapping[str, Any]) -> int:
+    configured = int(settings["max_batch_size"])
+    typed = parse_settings(settings)
+    if typed.mode is not AssessmentMode.ASSESSMENT:
+        return configured
+    worker_model = settings["model"]
+    reviewer_model = settings["models"][typed.reviewer_profile]
+    output_budget = min(int(worker_model["max_output_tokens"]), int(reviewer_model["max_output_tokens"]))
+    high_reasoning = (
+        str(worker_model.get("reasoning", "")).lower() in HIGH_REASONING_EFFORTS
+        or str(reviewer_model.get("reasoning", "")).lower() in HIGH_REASONING_EFFORTS
+    )
+    tokens_per_subject = (
+        ASSESSMENT_HIGH_REASONING_TOKENS_PER_SUBJECT
+        if high_reasoning
+        else ASSESSMENT_STANDARD_TOKENS_PER_SUBJECT
+    )
+    tokens_per_control = max(1, typed.max_subjects_per_control * tokens_per_subject)
+    obligation_cap = max(1, MAX_ASSESSMENT_OBLIGATIONS_PER_BATCH // typed.max_subjects_per_control)
+    budget_cap = max(1, output_budget // tokens_per_control)
+    return min(configured, obligation_cap, budget_cap)
 TOPOLOGY = {
     "standards_selection": ("ingest_catalogs", "select_profiles"),
     "characterization": ("load_inputs", "classify_components"),
@@ -310,7 +337,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
     def partition(unit: UnitContext) -> Mapping[str, Any]:
         settings = unit.job.config.settings
         work = partition_work(unit.output("applicability.build_matrix")["rows"],
-            unit.job.repository_root, max_batch_size=int(settings["max_batch_size"]),
+            unit.job.repository_root, max_batch_size=_effective_max_batch_size(settings),
             max_components=int(settings["max_components_per_batch"]))
         return {"work": work, "artifact": _artifact(unit, "validation-work.json", work),
                 "batch_count": len(work["batches"])}

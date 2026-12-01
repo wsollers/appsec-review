@@ -489,3 +489,59 @@ def test_investigate_records_turn_1_input_budget_attempt_event_and_row_gap(accep
         if e["event_type"] == "OWASP_MODEL_ATTEMPT" and e["details"].get("error_class") == "input_budget"
     ]
     assert len(budget_events) == 1 and budget_events[0]["details"]["turn"] == 1
+
+
+
+def test_output_budget_bounds_assessment_batches_and_balances_cells():
+    from pathlib import Path
+    from appsec_review.config import load_config
+    from appsec_review.jobs.job_owasp_control_assessment.job import CELLS, _effective_max_batch_size
+    from appsec_review.owasp_workbench.engine import partition_work
+
+    root = Path(__file__).resolve().parents[3]
+    base_settings = dict(load_config(root / "appsec-review.toml").job("job_owasp_control_assessment").settings)
+
+    def make_settings(*, max_output_tokens: int, reasoning: str = "high", max_batch_size: int = 12,
+                      mode: str = "assessment") -> dict:
+        enabled = mode == "assessment"
+        worker = {**dict(base_settings["model"]), "enabled": enabled, "max_output_tokens": max_output_tokens,
+                  "reasoning": reasoning}
+        reviewer = {**dict(base_settings["models"]["reviewer"]), "enabled": enabled,
+                    "max_output_tokens": max_output_tokens, "reasoning": reasoning}
+        return {**base_settings, "mode": mode, "max_batch_size": max_batch_size,
+                "model": worker, "models": {"reviewer": reviewer}}
+
+    rows = []
+    for domain, count in (("session_management", 5), ("authentication", 2), ("general_application_security", 12)):
+        for index in range(count):
+            row_id = f"{domain}:{index:02d}"
+            rows.append({
+                "row_id": row_id,
+                "project_id": "proj",
+                "component_id": "component:0001",
+                "standard": "ASVS",
+                "version": "5.0.0",
+                "profile": "L2",
+                "domain": domain,
+                "evidence_mode": "static_source",
+                "required_tools": ["find", "read_excerpt", "resolve_evidence"],
+                "outcome": "applicable",
+                "reason": "applicable",
+                "applicability_fingerprint": f"fp-{row_id}",
+            })
+
+    settings_64k = make_settings(max_output_tokens=64000, reasoning="high", max_batch_size=12)
+    effective_64k = _effective_max_batch_size(settings_64k)
+    assert effective_64k == 6
+    work_64k = partition_work(rows, root, max_batch_size=effective_64k, max_components=5)
+    assert len(work_64k["batches"]) == 4
+    assert sorted(len(batch["row_ids"]) for batch in work_64k["batches"]) == [2, 5, 6, 6]
+    assert all(len(batch["row_ids"]) <= 6 and batch["limits"]["max_batch_size"] == 6 for batch in work_64k["batches"])
+    by_cell = {cell: [b for pos, b in enumerate(work_64k["batches"]) if pos % len(CELLS) == idx]
+               for idx, cell in enumerate(CELLS)}
+    assert all(len(assigned) == 1 for assigned in by_cell.values())
+
+    assert _effective_max_batch_size(make_settings(max_output_tokens=32000, reasoning="high")) == 3
+    assert _effective_max_batch_size(make_settings(max_output_tokens=4096, reasoning="high")) == 1
+    assert _effective_max_batch_size(make_settings(max_output_tokens=64000, reasoning="medium")) == 6
+    assert _effective_max_batch_size(make_settings(max_output_tokens=4096, reasoning="high", mode="qualification")) == 12

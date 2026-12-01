@@ -457,8 +457,15 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
 
 
 def _chunks(values: list[Mapping[str, Any]], size: int) -> Iterable[list[Mapping[str, Any]]]:
-    for offset in range(0, len(values), size):
-        yield values[offset:offset + size]
+    if not values:
+        return
+    batch_count = (len(values) + size - 1) // size
+    base, remainder = divmod(len(values), batch_count)
+    offset = 0
+    for index in range(batch_count):
+        step = base + (1 if index < remainder else 0)
+        yield values[offset:offset + step]
+        offset += step
 
 
 def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_batch_size: int = 12,

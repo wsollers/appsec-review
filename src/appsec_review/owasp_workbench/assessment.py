@@ -610,23 +610,40 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         if resolver is None:
             raise ValueError("supported obligation requires an accepted evidence resolver")
         value.update({key: item[key] for key in ("rationale", "assumptions", "evidence_requests", "limitations")})
+        value["limitations"] = list(value["limitations"])
         rule = procedure_for(package["control"])
+        admitted = {
+            *(record["reference"]["source_identity"] for record in package.get("evidence_references", ())),
+            *package.get("expansion_identities", ()),
+        }
         resolved_citations = []
+        first_pass_failures: list[tuple[str, str, str | None, bool]] = []
         for relation in ("supporting", "contradictory"):
             for ref in item[relation]:
                 check = {"reference": dict(ref), "resolution": "rejected", "subject_binding": False,
                          "predicate_support": "unestablished"}
+                aux_incomplete = False
+                source_identity: str | None = None
                 try:
                     resolved = resolver.resolve(ref, component_id=package["component"]["component_id"])
                     check["resolution"] = "resolved"
+                    source_identity = str(resolved["reference"]["source_identity"])
                     if rule is None or item["subject_id"] != obligation["subject_id"]:
                         raise ValueError("authentic evidence does not concern the obligation's named subject")
                     check["subject_binding"] = obligation["subject_id"] in subjects(rule, resolved)
                     if not check["subject_binding"] and rule.language != "c-cpp":
                         raise ValueError("authentic evidence does not concern the obligation's named subject")
-                    if (resolved["truncated"] or resolved.get("redaction", {}).get("applied")
-                            or any("ambiguous" in gap for gap in resolved["limitations"])
-                            or not resolved.get("source_subject", {}).get("complete")):
+                    redacted_or_ambiguous = (
+                        bool(resolved.get("redaction", {}).get("applied"))
+                        or any("ambiguous" in gap for gap in resolved["limitations"])
+                    )
+                    incomplete = (
+                        bool(resolved["truncated"])
+                        or not bool(resolved.get("source_subject", {}).get("complete"))
+                    )
+                    if redacted_or_ambiguous or incomplete:
+                        if not redacted_or_ambiguous and (check["subject_binding"] or rule.language == "c-cpp"):
+                            aux_incomplete = True
                         raise ValueError("incomplete, redacted or ambiguous evidence cannot establish an obligation")
                     if (rule.recognizer == "python_http_operation/1"
                             and resolved["source_subject"]["kind"] != "module"):
@@ -635,13 +652,11 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     resolved_citations.append((relation, resolved, check))
                 except (ValueError, OSError, UnicodeError) as exc:
                     check["reason"] = f"{type(exc).__name__}: {exc}"
-                    value["gaps"].append(check["reason"])
+                    first_pass_failures.append((relation, check["reason"], source_identity, aux_incomplete))
                 value["citation_checks"].append(check)
         primary = [resolved for _, resolved, check in resolved_citations if check["subject_binding"]]
-        admitted = {
-            *(record["reference"]["source_identity"] for record in package.get("evidence_references", ())),
-            *package.get("expansion_identities", ()),
-        }
+        primary_identities = {str(subject["reference"]["source_identity"]) for subject in primary}
+        second_pass_gaps: list[str] = []
         for relation, resolved, check in resolved_citations:
             try:
                 if not check["subject_binding"]:
@@ -663,18 +678,36 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 value[relation].append(resolved["reference"])
             except ValueError as exc:
                 check["reason"] = f"{type(exc).__name__}: {exc}"
-                value["gaps"].append(check["reason"])
+                second_pass_gaps.append(check["reason"])
         outcome = item["outcome"]
+        primary_relation = "supporting" if outcome == "satisfied" else "contradictory"
+        has_accepted_primary = any(
+            relation == primary_relation and check["subject_binding"] and check.get("reason") is None
+            for relation, _, check in resolved_citations
+        )
+        has_structural_blocker = (
+            outcome not in {"satisfied", "not_satisfied"}
+            or bool(item["assumptions"] or item["evidence_requests"])
+            or (outcome == "satisfied" and bool(item["contradictory"]))
+            or obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}
+            or bool(second_pass_gaps)
+        )
+        allowed_aux_identities = admitted | primary_identities
+        for relation, reason, source_identity, aux_incomplete in first_pass_failures:
+            if (aux_incomplete and has_accepted_primary and not has_structural_blocker
+                    and relation == primary_relation and source_identity in allowed_aux_identities):
+                if reason not in value["limitations"]:
+                    value["limitations"].append(reason)
+            else:
+                value["gaps"].append(reason)
+        value["gaps"].extend(second_pass_gaps)
         if outcome in {"satisfied", "not_satisfied"} and (item["assumptions"] or item["evidence_requests"]):
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
         if outcome == "not_satisfied" and not value["contradictory"]:
             value["gaps"].append("adverse proposal lacks resolving subject-bound contradiction evidence")
-        primary_relation = "supporting" if outcome == "satisfied" else "contradictory"
-        if outcome != "cannot_verify" and not any(
-                relation == primary_relation and check["subject_binding"]
-                for relation, _, check in resolved_citations):
+        if outcome != "cannot_verify" and not has_accepted_primary:
             value["gaps"].append("decisive proposal requires primary subject evidence, not prerequisite context alone")
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")

@@ -371,8 +371,9 @@ def test_inline_qualified_subject_cannot_bind_a_separate_free_function_caller(ac
 
 
 @pytest.mark.parametrize("fault", ["unrelated", "not-admitted", "foreign", "unresolved", "no-primary",
-                                  "changed-bytes", "comment-only", "build", "incomplete", "redacted",
-                                  "member-call", "indirect-call", "prototype-only", "assumption", "static-linkage"])
+                                  "changed-bytes", "comment-only", "build", "incomplete-primary",
+                                  "incomplete-not-admitted", "redacted", "member-call", "indirect-call",
+                                  "prototype-only", "assumption", "static-linkage"])
 def test_prerequisite_cannot_authorize_unrelated_or_unresolved_evidence(accepted, settings, fault):
     caller = CALLER.replace(" copy(in);", " /* copy(in); */") if fault == "comment-only" else (
         CALLER.replace(" copy(in);", " other(in);") if fault == "unrelated" else CALLER)
@@ -387,10 +388,10 @@ def test_prerequisite_cannot_authorize_unrelated_or_unresolved_evidence(accepted
     boundary, primary, context, package = prerequisite_fixture(
         accepted, settings, caller=caller, primary_source="static " + COPY if fault == "static-linkage" else COPY)
     ref = deepcopy(context["reference"])
-    if fault == "not-admitted":
+    if fault in {"not-admitted", "incomplete-not-admitted"}:
         package["evidence_references"] = [primary]
         package["expansion_identities"] = [primary["reference"]["source_identity"]]
-    elif fault == "foreign":
+    if fault == "foreign":
         ref["target_snapshot"] = "foreign"
     elif fault == "unresolved":
         ref["source_identity"] = "asr:source_file:missing"
@@ -398,10 +399,13 @@ def test_prerequisite_cannot_authorize_unrelated_or_unresolved_evidence(accepted
         boundary.data["caller.c"] += b"\n"
     elif fault == "build":
         ref["build_unit_id"] = "foreign"
-    elif fault == "incomplete":
+    elif fault == "incomplete-primary":
+        ref = boundary.resolver.materialize(boundary.files[0].identity, component_id="api",
+            locator={**primary["reference"]["locator"], "lines": [1, 2]})["reference"]
+    elif fault == "incomplete-not-admitted":
         ref = boundary.resolver.materialize(boundary.files[1].identity, component_id="api",
             locator={**ref["locator"], "lines": [2, 3]})["reference"]
-    refs = [ref] if fault == "no-primary" else [primary["reference"], ref]
+    refs = [ref] if fault in {"no-primary", "incomplete-primary"} else [primary["reference"], ref]
     proposal = proposal_for(package, primary["reference"], "not_satisfied", contradictory=refs)
     if fault == "assumption":
         proposal["obligations"][0]["assumptions"] = ["The caller selects this symbol at runtime."]
@@ -682,3 +686,82 @@ def test_run_batch_skips_independent_reviewer_when_worker_proposal_is_none(accep
     assert present_roles == ["control_assessor", "independent_reviewer"]
     assert verified_ok["independent_review"]["status"] == "succeeded"
     assert verified_ok["results"][0]["verification_status"] == "independently_assessed"
+
+
+
+def test_incomplete_auxiliary_citation_does_not_poison_complete_primary_obligation(accepted, settings, tmp_path):
+    multi_fn = (
+        "#include <string.h>\n\n"
+        + COPY
+        + "\nvoid helper_top(char *s) {\n  if (!s) return;\n}\n"
+    )
+    boundary, primary, context, package = prerequisite_fixture(accepted, settings, primary_source=multi_fn)
+    incomplete_caller = boundary.resolver.materialize(
+        boundary.files[1].identity, component_id="api",
+        locator={**context["reference"]["locator"], "lines": [2, 3]},
+    )["reference"]
+
+    def infer(request, *, timeout_seconds):
+        if request.role == "control_assessor":
+            refs = [primary["reference"], incomplete_caller]
+        else:
+            refs = [primary["reference"]]
+        return ModelResult({
+            "schema": assessment.TURN_SCHEMA,
+            "action": "final",
+            "results": [{"row_id": package["row_id"], **proposal_for(package, primary["reference"], "not_satisfied", contradictory=refs)}],
+        })
+
+    batch = assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path / "adverse", batch=BATCH, packages=[package],
+        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        resolver=boundary.resolver, infer=infer,
+    )
+    [verified_row] = batch["results"]
+    assert verified_row["status"] == "not_satisfied"
+    assert verified_row["verification_status"] == "independently_assessed"
+    assert not verified_row["disagreements"]
+    obl = verified_row["obligations"][0]
+    assert obl["obligation"]["obligation_id"] == package["proof_obligations"][0]["obligation_id"]
+    assert obl["outcome"] == "not_satisfied" and obl["final_outcome"] == "not_satisfied"
+    assert obl["disposition"] == "independently_assessed"
+    assert obl["contradictory"] == [primary["reference"]]
+    assert not obl["gaps"]
+    assert any("incomplete, redacted or ambiguous evidence" in lim for lim in obl["limitations"])
+    assert obl["citation_checks"][0]["subject_binding"] is True and obl["citation_checks"][0].get("reason") is None
+    assert obl["citation_checks"][1]["resolution"] == "resolved"
+    assert obl["citation_checks"][1]["predicate_support"] == "unestablished"
+    assert "incomplete, redacted or ambiguous evidence" in obl["citation_checks"][1]["reason"]
+
+    applicability = {"row_id": package["row_id"], "outcome": "applicable", "assessment_mode": "assessment",
+                     "control_identity": "ASVS:5.0.0:V1.4.1", "component_id": "api", "project_id": "project",
+                     "target_id": boundary.scope.target_snapshot, "standard": "ASVS", "version": "5.0.0",
+                     "profile": "L2", "evidence": [], "gaps": []}
+    joined = deterministic_join([applicability], batch["results"])
+    [joined_row] = joined["results"]
+    assert joined_row["control_status"] == "not_satisfied" and joined_row["verification_status"] == "independently_assessed"
+    projection = extract_verified_control_gaps(boundary.scope.run_id, "assessment", [joined_row],
+                                               resolver=boundary.resolver)
+    assert projection["verified_gaps_indexed"] == 1
+    [gap_record] = projection["control_gaps"]
+    assert [span["path"] for span in gap_record["subject_spans"]] == ["copy.c"]
+
+    multi_span = boundary.resolver.materialize(
+        boundary.files[0].identity, component_id="api",
+        locator={**primary["reference"]["locator"], "lines": [1, 9]},
+    )["reference"]
+    satisfied_prop = proposal_for(
+        package, primary["reference"], "satisfied",
+        supporting=[primary["reference"], multi_span, context["reference"]],
+    )
+    sat_obl = assessment.accept_obligations(package, satisfied_prop, boundary.resolver)[0]
+    assert sat_obl["outcome"] == "satisfied" and not sat_obl["gaps"]
+    assert sat_obl["supporting"] == [primary["reference"], context["reference"]]
+    assert any("incomplete, redacted or ambiguous evidence" in lim for lim in sat_obl["limitations"])
+
+    contradicted_sat = proposal_for(
+        package, primary["reference"], "satisfied",
+        supporting=[primary["reference"]], contradictory=[incomplete_caller],
+    )
+    contra_obl = assessment.accept_obligations(package, contradicted_sat, boundary.resolver)[0]
+    assert contra_obl["outcome"] == "cannot_verify" and contra_obl["gaps"]
