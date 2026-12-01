@@ -265,7 +265,9 @@ def test_mitigation_evaluation_covers_all_states_and_ignores_declared_positive_c
 
     http_spoof = next(t for t in threats if t.template_id == "http-request-caller-identity")
     assert http_spoof.mitigation.state is MitigationState.EVIDENCE_FOUND
-    assert http_spoof.mitigation.evidence and "ASVS-V2.1" in http_spoof.related_controls
+    assert http_spoof.mitigation.evidence and "ASVS-V2.1" in [
+        c["control_id"] for c in http_spoof.related_controls
+    ]
 
 
 def test_priority_scoring_rich_linkages_and_end_to_end_document_validation() -> None:

@@ -709,7 +709,9 @@
           "generated_dfd",
           "generated_model_evidence",
           "generated_model_views",
+          "generated_otm",
           "generated_threat_model",
+          "generated_tm7",
           "lead_triage",
           "openvex_dependency_accounting",
           "openvex_dependency_documents",
@@ -8301,12 +8303,12 @@
       "authority": "routing_context",
       "bucket": "review_products",
       "dataset": "generated_dfd",
-      "description": "Generated data-flow diagram: elements, flows, trust boundaries and unknowns, each citing evidence.",
+      "description": "Generated system and per-piece data-flow diagrams: elements, flows, trust boundaries and unknowns.",
       "family": "threat_model",
       "gap": [
         "T-157"
       ],
-      "job_enabled": false,
+      "job_enabled": true,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -8351,12 +8353,12 @@
       "authority": "routing_context",
       "bucket": "review_products",
       "dataset": "generated_model_evidence",
-      "description": "Every evidence reference the generated DFD and threat model cite, once.",
+      "description": "Every evidence reference the generated system and per-piece DFDs and threat models cite, once.",
       "family": "threat_model",
       "gap": [
         "T-157"
       ],
-      "job_enabled": false,
+      "job_enabled": true,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -8401,12 +8403,12 @@
       "authority": "routing_context",
       "bucket": "review_products",
       "dataset": "generated_model_views",
-      "description": "Generated Mermaid diagrams and the Markdown view, re-rendered from the published JSON.",
+      "description": "Generated Mermaid, Graphviz DOT, SVG and Markdown views for the system and functional pieces.",
       "family": "threat_model",
       "gap": [
         "T-157"
       ],
-      "job_enabled": false,
+      "job_enabled": true,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -8450,13 +8452,63 @@
       "access": "sanitized_metadata_only",
       "authority": "routing_context",
       "bucket": "review_products",
-      "dataset": "generated_threat_model",
-      "description": "Generated threat model: actors, entry points, candidate threats and unknowns.",
+      "dataset": "generated_otm",
+      "description": "Open Threat Model v0.2.0 JSON export with trust zones, components, dataflows, assets, threats and mitigations.",
       "family": "threat_model",
       "gap": [
         "T-157"
       ],
-      "job_enabled": false,
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_threat_model_generation",
+      "producer_languages": {
+        "basis": "job_threat_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "otm/0.2.0",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_threat_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "routing_context",
+      "bucket": "review_products",
+      "dataset": "generated_threat_model",
+      "description": "Generated system and per-piece STRIDE threat models: pieces, roles, assumptions, assets, actors, entry points, candidate threats and unknowns.",
+      "family": "threat_model",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -8500,13 +8552,63 @@
       "access": "sanitized_metadata_only",
       "authority": "routing_context",
       "bucket": "review_products",
-      "dataset": "threat_model_documents",
-      "description": "Result document (input ledger, counts, joined gaps, artifact references) and the canonical working records the attempt's units hand to each other.",
+      "dataset": "generated_tm7",
+      "description": "Microsoft Threat Modeling Tool v7 (.tm7) export with system and per-piece DFD surfaces and STRIDE instances.",
       "family": "threat_model",
       "gap": [
         "T-157"
       ],
-      "job_enabled": false,
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_threat_model_generation",
+      "producer_languages": {
+        "basis": "job_threat_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "application/xml+tm7",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_threat_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "routing_context",
+      "bucket": "review_products",
+      "dataset": "threat_model_documents",
+      "description": "Result documents (input ledger, counts, joined gaps, artifact references) and canonical working records.",
+      "family": "threat_model",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -21047,7 +21149,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21169,7 +21273,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21291,7 +21397,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21413,7 +21521,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21535,7 +21645,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21657,7 +21769,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21779,7 +21893,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -21901,7 +22017,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22023,7 +22141,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22145,7 +22265,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22267,7 +22389,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22389,7 +22513,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22511,7 +22637,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22633,7 +22761,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22755,7 +22885,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22877,7 +23009,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [
@@ -22999,7 +23133,9 @@
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
+        "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
+        "job_threat_model_generation/generated_tm7",
         "job_threat_model_generation/threat_model_documents"
       ],
       "unbound_producers": [

@@ -89,12 +89,16 @@ def test_documents_validate_against_the_published_schemas() -> None:
     validate_documents(dfd, model, evidence, result)
     assert dfd["origin"] == model["origin"] == evidence["origin"] == result["origin"]
     assert dfd["origin"]["target_supplied"] is False and dfd["origin"]["model"] is None
-    assert model["assets"] == [] and model["supplied_documents"] == ["doc:dfd", "doc:threat-model"]
+    assert len(model["assets"]) == 1 and model["assets"][0]["asset_kind"] == "application_data"
+    assert len(model["roles"]) >= 2 and len(model["assumptions"]) >= 3
+    assert model["supplied_documents"] == ["doc:dfd", "doc:threat-model"]
     assert result["artifacts"] == ARTIFACTS
     stores = [item["id"] for item in dfd["elements"] if item["kind"] == "data_store"]
     assert len(stores) == 1
-    assert [(item["kind"], item["subject_ids"]) for item in model["unknowns"]] == [
-        (UnknownKind.ASSET_SENSITIVITY_UNKNOWN.value, stores)]
+    assert (UnknownKind.ASSET_SENSITIVITY_UNKNOWN.value, stores) in [
+        (item["kind"], item["subject_ids"]) for item in model["unknowns"]
+    ]
+    assert any(item["kind"] == UnknownKind.ASSUMPTION_UNVERIFIED.value for item in model["unknowns"])
     assert UnknownKind.FLOW_ENDPOINT_UNRESOLVED.value in {item["kind"] for item in dfd["unknowns"]}
 
 
@@ -132,10 +136,11 @@ def test_counts_match_the_documents() -> None:
         "boundaries": len(dfd["boundaries"]), "pieces": len(model["pieces"]),
         "roles": len(model["roles"]), "assumptions": len(model["assumptions"]),
         "entry_points": len(model["entry_points"]),
-        "actors": len(model["actors"]), "assets": 0, "threats": len(model["threats"]),
+        "actors": len(model["actors"]), "assets": len(model["assets"]), "threats": len(model["threats"]),
         "unknowns": len(dfd["unknowns"]) + len(model["unknowns"]), "gaps": len(result["gaps"]),
         "evidence_references": len(evidence["references"]),
     }
+    assert result["counts"]["assets"] == 1
     assert (result["counts"]["processes"], result["counts"]["data_stores"], result["counts"]["external_entities"],
             result["counts"]["flows"], result["counts"]["threats"], result["counts"]["gaps"]) == (2, 1, 3, 5, 3, 3)
     assert {gap["scope_id"] for gap in result["gaps"]} == {

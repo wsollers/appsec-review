@@ -29,18 +29,19 @@ from appsec_review.threat_model.index_view import DECLARED_INPUTS
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "threat_model" / "client_server_c"
 CATALOG = "job_target_catalog"
-SETTINGS = "[jobs.job_threat_model_generation.settings]\nenabled = false\n"
+SETTINGS = "[jobs.job_threat_model_generation.settings]\nenabled = true\n"
 
 
 def _config(tmp_path: Path, *, enabled: bool = True, edit: Any = None, profile: str | None = None):
-    """The real configuration under ``tmp_path``; the job is enabled only in this copy."""
+    """The real configuration under ``tmp_path``, optionally overriding ``enabled``."""
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
-    assert text.count(SETTINGS) == 1, "the committed configuration keeps the job disabled"
-    if enabled:
-        text = text.replace(SETTINGS, SETTINGS.replace("false", "true"))
+    assert text.count(SETTINGS) == 1, "the committed configuration keeps the job enabled"
+    if not enabled:
+        text = text.replace(SETTINGS, SETTINGS.replace("true", "false"))
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "appsec-review.toml").write_text(edit(text) if edit else text, encoding="utf-8")
-    shutil.copytree(ROOT / "data" / "reference" / "threat-model", tmp_path / "data" / "reference" / "threat-model")
+    shutil.copytree(ROOT / "data" / "reference" / "threat-model", tmp_path / "data" / "reference" / "threat-model",
+                    dirs_exist_ok=True)
     if profile is None:
         return load_config(tmp_path / "appsec-review.toml")
     (tmp_path / "profiles").mkdir()
@@ -72,8 +73,10 @@ def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_in
 
     contract = job.contract
     assert contract.target_access is TargetAccess.ACCEPTED_EVIDENCE
-    assert contract.schedule_after == ("job_owasp_control_assessment", "job_dependency_intelligence",
-                                       "job_security_tagging")
+    assert contract.schedule_after == (
+        "job_owasp_control_assessment", "job_dependency_intelligence", "job_security_tagging",
+        "job_ci_configuration_analysis", "job_evidence_collection",
+    )
     assert {(item.producer, item.output_kind) for item in contract.inputs if item.output_kind != "handoff"} \
         == set(DECLARED_INPUTS)
     envelopes = {item.producer: item for item in contract.inputs if item.output_kind == "handoff"}
@@ -83,16 +86,23 @@ def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_in
                for item in contract.inputs if item is not envelopes[CATALOG])
 
 
-def test_default_configuration_has_the_job_disabled_and_a_disabled_job_is_not_dispatched() -> None:
+def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_dispatched(tmp_path: Path) -> None:
     config = load_config(ROOT / "appsec-review.toml")
-    assert config.jobs[JOB_ID].settings["enabled"] is False and not job_is_enabled(config, JOB_ID)
+    assert config.jobs[JOB_ID].settings["enabled"] is True and job_is_enabled(config, JOB_ID)
     assert config.jobs[JOB_ID].typed_settings.limits == Limits()
-    jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
+    enabled_jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
+    assert JOB_ID in enabled_jobs
+    assert JOB_ID in enabled_jobs["job_review_data_indexing"]["dependencies"]
+
+    disabled_dir = tmp_path / "disabled"
+    disabled_config = _config(disabled_dir, enabled=False)
+    assert disabled_config.jobs[JOB_ID].settings["enabled"] is False and not job_is_enabled(disabled_config, JOB_ID)
+    jobs = {item["job_id"]: item for item in describe_wave1(disabled_config, builtin_registry())["jobs"]}
     assert JOB_ID not in jobs
     assert JOB_ID not in jobs["job_review_data_indexing"]["dependencies"]
     assert JOB_ID not in jobs["job_review_data_indexing"]["upstream_handoffs"]
     with pytest.raises(ValueError, match=f"job is disabled by configuration: {JOB_ID}"):
-        main(["--config", str(ROOT / "appsec-review.toml"), "run", JOB_ID])
+        main(["--config", str(disabled_dir / "appsec-review.toml"), "run", JOB_ID])
 
 
 def test_generated_entity_kinds_are_indirect_under_review_admissibility() -> None:

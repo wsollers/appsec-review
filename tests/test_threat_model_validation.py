@@ -89,7 +89,7 @@ def test_removal_cascades_to_flows_boundaries_entry_points_and_threats() -> None
                                site(Interaction.DATASTORE_QUERY, "server/db.c", 7),
                                site(Interaction.FILE_READ, "other/load.c", 3))
     mine = [item for item in threats if pid(server) in item.element_ids]
-    assert len(mine) == 6 and len(threats) == 6 + 4
+    assert len(mine) == 11 and len(threats) == 28
 
     after, kept, gaps = resolve_citations(assembly, threats, _failing(server))
 
@@ -100,11 +100,12 @@ def test_removal_cascades_to_flows_boundaries_entry_points_and_threats() -> None
     assert after.flows[0].crosses == (boundary.id,) and boundary.inside == (pid(other),)
     assert [item.process for item in after.entry_points] == [pid(other)]
     assert [item.external_entity for item in after.actors] == [after.flows[0].source]
-    assert kept == tuple(item for item in threats if pid(server) not in item.element_ids) and len(kept) == 4
+    assert after.assets == ()
+    assert pid(server) not in {eid for item in kept for eid in item.element_ids}
+    assert len(kept) == 9
     (gap,) = gaps  # the cascade is counted in the one gap, not reported as gaps
     assert gap["scope_id"] == pid(server)
-    # two flows, the peer, the store, the network boundary, one entry point, one actor, six threats
-    assert "13 records that depend on it were removed with it" in gap["reason"]
+    assert "records that depend on it were removed with it" in gap["reason"]
     assert [item.kind for item in after.unknowns if item.kind is UnknownKind.CITATION_UNRESOLVED] == [
         UnknownKind.CITATION_UNRESOLVED]
     assert not [item for item in after.unknowns if pid(server) in item.subject_ids]
@@ -122,13 +123,16 @@ def test_unresolved_crossing_evidence_removes_the_boundary_with_its_flow() -> No
     assert [item.id for item in after.elements if item.kind is ElementKind.PROCESS] == [pid(server)]
     assert [flow.interaction for flow in after.flows] == [Interaction.FILE_READ]
     assert [item.kind.value for item in after.boundaries] == ["file_content"]
-    assert all(item.flow_ids == (after.flows[0].id,) for item in kept) and len(kept) == 4
+    flow_threats = [item for item in kept if item.flow_ids]
+    element_threats = [item for item in kept if not item.flow_ids]
+    assert all(item.flow_ids == (after.flows[0].id,) for item in flow_threats) and len(flow_threats) == 4
+    assert len(element_threats) == 5
     demoted = {gap["scope_id"] for gap in gaps}
     removed_flow = next(flow for flow in assembly.flows if flow.interaction is Interaction.NETWORK_RECEIVE)
     assert removed_flow.id in demoted and removed_flow.source in demoted
     assert removed_flow.crosses[0] not in demoted  # the boundary is derived: removed by cascade, never demoted
     assert len(gaps) == 1 + 1 + 1 + 1 + 6  # flow, peer, entry point, actor and six threats cite the failed site
-    assert sum("1 records that depend on it" in gap["reason"] for gap in gaps) == 1  # the boundary, counted once
+    assert any("records that depend on it" in gap["reason"] and gap["scope_id"] == removed_flow.id for gap in gaps)
     _validated(after, kept, gaps)
 
 

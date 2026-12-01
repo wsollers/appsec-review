@@ -321,6 +321,10 @@ def render_tm7(
     sys_surface_guid = _guid("surface", sys_surface_key)
     sys_layout = layout_dfd(dfd, threat_model, limits)
 
+    unique_gap_keys = {
+        _text(g.get("gap_id")) or f"{_text(g.get('code'))}:{_text(g.get('scope_id'))}:{_text(g.get('reason'))}"
+        for g in (*gaps_in_result, *emitted_gaps)
+    }
     high_level_desc = (
         f"GENERATED UNTRUSTED THREAT MODEL (appsec-review)\n"
         f"run_id: {run_id}\n"
@@ -331,7 +335,7 @@ def render_tm7(
         f"summary: elements={len(elements)}, flows={len(flows)}, boundaries={len(boundaries)}, "
         f"pieces={len(pieces)}, roles={len(roles)}, assumptions={len(assumptions)}, "
         f"assets={len(assets)}, threats={len(all_threats)} (exported={len(kept_threats)}), "
-        f"gaps={len(gaps_in_result) + len(emitted_gaps)}"
+        f"gaps={len(unique_gap_keys)}"
     )
     assumptions_text = _format_assumptions_meta(roles, assumptions)
     ext_deps_text = _format_external_dependencies(elements, threat_model.get("supplied_documents") or ())

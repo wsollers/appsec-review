@@ -46,10 +46,10 @@ def _norm(value: Any) -> str:
     return str(value).strip().lower().replace("-", "_").replace(" ", "_") if isinstance(value, str) else ""
 
 
-def _locator_path(locator: str | None) -> str | None:
-    if not locator:
+def _evidence_path(ev: EvidenceRef) -> str | None:
+    if ev.kind != "index_entity" or not ev.locator:
         return None
-    return locator.split(":", 1)[0]
+    return ev.locator.split(":", 1)[0]
 
 
 def _top_segment(path: str) -> str:
@@ -99,7 +99,7 @@ def _evaluate_mitigation(
     process_count: int,
     hints: Sequence[Fact],
     ref_limit: int,
-) -> tuple[Mitigation, tuple[str, ...]]:
+) -> tuple[Mitigation, tuple[Mapping[str, Any], ...]]:
     if not hints:
         return Mitigation(MitigationState.NOT_EXAMINED), ()
 
@@ -111,7 +111,7 @@ def _evaluate_mitigation(
     }
     threat_paths: set[str] = set()
     for ev in (*threat_evidence, *(ev for e in elem_objs for ev in e.evidence)):
-        if (lp := _locator_path(ev.locator)) is not None:
+        if (lp := _evidence_path(ev)) is not None:
             threat_paths.add(lp)
     for e in elem_objs:
         for attr_key in ("path", "artifact_path"):
@@ -122,7 +122,7 @@ def _evaluate_mitigation(
     pos_ev: list[EvidenceRef] = []
     partial_ev: list[EvidenceRef] = []
     gap_ev: list[EvidenceRef] = []
-    controls: set[str] = set()
+    control_map: dict[str, Mapping[str, Any]] = {}
 
     for fact in hints:
         if fact.kind is not FactKind.MITIGATION_HINT or not fact.evidence:
@@ -133,7 +133,7 @@ def _evaluate_mitigation(
         unit_id = attrs.get("build_unit_id")
         hint_path = attrs.get("path")
         if not isinstance(hint_path, str) or not hint_path:
-            hint_path = next((_locator_path(ev.locator) for ev in fact.evidence if _locator_path(ev.locator)), None)
+            hint_path = next((_evidence_path(ev) for ev in fact.evidence if _evidence_path(ev)), None)
 
         if isinstance(target_id, str) and target_id.strip():
             if target_id not in element_ids and target_id not in flow_ids and target_id.lower() not in elem_names:
@@ -183,13 +183,21 @@ def _evaluate_mitigation(
         else:
             continue
 
+        ctrl_id = None
         for ctrl_key in ("control_id", "mitigation_kind"):
             ctrl = attrs.get(ctrl_key)
             if isinstance(ctrl, str) and ctrl.strip():
-                controls.add(ctrl.strip())
+                ctrl_id = ctrl.strip()
                 break
+        if ctrl_id and ctrl_id not in control_map:
+            rec: dict[str, Any] = {"control_id": ctrl_id}
+            if isinstance(src := attrs.get("source"), str) and src.strip():
+                rec["source"] = src.strip()
+            if isinstance(summ := attrs.get("summary"), str) and summ.strip():
+                rec["summary"] = summ.strip()
+            control_map[ctrl_id] = rec
 
-    sorted_controls = tuple(sorted(controls))
+    sorted_controls = tuple(control_map[k] for k in sorted(control_map))
     if partial_ev or (pos_ev and gap_ev):
         merged = bounded_evidence((*partial_ev, *pos_ev, *gap_ev), ref_limit)
         return Mitigation(MitigationState.PARTIALLY_MITIGATED, merged), sorted_controls

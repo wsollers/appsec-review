@@ -809,17 +809,25 @@ def _extract_target_documents(records: Sequence[EvidenceRecord], out: list[_Pend
             ))
 
 
+def _non_redacted(value: Any) -> str | None:
+    text = _text(value)
+    if text is None or text.lower() in {"<redacted>", "[redacted]", "***"}:
+        return None
+    return text
+
+
 def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: str,
                               out: list[_PendingFact]) -> None:
     for rec in records:
         payload = rec.payload
         path = _record_path(rec)
         component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
-        symbol = (_text(payload.get("symbol")) or _text(payload.get("qualified_name"))
-                  or _text(payload.get("target_name")) or _text(rec.name) or rec.entity_id)
-        tag = (_text(payload.get("tag")) or _text(payload.get("tag_id"))
-               or _text(payload.get("category")) or _text(payload.get("pattern")) or "")
-        combined = f"{symbol} {tag} {' '.join(_seq_strs(payload.get('tags')))}"
+        symbol = (_non_redacted(payload.get("symbol")) or _non_redacted(payload.get("qualified_name"))
+                  or _non_redacted(payload.get("target_name")) or _non_redacted(rec.name) or rec.entity_id)
+        tag = (_non_redacted(payload.get("tag")) or _non_redacted(payload.get("tag_id"))
+               or _non_redacted(payload.get("category")) or _non_redacted(payload.get("pattern")) or "")
+        rec_name = _non_redacted(rec.name) or ""
+        combined = f"{symbol} {rec_name} {tag} {' '.join(_seq_strs(payload.get('tags')))}"
         toks = _tokens(combined)
         ref = cite(rec, Basis.DECLARED, f"declarations.{source_label}.{rec.entity_kind}")
         owner_key = component_id or path or rec.entity_id

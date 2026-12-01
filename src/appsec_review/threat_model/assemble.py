@@ -887,7 +887,7 @@ def _build_roles(
             label = f"Authenticated caller of {proc.name}" if has_auth else f"External network caller of {proc.name}"
             net_bids = sorted(
                 b.id for b in boundaries_by_proc.get(proc.id, ())
-                if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PRIVILEGE, BoundaryKind.FILE_CONTENT}
+                if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PRIVILEGE}
             )
             net_actors = sorted({
                 actor_by_ext[f.source].id for f in proc_flows
@@ -1108,7 +1108,7 @@ def _build_assumptions(
                     f"{bname} encloses persistent or secret storage.",
                     "Unauthorized store access or unencrypted storage exposes or corrupts persistent records and secrets.",
                     "Verify store ACLs, connection credential scoping and encryption-at-rest settings.",
-                    (b.id, *b.inside), (), Basis.DERIVED, b.evidence,
+                    (b.id,), (), Basis.DERIVED, b.evidence,
                 ),
             )
         elif b.kind is BoundaryKind.SUPPLY_CHAIN:

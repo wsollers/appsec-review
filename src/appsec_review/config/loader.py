@@ -622,7 +622,7 @@ class ThreatModelSettings:
             **{name: getattr(self, name) for name in THREAT_MODEL_BOUNDS},
             **{name: getattr(self, name) for name in THREAT_MODEL_SWITCHES},
         }
-        return hashlib.sha256(canonical(payload).encode("utf-8")).hexdigest()
+        return hashlib.sha256(canonical(payload)).hexdigest()
 
 
 def parse_threat_model_settings(value) -> ThreatModelSettings:

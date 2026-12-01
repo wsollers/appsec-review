@@ -1147,10 +1147,12 @@ workers = 1
 workers = 1
 [jobs.job_threat_model_generation.steps.facts.tasks.structure]
 [jobs.job_threat_model_generation.steps.facts.tasks.interactions]
+[jobs.job_threat_model_generation.steps.facts.tasks.declarations]
 
 [jobs.job_threat_model_generation.steps.assembly]
 workers = 1
 [jobs.job_threat_model_generation.steps.assembly.tasks.dfd]
+[jobs.job_threat_model_generation.steps.assembly.tasks.pieces]
 
 [jobs.job_threat_model_generation.steps.threats]
 workers = 1

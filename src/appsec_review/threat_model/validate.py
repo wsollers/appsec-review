@@ -29,7 +29,7 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import schemas
 from appsec_review.threat_model.assemble import Assembly, bounded_evidence
 from appsec_review.threat_model.contract import (
-    BoundaryKind, ElementKind, EvidenceRef, Mitigation, MitigationState, Threat, UnknownKind, unknown,
+    Basis, BoundaryKind, ElementKind, EvidenceRef, Mitigation, MitigationState, Threat, UnknownKind, unknown,
 )
 
 _EVIDENCED_STATES = frozenset({
@@ -57,14 +57,20 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
 
     had_crossing = {bid for flow in assembly.flows for bid in flow.crosses}
 
-    # Direct demotions: records whose own citations all failed. ``cause`` maps a removed id to the
-    # demoted id that caused it (itself for a direct demotion).
+    # Direct demotions: primary records (and explicitly evidenced/flow records) whose own citations all
+    # failed. Derived projections (crossing boundaries, derived assets/roles/assumptions, pieces and
+    # element-only STRIDE threats) cascade from removed parents first and demote directly only if their
+    # parents survived while their own citations all failed.
     cause: dict[str, str] = {}
     citations: dict[str, int] = {}
     non_derived_boundaries = tuple(b for b in assembly.boundaries if b.id not in had_crossing and b.inside)
+    non_derived_extras = tuple(
+        r for r in (*assembly.assets, *assembly.roles, *assembly.assumptions) if r.basis is not Basis.DERIVED
+    )
+    flow_threats_all = tuple(t for t in threats if t.flow_ids)
     for record in (
         *assembly.elements, *assembly.flows, *non_derived_boundaries, *assembly.entry_points, *assembly.actors,
-        *assembly.assets, *assembly.roles, *assembly.assumptions, *assembly.pieces, *threats,
+        *non_derived_extras, *flow_threats_all,
     ):
         if not kept(record):
             cause[record.id], citations[record.id] = record.id, len(record.evidence)
@@ -107,7 +113,22 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
         else:
             cascade(threat.id, threat.element_ids)
     for piece in assembly.pieces:
-        if all(item in cause for item in piece.element_ids):
+        if piece.element_ids and all(item in cause for item in piece.element_ids):
+            cascade(piece.id, piece.element_ids)
+
+    # Safety net: any remaining derived record whose parents survived but whose own citations all failed
+    # is demoted directly so no published record ever carries empty evidence_refs.
+    for record in (
+        *assembly.assets, *assembly.roles, *assembly.assumptions,
+        *(t for t in threats if not t.flow_ids), *assembly.pieces,
+    ):
+        if record.id not in cause and not kept(record):
+            cause[record.id], citations[record.id] = record.id, len(record.evidence)
+    for threat in threats:
+        if not threat.flow_ids:
+            cascade(threat.id, threat.element_ids)
+    for piece in assembly.pieces:
+        if piece.element_ids and all(item in cause for item in piece.element_ids):
             cascade(piece.id, piece.element_ids)
 
     elements_raw = [replace(item, evidence=kept(item)) for item in assembly.elements if item.id not in cause]
