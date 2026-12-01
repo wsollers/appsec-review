@@ -229,3 +229,47 @@ def test_registry_exposes_downstream_file_contracts() -> None:
         assert declarations[job]
         contract = dataset_contract(job, tuple(config.job(job).steps), declarations[job])
         assert read_dataset_contract(contract, job)[1] == tuple(declarations[job])
+
+
+def test_post_epoch_operator_evaluations_are_protected_and_pass_resume_audit(tmp_path: Path) -> None:
+    operator_files = (
+        "data/efficacy/model-comparison-report.json",
+        "data/efficacy/model-comparison-report.latex.log",
+        "data/efficacy/model-comparison-report.md",
+        "data/efficacy/model-comparison-report.pdf",
+        "data/efficacy/model-comparison-report.pdfinfo.txt",
+        "data/efficacy/model-comparison-report.receipt.json",
+        "data/efficacy/model-comparison-report.tex",
+        "data/efficacy/receipt.json",
+        "data/efficacy/run-over-run-report.json",
+        "data/efficacy/run-over-run-report.latex.log",
+        "data/efficacy/run-over-run-report.md",
+        "data/efficacy/run-over-run-report.pdf",
+        "data/efficacy/run-over-run-report.pdfinfo.txt",
+        "data/efficacy/run-over-run-report.tex",
+        "data/efficacy/scorecard.json",
+        "data/verification/smoke-effectiveness.json",
+        "data/verification/smoke-effectiveness.md",
+        "data/verification/smoke-score.json",
+        "data/verification/smoke-score.txt",
+    )
+    for relative in operator_files:
+        _write(tmp_path, relative)
+
+    result = build_inventory(_inputs(tmp_path))
+
+    assert result["audit"]["status"] == "PASSED"
+    assert result["run_tree"]["unaccounted_count"] == 0
+    assert len(result["rows"]) == 1
+    row = result["rows"][0]
+    assert row["job_id"] == "runtime"
+    assert row["output_kind"] == "operator_evaluations"
+    assert row["disposition"] == "protected"
+    assert row["sensitivity"] == "sensitive"
+    assert row["index"] is None and row["record_count"] is None
+    assert row["artifacts"]["file_count"] == len(operator_files)
+
+    _write(tmp_path, "data/stray/unexpected.json")
+    failed = build_inventory(_inputs(tmp_path))
+    assert failed["audit"]["status"] == "FAILED"
+    assert failed["run_tree"]["unaccounted_count"] == 1
