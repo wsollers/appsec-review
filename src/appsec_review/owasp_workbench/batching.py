@@ -242,7 +242,7 @@ def _slice_package_obligations(package: Mapping[str, Any],
 
 
 def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int],
-                       budget: int) -> list[Part] | None:
+                       budget: int, max_supported_obligations: int | None = None) -> list[Part] | None:
     all_obligations = list(package.get("proof_obligations", ()))
     supported = [item for item in all_obligations if item.get("supported")]
     unsupported = [item for item in all_obligations if not item.get("supported")]
@@ -252,6 +252,15 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
     headroom_budget = max(1, budget * 4 // 5)
 
     def _fit_slice(items: Sequence[Mapping[str, Any]], *, include_unsupported: bool) -> list[Part] | None:
+        if max_supported_obligations is not None and len(items) > max_supported_obligations and len(items) > 1:
+            middle = len(items) // 2
+            left = _fit_slice(items[:middle], include_unsupported=include_unsupported)
+            if left is None:
+                return None
+            right = _fit_slice(items[middle:], include_unsupported=False)
+            if right is None:
+                return None
+            return [*left, *right]
         slice_obligations = [*items, *(unsupported if include_unsupported else ())]
         sub_pkg = _slice_package_obligations(package, slice_obligations)
         sub_view = assemble((sub_pkg,))
@@ -298,27 +307,53 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
 
 
 def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Mapping[str, Any]], int],
-               budget: int) -> list[Part]:
-    """Split a batch until each part's request fits ``budget``; trim a lone row that does not.
+               budget: int, max_supported_obligations: int | None = None) -> list[Part]:
+    """Split a batch until each part fits ``budget`` and ``max_supported_obligations``; trim a lone row that does not.
 
     ``estimate`` measures the full request built around a view (guidance, contract, transcript and
     limits included), so the plan uses the same number the dispatch check uses.
     """
     if type(budget) is not int or budget < 1:
         raise ValueError("input token budget must be a positive integer")
+    if max_supported_obligations is not None and (
+        type(max_supported_obligations) is not int or max_supported_obligations < 1
+    ):
+        raise ValueError("max_supported_obligations must be a positive integer")
+    supported_count = sum(
+        1 for pkg in packages for item in pkg.get("proof_obligations", ()) if item.get("supported")
+    )
+    if max_supported_obligations is not None and supported_count > max_supported_obligations:
+        if len(packages) > 1:
+            middle = len(packages) // 2
+            return [
+                *plan_parts(packages[:middle], estimate=estimate, budget=budget,
+                            max_supported_obligations=max_supported_obligations),
+                *plan_parts(packages[middle:], estimate=estimate, budget=budget,
+                            max_supported_obligations=max_supported_obligations),
+            ]
+        if len(packages) == 1:
+            split = _split_obligations(packages[0], estimate=estimate, budget=budget,
+                                       max_supported_obligations=max_supported_obligations)
+            if split is not None:
+                return split
     view = assemble(packages)
     size = estimate(view)
     if size <= budget or not packages:
         return [Part(tuple(packages), view, size, True)]
     if len(packages) > 1:
         middle = len(packages) // 2
-        return [*plan_parts(packages[:middle], estimate=estimate, budget=budget),
-                *plan_parts(packages[middle:], estimate=estimate, budget=budget)]
+        return [
+            *plan_parts(packages[:middle], estimate=estimate, budget=budget,
+                        max_supported_obligations=max_supported_obligations),
+            *plan_parts(packages[middle:], estimate=estimate, budget=budget,
+                        max_supported_obligations=max_supported_obligations),
+        ]
     row_id = str(packages[0].get("row_id", "row-0"))
     trimmed, tiers, after = trim(view, estimate=estimate, budget=budget, before=size)
     headroom_budget = max(1, budget * 4 // 5)
     if after > headroom_budget or "excerpts" in tiers:
-        split = _split_obligations(packages[0], estimate=estimate, budget=budget)
+        split = _split_obligations(packages[0], estimate=estimate, budget=budget,
+                                   max_supported_obligations=max_supported_obligations)
         if split is not None:
             return split
     names = ", ".join(tiers) if tiers else "nothing trimmable"

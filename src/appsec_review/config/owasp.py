@@ -32,6 +32,7 @@ class OwaspSettings:
     max_citations: int = 12
     max_hypotheses: int = 4
     max_obligations_per_batch: int = 48
+    max_obligations_per_part: int = 12
     high_reasoning_tokens_per_subject: int = 1_250
     standard_tokens_per_subject: int = 250
     max_discovery_files: int = 512
@@ -59,6 +60,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_citations": 12,
         "max_hypotheses": 4,
         "max_obligations_per_batch": 48,
+        "max_obligations_per_part": 12,
         "high_reasoning_tokens_per_subject": 1_250,
         "standard_tokens_per_subject": 250,
         "max_discovery_files": 512,
@@ -103,6 +105,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "min_requests_per_turn": 100, "max_requests_per_turn": 100,
         "max_text_chars": 65_536, "max_list_items": 256, "max_citations": 128, "max_hypotheses": 64,
         "max_obligations_per_batch": 512,
+        "max_obligations_per_part": 512,
         "high_reasoning_tokens_per_subject": 32_000, "standard_tokens_per_subject": 32_000,
         "max_batch_size": 64, "max_components_per_batch": 16, "max_components": 128,
         "max_discovery_files": 4096, "max_discovery_bytes": 16_777_216, "max_tag_records": 200_000,
@@ -120,5 +123,5 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_evidence_per_component", "max_source_lines", "max_subjects_per_control",
         "max_batches", "max_turns", "max_queries", "min_requests_per_turn", "max_requests_per_turn",
         "max_text_chars", "max_list_items", "max_citations", "max_hypotheses",
-        "max_obligations_per_batch", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
+        "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
         "max_discovery_files", "max_discovery_bytes", "max_tag_records")}, source_dispositions=dispositions)
