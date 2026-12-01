@@ -45,7 +45,7 @@ class RemediationModel:
                 raise ValueError(f"remediation model.{key} must be a nonempty bounded string")
         return cls(*(body[key] for key in ("provider", "model", "reasoning")),
                    integer(body["max_input_tokens"], "max_input_tokens", 1_000_000),
-                   integer(body["max_output_tokens"], "max_output_tokens", 100_000),
+                   integer(body["max_output_tokens"], "max_output_tokens", 1_000_000),
                    integer(body["max_turns"], "max_turns", 20),
                    integer(body["max_queries"], "max_queries", 100, low=0),
                    integer(body["timeout_seconds"], "timeout_seconds", 7200))

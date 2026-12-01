@@ -340,10 +340,10 @@ def test_checked_in_wsollers1_capacity_overlay_and_copilot_carbon_prod_profile()
         assert entry["provider"] == model_cfg["provider"] == "copilot-sdk"
         assert entry["model"] == model_cfg["model"] == "gemini-4-carbon"
         assert model_cfg["reasoning"] == "high"
-        assert model_cfg["max_output_tokens"] <= 64000
+        assert model_cfg["max_output_tokens"] <= 256000
 
     dep_model = resolved["jobs"]["job_dependency_intelligence"]["settings"]["model"]
-    assert dep_model["max_output_tokens"] == 64000 and dep_model["timeout_seconds"] == 900
+    assert dep_model["max_output_tokens"] == 256000 and dep_model["timeout_seconds"] == 900
     post_build_model = resolved["jobs"]["job_post_build_security_assessment"]["settings"]["model"]
     assert post_build_model["max_input_tokens"] == 800000
 

@@ -187,7 +187,7 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         for key in item["setting"].split("."):
             settings, original = settings[key], original[key]
         assert settings["max_input_tokens"] == 800000
-        assert settings["max_output_tokens"] == 64000
+        assert settings["max_output_tokens"] == 256000
         assert settings["timeout_seconds"] >= 600
         if item["provider"] == "claude-cli":
             inherited.append((item["job_id"], item["setting"]))
@@ -243,7 +243,7 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
         for key in item["setting"].split("."):
             model = model[key]
         assert model["max_input_tokens"] == 800000
-        assert model["max_output_tokens"] == 64000
+        assert model["max_output_tokens"] == 256000
         assert model["timeout_seconds"] >= 600
         if item["provider"] == "claude-cli":
             inherited.append((item["job_id"], item["setting"]))

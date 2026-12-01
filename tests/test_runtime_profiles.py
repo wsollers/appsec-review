@@ -159,7 +159,7 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
             actual = actual[key]
         assert (actual["provider"], actual["model"], actual["reasoning"]) == ("copilot-sdk", model, "high"), item
         assert actual["max_input_tokens"] == 800000, item
-        assert actual["max_output_tokens"] == 64000, item
+        assert actual["max_output_tokens"] == 256000, item
         assert actual["timeout_seconds"] >= 600, item
     assert after["jobs"]["job_owasp_control_assessment"]["settings"]["max_turns"] == 8
     assert after["jobs"]["job_project_build"]["settings"]["model"]["retries"] == 2
