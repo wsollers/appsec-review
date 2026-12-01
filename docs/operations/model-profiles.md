@@ -77,7 +77,7 @@ The actual resolved `configured_models` inventory is checked in offline regressi
 
 All six `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
 `copilot-dev-opus-5.5`, `copilot-prod` and `copilot-carbon-prod`) share prod-like per-call limits
-(`max_input_tokens = 800000`, `max_output_tokens = 64000`, `timeout_seconds = 600..2400`,
+(`max_input_tokens = 800000`, `max_output_tokens = 256000`, `timeout_seconds = 600..2400`,
 OWASP `max_turns = 8`, inference `default.max_turns = 16`, `verifier.max_turns = 6`,
 `planner.max_turns = 2`, `triage.max_turns = 1`, PoC and remediation `writer.max_turns = 6`,
 remediation `reviewer.max_turns = 2`), exploration (`exploration_enabled = true`,
