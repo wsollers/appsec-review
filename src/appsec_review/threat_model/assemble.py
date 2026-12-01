@@ -16,7 +16,7 @@ Rules, in the order they are applied:
   equal ``build_unit_id``, its ``path`` among the ``source_paths``, the longest ``source_roots``
   prefix of its ``path``. Every process or library matching at that rule owns it, and a library
   stands for the processes it folds into. A build unit often holds several artifacts, so a
-  build-unit match is narrowed to the matched candidates that list the ``path`` among their
+  build-unit match is narrowed to the matched candidates that list the ``path`` among thei
   ``source_paths`` when any does. Each flow records the weakest rule among its sites in
   ``attributes["ownership"]`` (``source_path``, then ``build_unit``, then ``source_root``), so a
   reader sees when a flow rests on unit-wide attribution. A fact that reaches no process this way is unowned;
@@ -24,7 +24,7 @@ Rules, in the order they are applied:
   unknowns.
 - An owned interaction with a boundary rule yields an external entity per process and external key,
   one flow per process, entity and interaction, and one boundary per process and boundary kind. A
-  boundary is built only from the flows that cross it, after the flow bound was applied, so it never
+  boundary is built only from the flows that cross it, after the flow bound was applied, so it neve
   exists without one. An interaction without a boundary rule yields a data store, a flow without a
   crossing and a ``datastore_unidentified`` unknown.
 - Entry points are the owned inbound interaction sites, one per site and owning process.
@@ -33,19 +33,27 @@ Rules, in the order they are applied:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model.contract import (
-    BASIS_PRECEDENCE, Actor, Asset, Assumption, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint,
-    EvidenceRef, Fact, FactKind, Flow, Interaction, LaneResult, Limits, NameBasis, Role, SystemPiece, Unknown,
-    UnknownKind, canonical, element_id, merge_evidence, strongest, unknown,
+    BASIS_PRECEDENCE, Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState,
+    Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow, Interaction,
+    LaneResult, Limits, NameBasis, Role, RoleKind, SecurityProperty, SystemPiece, TrustLevel, Unknown, UnknownKind,
+    canonical, element_id, merge_evidence, strongest, unknown,
 )
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
 
+PROCESS_BOUND = "assembly.max_processes"
+DATA_STORE_BOUND = "assembly.max_data_stores"
+EXTERNAL_ENTITY_BOUND = "assembly.max_external_entities"
 FLOW_BOUND = "assembly.max_flows"
+BOUNDARY_BOUND = "assembly.max_boundaries"
 ENTRY_POINT_BOUND = "assembly.max_entry_points"
+ASSET_BOUND = "assembly.max_assets"
+ROLE_BOUND = "assembly.max_roles"
+ASSUMPTION_BOUND = "assembly.max_assumptions"
 INBOUND, OUTBOUND = "inbound", "outbound"
 # How an interaction site was attributed to its processes, strongest first. A flow records the
 # weakest rule among its sites in ``attributes["ownership"]``.
@@ -59,8 +67,144 @@ RESOLVE_OWNER = ("job_target_catalog/build_units", "job_artifact_indexing/artifa
 RESOLVE_STORE = ("job_dependency_intelligence/dependency_context", "job_deployment_inventory/deployment_inventory")
 RESOLVE_DEPLOYMENT = ("job_deployment_inventory/deployment_inventory",)
 RESOLVE_INTERACTIONS = ("job_code_graph_index/code_graph_facts", "job_tree_sitter_ast/tree_sitter_ast")
-STORE_NAMES = {Interaction.DATASTORE_QUERY: "Data store queried by {name}",
-               Interaction.FILE_WRITE: "Files written by {name}"}
+RESOLVE_CONTROLS = ("job_owasp_control_assessment/owasp_workbench", "job_code_graph_index/code_graph_facts")
+STORE_NAMES = {
+    Interaction.DATASTORE_QUERY: "Data store queried by {name}",
+    Interaction.FILE_WRITE: "Files written by {name}",
+    Interaction.SECRET_READ: "Secret store read by {name}",
+}
+BOUNDARY_LABELS = {
+    BoundaryKind.NETWORK: "Network boundary around {name}",
+    BoundaryKind.FILE_CONTENT: "Untrusted file boundary around {name}",
+    BoundaryKind.LOCAL_USER: "Local user boundary around {name}",
+    BoundaryKind.LAUNCH_ENVIRONMENT: "Launch environment boundary around {name}",
+    BoundaryKind.PROCESS: "Process isolation boundary around {name}",
+    BoundaryKind.DEPLOYMENT_EXPOSURE: "Deployment exposure boundary around {name}",
+    BoundaryKind.PRIVILEGE: "Privilege boundary around {name}",
+    BoundaryKind.LOADED_CODE: "Dynamic code boundary around {name}",
+    BoundaryKind.STORAGE: "Storage boundary enclosing {name}",
+    BoundaryKind.SUBSYSTEM: "Subsystem boundary enclosing {name}",
+    BoundaryKind.SUPPLY_CHAIN: "Supply-chain boundary around {name}",
+}
+_BOUNDARY_ALIASES: Mapping[str, BoundaryKind] = {
+    **{item.value: item for item in BoundaryKind},
+    "ipc": BoundaryKind.PROCESS,
+    "container": BoundaryKind.DEPLOYMENT_EXPOSURE,
+    "host": BoundaryKind.DEPLOYMENT_EXPOSURE,
+    "build_vs_runtime": BoundaryKind.SUPPLY_CHAIN,
+    "ci": BoundaryKind.SUPPLY_CHAIN,
+    "document_untrusted": BoundaryKind.FILE_CONTENT,
+}
+_ASSET_KIND_ALIASES: Mapping[str, AssetKind] = {
+    **{item.value: item for item in AssetKind},
+    "credential": AssetKind.CREDENTIAL_SECRET,
+    "credentials": AssetKind.CREDENTIAL_SECRET,
+    "secret": AssetKind.CREDENTIAL_SECRET,
+    "secrets": AssetKind.CREDENTIAL_SECRET,
+    "credentials_and_secrets": AssetKind.CREDENTIAL_SECRET,
+    "crypto": AssetKind.CRYPTOGRAPHIC_MATERIAL,
+    "key": AssetKind.CRYPTOGRAPHIC_MATERIAL,
+    "keys": AssetKind.CRYPTOGRAPHIC_MATERIAL,
+    "session": AssetKind.SESSION_TOKEN,
+    "token": AssetKind.SESSION_TOKEN,
+    "session_and_tokens": AssetKind.SESSION_TOKEN,
+    "data": AssetKind.APPLICATION_DATA,
+    "persistent_data": AssetKind.APPLICATION_DATA,
+    "configuration": AssetKind.CONFIGURATION_POLICY,
+    "config": AssetKind.CONFIGURATION_POLICY,
+    "policy": AssetKind.CONFIGURATION_POLICY,
+    "execution": AssetKind.CODE_EXECUTION_INTEGRITY,
+    "binary": AssetKind.CODE_EXECUTION_INTEGRITY,
+    "application_binary": AssetKind.CODE_EXECUTION_INTEGRITY,
+    "code": AssetKind.CODE_EXECUTION_INTEGRITY,
+    "audit": AssetKind.AUDIT_TELEMETRY,
+    "log": AssetKind.AUDIT_TELEMETRY,
+    "logs": AssetKind.AUDIT_TELEMETRY,
+    "telemetry": AssetKind.AUDIT_TELEMETRY,
+    "audit_and_logs": AssetKind.AUDIT_TELEMETRY,
+}
+_SENSITIVITY_ALIASES: Mapping[str, AssetSensitivity] = {
+    **{item.value: item for item in AssetSensitivity},
+    "restricted": AssetSensitivity.RESTRICTED_SECRET,
+    "secret": AssetSensitivity.RESTRICTED_SECRET,
+    "critical": AssetSensitivity.RESTRICTED_SECRET,
+    "high": AssetSensitivity.RESTRICTED_SECRET,
+    "medium": AssetSensitivity.CONFIDENTIAL,
+    "low": AssetSensitivity.INTERNAL,
+    "public": AssetSensitivity.UNCLASSIFIED,
+    "unknown": AssetSensitivity.UNCLASSIFIED,
+}
+_PROPERTY_ALIASES: Mapping[str, SecurityProperty] = {
+    **{item.value: item for item in SecurityProperty},
+    "c": SecurityProperty.CONFIDENTIALITY,
+    "i": SecurityProperty.INTEGRITY,
+    "a": SecurityProperty.AVAILABILITY,
+}
+_ROLE_KIND_ALIASES: Mapping[str, RoleKind] = {
+    **{item.value: item for item in RoleKind},
+    "external_user": RoleKind.UNAUTHENTICATED_EXTERNAL,
+    "external_unauthenticated": RoleKind.UNAUTHENTICATED_EXTERNAL,
+    "anonymous": RoleKind.UNAUTHENTICATED_EXTERNAL,
+    "public": RoleKind.UNAUTHENTICATED_EXTERNAL,
+    "user": RoleKind.AUTHENTICATED_USER,
+    "external_authenticated": RoleKind.AUTHENTICATED_USER,
+    "administrator": RoleKind.PRIVILEGED_ADMINISTRATOR,
+    "admin": RoleKind.PRIVILEGED_ADMINISTRATOR,
+    "service_account": RoleKind.SERVICE_IDENTITY,
+    "internal_service": RoleKind.SERVICE_IDENTITY,
+    "service": RoleKind.SERVICE_IDENTITY,
+    "operator": RoleKind.LOCAL_OPERATOR,
+    "cli_user": RoleKind.LOCAL_OPERATOR,
+    "ci_runner": RoleKind.BUILD_AUTOMATION,
+    "operator_ci": RoleKind.BUILD_AUTOMATION,
+    "ci": RoleKind.BUILD_AUTOMATION,
+    "build": RoleKind.BUILD_AUTOMATION,
+    "external_service": RoleKind.THIRD_PARTY_SYSTEM,
+    "idp": RoleKind.THIRD_PARTY_SYSTEM,
+    "partner": RoleKind.THIRD_PARTY_SYSTEM,
+}
+_TRUST_ALIASES: Mapping[str, TrustLevel] = {
+    **{item.value: item for item in TrustLevel},
+    "semi_trusted": TrustLevel.AUTHENTICATED,
+    "partially_trusted": TrustLevel.AUTHENTICATED,
+    "elevated": TrustLevel.PRIVILEGED,
+    "admin": TrustLevel.PRIVILEGED,
+    "internal": TrustLevel.SYSTEM_INTERNAL,
+    "trusted": TrustLevel.SYSTEM_INTERNAL,
+    "external": TrustLevel.UNTRUSTED,
+    "anonymous": TrustLevel.UNTRUSTED,
+}
+_ASSUMPTION_CATEGORY_ALIASES: Mapping[str, AssumptionCategory] = {
+    **{item.value: item for item in AssumptionCategory},
+    "deployment": AssumptionCategory.DEPLOYMENT_ENVIRONMENT,
+    "runtime_environment": AssumptionCategory.DEPLOYMENT_ENVIRONMENT,
+    "environment": AssumptionCategory.DEPLOYMENT_ENVIRONMENT,
+    "cryptography": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+    "secrets_management": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+    "crypto": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+    "keys": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+    "authentication": AssumptionCategory.IDENTITY_AUTHENTICATION,
+    "authorization": AssumptionCategory.IDENTITY_AUTHENTICATION,
+    "identity": AssumptionCategory.IDENTITY_AUTHENTICATION,
+    "storage": AssumptionCategory.DATA_PROTECTION,
+    "persistence": AssumptionCategory.DATA_PROTECTION,
+    "supply_chain": AssumptionCategory.EXTERNAL_DEPENDENCY,
+    "dependency": AssumptionCategory.EXTERNAL_DEPENDENCY,
+    "audit": AssumptionCategory.OBSERVABILITY_AUDIT,
+    "logging": AssumptionCategory.OBSERVABILITY_AUDIT,
+    "telemetry": AssumptionCategory.OBSERVABILITY_AUDIT,
+}
+_ASSUMPTION_STATE_ALIASES: Mapping[str, AssumptionState] = {
+    **{item.value: item for item in AssumptionState},
+    "verified": AssumptionState.EVIDENCE_SUPPORTED,
+    "corroborated": AssumptionState.EVIDENCE_SUPPORTED,
+    "declared": AssumptionState.UNVERIFIED_STATIC_SCOPE,
+    "unverified": AssumptionState.UNVERIFIED_STATIC_SCOPE,
+    "contradicted": AssumptionState.CONTRADICTED_BY_EVIDENCE,
+}
+_EXTERNAL_REPUDIATION_BOUNDARIES = frozenset({
+    BoundaryKind.NETWORK, BoundaryKind.PRIVILEGE, BoundaryKind.SUPPLY_CHAIN,
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +230,7 @@ class _Thing:
     kind: FactKind
     key: bytes
     identity: Any
-    name: str
+    name: st
     facts: tuple[Fact, ...]
     units: frozenset[str]
     paths: frozenset[str]
@@ -100,23 +244,37 @@ class _Site:
     interaction: Interaction
     path: str | None
     build_unit_id: str | None
+    component_id: str | None
     source_class: str | None
     enclosing_symbol: str | None
     basis: Basis
     evidence: tuple[EvidenceRef, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _NamedPeer:
+    """A declared or observed data store or external entity from ``DATA_STORE`` / ``EXTERNAL_ENTITY`` facts."""
+    element: Element
+    subtype: st
+    build_unit_id: str | None
+    path: str | None
+
+
 @dataclass(slots=True)
 class _Crossing:
-    """One flow in the making: a process, the derived element beyond it and the sites that show it."""
-    process: str
-    peer: str
+    """One flow in the making: a process, the peer element beyond it and the sites that show it."""
+    process: st
+    peer: st
     peer_kind: ElementKind
-    peer_name: str
+    peer_name: st
     peer_attributes: Mapping[str, Any]
     interaction: Interaction
-    direction: str
+    direction: st
     boundary_kind: BoundaryKind | None
+    boundary_id: str | None = None
+    boundary_inside: tuple[str, ...] = ()
+    extra_crosses: tuple[str, ...] = ()
+    named_peer: bool = False
     sites: list[_Site] = field(default_factory=list)
     ownership: list[str] = field(default_factory=list)
 
@@ -133,7 +291,76 @@ def _rank(basis: Basis, identity: str) -> tuple[int, str]:
 
 
 def _texts(values: Any) -> frozenset[str]:
+    if isinstance(values, str):
+        return frozenset((values,))
     return frozenset(item for item in values or () if isinstance(item, str))
+
+
+def _nonempty_texts(values: Any) -> frozenset[str]:
+    if isinstance(values, str):
+        return frozenset((values,)) if values.strip() else frozenset()
+    return frozenset(item for item in values or () if isinstance(item, str) and item.strip())
+
+
+def _norm_token(value: Any) -> str:
+    return str(value).strip().lower().replace("-", "_").replace(" ", "_") if isinstance(value, str) else ""
+
+
+def _parse_boundary_kind(value: Any, default: BoundaryKind | None = None) -> BoundaryKind | None:
+    return _BOUNDARY_ALIASES.get(_norm_token(value), default)
+
+
+def _parse_asset_kind(value: Any, default: AssetKind = AssetKind.APPLICATION_DATA) -> AssetKind:
+    return _ASSET_KIND_ALIASES.get(_norm_token(value), default)
+
+
+def _parse_sensitivity(value: Any, default: AssetSensitivity = AssetSensitivity.CONFIDENTIAL) -> AssetSensitivity:
+    return _SENSITIVITY_ALIASES.get(_norm_token(value), default)
+
+
+def _parse_cia(value: Any, default: tuple[SecurityProperty, ...]) -> tuple[SecurityProperty, ...]:
+    if isinstance(value, (list, tuple, set, frozenset)):
+        picked = {_PROPERTY_ALIASES[k] for item in value if (k := _norm_token(item)) in _PROPERTY_ALIASES}
+        ordered = tuple(prop for prop in SecurityProperty if prop in picked)
+        if ordered:
+            return ordered
+    return default
+
+
+def _parse_role_kind(value: Any, default: RoleKind = RoleKind.UNAUTHENTICATED_EXTERNAL) -> RoleKind:
+    return _ROLE_KIND_ALIASES.get(_norm_token(value), default)
+
+
+def _parse_trust_level(value: Any, default: TrustLevel = TrustLevel.UNTRUSTED) -> TrustLevel:
+    return _TRUST_ALIASES.get(_norm_token(value), default)
+
+
+def _parse_assumption_category(
+    value: Any, default: AssumptionCategory = AssumptionCategory.TRUST_BOUNDARY,
+) -> AssumptionCategory:
+    return _ASSUMPTION_CATEGORY_ALIASES.get(_norm_token(value), default)
+
+
+def _parse_assumption_state(value: Any, *, only_declared: bool) -> AssumptionState:
+    parsed = _ASSUMPTION_STATE_ALIASES.get(_norm_token(value), AssumptionState.UNVERIFIED_STATIC_SCOPE)
+    if only_declared and parsed is AssumptionState.EVIDENCE_SUPPORTED:
+        return AssumptionState.UNVERIFIED_STATIC_SCOPE
+    return parsed
+
+
+def _fact_components(facts: Sequence[Fact]) -> tuple[str, ...]:
+    found: set[str] = set()
+    for fact in facts:
+        found.update(_nonempty_texts(fact.attributes.get("component_ids")))
+        found.update(_nonempty_texts(fact.attributes.get("component_id")))
+    return tuple(sorted(found))
+
+
+def _basis_preserving_declared(facts: Sequence[Fact]) -> Basis:
+    bases = tuple(fact.basis for fact in facts)
+    if bases and all(item is Basis.DECLARED for item in bases):
+        return Basis.DECLARED
+    return strongest(*bases)
 
 
 def _grouped(facts: Sequence[Fact], kind: FactKind) -> dict[bytes, tuple[Fact, ...]]:
@@ -159,8 +386,10 @@ def _sites(facts: Sequence[Fact], limit: int) -> list[_Site]:
     for group in _grouped(facts, FactKind.INTERACTION).values():
         lead = min(group, key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact)))
         read = lead.attributes.get
+        comp = read("component_id") if isinstance(read("component_id"), str) else None
         sites.append(_Site(lead.native_identity, Interaction(read("interaction")), read("path"), read("build_unit_id"),
-                           read("source_class"), read("enclosing_symbol"), strongest(*(fact.basis for fact in group)),
+                           comp, read("source_class"), read("enclosing_symbol"),
+                           strongest(*(fact.basis for fact in group)),
                            bounded_evidence((item for fact in group for item in fact.evidence), limit)))
     return sites
 
@@ -198,12 +427,14 @@ class _Owners:
         self._by_unit: dict[str, set[tuple[str, bytes]]] = {}
         self._by_path: dict[str, set[tuple[str, bytes]]] = {}
         self._by_root: dict[str, set[tuple[str, bytes]]] = {}
+        self._by_comp: dict[str, set[tuple[str, bytes]]] = {}
         for things in (processes, libraries):
             for key, thing in things.items():
                 candidate = (thing.kind.value, key)
                 self._reach[candidate] = folds[key] if thing.kind is FactKind.LIBRARY else frozenset((key,))
+                comps = _fact_components(thing.facts)
                 for index, values in ((self._by_unit, thing.units), (self._by_path, thing.paths),
-                                      (self._by_root, thing.roots)):
+                                      (self._by_root, thing.roots), (self._by_comp, comps)):
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
@@ -222,6 +453,8 @@ class _Owners:
             return self._processes(matched), BUILD_UNIT
         if listing:
             return self._processes(listing), SOURCE_PATH
+        if site.component_id is not None and site.component_id in self._by_comp:
+            return self._processes(self._by_comp[site.component_id]), BUILD_UNIT
         for root in self._roots if site.path is not None else ():  # longest first; "" matches every path, last
             if site.path.startswith(root):
                 return self._processes(self._by_root[root]), SOURCE_ROOT
@@ -240,37 +473,130 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element
     }
     if any(fact.attributes.get("test_only") is True for fact in facts):
         attributes["test_only"] = True
-    components = sorted(set().union(*(_texts(fact.attributes.get("component_ids")) for fact in facts)))
     return Element(element_id("proc", thing.identity), ElementKind.PROCESS, thing.name,
                    NameBasis.ARTIFACT_NAME if built else NameBasis.DECLARED_NAME,
                    strongest(*(fact.basis for fact in facts)),
                    bounded_evidence((item for fact in facts for item in fact.evidence),
                                     limits.max_evidence_refs_per_element),
-                   attributes, tuple(components))
+                   attributes, _fact_components(facts))
 
 
-def _flow(crossing: _Crossing, limits: Limits) -> Flow:
-    identity = element_id("flow", {"process": crossing.process, "peer": crossing.peer,
-                                   "interaction": crossing.interaction.value})
-    inbound = crossing.direction == INBOUND
-    crosses = () if crossing.boundary_kind is None else (_boundary_id(crossing.process, crossing.boundary_kind),)
-    return Flow(identity, crossing.peer if inbound else crossing.process, crossing.process if inbound else crossing.peer,
-                crossing.interaction, strongest(*(site.basis for site in crossing.sites)),
-                bounded_evidence((item for site in crossing.sites for item in site.evidence),
-                                 limits.max_evidence_refs_per_element),
-                crosses, None, {"direction": crossing.direction, "site_count": len(crossing.sites),
-                                "ownership": max(crossing.ownership, key=OWNERSHIP.index)})
+def _named_peers(facts: Sequence[Fact], fact_kind: FactKind, elem_kind: ElementKind, prefix: str, subtype_key: str,
+                 limit: int) -> list[_NamedPeer]:
+    peers: list[_NamedPeer] = []
+    for group in _grouped(facts, fact_kind).values():
+        names = [str(raw).strip() for fact in group
+                 for raw in (fact.attributes.get("name"), fact.name)
+                 if isinstance(raw, str) and raw.strip()]
+        name = min(names) if names else ("Declared data store" if elem_kind is ElementKind.DATA_STORE else "External peer")
+        basis = _basis_preserving_declared(group)
+        subtypes = [_norm_token(fact.attributes.get(subtype_key)) for fact in group if fact.attributes.get(subtype_key)]
+        subtype = min((s for s in subtypes if s), default="unspecified")
+        attrs: dict[str, Any] = {subtype_key: subtype, "named": True}
+        for opt_key in ("package", "path"):
+            vals = sorted(v for fact in group if isinstance(v := fact.attributes.get(opt_key), str) and v.strip())
+            if vals:
+                attrs[opt_key] = vals[0]
+        units = sorted(u for fact in group if isinstance(u := fact.attributes.get("build_unit_id"), str) and u.strip())
+        paths = sorted(p for fact in group if isinstance(p := fact.attributes.get("path"), str) and p.strip())
+        elem = Element(
+            element_id(prefix, group[0].native_identity),
+            elem_kind,
+            name,
+            NameBasis.DECLARED_NAME,
+            basis,
+            bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
+            attrs,
+            _fact_components(group),
+        )
+        peers.append(_NamedPeer(elem, subtype, units[0] if units else None, paths[0] if paths else None))
+    return peers
+
+
+def _peer_matches_process(peer: _NamedPeer, proc: Element, thing: _Thing, all_proc_comps: frozenset[str]) -> bool:
+    peer_comps = frozenset(peer.element.component_ids)
+    if peer_comps and all_proc_comps:
+        return bool(peer_comps & frozenset(proc.component_ids))
+    if peer.build_unit_id is not None and thing.units:
+        return peer.build_unit_id in thing.units
+    if peer.path is not None and (thing.paths or thing.roots):
+        if peer.path in thing.paths or any(peer.path.startswith(r) for r in thing.roots):
+            return True
+        if not peer_comps:
+            return False
+    return True
+
+
+def _store_matches_interaction(peer: _NamedPeer, interaction: Interaction) -> bool:
+    st = peer.subtype
+    low_name = f"{peer.element.name} {peer.element.attributes.get('package', '')}".lower()
+    is_secret = st in {"secret_store", "vault", "kms", "secrets"} or any(
+        tok in low_name for tok in ("secret", "vault", "kms", "key", "credential")
+    )
+    if interaction is Interaction.SECRET_READ:
+        return is_secret or st == "unspecified"
+    if interaction is Interaction.FILE_WRITE:
+        return st in {"filesystem", "object_store", "unspecified"} and not is_secret
+    if interaction is Interaction.DATASTORE_QUERY:
+        return st not in {"filesystem", "secret_store", "vault", "kms"}
+    return False
+
+
+def _ext_matches_interaction(peer: _NamedPeer, interaction: Interaction) -> bool:
+    et = peer.subtype
+    if interaction is Interaction.AUTH_VERIFY:
+        return et in {"idp", "http_peer", "cloud_api", "unspecified"}
+    if interaction in {Interaction.HTTP_REQUEST_HANDLE, Interaction.NETWORK_RECEIVE}:
+        return et in {"http_peer", "unspecified"}
+    if interaction is Interaction.RPC_HANDLE:
+        return et in {"rpc_peer", "http_peer", "unspecified"}
+    if interaction in {Interaction.NETWORK_SEND, Interaction.NETWORK_CONNECT}:
+        return et in {"cloud_api", "third_party_api", "http_peer", "rpc_peer", "idp", "ci_runner", "unspecified"}
+    if interaction in {Interaction.CODE_LOAD, Interaction.PROCESS_SPAWN, Interaction.FILE_READ}:
+        return et in {"ci_runner", "supply_chain"}
+    return False
 
 
 def _boundary_id(process: str, kind: BoundaryKind) -> str:
     return element_id("tb", {"process": process, "kind": kind.value})
 
 
+def _storage_boundary_id(store_id: str) -> str:
+    return element_id("tb", {"store": store_id, "kind": BoundaryKind.STORAGE.value})
+
+
+def _boundary_label(kind: BoundaryKind, subject_name: str) -> str:
+    template = BOUNDARY_LABELS.get(kind, "{kind} boundary around {name}")
+    return template.format(name=subject_name, kind=kind.value)
+
+
+def _flow(crossing: _Crossing, limits: Limits) -> Flow:
+    identity = element_id("flow", {"process": crossing.process, "peer": crossing.peer,
+                                   "interaction": crossing.interaction.value})
+    inbound = crossing.direction == INBOUND
+    crosses_list: list[str] = []
+    if crossing.boundary_id is not None:
+        crosses_list.append(crossing.boundary_id)
+    elif crossing.boundary_kind is not None:
+        crosses_list.append(_boundary_id(crossing.process, crossing.boundary_kind))
+    for extra in crossing.extra_crosses:
+        if extra not in crosses_list:
+            crosses_list.append(extra)
+    return Flow(identity, crossing.peer if inbound else crossing.process, crossing.process if inbound else crossing.peer,
+                crossing.interaction, strongest(*(site.basis for site in crossing.sites)),
+                bounded_evidence((item for site in crossing.sites for item in site.evidence),
+                                 limits.max_evidence_refs_per_element),
+                tuple(sorted(set(crosses_list))), None,
+                {"direction": crossing.direction, "site_count": len(crossing.sites),
+                 "ownership": max(crossing.ownership, key=OWNERSHIP.index)})
+
+
 def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: list[Mapping[str, Any]]) -> list[Any]:
     """Strongest basis first, then id; a reached bound is a ``truncated`` gap."""
     if len(records) <= limit:
         return records
-    gaps.append(truncated_gap(bound, limit, unit_id=unit_id))
+    if not any(gap.get("scope_id") == bound for gap in gaps):
+        gaps.append(truncated_gap(bound, limit, unit_id=unit_id))
     return sorted(records, key=lambda item: _rank(item.basis, item.id))[:limit]
 
 
@@ -278,11 +604,593 @@ def _by_id(records: Iterable[Any]) -> tuple[Any, ...]:
     return tuple(sorted({item.id: item for item in records}.values(), key=lambda item: item.id))
 
 
+def _collect_supplied_documents(facts: Sequence[Fact]) -> tuple[str, ...]:
+    docs: set[str] = set()
+    for fact in facts:
+        docs.update(_nonempty_texts(fact.attributes.get("supplied_document")))
+        docs.update(_nonempty_texts(fact.attributes.get("supplied_documents")))
+    return tuple(sorted(docs))
+
+
+def _resolve_holder_elements(
+    group: Sequence[Fact], elements_by_id: Mapping[str, Element],
+) -> tuple[str, ...]:
+    by_comp: dict[str, list[str]] = {}
+    for elem in elements_by_id.values():
+        if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}:
+            for comp in elem.component_ids:
+                by_comp.setdefault(comp, []).append(elem.id)
+    holders: set[str] = set()
+    hints = {
+        h.strip().lower() for fact in group
+        for h in (
+            *_nonempty_texts(fact.attributes.get("holder_hint")),
+            *_nonempty_texts(fact.attributes.get("held_by")),
+        )
+    }
+    comps = _fact_components(group)
+    for hint in hints:
+        if hint in elements_by_id and elements_by_id[hint].kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}:
+            holders.add(hint)
+        else:
+            for elem in elements_by_id.values():
+                if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE} and elem.name.lower() == hint:
+                    holders.add(elem.id)
+    for comp in comps:
+        holders.update(by_comp.get(comp, ()))
+    if not holders:
+        candidates = sorted(
+            e.id for e in elements_by_id.values() if e.kind in {ElementKind.DATA_STORE, ElementKind.PROCESS}
+        )
+        if candidates:
+            stores = [eid for eid in candidates if elements_by_id[eid].kind is ElementKind.DATA_STORE]
+            holders.add(stores[0] if stores else candidates[0])
+    return tuple(sorted(holders))
+
+
+def _build_assets(
+    facts: Sequence[Fact],
+    elements_by_id: Mapping[str, Element],
+    flows: Sequence[Flow],
+    named_store_ids: frozenset[str],
+    limits: Limits,
+    unit_id: str,
+    gaps: list[Mapping[str, Any]],
+) -> tuple[Asset, ...]:
+    if not elements_by_id:
+        return ()
+    limit = limits.max_evidence_refs_per_element
+    candidates: dict[str, Asset] = {}
+
+    for group in _grouped(facts, FactKind.ASSET_HINT).values():
+        holders = _resolve_holder_elements(group, elements_by_id)
+        if not holders:
+            continue
+        names = [str(raw).strip() for fact in group
+                 for raw in (fact.attributes.get("name"), fact.name)
+                 if isinstance(raw, str) and raw.strip()]
+        name = min(names) if names else "Declared application asset"
+        lead = group[0]
+        asset_kind = _parse_asset_kind(lead.attributes.get("asset_kind"), AssetKind.APPLICATION_DATA)
+        default_sens = (
+            AssetSensitivity.RESTRICTED_SECRET
+            if asset_kind in {AssetKind.CREDENTIAL_SECRET, AssetKind.CRYPTOGRAPHIC_MATERIAL, AssetKind.SESSION_TOKEN}
+            else AssetSensitivity.CONFIDENTIAL
+        )
+        sensitivity = _parse_sensitivity(lead.attributes.get("sensitivity"), default_sens)
+        cia = _parse_cia(
+            lead.attributes.get("cia_concerns"),
+            (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY, SecurityProperty.AVAILABILITY),
+        )
+        basis = _basis_preserving_declared(group)
+        aid = element_id("asset", {"hint": lead.native_identity})
+        candidates[aid] = Asset(
+            aid, name, holders, basis,
+            bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
+            asset_kind, sensitivity, cia,
+        )
+
+    flows_by_elem: dict[str, list[Flow]] = {}
+    for flow in flows:
+        flows_by_elem.setdefault(flow.source, []).append(flow)
+        flows_by_elem.setdefault(flow.target, []).append(flow)
+
+    for store in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.DATA_STORE), key=lambda e: e.id):
+        touching = flows_by_elem.get(store.id, ())
+        interactions = {f.interaction for f in touching}
+        st = str(store.attributes.get("store_type") or "")
+        is_secret = Interaction.SECRET_READ in interactions or st in {"secret_store", "vault", "kms", "secrets"}
+        if is_secret:
+            aid = element_id("asset", {"derived": "secret_store", "store": store.id})
+            candidates.setdefault(
+                aid,
+                Asset(
+                    aid, f"Secret material in {store.name}", (store.id,),
+                    Basis.DECLARED if store.basis is Basis.DECLARED else Basis.DERIVED,
+                    bounded_evidence((*store.evidence, *(ev for f in touching for ev in f.evidence)), limit),
+                    AssetKind.CREDENTIAL_SECRET, AssetSensitivity.RESTRICTED_SECRET,
+                    (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY),
+                ),
+            )
+        else:
+            is_named = store.id in named_store_ids
+            sens = (
+                AssetSensitivity.CONFIDENTIAL if is_named and st in {"sql", "nosql", "object_store"}
+                else AssetSensitivity.INTERNAL if is_named
+                else AssetSensitivity.UNCLASSIFIED
+            )
+            aid = element_id("asset", {"derived": "store_data", "store": store.id})
+            candidates.setdefault(
+                aid,
+                Asset(
+                    aid, f"Application data in {store.name}", (store.id,),
+                    Basis.DECLARED if store.basis is Basis.DECLARED else Basis.DERIVED,
+                    bounded_evidence((*store.evidence, *(ev for f in touching for ev in f.evidence)), limit),
+                    AssetKind.APPLICATION_DATA, sens,
+                    (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY, SecurityProperty.AVAILABILITY),
+                ),
+            )
+
+    for proc in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.PROCESS), key=lambda e: e.id):
+        touching = flows_by_elem.get(proc.id, ())
+        auth_flows = [f for f in touching if f.interaction in {Interaction.AUTH_VERIFY, Interaction.SECRET_READ}]
+        if auth_flows:
+            aid = element_id("asset", {"derived": "credentials", "process": proc.id})
+            candidates.setdefault(
+                aid,
+                Asset(
+                    aid, f"Credentials and tokens handled by {proc.name}", (proc.id,), Basis.DERIVED,
+                    bounded_evidence((ev for f in auth_flows for ev in f.evidence), limit),
+                    AssetKind.CREDENTIAL_SECRET, AssetSensitivity.RESTRICTED_SECRET,
+                    (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY),
+                ),
+            )
+        exec_flows = [
+            f for f in touching
+            if f.interaction in {Interaction.PROCESS_SPAWN, Interaction.CODE_LOAD, Interaction.PRIVILEGE_CHANGE}
+        ]
+        if exec_flows:
+            aid = element_id("asset", {"derived": "execution_integrity", "process": proc.id})
+            candidates.setdefault(
+                aid,
+                Asset(
+                    aid, f"Execution integrity and configuration of {proc.name}", (proc.id,), Basis.DERIVED,
+                    bounded_evidence((ev for f in exec_flows for ev in f.evidence), limit),
+                    AssetKind.CODE_EXECUTION_INTEGRITY, AssetSensitivity.CONFIDENTIAL,
+                    (SecurityProperty.INTEGRITY, SecurityProperty.AVAILABILITY),
+                ),
+            )
+
+    bounded = _bounded(list(candidates.values()), limits.max_assets, ASSET_BOUND, unit_id, gaps)
+    return _by_id(bounded)
+
+
+def _build_roles(
+    facts: Sequence[Fact],
+    elements_by_id: Mapping[str, Element],
+    flows: Sequence[Flow],
+    boundaries: Sequence[Boundary],
+    entry_points: Sequence[EntryPoint],
+    actors: Sequence[Actor],
+    limits: Limits,
+    unit_id: str,
+    gaps: list[Mapping[str, Any]],
+    unknowns: list[Unknown],
+) -> tuple[Role, ...]:
+    if not elements_by_id:
+        return ()
+    limit = limits.max_evidence_refs_per_element
+    actor_by_ext = {actor.external_entity: actor for actor in actors}
+    actor_ids_known = {actor.id for actor in actors}
+    ep_ids_known = {ep.id for ep in entry_points}
+    boundary_ids_known = {b.id for b in boundaries}
+    eps_by_proc: dict[str, list[EntryPoint]] = {}
+    for ep in entry_points:
+        eps_by_proc.setdefault(ep.process, []).append(ep)
+    boundaries_by_proc: dict[str, list[Boundary]] = {}
+    for b in boundaries:
+        for member in b.inside:
+            boundaries_by_proc.setdefault(member, []).append(b)
+    flows_by_proc: dict[str, list[Flow]] = {}
+    for f in flows:
+        flows_by_proc.setdefault(f.source, []).append(f)
+        flows_by_proc.setdefault(f.target, []).append(f)
+
+    candidates: dict[str, Role] = {}
+    declared_role_ids_by_proc: dict[str, list[str]] = {}
+
+    for group in _grouped(facts, FactKind.ROLE_HINT).values():
+        lead = group[0]
+        names = [str(raw).strip() for fact in group
+                 for raw in (fact.attributes.get("role_name"), fact.attributes.get("name"), fact.name)
+                 if isinstance(raw, str) and raw.strip()]
+        name = min(names) if names else "Declared role"
+        rkind = _parse_role_kind(lead.attributes.get("role_kind"), RoleKind.AUTHENTICATED_USER)
+        default_trust = (
+            TrustLevel.PRIVILEGED if rkind in {RoleKind.PRIVILEGED_ADMINISTRATOR, RoleKind.LOCAL_OPERATOR}
+            else TrustLevel.SYSTEM_INTERNAL if rkind in {RoleKind.SERVICE_IDENTITY, RoleKind.BUILD_AUTOMATION}
+            else TrustLevel.AUTHENTICATED if rkind is RoleKind.AUTHENTICATED_USER
+            else TrustLevel.UNTRUSTED
+        )
+        trust = _parse_trust_level(lead.attributes.get("trust_level"), default_trust)
+        desc_vals = [str(d).strip() for fact in group
+                     if isinstance(d := fact.attributes.get("description"), str) and d.strip()]
+        desc = desc_vals[0] if desc_vals else f"{name} ({rkind.value}, {trust.value})"
+        comps = frozenset(_fact_components(group))
+        matched_procs = sorted(
+            e.id for e in elements_by_id.values()
+            if e.kind is ElementKind.PROCESS and (not comps or bool(comps & frozenset(e.component_ids)))
+        )
+        ep_ids: set[str] = set()
+        for pid in matched_procs:
+            ep_ids.update(ep.id for ep in eps_by_proc.get(pid, ()))
+        for hint in _texts(lead.attributes.get("entry_point_hint")):
+            if hint in ep_ids_known:
+                ep_ids.add(hint)
+            else:
+                ep_ids.update(ep.id for ep in entry_points if ep.enclosing_symbol == hint)
+        act_ids: set[str] = set()
+        for hint in _texts(lead.attributes.get("actor_hint")):
+            if hint in actor_ids_known:
+                act_ids.add(hint)
+            elif hint in actor_by_ext:
+                act_ids.add(actor_by_ext[hint].id)
+        if not act_ids:
+            for pid in matched_procs:
+                for f in flows_by_proc.get(pid, ()):
+                    other = f.source if f.target == pid else f.target
+                    if other in actor_by_ext:
+                        act_ids.add(actor_by_ext[other].id)
+        b_ids = {
+            b.id for pid in matched_procs for b in boundaries_by_proc.get(pid, ())
+            if b.id in boundary_ids_known
+        }
+        basis = _basis_preserving_declared(group)
+        rid = element_id("role", {"hint": lead.native_identity})
+        candidates[rid] = Role(
+            rid, name, rkind, trust, desc,
+            tuple(sorted(act_ids & actor_ids_known)),
+            tuple(sorted(ep_ids & ep_ids_known)),
+            tuple(sorted(b_ids)),
+            (),
+            basis,
+            bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
+        )
+        if basis is Basis.DECLARED:
+            for pid in matched_procs or ("",):
+                declared_role_ids_by_proc.setdefault(pid, []).append(rid)
+
+    for proc in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.PROCESS), key=lambda e: e.id):
+        proc_eps = eps_by_proc.get(proc.id, ())
+        if not proc_eps:
+            continue
+        proc_flows = flows_by_proc.get(proc.id, ())
+        has_auth = any(f.interaction is Interaction.AUTH_VERIFY for f in proc_flows)
+        net_eps = [
+            ep for ep in proc_eps
+            if ep.interaction in {
+                Interaction.NETWORK_RECEIVE, Interaction.NETWORK_LISTEN, Interaction.HTTP_REQUEST_HANDLE,
+                Interaction.AUTH_VERIFY, Interaction.DESERIALIZE,
+            }
+        ]
+        rpc_ipc_eps = [ep for ep in proc_eps if ep.interaction in {Interaction.RPC_HANDLE, Interaction.LOCAL_IPC}]
+        local_eps = [
+            ep for ep in proc_eps
+            if ep.interaction in {
+                Interaction.ARGUMENT_READ, Interaction.ENVIRONMENT_READ, Interaction.PRIVILEGE_CHANGE,
+            }
+        ]
+
+        if net_eps:
+            rkind = RoleKind.AUTHENTICATED_USER if has_auth else RoleKind.UNAUTHENTICATED_EXTERNAL
+            trust = TrustLevel.AUTHENTICATED if has_auth else TrustLevel.UNTRUSTED
+            label = f"Authenticated caller of {proc.name}" if has_auth else f"External network caller of {proc.name}"
+            net_bids = sorted(
+                b.id for b in boundaries_by_proc.get(proc.id, ())
+                if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PRIVILEGE, BoundaryKind.FILE_CONTENT}
+            )
+            net_actors = sorted({
+                actor_by_ext[f.source].id for f in proc_flows
+                if f.target == proc.id and f.source in actor_by_ext
+                and f.interaction in {
+                    Interaction.NETWORK_RECEIVE, Interaction.NETWORK_LISTEN, Interaction.HTTP_REQUEST_HANDLE,
+                    Interaction.AUTH_VERIFY, Interaction.DESERIALIZE,
+                }
+            })
+            rid = element_id("role", {"derived": rkind.value, "process": proc.id})
+            candidates.setdefault(
+                rid,
+                Role(
+                    rid, label, rkind, trust,
+                    f"Callers reaching {proc.name} across external network or content entry points.",
+                    tuple(net_actors), tuple(sorted(ep.id for ep in net_eps)), tuple(net_bids), (),
+                    Basis.DERIVED, bounded_evidence((ev for ep in net_eps for ev in ep.evidence), limit),
+                ),
+            )
+        if rpc_ipc_eps:
+            svc_bids = sorted(
+                b.id for b in boundaries_by_proc.get(proc.id, ())
+                if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PROCESS}
+            )
+            svc_actors = sorted({
+                actor_by_ext[f.source].id for f in proc_flows
+                if f.target == proc.id and f.source in actor_by_ext
+                and f.interaction in {Interaction.RPC_HANDLE, Interaction.LOCAL_IPC}
+            })
+            rid = element_id("role", {"derived": RoleKind.SERVICE_IDENTITY.value, "process": proc.id})
+            candidates.setdefault(
+                rid,
+                Role(
+                    rid, f"Peer service caller of {proc.name}", RoleKind.SERVICE_IDENTITY, TrustLevel.AUTHENTICATED,
+                    f"Service or IPC callers invoking {proc.name} over RPC or local IPC.",
+                    tuple(svc_actors), tuple(sorted(ep.id for ep in rpc_ipc_eps)), tuple(svc_bids), (),
+                    Basis.DERIVED, bounded_evidence((ev for ep in rpc_ipc_eps for ev in ep.evidence), limit),
+                ),
+            )
+        if local_eps:
+            has_priv = any(ep.interaction is Interaction.PRIVILEGE_CHANGE for ep in local_eps)
+            rkind = RoleKind.PRIVILEGED_ADMINISTRATOR if has_priv else RoleKind.LOCAL_OPERATOR
+            loc_bids = sorted(
+                b.id for b in boundaries_by_proc.get(proc.id, ())
+                if b.kind in {BoundaryKind.LOCAL_USER, BoundaryKind.LAUNCH_ENVIRONMENT, BoundaryKind.PRIVILEGE}
+            )
+            loc_actors = sorted({
+                actor_by_ext[f.source].id for f in proc_flows
+                if f.target == proc.id and f.source in actor_by_ext
+                and f.interaction in {
+                    Interaction.ARGUMENT_READ, Interaction.ENVIRONMENT_READ, Interaction.PRIVILEGE_CHANGE,
+                }
+            })
+            rid = element_id("role", {"derived": rkind.value, "process": proc.id})
+            candidates.setdefault(
+                rid,
+                Role(
+                    rid, f"Local operator of {proc.name}", rkind, TrustLevel.PRIVILEGED,
+                    f"Local user or administrator supplying launch parameters or privilege transitions to {proc.name}.",
+                    tuple(loc_actors), tuple(sorted(ep.id for ep in local_eps)), tuple(loc_bids), (),
+                    Basis.DERIVED, bounded_evidence((ev for ep in local_eps for ev in ep.evidence), limit),
+                ),
+            )
+
+    bounded = _bounded(list(candidates.values()), limits.max_roles, ROLE_BOUND, unit_id, gaps)
+    kept = _by_id(bounded)
+    kept_ids = {r.id for r in kept}
+
+    for proc in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.PROCESS), key=lambda e: e.id):
+        proc_eps = eps_by_proc.get(proc.id, ())
+        proc_flows = flows_by_proc.get(proc.id, ())
+        has_auth = any(f.interaction is Interaction.AUTH_VERIFY for f in proc_flows)
+        non_auth_net = [
+            ep for ep in proc_eps
+            if ep.interaction in {Interaction.NETWORK_RECEIVE, Interaction.HTTP_REQUEST_HANDLE, Interaction.RPC_HANDLE}
+        ]
+        local_priv = [
+            ep for ep in proc_eps
+            if ep.interaction in {Interaction.ARGUMENT_READ, Interaction.ENVIRONMENT_READ, Interaction.PRIVILEGE_CHANGE}
+        ]
+        declared_rids = [rid for rid in declared_role_ids_by_proc.get(proc.id, ()) if rid in kept_ids]
+        mixed_multi_ep = len(proc_eps) >= 2 and (
+            (bool(non_auth_net) and bool(local_priv))
+            or (len(non_auth_net) >= 2 and not has_auth)
+            or (bool(non_auth_net) and has_auth and len(proc_eps) > 1)
+        )
+        if declared_rids:
+            unknowns.append(unknown(
+                UnknownKind.ROLE_PRIVILEGE_AMBIGUOUS,
+                f"role boundaries for {proc.name} rely on declared role hints without code-verified enforcement",
+                subject_ids=tuple(sorted(declared_rids)),
+                would_resolve=RESOLVE_CONTROLS,
+            ))
+        elif mixed_multi_ep:
+            linked_roles = sorted(
+                r.id for r in kept if set(r.allowed_entry_point_ids) & {ep.id for ep in proc_eps}
+            )
+            if linked_roles:
+                unknowns.append(unknown(
+                    UnknownKind.ROLE_PRIVILEGE_AMBIGUOUS,
+                    f"multiple entry points on {proc.name} carry mixed or unverified authentication and privilege signals",
+                    subject_ids=tuple(linked_roles),
+                    would_resolve=RESOLVE_CONTROLS,
+                ))
+
+    for rid in sorted(set(declared_role_ids_by_proc.get("", ())) & kept_ids):
+        unknowns.append(unknown(
+            UnknownKind.ROLE_PRIVILEGE_AMBIGUOUS,
+            f"declared role {rid} is not bound to verified enforcement on a specific process",
+            subject_ids=(rid,),
+            would_resolve=RESOLVE_CONTROLS,
+        ))
+
+    return kept
+
+
+def _build_assumptions(
+    facts: Sequence[Fact],
+    elements_by_id: Mapping[str, Element],
+    flows: Sequence[Flow],
+    boundaries: Sequence[Boundary],
+    entry_points: Sequence[EntryPoint],
+    actors: Sequence[Actor],
+    assets: Sequence[Asset],
+    roles: Sequence[Role],
+    limits: Limits,
+    unit_id: str,
+    gaps: list[Mapping[str, Any]],
+    unknowns: list[Unknown],
+) -> tuple[Assumption, ...]:
+    if not elements_by_id:
+        return ()
+    limit = limits.max_evidence_refs_per_element
+    known_subjects = (
+        set(elements_by_id)
+        | {f.id for f in flows}
+        | {b.id for b in boundaries}
+        | {ep.id for ep in entry_points}
+        | {a.id for a in actors}
+        | {a.id for a in assets}
+        | {r.id for r in roles}
+    )
+    candidates: dict[str, Assumption] = {}
+
+    for group in _grouped(facts, FactKind.ASSUMPTION_HINT).values():
+        lead = group[0]
+        only_declared = all(fact.basis is Basis.DECLARED for fact in group)
+        basis = Basis.DECLARED if only_declared else strongest(*(fact.basis for fact in group))
+        category = _parse_assumption_category(lead.attributes.get("category"), AssumptionCategory.TRUST_BOUNDARY)
+        state = _parse_assumption_state(lead.attributes.get("state"), only_declared=only_declared)
+        stmt = next(
+            (str(s).strip() for fact in group
+             if isinstance(s := fact.attributes.get("statement"), str) and s.strip()),
+            lead.name,
+        )
+        rationale = next(
+            (str(s).strip() for fact in group
+             if isinstance(s := fact.attributes.get("rationale"), str) and s.strip()),
+            "Derived from target architecture or configuration observation.",
+        )
+        impact = next(
+            (str(s).strip() for fact in group
+             if isinstance(s := fact.attributes.get("impact_if_false"), str) and s.strip()),
+            "Security controls relying on this assumption could be bypassed across the trust boundary.",
+        )
+        guidance = next(
+            (str(s).strip() for fact in group
+             if isinstance(s := fact.attributes.get("validation_guidance"), str) and s.strip()),
+            "Verify runtime configuration, code-level enforcement and deployment posture against this claim.",
+        )
+        subj: set[str] = set()
+        for raw_subj in (*_texts(lead.attributes.get("subject_hint")), *_texts(lead.attributes.get("subject_ids"))):
+            if raw_subj in known_subjects:
+                subj.add(raw_subj)
+            else:
+                for eid, elem in elements_by_id.items():
+                    if elem.name.lower() == raw_subj.lower():
+                        subj.add(eid)
+        comps = frozenset(_fact_components(group))
+        if not subj and comps:
+            subj.update(eid for eid, elem in elements_by_id.items() if comps & frozenset(elem.component_ids))
+        if not subj:
+            subj.add(min(elements_by_id))
+        asid = element_id("assump", {"hint": lead.native_identity})
+        candidates[asid] = Assumption(
+            asid, category, state, stmt, rationale, impact, guidance,
+            tuple(sorted(subj & known_subjects)), (), basis,
+            bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
+        )
+
+    for b in boundaries:
+        if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PROCESS}:
+            asid = element_id("assump", {"derived": "boundary_validation", "boundary": b.id})
+            bname = b.name or b.id
+            candidates.setdefault(
+                asid,
+                Assumption(
+                    asid,
+                    AssumptionCategory.TRUST_BOUNDARY,
+                    AssumptionState.UNVERIFIED_STATIC_SCOPE,
+                    f"Inputs crossing {bname} are authenticated, integrity-protected and validated before use.",
+                    f"{bname} separates callers of differing trust levels.",
+                    "Unvalidated or unauthenticated traffic across the boundary enables spoofing, tampering or injection.",
+                    "Inspect listener TLS/authentication middleware and input validation guards on every crossing flow.",
+                    (b.id,), (), Basis.DERIVED, b.evidence,
+                ),
+            )
+        elif b.kind is BoundaryKind.STORAGE:
+            asid = element_id("assump", {"derived": "storage_custody", "boundary": b.id})
+            bname = b.name or b.id
+            candidates.setdefault(
+                asid,
+                Assumption(
+                    asid,
+                    AssumptionCategory.DATA_PROTECTION,
+                    AssumptionState.UNVERIFIED_STATIC_SCOPE,
+                    f"Persistent stores inside {bname} enforce access control and encryption at rest.",
+                    f"{bname} encloses persistent or secret storage.",
+                    "Unauthorized store access or unencrypted storage exposes or corrupts persistent records and secrets.",
+                    "Verify store ACLs, connection credential scoping and encryption-at-rest settings.",
+                    (b.id, *b.inside), (), Basis.DERIVED, b.evidence,
+                ),
+            )
+        elif b.kind is BoundaryKind.SUPPLY_CHAIN:
+            asid = element_id("assump", {"derived": "supply_chain_integrity", "boundary": b.id})
+            bname = b.name or b.id
+            candidates.setdefault(
+                asid,
+                Assumption(
+                    asid,
+                    AssumptionCategory.EXTERNAL_DEPENDENCY,
+                    AssumptionState.UNVERIFIED_STATIC_SCOPE,
+                    f"External build inputs and dependencies crossing {bname} are pinned and integrity-verified.",
+                    f"{bname} introduces external build or artifact dependencies.",
+                    "Compromised upstream artifacts or unpinned build inputs achieve code execution in build or runtime.",
+                    "Check lockfile digest pinning, provenance verification and CI runner isolation.",
+                    (b.id,), (), Basis.DERIVED, b.evidence,
+                ),
+            )
+
+    for asset in assets:
+        if asset.sensitivity is AssetSensitivity.RESTRICTED_SECRET:
+            asid = element_id("assump", {"derived": "secret_custody", "asset": asset.id})
+            candidates.setdefault(
+                asid,
+                Assumption(
+                    asid,
+                    AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+                    AssumptionState.UNVERIFIED_STATIC_SCOPE,
+                    f"{asset.name} is provisioned out-of-band, rotated and never logged in cleartext.",
+                    "Restricted credentials and cryptographic material require strict lifecycle custody.",
+                    "Cleartext exposure or static unrotated secrets allow caller impersonation or data decryption.",
+                    "Confirm secret injection source, absence from source/logs and rotation policy.",
+                    (asset.id, *asset.held_by), (), Basis.DERIVED, asset.evidence,
+                ),
+            )
+
+    for proc in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.PROCESS), key=lambda e: e.id):
+        proc_eps = [ep for ep in entry_points if ep.process == proc.id]
+        if proc_eps:
+            asid = element_id("assump", {"derived": "authn_authz", "process": proc.id})
+            candidates.setdefault(
+                asid,
+                Assumption(
+                    asid,
+                    AssumptionCategory.IDENTITY_AUTHENTICATION,
+                    AssumptionState.UNVERIFIED_STATIC_SCOPE,
+                    f"Entry points of {proc.name} enforce caller authentication and least-privilege authorization.",
+                    f"{proc.name} exposes {len(proc_eps)} entry point(s) to external or local callers.",
+                    "Missing or inconsistent checks allow unauthorized callers to invoke privileged operations.",
+                    "Verify authentication and authorization guards on every entry point handler.",
+                    (proc.id,), (), Basis.DERIVED,
+                    bounded_evidence((ev for ep in proc_eps for ev in ep.evidence), limit),
+                ),
+            )
+
+    bounded = _bounded(list(candidates.values()), limits.max_assumptions, ASSUMPTION_BOUND, unit_id, gaps)
+    kept = _by_id(bounded)
+
+    critical_subjects = (
+        {b.id for b in boundaries if b.kind in {BoundaryKind.NETWORK, BoundaryKind.STORAGE, BoundaryKind.SUPPLY_CHAIN}}
+        | {a.id for a in assets if a.sensitivity is AssetSensitivity.RESTRICTED_SECRET}
+    )
+    for item in kept:
+        if item.state is AssumptionState.UNVERIFIED_STATIC_SCOPE and (
+            item.basis is Basis.DECLARED or bool(set(item.subject_ids) & critical_subjects)
+        ):
+            unknowns.append(unknown(
+                UnknownKind.ASSUMPTION_UNVERIFIED,
+                f"security assumption ({item.category.value}) remains unverified in static scope: {item.statement}",
+                subject_ids=(item.id,),
+                would_resolve=RESOLVE_CONTROLS,
+            ))
+
+    return kept
+
+
 def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: Limits, *,
              unit_id: str = "assembly.dfd") -> Assembly:
     """Join lane facts into the DFD records; the result does not depend on the order of its inputs."""
     facts = [fact for result in lane_results for fact in result.facts]
     limit = limits.max_evidence_refs_per_element
+    supplied_documents = _collect_supplied_documents(facts)
     processes, libraries = _things(facts, FactKind.PROCESS), _things(facts, FactKind.LIBRARY)
     folds = _folds(processes, libraries, facts)
     owners = _Owners(processes, libraries, folds)
@@ -297,39 +1205,185 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unknowns.append(unknown(UnknownKind.RUNTIME_ROLE_UNKNOWN,
                                     f"library {library.name} is not shown to link into any process",
                                     would_resolve=RESOLVE_LINKS))
-    elements = {key: _process(thing, folded.get(key, ()), limits) for key, thing in processes.items()}
+    raw_processes = {key: _process(thing, folded.get(key, ()), limits) for key, thing in processes.items()}
+    kept_proc_list = _bounded(list(raw_processes.values()), limits.max_processes, PROCESS_BOUND, unit_id, gaps)
+    kept_proc_ids = {elem.id for elem in kept_proc_list}
+    elements = {key: elem for key, elem in raw_processes.items() if elem.id in kept_proc_ids}
+    proc_by_id = {elem.id: elem for elem in elements.values()}
+    thing_by_proc_id = {elem.id: processes[key] for key, elem in elements.items()}
+    all_proc_comps = frozenset(comp for elem in elements.values() for comp in elem.component_ids)
     names = {element.id: element.name for element in elements.values()}
+
+    raw_named_stores = _named_peers(facts, FactKind.DATA_STORE, ElementKind.DATA_STORE, "store", "store_type", limit)
+    kept_named_store_elems = _bounded(
+        [p.element for p in raw_named_stores], limits.max_data_stores, DATA_STORE_BOUND, unit_id, gaps,
+    )
+    kept_named_store_ids = frozenset(e.id for e in kept_named_store_elems)
+    named_stores = {p.element.id: p for p in raw_named_stores if p.element.id in kept_named_store_ids}
+
+    raw_named_exts = _named_peers(
+        facts, FactKind.EXTERNAL_ENTITY, ElementKind.EXTERNAL_ENTITY, "ext", "entity_type", limit,
+    )
+    kept_named_ext_elems = _bounded(
+        [p.element for p in raw_named_exts], limits.max_external_entities, EXTERNAL_ENTITY_BOUND, unit_id, gaps,
+    )
+    kept_named_ext_ids = frozenset(e.id for e in kept_named_ext_elems)
+    named_exts = {p.element.id: p for p in raw_named_exts if p.element.id in kept_named_ext_ids}
+
+    hint_boundaries_by_proc: dict[str, list[tuple[str, BoundaryKind, str, Basis, tuple[EvidenceRef, ...]]]] = {}
+    for group in _grouped(facts, FactKind.BOUNDARY_HINT).values():
+        lead = group[0]
+        bkind = _parse_boundary_kind(lead.attributes.get("boundary_kind"))
+        if bkind is None:
+            continue
+        bname = next(
+            (str(n).strip() for fact in group if isinstance(n := fact.attributes.get("name"), str) and n.strip()),
+            lead.name,
+        )
+        bbasis = _basis_preserving_declared(group)
+        bev = bounded_evidence((ev for fact in group for ev in fact.evidence), limit)
+        comps = frozenset(_fact_components(group))
+        bunits = frozenset(
+            u.strip() for fact in group
+            for u in (
+                (fact.attributes.get("build_unit_id"),)
+                if isinstance(fact.attributes.get("build_unit_id"), str)
+                else _texts(fact.attributes.get("build_unit_id"))
+            )
+            if isinstance(u, str) and u.strip()
+        )
+        for pid, proc in sorted(proc_by_id.items()):
+            proc_units = thing_by_proc_id[pid].units
+            comp_ok = not comps or not all_proc_comps or bool(comps & frozenset(proc.component_ids))
+            unit_ok = not bunits or (bool(proc_units) and bool(bunits & frozenset(proc_units)))
+            if comp_ok and unit_ok:
+                bid = (
+                    _boundary_id(pid, bkind)
+                    if bkind not in {BoundaryKind.STORAGE, BoundaryKind.SUBSYSTEM}
+                    else element_id("tb", {"hint": lead.native_identity, "process": pid})
+                )
+                hint_boundaries_by_proc.setdefault(pid, []).append((bid, bkind, bname, bbasis, bev))
 
     crossings: dict[tuple[str, str, str], _Crossing] = {}
     entry_points: list[EntryPoint] = []
     unowned: dict[tuple[str, str], int] = {}
     for site in _sites(facts, limit):
         keys, ownership = owners.of(site)
-        owning = sorted(elements[key].id for key in keys)
+        owning = sorted(elements[key].id for key in keys if key in elements)
         if not owning:
-            segment = site.path.split("/", 1)[0] if site.path else "an unstated path"
-            unowned[(site.interaction.value, segment)] = unowned.get((site.interaction.value, segment), 0) + 1
+            if not keys:
+                segment = site.path.split("/", 1)[0] if site.path else "an unstated path"
+                unowned[(site.interaction.value, segment)] = unowned.get((site.interaction.value, segment), 0) + 1
             continue
         rule = reference.boundary_for(site.interaction)
         for process in owning:
-            if rule is not None:
+            proc_elem = proc_by_id[process]
+            proc_thing = thing_by_proc_id[process]
+            hint_extra = tuple(
+                bid for bid, bkind, _, _, _ in hint_boundaries_by_proc.get(process, ())
+                if bkind not in {BoundaryKind.STORAGE, BoundaryKind.SUBSYSTEM}
+            )
+            matched_stores = sorted(
+                (p for p in named_stores.values()
+                 if _store_matches_interaction(p, site.interaction)
+                 and _peer_matches_process(p, proc_elem, proc_thing, all_proc_comps)),
+                key=lambda p: p.element.id,
+            )
+            if site.interaction is Interaction.SECRET_READ:
+                entry_points.append(EntryPoint(
+                    element_id("ep", {"process": process, "fact": site.identity}), process, site.interaction,
+                    site.source_class, site.enclosing_symbol, site.basis, site.evidence,
+                ))
+                if matched_stores:
+                    for target_store in matched_stores:
+                        sid = target_store.element.id
+                        sbid = _storage_boundary_id(sid)
+                        made = _Crossing(
+                            process, sid, ElementKind.DATA_STORE, target_store.element.name,
+                            target_store.element.attributes, site.interaction, INBOUND, BoundaryKind.STORAGE,
+                            boundary_id=sbid, boundary_inside=(sid,), extra_crosses=hint_extra, named_peer=True,
+                        )
+                        crossing = crossings.setdefault((process, sid, site.interaction.value), made)
+                        crossing.sites.append(site)
+                        crossing.ownership.append(ownership)
+                else:
+                    sid = element_id("store", {"process": process, "interaction": site.interaction.value})
+                    sname = STORE_NAMES[Interaction.SECRET_READ].format(name=names[process])
+                    sbid = _storage_boundary_id(sid)
+                    made = _Crossing(
+                        process, sid, ElementKind.DATA_STORE, sname,
+                        {"interaction": site.interaction.value, "process": process, "store_type": "secret_store"},
+                        site.interaction, INBOUND, BoundaryKind.STORAGE,
+                        boundary_id=sbid, boundary_inside=(sid,), extra_crosses=hint_extra,
+                    )
+                    crossing = crossings.setdefault((process, sid, site.interaction.value), made)
+                    crossing.sites.append(site)
+                    crossing.ownership.append(ownership)
+                continue
+
+            if rule is None:
+                if matched_stores:
+                    for target_store in matched_stores:
+                        sid = target_store.element.id
+                        sbid = _storage_boundary_id(sid)
+                        made = _Crossing(
+                            process, sid, ElementKind.DATA_STORE, target_store.element.name,
+                            target_store.element.attributes, site.interaction, OUTBOUND, BoundaryKind.STORAGE,
+                            boundary_id=sbid, boundary_inside=(sid,), extra_crosses=hint_extra, named_peer=True,
+                        )
+                        crossing = crossings.setdefault((process, sid, site.interaction.value), made)
+                        crossing.sites.append(site)
+                        crossing.ownership.append(ownership)
+                else:
+                    peer = element_id("store", {"process": process, "interaction": site.interaction.value})
+                    name = STORE_NAMES.get(site.interaction, "Store reached by {name} through " + site.interaction.value)
+                    made = _Crossing(process, peer, ElementKind.DATA_STORE, name.format(name=names[process]),
+                                     {"interaction": site.interaction.value, "process": process}, site.interaction,
+                                     OUTBOUND, None, extra_crosses=hint_extra)
+                    crossing = crossings.setdefault((process, peer, site.interaction.value), made)
+                    crossing.sites.append(site)
+                    crossing.ownership.append(ownership)
+                continue
+
+            if rule.direction == INBOUND:
+                entry_points.append(EntryPoint(
+                    element_id("ep", {"process": process, "fact": site.identity}), process, site.interaction,
+                    site.source_class, site.enclosing_symbol, site.basis, site.evidence,
+                ))
+            matched_exts = sorted(
+                (p for p in named_exts.values()
+                 if _ext_matches_interaction(p, site.interaction)
+                 and _peer_matches_process(p, proc_elem, proc_thing, all_proc_comps)),
+                key=lambda p: p.element.id,
+            )
+            if matched_exts:
+                for target_ext in matched_exts:
+                    eid = target_ext.element.id
+                    ext_extra = list(hint_extra)
+                    if target_ext.subtype in {"ci_runner", "supply_chain"}:
+                        sc_bid = _boundary_id(process, BoundaryKind.SUPPLY_CHAIN)
+                        if sc_bid not in ext_extra:
+                            ext_extra.append(sc_bid)
+                    primary_bid = _boundary_id(process, rule.boundary_kind)
+                    made = _Crossing(
+                        process, eid, ElementKind.EXTERNAL_ENTITY, target_ext.element.name,
+                        target_ext.element.attributes, site.interaction, rule.direction, rule.boundary_kind,
+                        boundary_id=primary_bid, boundary_inside=(process,),
+                        extra_crosses=tuple(ext_extra), named_peer=True,
+                    )
+                    crossing = crossings.setdefault((process, eid, site.interaction.value), made)
+                    crossing.sites.append(site)
+                    crossing.ownership.append(ownership)
+            else:
                 peer = element_id("ext", {"process": process, "key": rule.external_key})
+                primary_bid = _boundary_id(process, rule.boundary_kind)
                 made = _Crossing(process, peer, ElementKind.EXTERNAL_ENTITY, rule.external_name,
                                  {"external_key": rule.external_key, "process": process}, site.interaction,
-                                 rule.direction, rule.boundary_kind)
-                if rule.direction == INBOUND:
-                    entry_points.append(EntryPoint(
-                        element_id("ep", {"process": process, "fact": site.identity}), process, site.interaction,
-                        site.source_class, site.enclosing_symbol, site.basis, site.evidence))
-            else:
-                peer = element_id("store", {"process": process, "interaction": site.interaction.value})
-                name = STORE_NAMES.get(site.interaction, "Store reached by {name} through " + site.interaction.value)
-                made = _Crossing(process, peer, ElementKind.DATA_STORE, name.format(name=names[process]),
-                                 {"interaction": site.interaction.value, "process": process}, site.interaction,
-                                 OUTBOUND, None)
-            crossing = crossings.setdefault((process, peer, site.interaction.value), made)
-            crossing.sites.append(site)
-            crossing.ownership.append(ownership)
+                                 rule.direction, rule.boundary_kind,
+                                 boundary_id=primary_bid, boundary_inside=(process,), extra_crosses=hint_extra)
+                crossing = crossings.setdefault((process, peer, site.interaction.value), made)
+                crossing.sites.append(site)
+                crossing.ownership.append(ownership)
 
     for (interaction, segment), count in sorted(unowned.items()):
         unknowns.append(unknown(
@@ -341,6 +1395,55 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps)
     entry_points = _bounded(list(_by_id(entry_points)), limits.max_entry_points, ENTRY_POINT_BOUND, unit_id, gaps)
 
+    peers_raw: dict[str, list[Flow]] = {}
+    for flow in flows:
+        peers_raw.setdefault(by_flow[flow.id][1].peer, []).append(flow)
+
+    store_candidates: dict[str, Element] = {eid: p.element for eid, p in named_stores.items()}
+    ext_candidates: dict[str, Element] = {eid: p.element for eid, p in named_exts.items()}
+    for peer, touching in sorted(peers_raw.items()):
+        crossing = by_flow[touching[0].id][1]
+        evidence = bounded_evidence((item for flow in touching for item in flow.evidence), limit)
+        touching_comps = sorted({
+            comp for flow in touching
+            for pid in (by_flow[flow.id][1].process,)
+            if pid in proc_by_id
+            for comp in proc_by_id[pid].component_ids
+        })
+        if crossing.peer_kind is ElementKind.DATA_STORE:
+            if peer in store_candidates:
+                existing_store = store_candidates[peer]
+                merged_comps = tuple(sorted(set(existing_store.component_ids) | set(touching_comps)))
+                store_candidates[peer] = replace(
+                    existing_store,
+                    evidence=bounded_evidence((*existing_store.evidence, *evidence), limit),
+                    component_ids=merged_comps,
+                )
+            else:
+                store_candidates[peer] = Element(
+                    peer, ElementKind.DATA_STORE, crossing.peer_name, NameBasis.DERIVED, Basis.DERIVED,
+                    evidence, crossing.peer_attributes, tuple(touching_comps),
+                )
+        else:
+            if peer in ext_candidates:
+                existing_ext = ext_candidates[peer]
+                ext_candidates[peer] = replace(
+                    existing_ext,
+                    evidence=bounded_evidence((*existing_ext.evidence, *evidence), limit),
+                )
+            else:
+                ext_candidates[peer] = Element(
+                    peer, ElementKind.EXTERNAL_ENTITY, crossing.peer_name, NameBasis.DERIVED, Basis.DERIVED,
+                    evidence, crossing.peer_attributes,
+                )
+
+    kept_stores = _bounded(list(store_candidates.values()), limits.max_data_stores, DATA_STORE_BOUND, unit_id, gaps)
+    kept_exts = _bounded(
+        list(ext_candidates.values()), limits.max_external_entities, EXTERNAL_ENTITY_BOUND, unit_id, gaps,
+    )
+    surviving_elem_ids = kept_proc_ids | {e.id for e in kept_stores} | {e.id for e in kept_exts}
+    flows = [f for f in flows if f.source in surviving_elem_ids and f.target in surviving_elem_ids]
+
     peers: dict[str, list[Flow]] = {}
     crossed: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -348,32 +1451,104 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         for boundary in flow.crosses:
             crossed.setdefault(boundary, []).append(flow)
 
-    derived: list[Element] = []
+    final_stores: list[Element] = []
+    for store in kept_stores:
+        if store.id in named_stores:
+            final_stores.append(store)
+        elif store.id in peers:
+            final_stores.append(store)
+            if store.attributes.get("store_type") != "secret_store":
+                unknowns.append(unknown(
+                    UnknownKind.DATASTORE_UNIDENTIFIED,
+                    f"which store {store.name} is, is not named by the evidence",
+                    subject_ids=(store.id,), would_resolve=RESOLVE_STORE,
+                ))
+
+    final_exts: list[Element] = []
     actors: list[Actor] = []
-    for peer, touching in sorted(peers.items()):
-        crossing = by_flow[touching[0].id][1]
-        evidence = bounded_evidence((item for flow in touching for item in flow.evidence), limit)
-        derived.append(Element(peer, crossing.peer_kind, crossing.peer_name, NameBasis.DERIVED, Basis.DERIVED, evidence,
-                               crossing.peer_attributes))
-        if crossing.peer_kind is ElementKind.DATA_STORE:
-            unknowns.append(unknown(UnknownKind.DATASTORE_UNIDENTIFIED,
-                                    f"which store {crossing.peer_name} is, is not named by the evidence",
-                                    subject_ids=(peer,), would_resolve=RESOLVE_STORE))
+    for ext in kept_exts:
+        touching = peers.get(ext.id, ())
+        if ext.id not in named_exts and not touching:
+            continue
+        final_exts.append(ext)
+        if not touching:
             continue
         positions: set[str] = set()
+        crossed_kinds: set[BoundaryKind] = set()
         for flow in touching:
             kind = by_flow[flow.id][1].boundary_kind
-            for template in reference.templates_for(flow.interaction, kind, flow.attributes["direction"]):
-                positions.update(reference.crosswalk_for(template.template_id)["attacker_positions"])
-        actors.append(Actor(element_id("actor", peer), peer, tuple(sorted(positions)), evidence))
+            if kind is not None:
+                crossed_kinds.add(kind)
+                for template in reference.templates_for(flow.interaction, kind, flow.attributes["direction"]):
+                    positions.update(reference.crosswalk_for(template.template_id)["attacker_positions"])
+        if crossed_kinds & _EXTERNAL_REPUDIATION_BOUNDARIES:
+            for etemplate in reference.element_templates_for(ElementKind.EXTERNAL_ENTITY):
+                positions.update(reference.crosswalk_for(etemplate.template_id)["attacker_positions"])
+        ev = bounded_evidence((item for flow in touching for item in flow.evidence), limit)
+        actors.append(Actor(element_id("actor", ext.id), ext.id, tuple(sorted(positions)), ev))
 
-    boundaries: list[Boundary] = []
+    raw_boundaries: dict[str, Boundary] = {}
     kinds: dict[str, set[BoundaryKind]] = {}
-    for boundary, crossing_flows in sorted(crossed.items()):
-        crossing = by_flow[crossing_flows[0].id][1]
-        kinds.setdefault(crossing.process, set()).add(crossing.boundary_kind)
-        boundaries.append(Boundary(boundary, crossing.boundary_kind, (crossing.process,), Basis.DERIVED,
-                                   bounded_evidence((item for flow in crossing_flows for item in flow.evidence), limit)))
+    hint_meta = {
+        bid: (pid, bkind, bname, bbasis, bev)
+        for pid, items in hint_boundaries_by_proc.items()
+        for bid, bkind, bname, bbasis, bev in items
+    }
+    store_by_id = {s.id: s for s in final_stores}
+
+    for boundary_id, crossing_flows in sorted(crossed.items()):
+        sample_crossing = by_flow[crossing_flows[0].id][1]
+        flow_ev = bounded_evidence((item for flow in crossing_flows for item in flow.evidence), limit)
+        if boundary_id in hint_meta:
+            pid, bkind, bname, bbasis, bev = hint_meta[boundary_id]
+            kinds.setdefault(pid, set()).add(bkind)
+            raw_boundaries[boundary_id] = Boundary(
+                boundary_id, bkind, (pid,), bbasis, bounded_evidence((*bev, *flow_ev), limit), bname,
+            )
+        elif sample_crossing.boundary_id == boundary_id and sample_crossing.boundary_kind is BoundaryKind.STORAGE:
+            inside = sample_crossing.boundary_inside
+            sname = store_by_id[inside[0]].name if inside and inside[0] in store_by_id else sample_crossing.peer_name
+            kinds.setdefault(sample_crossing.process, set()).add(BoundaryKind.STORAGE)
+            raw_boundaries[boundary_id] = Boundary(
+                boundary_id, BoundaryKind.STORAGE, inside, Basis.DERIVED, flow_ev,
+                _boundary_label(BoundaryKind.STORAGE, sname),
+            )
+        else:
+            pid = sample_crossing.process
+            bkind = (
+                BoundaryKind.SUPPLY_CHAIN
+                if boundary_id == _boundary_id(pid, BoundaryKind.SUPPLY_CHAIN)
+                else sample_crossing.boundary_kind or BoundaryKind.NETWORK
+            )
+            kinds.setdefault(pid, set()).add(bkind)
+            raw_boundaries[boundary_id] = Boundary(
+                boundary_id, bkind, (pid,), Basis.DERIVED, flow_ev,
+                _boundary_label(bkind, names.get(pid, pid)),
+            )
+
+    for store in final_stores:
+        if store.id in named_stores or store.attributes.get("store_type") == "secret_store":
+            sbid = _storage_boundary_id(store.id)
+            raw_boundaries.setdefault(
+                sbid,
+                Boundary(
+                    sbid, BoundaryKind.STORAGE, (store.id,), store.basis, store.evidence,
+                    _boundary_label(BoundaryKind.STORAGE, store.name),
+                ),
+            )
+
+    for pid, items in sorted(hint_boundaries_by_proc.items()):
+        for bid, bkind, bname, bbasis, bev in items:
+            if bkind in {BoundaryKind.STORAGE, BoundaryKind.SUBSYSTEM} and bid not in raw_boundaries:
+                raw_boundaries[bid] = Boundary(bid, bkind, (pid,), bbasis, bev, bname)
+
+    kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps)
+    kept_boundary_ids = {b.id for b in kept_boundaries}
+    flows = [
+        f if set(f.crosses) <= kept_boundary_ids
+        else replace(f, crosses=tuple(b for b in f.crosses if b in kept_boundary_ids))
+        for f in flows
+    ]
 
     for process in sorted(elements.values(), key=lambda item: item.id):
         subject, name = (process.id,), process.name
@@ -389,20 +1564,57 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                                     f"no evidenced flow of {name} crosses a trust boundary",
                                     subject_ids=subject, would_resolve=RESOLVE_INTERACTIONS))
         if BoundaryKind.NETWORK in kinds.get(process.id, ()):
-            unknowns.append(unknown(UnknownKind.PEER_UNIDENTIFIED,
-                                    f"who the network peers of {name} are is not established",
-                                    subject_ids=subject, would_resolve=RESOLVE_DEPLOYMENT))
+            if not any(_peer_matches_process(p, process, thing_by_proc_id[process.id], all_proc_comps)
+                       for p in named_exts.values()):
+                unknowns.append(unknown(UnknownKind.PEER_UNIDENTIFIED,
+                                        f"who the network peers of {name} are is not established",
+                                        subject_ids=subject, would_resolve=RESOLVE_DEPLOYMENT))
             unknowns.append(unknown(UnknownKind.PROTOCOL_UNKNOWN,
                                     f"which protocol {name} speaks on the network is not established",
                                     subject_ids=subject, would_resolve=RESOLVE_DEPLOYMENT))
-            unknowns.append(unknown(UnknownKind.AUTHENTICATION_NOT_LOCATED,
-                                    f"where {name} authenticates a network peer is not located",
-                                    subject_ids=subject, would_resolve=RESOLVE_INTERACTIONS))
+            if not any(
+                f.interaction is Interaction.AUTH_VERIFY and process.id in (f.source, f.target)
+                for f in flows
+            ):
+                unknowns.append(unknown(UnknownKind.AUTHENTICATION_NOT_LOCATED,
+                                        f"where {name} authenticates a network peer is not located",
+                                        subject_ids=subject, would_resolve=RESOLVE_INTERACTIONS))
     if not elements:
         unknowns.append(unknown(UnknownKind.NO_ELEMENT_ESTABLISHED,
                                 "no process is established: no accepted input names an executable build point "
                                 "or a built executable",
                                 would_resolve=RESOLVE_FIRST_ELEMENT))
 
-    return Assembly(_by_id((*elements.values(), *derived)), _by_id(flows), _by_id(boundaries), _by_id(entry_points),
-                    _by_id(actors), _by_id(unknowns), tuple(gaps))
+    all_elements = _by_id((*elements.values(), *final_stores, *final_exts))
+    elements_by_id = {e.id: e for e in all_elements}
+    sorted_flows = _by_id(flows)
+    sorted_boundaries = _by_id(kept_boundaries)
+    sorted_eps = _by_id(entry_points)
+    sorted_actors = _by_id(actors)
+
+    assets = _build_assets(
+        facts, elements_by_id, sorted_flows, kept_named_store_ids, limits, unit_id, gaps,
+    )
+    roles = _build_roles(
+        facts, elements_by_id, sorted_flows, sorted_boundaries, sorted_eps, sorted_actors,
+        limits, unit_id, gaps, unknowns,
+    )
+    assumptions = _build_assumptions(
+        facts, elements_by_id, sorted_flows, sorted_boundaries, sorted_eps, sorted_actors, assets, roles,
+        limits, unit_id, gaps, unknowns,
+    )
+
+    return Assembly(
+        all_elements,
+        sorted_flows,
+        sorted_boundaries,
+        sorted_eps,
+        sorted_actors,
+        _by_id(unknowns),
+        tuple(gaps),
+        assets=assets,
+        roles=roles,
+        assumptions=assumptions,
+        pieces=(),
+        supplied_documents=supplied_documents,
+    )
