@@ -1,0 +1,156 @@
+"""Functional system-piece decomposition, threat linkage and piece projection tests (T-107)."""
+from __future__ import annotations
+
+from appsec_review.interchange import GapCode
+from appsec_review.threat_model.assemble import Assembly, assemble
+from appsec_review.threat_model.contract import (
+    Basis, BoundaryKind, FactKind, Interaction, LaneResult, Limits, Origin, PieceKind, UnknownKind, canonical,
+)
+from appsec_review.threat_model.documents import build_documents, plain
+from appsec_review.threat_model.pieces import (
+    assign_pieces, link_piece_threats, project_piece_bundle, project_piece_documents,
+)
+from appsec_review.threat_model.schemas import validate_document
+from appsec_review.threat_model.threats import enumerate_threats
+from appsec_review.threat_model.validate import validate_documents
+from tests.test_threat_model_assembly import LIMITS, built, hint_fact, process, reference, site
+
+
+def _origin() -> Origin:
+    return Origin("run-pieces", "attempt-1", "snap-1", dict(reference().sha256s))
+
+
+def _multisubsystem_assembly(limits: Limits = LIMITS) -> Assembly:
+    api = process("api-gateway", unit="u-api", roots=("services/api/",))
+    auth = process("auth-service", unit="u-auth", roots=("services/auth/",))
+    worker = process("plugin-worker", unit="u-worker", roots=("services/worker/",))
+    cart = process("cart-calculator", unit="u-cart", roots=("domain/cart/",))
+    pricing = process("pricing-calculator", unit="u-pricing", roots=("domain/pricing/",))
+    db = hint_fact(
+        FactKind.DATA_STORE, "primary-postgres", basis=Basis.OBSERVED_SYNTAX, store_type="sql",
+        package="sqlalchemy", build_unit_id="u-api", path="services/api/repo.py",
+    )
+    vault = hint_fact(
+        FactKind.DATA_STORE, "kms-secrets", basis=Basis.OBSERVED_SYNTAX, store_type="secret",
+        build_unit_id="u-auth", path="services/auth/kms.py",
+    )
+    idp = hint_fact(
+        FactKind.EXTERNAL_ENTITY, "okta-idp", basis=Basis.OBSERVED_SYNTAX, entity_type="idp",
+        build_unit_id="u-auth", path="services/auth/oidc.py",
+    )
+    return built(
+        api, auth, worker, cart, pricing, db, vault, idp,
+        site(Interaction.HTTP_REQUEST_HANDLE, "services/api/routes.py", 15),
+        site(Interaction.DATASTORE_QUERY, "services/api/repo.py", 42),
+        site(Interaction.AUTH_VERIFY, "services/auth/oidc.py", 28),
+        site(Interaction.SECRET_READ, "services/auth/kms.py", 11),
+        site(Interaction.PROCESS_SPAWN, "services/worker/runner.py", 19),
+        site(Interaction.CODE_LOAD, "services/worker/plugin.py", 33),
+        limits=limits,
+    )
+
+
+def test_assign_pieces_decomposes_multisubsystem_architecture_and_core_fallback() -> None:
+    raw = _multisubsystem_assembly()
+    decomposed = assign_pieces(raw, reference(), LIMITS)
+
+    by_kind = {p.kind: p for p in decomposed.pieces}
+    assert {
+        PieceKind.AUTHENTICATION,
+        PieceKind.API_INGRESS,
+        PieceKind.DATA_PERSISTENCE,
+        PieceKind.CRYPTOGRAPHY_SECRETS,
+        PieceKind.EXECUTION_PLUGINS,
+        PieceKind.CORE_APPLICATION,
+    } <= set(by_kind)
+
+    # Every element in the architecture belongs to at least one piece (core-application covers unclaimed).
+    for elem in decomposed.elements:
+        assert elem.piece_ids
+    for flow in decomposed.flows:
+        assert flow.piece_ids
+
+    subsystem_boundaries = [b for b in decomposed.boundaries if b.kind is BoundaryKind.SUBSYSTEM]
+    assert len(subsystem_boundaries) == len(decomposed.pieces)
+    b_ids = {b.id for b in subsystem_boundaries}
+    for piece in decomposed.pieces:
+        assert piece.element_ids and piece.evidence
+        assert set(piece.boundary_ids) & b_ids
+
+
+def test_emit_piece_models_false_and_empty_assembly_are_no_ops() -> None:
+    raw = _multisubsystem_assembly()
+    assert assign_pieces(raw, reference(), LIMITS, emit_piece_models=False) == raw
+
+    empty = assemble((), reference(), LIMITS)
+    assert assign_pieces(empty, reference(), LIMITS) == empty
+
+
+def test_keyword_only_piece_emits_heuristic_unknown() -> None:
+    # Two processes with auth keywords in paths/names but zero interactions, dependencies or boundaries.
+    p1 = process("auth_portal", unit="u-1", paths=("src/auth/login.py",), roots=("src/auth/",))
+    p2 = process("session_guard", unit="u-2", paths=("src/session/token.py",), roots=("src/session/",))
+    raw = built(p1, p2)
+    decomposed = assign_pieces(raw, reference(), Limits(min_piece_elements=2))
+
+    auth_piece = next(p for p in decomposed.pieces if p.kind is PieceKind.AUTHENTICATION)
+    heuristics = [
+        u for u in decomposed.unknowns
+        if u.kind is UnknownKind.PIECE_ASSIGNMENT_HEURISTIC and auth_piece.id in u.subject_ids
+    ]
+    assert len(heuristics) == 1
+
+
+def test_piece_bounds_and_link_piece_threats_truncation() -> None:
+    raw = _multisubsystem_assembly()
+    capped = assign_pieces(raw, reference(), Limits(max_pieces=2, min_piece_elements=2))
+    assert len(capped.pieces) == 2
+    assert any(
+        gap["code"] == GapCode.TRUNCATED.value and gap["scope_id"] == "assembly.max_pieces"
+        for gap in capped.gaps
+    )
+
+    high_min = assign_pieces(raw, reference(), Limits(min_piece_elements=50))
+    assert high_min.pieces == ()
+
+    decomposed = assign_pieces(raw, reference(), LIMITS)
+    threats, _ = enumerate_threats(decomposed, reference(), LIMITS)
+    linked_asm, linked_threats, link_gaps = link_piece_threats(
+        decomposed, threats, Limits(max_threats_per_piece=2),
+    )
+    assert all(len(p.threat_ids) <= 2 for p in linked_asm.pieces)
+    assert any(
+        g["code"] == GapCode.TRUNCATED.value and g["scope_id"] == "assembly.max_threats_per_piece"
+        for g in link_gaps
+    )
+    threat_by_id = {t.id: t for t in linked_threats}
+    for piece in linked_asm.pieces:
+        for tid in piece.threat_ids:
+            assert piece.id in threat_by_id[tid].piece_ids
+
+
+def test_project_piece_documents_are_referentially_closed_and_schema_valid() -> None:
+    decomposed = assign_pieces(_multisubsystem_assembly(), reference(), LIMITS)
+    threats, threat_gaps = enumerate_threats(decomposed, reference(), LIMITS)
+    linked_asm, linked_threats, link_gaps = link_piece_threats(decomposed, threats, LIMITS)
+
+    docs = build_documents(
+        _origin(), linked_asm, linked_threats, (), [*linked_asm.gaps, *threat_gaps, *link_gaps],
+    )
+    dfd, tm, ev, res = plain(docs.dfd), plain(docs.threat_model), plain(docs.evidence), plain(docs.result)
+    validate_documents(dfd, tm, ev, res)
+
+    assert len(tm["pieces"]) >= 5
+    for piece in tm["pieces"]:
+        pid_str = piece["id"]
+        piece_dfd, piece_tm = project_piece_documents(pid_str, dfd, tm)
+        validate_document(piece_dfd)
+        validate_document(piece_tm)
+        assert [p["id"] for p in piece_tm["pieces"]] == [pid_str]
+
+        b_dfd, b_tm, b_ev, b_res = project_piece_bundle(pid_str, dfd, tm, result=res)
+        assert canonical(b_dfd) == canonical(piece_dfd)
+        assert canonical(b_tm) == canonical(piece_tm)
+        for doc in (b_dfd, b_tm, b_ev, b_res):
+            validate_document(doc)
+        validate_documents(b_dfd, b_tm, b_ev, b_res)
