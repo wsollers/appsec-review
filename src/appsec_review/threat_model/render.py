@@ -24,17 +24,28 @@ BANNER = (
     "Regenerate it from the published JSON documents of the run.",
 )
 OVERVIEW_FILE = "dfd.mmd"
+DOT_FILE = "dfd.dot"
 MARKDOWN_FILE = "threat-model.md"
 THREATS_ARE_QUESTIONS = (
     "These are questions raised by the evidence, not findings. A candidate threat says where a reviewer "
     "should look and what would have to be established; it does not say that a weakness exists."
 )
+SUPPLIED_DOCUMENTS_NOTICE = (
+    "Target-supplied documents were consulted as untrusted claims only and never establish verified controls "
+    "without resolving code or configuration evidence."
+)
 
 MAX_TEXT_LENGTH = 300
 _UNSAFE = re.compile(r"[^A-Za-z0-9 _./:#-]")
 _UNSAFE_TEXT = re.compile(r"[^A-Za-z0-9 _./:#?,()-]")
+_SLUG_UNSAFE = re.compile(r"[^a-z0-9-]+")
 _SPACE = re.compile(r"\s+")
 _SHAPES = {"process": ('(("', '"))'), "data_store": ('[("', '")]'), "external_entity": ('["', '"]')}
+_DOT_SHAPES = {
+    "process": 'shape="box", style="rounded"',
+    "data_store": 'shape="cylinder"',
+    "external_entity": 'shape="rect"',
+}
 
 
 def sanitize_label(text: str) -> str:
@@ -85,9 +96,70 @@ def _records(document: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
     return sorted(found, key=lambda item: _text(item.get("id")))
 
 
+def _merged_records(primary: Mapping[str, Any], secondary: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
+    by_id: dict[str, Mapping[str, Any]] = {}
+    for item in _records(secondary, key):
+        by_id[_text(item.get("id"))] = item
+    for item in _records(primary, key):
+        by_id[_text(item.get("id"))] = item
+    return [by_id[identity] for identity in sorted(by_id)]
+
+
 def _origin(document: Mapping[str, Any]) -> Mapping[str, Any]:
     origin = document.get("origin")
     return origin if isinstance(origin, Mapping) else {}
+
+
+def _piece_slug(piece: Mapping[str, Any], used: set[str]) -> str:
+    raw = _text(piece.get("slug")).strip().lower() or _text(piece.get("id")).strip().lower()
+    base = _SLUG_UNSAFE.sub("-", raw).strip("-") or "piece"
+    slug = base
+    if slug in used:
+        suffix = re.sub(r"[^a-z0-9]", "", _text(piece.get("id")).lower())[-8:] or "dup"
+        slug = f"{base}-{suffix}"
+    used.add(slug)
+    return slug
+
+
+def _piece_elements_and_flows(
+    dfd: Mapping[str, Any],
+    piece: Mapping[str, Any],
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    all_elements = _records(dfd, "elements")
+    all_flows = _records(dfd, "flows")
+    by_id = {_text(item.get("id")): item for item in all_elements}
+    pid = _text(piece.get("id"))
+    primary_ids = {_text(eid) for eid in (piece.get("element_ids") or ()) if _text(eid)}
+    flow_ids = {_text(fid) for fid in (piece.get("flow_ids") or ()) if _text(fid)}
+
+    scoped_flows = [
+        flow for flow in all_flows
+        if _text(flow.get("id")) in flow_ids
+        or pid in {_text(x) for x in (flow.get("piece_ids") or ())}
+    ]
+    peer_ids = {
+        end
+        for flow in scoped_flows
+        for end in (_text(flow.get("source")), _text(flow.get("target")))
+        if end
+    }
+
+    ordered: list[Mapping[str, Any]] = []
+    seen: set[str] = set()
+    for eid in sorted(primary_ids):
+        if eid in by_id:
+            ordered.append(by_id[eid])
+            seen.add(eid)
+    for eid in sorted(peer_ids):
+        if eid in by_id and eid not in seen:
+            ordered.append(by_id[eid])
+            seen.add(eid)
+    for el in all_elements:
+        eid = _text(el.get("id"))
+        if eid not in seen and pid in {_text(x) for x in (el.get("piece_ids") or ())}:
+            ordered.append(el)
+            seen.add(eid)
+    return ordered, scoped_flows
 
 
 # ---------------------------------------------------------------------------------------------
@@ -189,9 +261,169 @@ def render_mermaid(dfd: Mapping[str, Any], limits: Limits) -> tuple[dict[str, st
     return views, True
 
 
+def render_piece_mermaid(dfd: Mapping[str, Any], model: Mapping[str, Any], limits: Limits) -> dict[str, str]:
+    """Focused Mermaid diagram ``pieces/<slug>.mmd`` per functional piece, bounded by ``max_render_nodes``."""
+    bound = limits.max_render_nodes
+    views: dict[str, str] = {}
+    used_slugs: set[str] = set()
+    for piece in _records(model, "pieces"):
+        slug = _piece_slug(piece, used_slugs)
+        candidates, flows = _piece_elements_and_flows(dfd, piece)
+        kept = candidates[:bound]
+        notes: Sequence[str] = ()
+        if len(kept) < len(candidates):
+            omitted = len(candidates) - len(kept)
+            notes = (f"{omitted} elements are not rendered: max_render_nodes {bound} was reached",)
+        shown = sorted(kept, key=lambda item: _text(item.get("id")))
+        views[f"pieces/{slug}.mmd"] = _diagram(dfd, f"piece {sanitize_label(slug)}", shown, flows, notes)
+    return dict(sorted(views.items()))
+
+
+# ---------------------------------------------------------------------------------------------
+# Graphviz DOT
+# ---------------------------------------------------------------------------------------------
+
+def _dot_node(element: Mapping[str, Any]) -> str:
+    shape = _DOT_SHAPES.get(_text(element.get("kind")), _DOT_SHAPES["external_entity"])
+    label = f"{sanitize_label(_text(element.get('name')))} ({sanitize_label(_text(element.get('basis')))})"
+    return f'{node_id(element.get("id"))} [{shape}, label="{label}"];'
+
+
+def _dot_edge(flow: Mapping[str, Any]) -> str:
+    suffix = sanitize_label(_text(flow.get("id")).split(":", 1)[-1][:8])
+    label = f"{suffix} {sanitize_label(_text(flow.get('interaction')))} ({sanitize_label(_text(flow.get('basis')))})"
+    style = ', style="dashed"' if flow.get("crosses") else ""
+    return f'{node_id(flow.get("source"))} -> {node_id(flow.get("target"))} [label="{label}"{style}];'
+
+
+def _dot_diagram(
+    dfd: Mapping[str, Any],
+    model: Mapping[str, Any],
+    view: str,
+    shown: Sequence[Mapping[str, Any]],
+    flows: Sequence[Mapping[str, Any]],
+    boundaries: Sequence[Mapping[str, Any]],
+    notes: Sequence[str],
+) -> str:
+    known = {_text(item.get("id")) for item in _records(dfd, "elements")}
+    visible = {_text(item.get("id")) for item in shown}
+    lines = [f"// {line}" for line in banner_lines(_origin(dfd))]
+    lines += [
+        f"// dfd {source_hash_line(dfd)}",
+        f"// threat-model {source_hash_line(model)}",
+        f"// view: {sanitize_label(view)}",
+        "digraph G {",
+        "  rankdir=LR;",
+    ]
+
+    placed: dict[str, str] = {}
+    also: list[str] = []
+    members: dict[str, list[str]] = {}
+    for boundary in boundaries:
+        boundary_id = _text(boundary.get("id"))
+        for member in sorted({_text(item) for item in boundary.get("inside") or ()} & visible):
+            if member in placed:
+                also.append(
+                    f"// {node_id(member)} is also inside {node_id(boundary_id)} "
+                    f"({sanitize_label(_text(boundary.get('kind')))} boundary)"
+                )
+            else:
+                placed[member] = boundary_id
+                members.setdefault(boundary_id, []).append(member)
+
+    by_id = {_text(item.get("id")): item for item in shown}
+    for boundary in boundaries:
+        bid = _text(boundary.get("id"))
+        inside = members.get(bid)
+        if not inside:
+            continue
+        bname = _text(boundary.get("name")).strip()
+        blabel = sanitize_label(bname) if bname else f"{sanitize_label(_text(boundary.get('kind')))} boundary"
+        lines.append(f"  subgraph cluster_{node_id(bid)} {{")
+        lines.append(f'    label="{blabel}";')
+        lines.append('    style="dashed";')
+        lines += [f"    {_dot_node(by_id[member])}" for member in inside]
+        lines.append("  }")
+
+    lines += [f"  {_dot_node(by_id[identity])}" for identity in sorted(visible - set(placed))]
+    lines += [f"  {line}" for line in also]
+
+    hidden = 0
+    for flow in flows:
+        source, target = _text(flow.get("source")), _text(flow.get("target"))
+        if source not in known or target not in known:
+            lines.append(
+                f"  // flow {sanitize_label(_text(flow.get('id')))} is not rendered: "
+                "an endpoint is not an element of the document"
+            )
+        elif source in visible and target in visible:
+            lines.append(f"  {_dot_edge(flow)}")
+        else:
+            hidden += 1
+    if hidden:
+        lines.append(f"  // {hidden} flows are not rendered: an endpoint is outside this view")
+    lines += [f"  // {note}" for note in notes]
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def render_dot(dfd: Mapping[str, Any], model: Mapping[str, Any], limits: Limits) -> dict[str, str]:
+    """Deterministic Graphviz DOT diagrams ``dfd.dot`` and ``pieces/<slug>.dot``."""
+    bound = limits.max_render_nodes
+    elements, flows, boundaries = _records(dfd, "elements"), _records(dfd, "flows"), _records(dfd, "boundaries")
+    kept_sys = elements[:bound]
+    sys_notes: Sequence[str] = ()
+    if len(kept_sys) < len(elements):
+        omitted = len(elements) - len(kept_sys)
+        sys_notes = (f"{omitted} elements are not rendered: max_render_nodes {bound} was reached",)
+
+    views: dict[str, str] = {
+        DOT_FILE: _dot_diagram(
+            dfd,
+            model,
+            "overview" if sys_notes else "complete",
+            kept_sys,
+            flows,
+            boundaries,
+            sys_notes,
+        )
+    }
+
+    used_slugs: set[str] = set()
+    for piece in _records(model, "pieces"):
+        slug = _piece_slug(piece, used_slugs)
+        candidates, p_flows = _piece_elements_and_flows(dfd, piece)
+        kept = candidates[:bound]
+        p_notes: Sequence[str] = ()
+        if len(kept) < len(candidates):
+            omitted = len(candidates) - len(kept)
+            p_notes = (f"{omitted} elements are not rendered: max_render_nodes {bound} was reached",)
+        shown = sorted(kept, key=lambda item: _text(item.get("id")))
+        piece_bids = {_text(bid) for bid in (piece.get("boundary_ids") or ()) if _text(bid)} | {
+            _text(bid) for flow in p_flows for bid in (flow.get("crosses") or ()) if _text(bid)
+        }
+        p_boundaries = [b for b in boundaries if _text(b.get("id")) in piece_bids]
+        views[f"pieces/{slug}.dot"] = _dot_diagram(
+            dfd,
+            model,
+            f"piece {sanitize_label(slug)}",
+            shown,
+            p_flows,
+            p_boundaries,
+            p_notes,
+        )
+
+    return dict(sorted(views.items()))
+
+
 # ---------------------------------------------------------------------------------------------
 # Markdown
 # ---------------------------------------------------------------------------------------------
+
+def _prose_or_none(value: Any) -> _Prose | None:
+    text = _text(value).strip()
+    return _Prose(text) if text else None
+
 
 def _cell(value: Any) -> str:
     if value is None:
@@ -201,10 +433,12 @@ def _cell(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, (list, tuple)):
-        return ", ".join(sanitize_label(_text(item)) for item in value) or "-"
+        joined = ", ".join(sanitize_label(_text(item)) for item in value if _text(item).strip())
+        return sanitize_text(joined) if joined else "-"
     if isinstance(value, _Prose):
         return sanitize_text(value)
-    return sanitize_label(_text(value))
+    raw = _text(value).strip()
+    return sanitize_label(raw) if raw else "-"
 
 
 def _locator(record: Mapping[str, Any]) -> str:
@@ -214,6 +448,73 @@ def _locator(record: Mapping[str, Any]) -> str:
         if isinstance(locator, str) and locator:
             return sanitize_label(locator.rsplit("@", 1)[0])
     return "-"
+
+
+def _all_locators(record: Mapping[str, Any]) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for reference in record.get("evidence") or ():
+        locator = reference.get("locator") if isinstance(reference, Mapping) else None
+        if isinstance(locator, str) and locator:
+            clean = sanitize_label(locator.rsplit("@", 1)[0])
+            if clean not in seen:
+                seen.add(clean)
+                found.append(clean)
+    return found
+
+
+def _assumption_flag(item: Mapping[str, Any]) -> str:
+    state = _text(item.get("state")).strip().lower()
+    basis = _text(item.get("basis")).strip().lower()
+    is_declared = basis == "declared" or state == "declared"
+    if state in {"contradicted_by_evidence", "violated"}:
+        return "VIOLATED / DECLARED" if is_declared else "VIOLATED"
+    if state in {"unverified_static_scope", "unverified"}:
+        return "UNVERIFIED / DECLARED" if is_declared else "UNVERIFIED"
+    if is_declared:
+        return "DECLARED"
+    return "EVIDENCE SUPPORTED"
+
+
+def _crosswalk_tokens(crosswalk: Any) -> list[str]:
+    if not isinstance(crosswalk, Mapping):
+        return []
+    tokens: set[str] = set()
+    for key in ("cwe_families", "cwe", "cwes", "asvs", "masvs", "top10_2025", "api_top10_2023", "owasp_asvs", "owasp"):
+        val = crosswalk.get(key)
+        if isinstance(val, (list, tuple)):
+            for item in val:
+                if _text(item).strip():
+                    tokens.add(_text(item).strip())
+        elif _text(val).strip():
+            tokens.add(_text(val).strip())
+    return sorted(tokens)
+
+
+def _mitigation_summary_cell(threat: Mapping[str, Any]) -> _Prose | None:
+    mit = threat.get("mitigation") if isinstance(threat.get("mitigation"), Mapping) else {}
+    explicit = _text(mit.get("summary")).strip()
+    control_set: set[str] = set()
+    for c in threat.get("related_controls") or ():
+        if isinstance(c, Mapping):
+            label = _text(c.get("id")) or _text(c.get("control_id")) or _text(c.get("name")) or _text(c.get("title"))
+            if label.strip():
+                control_set.add(label.strip())
+        elif _text(c).strip():
+            control_set.add(_text(c).strip())
+    for ob in threat.get("obligations") or ():
+        if _text(ob).strip():
+            control_set.add(_text(ob).strip())
+    controls = sorted(control_set)
+    mit_locs = _all_locators(mit)
+    parts: list[str] = []
+    if explicit:
+        parts.append(explicit)
+    if controls:
+        parts.append(f"controls: {', '.join(controls)}")
+    if mit_locs:
+        parts.append(f"evidence: {', '.join(mit_locs)}")
+    return _Prose(", ".join(parts)) if parts else None
 
 
 def _table(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
@@ -230,8 +531,34 @@ def _threat_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]]:
              _locator(item)] for item in threats]
 
 
-def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], result: Mapping[str, Any]) -> str:
-    """``threat-model.md``: the tables a person reads, from the three published documents."""
+def _stride_catalog_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]]:
+    rows: list[list[Any]] = []
+    for item in threats:
+        mit = item.get("mitigation") if isinstance(item.get("mitigation"), Mapping) else {}
+        rows.append([
+            item.get("id"),
+            item.get("stride"),
+            item.get("priority"),
+            _Prose(_text(item.get("title"))),
+            _prose_or_none(item.get("precondition")),
+            _prose_or_none(item.get("impact_summary")),
+            mit.get("state"),
+            _mitigation_summary_cell(item),
+            _crosswalk_tokens(item.get("crosswalk")),
+            sorted(_text(r) for r in (item.get("role_ids") or ()) if _text(r)),
+            sorted(_text(a) for a in (item.get("asset_ids") or ()) if _text(a)),
+            sorted(_text(p) for p in (item.get("piece_ids") or ()) if _text(p)),
+            _all_locators(item),
+        ])
+    return rows
+
+
+def _markdown_header_block(
+    title: str,
+    dfd: Mapping[str, Any],
+    threat_model: Mapping[str, Any],
+    extra_meta: Sequence[str] = (),
+) -> list[str]:
     origin, model_origin = _origin(dfd), _origin(threat_model)
     reference_data = {**(model_origin.get("reference_data") or {}), **(origin.get("reference_data") or {})}
     worker = origin.get("model") or model_origin.get("model")
@@ -239,13 +566,20 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
     if isinstance(worker, Mapping):
         contributed = f"yes ({sanitize_label(_text(worker.get('provider')))} {sanitize_label(_text(worker.get('model')))})"
 
-    lines = ["# Generated threat model", ""]
+    lines = [f"# {title}", ""]
     lines += [f"> {line}" for line in BANNER]
     lines += [">", *(f"> - {line}" for line in banner_lines(origin)[len(BANNER):]),
               f"> - dfd {source_hash_line(dfd)}", f"> - threat-model {source_hash_line(threat_model)}"]
+    lines += [f"> - {line}" for line in extra_meta]
     lines += [f"> - reference-data {sanitize_label(str(key))}: {sanitize_label(_text(reference_data[key]))}"
               for key in sorted(reference_data)]
     lines += [f"> - model worker contributed: {contributed}", ""]
+    return lines
+
+
+def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """``threat-model.md``: the tables a person reads, from the three published documents."""
+    lines = _markdown_header_block("Generated threat model", dfd, threat_model)
 
     ledger = sorted((row for row in result.get("input_ledger") or () if isinstance(row, Mapping)),
                     key=lambda row: (_text(row.get("producer")), _text(row.get("output_kind"))))
@@ -277,6 +611,81 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
                       item.get("enclosing_symbol"), item.get("basis"), _locator(item)]
                      for item in _records(threat_model, "entry_points")))
 
+    roles = _records(threat_model, "roles")
+    lines += ["## Roles and trust levels", ""]
+    lines += _table(
+        ("Id", "Name", "Kind", "Trust level", "Basis", "Allowed entry points", "Actors", "Citations", "First locator"),
+        ([
+            item.get("id"),
+            item.get("name"),
+            item.get("kind"),
+            item.get("trust_level"),
+            item.get("basis"),
+            sorted(_text(ep) for ep in (item.get("allowed_entry_point_ids") or ()) if _text(ep)),
+            sorted(_text(ac) for ac in (item.get("actor_ids") or ()) if _text(ac)),
+            len(item.get("evidence") or ()),
+            _locator(item),
+        ] for item in roles),
+    )
+
+    assumptions = _records(threat_model, "assumptions")
+    supplied_docs = sorted({_text(d).strip() for d in (threat_model.get("supplied_documents") or ()) if _text(d).strip()})
+    lines += ["## Security assumptions", ""]
+    if supplied_docs:
+        lines += [SUPPLIED_DOCUMENTS_NOTICE, "", "### Untrusted supplied documents", ""]
+        lines += _table(
+            ("Document id", "Trust notice"),
+            ([doc_id, "untrusted target-supplied claim"] for doc_id in supplied_docs),
+        )
+        lines += ["### Recorded assumptions", ""]
+    lines += _table(
+        ("Id", "Category", "State", "Status flag", "Basis", "Statement", "Impact if false", "Validation guidance", "First locator"),
+        ([
+            item.get("id"),
+            item.get("category"),
+            item.get("state"),
+            _assumption_flag(item),
+            item.get("basis"),
+            _prose_or_none(item.get("statement")),
+            _prose_or_none(item.get("impact_if_false")),
+            _prose_or_none(item.get("validation_guidance")),
+            _locator(item),
+        ] for item in assumptions),
+    )
+
+    assets = _merged_records(threat_model, dfd, "assets")
+    lines += ["## Assets and security properties", ""]
+    lines += _table(
+        ("Id", "Name", "Asset kind", "Sensitivity", "CIA properties", "Holders", "Basis", "First locator"),
+        ([
+            item.get("id"),
+            item.get("name"),
+            item.get("asset_kind"),
+            item.get("sensitivity"),
+            sorted(_text(p) for p in (item.get("cia_concerns") or ()) if _text(p)),
+            sorted(_text(h) for h in (item.get("held_by") or ()) if _text(h)),
+            item.get("basis"),
+            _locator(item),
+        ] for item in assets),
+    )
+
+    pieces = _records(threat_model, "pieces")
+    lines += ["## Functional system pieces", ""]
+    lines += _table(
+        ("Id", "Slug", "Kind", "Name", "Elements", "Flows", "Threats", "Basis", "Summary"),
+        ([
+            item.get("id"),
+            item.get("slug"),
+            item.get("kind"),
+            item.get("name"),
+            len(item.get("element_ids") or ()),
+            len(item.get("flow_ids") or ()),
+            len(item.get("threat_ids") or ()),
+            item.get("basis"),
+            _prose_or_none(item.get("summary")),
+        ] for item in pieces),
+    )
+
     threats = _records(threat_model, "threats")
     headers = ("Id", "STRIDE", "Title", "Question", "Mitigation state", "First locator")
     kinds = {_text(item.get("id")): _text(item.get("kind")) for item in boundaries}
@@ -292,6 +701,15 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
     if unbounded:
         lines += ["### No boundary", ""]
         lines += _table(headers, _threat_rows(unbounded))
+
+    lines += ["## STRIDE threat catalog", ""]
+    lines += _table(
+        (
+            "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary",
+            "Mitigation state", "Mitigation summary", "Crosswalk", "Roles", "Assets", "Pieces", "Citations",
+        ),
+        _stride_catalog_rows(threats),
+    )
 
     unknowns = {_text(item.get("id")): item for item in (*_records(dfd, "unknowns"),
                                                          *_records(threat_model, "unknowns"))}
@@ -309,3 +727,163 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
                     ([gap.get("code"), gap.get("scope_id"), _Prose(_text(gap.get("reason"))), bool(gap.get("retryable"))]
                      for gap in gaps))
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def render_piece_markdown(
+    dfd: Mapping[str, Any],
+    model: Mapping[str, Any],
+    result: Mapping[str, Any],
+) -> dict[str, str]:
+    """Focused Markdown document ``pieces/<slug>.md`` per functional system piece."""
+    _ = result
+    all_boundaries = _records(dfd, "boundaries")
+    all_entries = _records(model, "entry_points")
+    all_roles = _records(model, "roles")
+    all_assumptions = _records(model, "assumptions")
+    all_assets = _merged_records(model, dfd, "assets")
+    all_threats = _records(model, "threats")
+
+    views: dict[str, str] = {}
+    used_slugs: set[str] = set()
+    for piece in _records(model, "pieces"):
+        pid = _text(piece.get("id"))
+        slug = _piece_slug(piece, used_slugs)
+        pname = sanitize_label(_text(piece.get("name")) or slug)
+        pkind = sanitize_label(_text(piece.get("kind")) or "core_application")
+
+        p_elements_ordered, p_flows = _piece_elements_and_flows(dfd, piece)
+        p_elements = sorted(p_elements_ordered, key=lambda item: _text(item.get("id")))
+        p_element_ids = {_text(el.get("id")) for el in p_elements}
+
+        piece_bids = {_text(b) for b in (piece.get("boundary_ids") or ()) if _text(b)} | {
+            _text(b) for f in p_flows for b in (f.get("crosses") or ()) if _text(b)
+        }
+        p_boundaries = [b for b in all_boundaries if _text(b.get("id")) in piece_bids]
+
+        piece_ep_ids = {_text(e) for e in (piece.get("entry_point_ids") or ()) if _text(e)}
+        p_entries = [
+            ep for ep in all_entries
+            if _text(ep.get("id")) in piece_ep_ids or _text(ep.get("process")) in p_element_ids
+        ]
+
+        piece_role_ids = {_text(r) for r in (piece.get("role_ids") or ()) if _text(r)}
+        p_roles = [
+            r for r in all_roles
+            if _text(r.get("id")) in piece_role_ids or pid in {_text(x) for x in (r.get("piece_ids") or ())}
+        ]
+
+        piece_assump_ids = {_text(a) for a in (piece.get("assumption_ids") or ()) if _text(a)}
+        p_assumptions = [
+            a for a in all_assumptions
+            if _text(a.get("id")) in piece_assump_ids or pid in {_text(x) for x in (a.get("piece_ids") or ())}
+        ]
+
+        piece_asset_ids = {_text(a) for a in (piece.get("asset_ids") or ()) if _text(a)}
+        p_assets = [
+            a for a in all_assets
+            if _text(a.get("id")) in piece_asset_ids
+            or bool({_text(h) for h in (a.get("held_by") or ())} & p_element_ids)
+        ]
+
+        piece_threat_ids = {_text(t) for t in (piece.get("threat_ids") or ()) if _text(t)}
+        p_threats = [
+            t for t in all_threats
+            if _text(t.get("id")) in piece_threat_ids or pid in {_text(x) for x in (t.get("piece_ids") or ())}
+        ]
+
+        lines = _markdown_header_block(
+            f"Functional piece {slug}",
+            dfd,
+            model,
+            extra_meta=(
+                f"piece-id: {sanitize_label(pid)}",
+                f"piece-slug: {sanitize_label(slug)}",
+                f"piece-kind: {pkind}",
+            ),
+        )
+        lines += ["## Piece summary", ""]
+        lines += _table(
+            ("Id", "Slug", "Kind", "Name", "Basis", "Summary"),
+            [[pid, slug, piece.get("kind"), pname, piece.get("basis"), _prose_or_none(piece.get("summary"))]],
+        )
+
+        lines += ["## Elements", ""]
+        lines += _table(
+            ("Id", "Kind", "Name", "Basis", "Citations", "First locator"),
+            ([
+                item.get("id"), item.get("kind"), item.get("name"), item.get("basis"),
+                len(item.get("evidence") or ()), _locator(item),
+            ] for item in p_elements),
+        )
+
+        lines += ["## Trust boundaries", ""]
+        lines += _table(
+            ("Id", "Kind", "Members"),
+            ([
+                item.get("id"), item.get("kind"),
+                sorted({_text(m) for m in (item.get("inside") or ())} & p_element_ids),
+            ] for item in p_boundaries),
+        )
+
+        lines += ["## Flows", ""]
+        lines += _table(
+            ("Id", "Source", "Target", "Interaction", "Basis", "Crosses"),
+            ([
+                item.get("id"), item.get("source"), item.get("target"), item.get("interaction"),
+                item.get("basis"), sorted(_text(c) for c in (item.get("crosses") or ())),
+            ] for item in p_flows),
+        )
+
+        lines += ["## Entry points", ""]
+        lines += _table(
+            ("Id", "Process", "Interaction", "Source class", "Enclosing symbol", "Basis", "First locator"),
+            ([
+                item.get("id"), item.get("process"), item.get("interaction"), item.get("source_class"),
+                item.get("enclosing_symbol"), item.get("basis"), _locator(item),
+            ] for item in p_entries),
+        )
+
+        lines += ["## Roles and trust levels", ""]
+        lines += _table(
+            ("Id", "Name", "Kind", "Trust level", "Basis", "Allowed entry points", "Actors", "First locator"),
+            ([
+                item.get("id"), item.get("name"), item.get("kind"), item.get("trust_level"), item.get("basis"),
+                sorted(_text(ep) for ep in (item.get("allowed_entry_point_ids") or ()) if _text(ep)),
+                sorted(_text(ac) for ac in (item.get("actor_ids") or ()) if _text(ac)),
+                _locator(item),
+            ] for item in p_roles),
+        )
+
+        lines += ["## Security assumptions", ""]
+        lines += _table(
+            ("Id", "Category", "State", "Status flag", "Basis", "Statement", "Impact if false", "Validation guidance"),
+            ([
+                item.get("id"), item.get("category"), item.get("state"), _assumption_flag(item), item.get("basis"),
+                _prose_or_none(item.get("statement")), _prose_or_none(item.get("impact_if_false")),
+                _prose_or_none(item.get("validation_guidance")),
+            ] for item in p_assumptions),
+        )
+
+        lines += ["## Assets and security properties", ""]
+        lines += _table(
+            ("Id", "Name", "Asset kind", "Sensitivity", "CIA properties", "Holders", "Basis"),
+            ([
+                item.get("id"), item.get("name"), item.get("asset_kind"), item.get("sensitivity"),
+                sorted(_text(p) for p in (item.get("cia_concerns") or ()) if _text(p)),
+                sorted(_text(h) for h in (item.get("held_by") or ()) if _text(h)),
+                item.get("basis"),
+            ] for item in p_assets),
+        )
+
+        lines += ["## STRIDE threats", "", THREATS_ARE_QUESTIONS, ""]
+        lines += _table(
+            (
+                "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary",
+                "Mitigation state", "Mitigation summary", "Crosswalk", "Roles", "Assets", "Pieces", "Citations",
+            ),
+            _stride_catalog_rows(p_threats),
+        )
+
+        views[f"pieces/{slug}.md"] = "\n".join(lines).rstrip("\n") + "\n"
+
+    return dict(sorted(views.items()))
