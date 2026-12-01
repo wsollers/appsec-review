@@ -545,3 +545,42 @@ def test_output_budget_bounds_assessment_batches_and_balances_cells():
     assert _effective_max_batch_size(make_settings(max_output_tokens=4096, reasoning="high")) == 1
     assert _effective_max_batch_size(make_settings(max_output_tokens=64000, reasoning="medium")) == 6
     assert _effective_max_batch_size(make_settings(max_output_tokens=4096, reasoning="high", mode="qualification")) == 12
+
+
+def test_plan_parts_caps_supported_obligations_per_part_across_multi_and_single_row() -> None:
+    def make_pkg(row_id: str, supported_n: int) -> dict:
+        obligations = [
+            {"obligation_id": f"{row_id}:ob-{idx}", "subject_id": f"sub-{idx}", "supported": True}
+            for idx in range(supported_n)
+        ]
+        obligations.append({"obligation_id": f"{row_id}:coverage", "subject_id": "component", "supported": False})
+        return {
+            "row_id": row_id,
+            "component": {"component_id": "comp:0001"},
+            "control": {"control_id": f"V5.3.{row_id}", "standard": "OWASP-ASVS", "version": "5.0.0"},
+            "procedure": {"procedure_id": "proc-1"},
+            "subjects": [{"subject_id": f"sub-{idx}"} for idx in range(supported_n)],
+            "proof_obligations": obligations,
+            "evidence_references": [],
+            "expansion_identities": [],
+        }
+
+    # Exact Epoch-2 C++ smoke cell_01 shape: [1, 6, 8, 8] = 23 supported obligations -> [7, 8, 8]
+    multi = [make_pkg("r1", 1), make_pkg("r2", 6), make_pkg("r3", 8), make_pkg("r4", 8)]
+    parts = plan_parts(multi, estimate=lambda view: 1000, budget=800_000, max_supported_obligations=12)
+    counts = [
+        sum(1 for pkg in part.packages for ob in pkg["proof_obligations"] if ob.get("supported"))
+        for part in parts
+    ]
+    assert counts == [7, 8, 8]
+    assert [list(part.row_ids) for part in parts] == [["r1", "r2"], ["r3"], ["r4"]]
+
+    # Single control with 16 supported obligations -> split into [8, 8]
+    single = [make_pkg("r-wide", 16)]
+    single_parts = plan_parts(single, estimate=lambda view: 1000, budget=800_000, max_supported_obligations=12)
+    single_counts = [
+        sum(1 for pkg in part.packages for ob in pkg["proof_obligations"] if ob.get("supported"))
+        for part in single_parts
+    ]
+    assert single_counts == [8, 8]
+    assert [list(part.row_ids) for part in single_parts] == [["r-wide"], ["r-wide"]]

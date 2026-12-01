@@ -1034,3 +1034,79 @@ def test_tunable_final_turn_bounds_and_batch_split_tunables(accepted, settings):
     obl_capped = deepcopy(std_raw)
     obl_capped["max_obligations_per_batch"] = 16
     assert _effective_max_batch_size(obl_capped) == 2  # 16 // 8 == 2
+
+
+def test_echoed_unsupported_coverage_obligation_is_stripped_and_validate_final_names_missing_ids(
+    tmp_path, accepted, settings
+) -> None:
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = deepcopy(assessment_package(evidence))
+    second_ob = {**deepcopy(package["proof_obligations"][0]), "obligation_id": f"{package['row_id']}:ob-extra"}
+    coverage_ob = {
+        "obligation_id": f"{package['row_id']}:coverage",
+        "subject_id": "api",
+        "supported": False,
+        "reason": "coverage is evaluated deterministically",
+    }
+    package["proof_obligations"] = [package["proof_obligations"][0], second_ob, coverage_ob]
+
+    base_row = {"row_id": package["row_id"], **proposal_for(package, evidence["reference"], "not_satisfied")}
+    valid_row = {
+        "row_id": package["row_id"],
+        "obligations": [
+            base_row["obligations"][0],
+            {**deepcopy(base_row["obligations"][0]), "obligation_id": second_ob["obligation_id"]},
+        ],
+    }
+    assert len(valid_row["obligations"]) == 2
+
+    # Omitting second_ob names exact missing obligation_id
+    omitted_row = {**valid_row, "obligations": [valid_row["obligations"][0]]}
+    with pytest.raises(ValueError, match=r"OWASP proposal omitted material obligations.*:ob-extra"):
+        assessment.validate_final(
+            {"schema": assessment.TURN_SCHEMA, "action": "final", "results": [omitted_row]},
+            [package],
+            settings=settings,
+        )
+
+    # Extra unknown obligation alongside all expected obligations reports duplicate/unknown, NOT omission
+    bogus_item = {**deepcopy(valid_row["obligations"][0]), "obligation_id": "bogus:unknown-id"}
+    extra_row = {**valid_row, "obligations": [*valid_row["obligations"], bogus_item]}
+    with pytest.raises(ValueError, match=r"OWASP proposal has a duplicate, unknown or invalid obligation.*bogus:unknown-id"):
+        assessment.validate_final(
+            {"schema": assessment.TURN_SCHEMA, "action": "final", "results": [extra_row]},
+            [package],
+            settings=settings,
+        )
+
+    # Live/replay worker echoing unsupported <row_id>:coverage on final is stripped and succeeds cleanly
+    coverage_echo = {**deepcopy(valid_row["obligations"][0]), "obligation_id": coverage_ob["obligation_id"]}
+    calls = []
+
+    def infer(request, *, timeout_seconds):
+        calls.append(request)
+        return ModelResult({
+            "schema": assessment.TURN_SCHEMA,
+            "action": "final",
+            "results": [{**valid_row, "obligations": [*valid_row["obligations"], coverage_echo]}],
+        })
+
+    outcome = assessment.investigate(
+        repository_root=ROOT,
+        run_root=tmp_path / "echoed-coverage",
+        batch=BATCH,
+        packages=[package],
+        role="control_assessor",
+        profile=PROFILE,
+        settings=settings,
+        resolver=boundary.resolver,
+        infer=infer,
+    )
+    assert outcome["status"] == "succeeded" and len(calls) == 1
+    expected_map = calls[0].task_input["contract"]["expected_supported_obligations"]
+    assert expected_map == {
+        package["row_id"]: [package["proof_obligations"][0]["obligation_id"], second_ob["obligation_id"]]
+    }
+    returned_ids = [item["obligation_id"] for item in outcome["proposal"]["results"][0]["obligations"]]
+    assert returned_ids == [package["proof_obligations"][0]["obligation_id"], second_ob["obligation_id"]]

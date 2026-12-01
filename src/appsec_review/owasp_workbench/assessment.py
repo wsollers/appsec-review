@@ -162,30 +162,39 @@ def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     results = proposal["results"]
     expected = {package["row_id"]: {item["obligation_id"] for item in package["proof_obligations"]
                                     if item.get("supported")} for package in packages}
-    if not isinstance(results, list) or len(results) != len(expected):
+    if not isinstance(results, list):
         raise ValueError("OWASP proposal must account for each dispatched row exactly once")
-    seen = set()
+    seen: set[str] = set()
+    pending_rows: list[tuple[str, Any]] = []
     for row in results:
         if not isinstance(row, Mapping) or set(row) != {"row_id", "obligations"}:
             raise ValueError("OWASP row response has an invalid shape")
         row_id = _text(row["row_id"], "row_id", max_chars=max_text_chars)
         if row_id not in expected or row_id in seen:
-            raise ValueError("OWASP proposal has an unknown or duplicate row")
+            raise ValueError(f"OWASP proposal has an unknown or duplicate row ({row_id})")
         seen.add(row_id)
-        obligations = row["obligations"]
-        if not isinstance(obligations, list) or len(obligations) != len(expected[row_id]):
-            raise ValueError("OWASP proposal omitted material obligations")
-        ids = set()
+        pending_rows.append((row_id, row["obligations"]))
+    if len(results) != len(expected):
+        missing_rows = sorted(set(expected) - seen)
+        detail = f" (missing rows: {', '.join(missing_rows[:6])})" if missing_rows else ""
+        raise ValueError(f"OWASP proposal must account for each dispatched row exactly once{detail}")
+    for row_id, obligations in pending_rows:
+        if not isinstance(obligations, list):
+            raise ValueError(f"OWASP proposal omitted material obligations (row {row_id}: obligations must be a list)")
+        ids: set[str] = set()
         for item in obligations:
             fields = {"obligation_id", "subject_id", "outcome", "rationale", "supporting", "contradictory",
                       "assumptions", "evidence_requests", "hypotheses", "limitations"}
             if not isinstance(item, Mapping) or set(item) != fields:
-                raise ValueError("OWASP obligation response has an invalid shape")
+                raise ValueError(f"OWASP obligation response has an invalid shape (row {row_id})")
             identity = _text(item["obligation_id"], "obligation_id", max_chars=max_text_chars)
             outcome = _text(item["outcome"], "outcome", max_chars=max_text_chars)
             _text(item["subject_id"], "subject_id", max_chars=max_text_chars)
             if identity not in expected[row_id] or identity in ids or outcome not in OUTCOMES:
-                raise ValueError("OWASP proposal has a duplicate, unknown or invalid obligation")
+                raise ValueError(
+                    f"OWASP proposal has a duplicate, unknown or invalid obligation "
+                    f"(row {row_id}: {identity}, outcome={outcome})"
+                )
             ids.add(identity)
             _text(item["rationale"], "rationale", max_chars=max_text_chars)
             for key in ("assumptions", "evidence_requests", "limitations"):
@@ -207,6 +216,59 @@ def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
                         not in {"unknown", "info", "low", "medium", "high", "critical"}
                         or type(hypothesis["ship_blocking"]) is not bool):
                     raise ValueError("OWASP hypothesis severity/ship_blocking is invalid")
+        if ids != expected[row_id]:
+            missing_obs = sorted(expected[row_id] - ids)
+            raise ValueError(
+                f"OWASP proposal omitted material obligations "
+                f"(row {row_id} missing: {', '.join(missing_obs[:8])})"
+            )
+
+
+def _strip_unsupported_obligations(
+    proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any]:
+    if not isinstance(proposal, Mapping) or proposal.get("action") != "final":
+        return proposal
+    results = proposal.get("results")
+    if not isinstance(results, list):
+        return proposal
+    unsupported_by_row: dict[str, set[str]] = {}
+    for pkg in packages:
+        row_id = str(pkg["row_id"])
+        supported_ids = {
+            str(item["obligation_id"])
+            for item in pkg.get("proof_obligations", ())
+            if item.get("supported")
+        }
+        unsupported_ids = {
+            str(item["obligation_id"])
+            for item in pkg.get("proof_obligations", ())
+            if not item.get("supported") and str(item.get("obligation_id", ""))
+        } - supported_ids
+        if unsupported_ids:
+            unsupported_by_row[row_id] = unsupported_ids
+    if not unsupported_by_row:
+        return proposal
+    changed = False
+    normalized_rows: list[Any] = []
+    for row in results:
+        if isinstance(row, Mapping) and isinstance(row.get("obligations"), list):
+            rid = str(row.get("row_id", ""))
+            drop_ids = unsupported_by_row.get(rid)
+            if drop_ids:
+                filtered = [
+                    item
+                    for item in row["obligations"]
+                    if not (isinstance(item, Mapping) and str(item.get("obligation_id", "")) in drop_ids)
+                ]
+                if len(filtered) != len(row["obligations"]):
+                    changed = True
+                    normalized_rows.append({**row, "obligations": filtered})
+                    continue
+        normalized_rows.append(row)
+    if not changed:
+        return proposal
+    return {**proposal, "results": normalized_rows}
 
 
 def _guidance(root: Path, run_root: Path, batch: Mapping[str, Any], role: str) -> tuple[dict[str, str], str]:
@@ -278,6 +340,11 @@ _CONTRACT = {
         'Return one top-level JSON object with exact keys {"schema", "action", "requests"} for retrieve '
         'or {"schema", "action", "results"} for final; never nest under "retrieve" or "final" wrapper keys.'
     ),
+    "obligations_rule": (
+        "For each dispatched row_id, results[*].obligations must include every obligation_id listed in "
+        "contract.expected_supported_obligations[row_id] exactly once, and omit unsupported obligations "
+        "(supported=false, such as <row_id>:coverage)."
+    ),
     "retrieve": {
         "schema": TURN_SCHEMA,
         "action": "retrieve",
@@ -309,8 +376,18 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
     remaining_queries = max(0, settings.max_queries - queries)
     min_this_turn = min(min_requests, remaining_queries) if remaining_queries > 0 else 0
     max_this_turn = min(max_requests, remaining_queries)
+    expected_supported = {
+        str(pkg["row_id"]): [
+            str(item["obligation_id"])
+            for item in pkg.get("proof_obligations", ())
+            if item.get("supported")
+        ]
+        for pkg in view.get("packages", ())
+        if isinstance(pkg, Mapping) and "row_id" in pkg
+    }
     task = {"mode": "assessment", **_clean(view),
             "contract": {**_CONTRACT,
+                         "expected_supported_obligations": expected_supported,
                          "min_requests_per_turn": min_requests,
                          "max_requests_per_turn": max_requests,
                          "max_text_chars": settings.max_text_chars,
@@ -379,7 +456,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                                         profile=profile, settings=settings, transcript=(), queries=0,
                                         turn=0, retry=0, part=None))
 
-    parts = plan_parts(packages, estimate=estimate, budget=budget)
+    parts = plan_parts(packages, estimate=estimate, budget=budget, max_supported_obligations=settings.max_obligations_per_part)
     outcomes: list[dict[str, Any]] = []
     outcomes_by_row: dict[str, list[dict[str, Any]]] = {}
     row_gaps: dict[str, list[str]] = {}
@@ -594,6 +671,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     if not isinstance(proposal, Mapping) or proposal.get("schema") != TURN_SCHEMA:
                         raise ValueError("OWASP model returned a malformed turn")
                     if proposal.get("action") == "final":
+                        proposal = _strip_unsupported_obligations(proposal, packages)
                         validate_final(proposal, packages, settings)
                     elif proposal.get("action") == "retrieve":
                         remaining_for_turn = max(0, settings.max_queries - queries)
