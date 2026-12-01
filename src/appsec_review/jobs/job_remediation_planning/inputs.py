@@ -138,25 +138,40 @@ def writer_task(finding: Mapping[str, Any], relations: list[dict[str, Any]],
     """The production writer input, shared with bounded offline competence experiments."""
     from .contracts import ANSWER_FIELDS
 
+    bounded_relations = relations[:reader.bounds.max_list_items]
+    gaps = list(reader.gaps)
+    if len(relations) > reader.bounds.max_list_items and "evidence_relation_bound_reached" not in gaps:
+        gaps.append("evidence_relation_bound_reached")
     return {"kind": "remediation_proposal", "finding": binding(finding), "title": finding["title"],
-            "accepted_evidence": relations, "source_files": list(reader.files.values()),
-            "source_gaps": reader.gaps,
+            "accepted_evidence": bounded_relations, "source_files": list(reader.files.values()),
+            "source_gaps": gaps,
+            "bounds": {
+                "max_list_items": reader.bounds.max_list_items,
+                "max_text_chars": reader.bounds.max_text_chars,
+                "max_patch_files": reader.bounds.max_patch_files,
+                "max_patch_bytes": reader.bounds.max_patch_bytes,
+                "max_edits": reader.bounds.max_edits,
+                "max_file_bytes": reader.bounds.max_file_bytes,
+            },
             "answer_fields": sorted(ANSWER_FIELDS),
             "answer_shape": {
                 "status": "proposal_generated | manual_design_required | insufficient_evidence",
-                "reason": "<bounded explanation>",
-                "violated_invariant": "<current violated security requirement>",
-                "corrected_invariant": "<intended safety requirement>",
-                "evidence_ids": ["<supplied relation_id>"],
+                "reason": "<bounded explanation (<= bounds.max_text_chars)>",
+                "violated_invariant": "<current violated security requirement (<= bounds.max_text_chars)>",
+                "corrected_invariant": "<intended safety requirement (<= bounds.max_text_chars)>",
+                "evidence_ids": ["<1..bounds.max_list_items supplied relation_id values>"],
                 "patch": "<exact patch object, or null for non-proposal outcomes>",
-                **{key: ["<bounded assessment>"] for key in (
+                **{key: ["<0..bounds.max_list_items bounded assessments>"] for key in (
                     "compatibility_effects", "affected_interfaces", "residual_risks",
                     "deployment_prerequisites", "validation_checks", "scope_limitations")},
                 "regression_spec": {
-                    "fixtures": ["<synthetic fixture>"], "assertions": ["<safety assertion>"],
-                    "positive_cases": ["<valid input>"], "negative_cases": ["<rejected input>"],
-                    "before": "<baseline expected behavior>", "after": "<corrected behavior>",
-                    "safety_assertion": "<non-faulting, separately derived specification>"}},
+                    "fixtures": ["<1..bounds.max_list_items synthetic fixtures>"],
+                    "assertions": ["<1..bounds.max_list_items safety assertions>"],
+                    "positive_cases": ["<1..bounds.max_list_items valid inputs>"],
+                    "negative_cases": ["<1..bounds.max_list_items rejected inputs>"],
+                    "before": "<baseline expected behavior (<= bounds.max_text_chars)>",
+                    "after": "<corrected behavior (<= bounds.max_text_chars)>",
+                    "safety_assertion": "<non-faulting, separately derived specification (<= bounds.max_text_chars)>"}},
             "patch_format": {"schema": "appsec-review/remediation-exact-patch/1",
               "files": [{"path": "<admitted path>", "before_sha256": "<original hash or null>",
                          "absence_proof": False, "edits": [

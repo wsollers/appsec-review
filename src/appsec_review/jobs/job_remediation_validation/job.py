@@ -27,7 +27,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from .compiler import compare_build
 from .datasets import CONTRACT, DATASETS
-from .inputs import load_planning
+from .inputs import load_planning, reviewer_task
 from .static_validator import validate_remediation_patch_set
 from .workspace import WorkspaceLimit, admit_source_context, cleanup, manifest, materialize
 
@@ -231,20 +231,15 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             return
         role_text, guidance_sha = guidance(repo(unit), root, "remediation_reviewer", job_id=unit.job.config.job_id)
         from appsec_review.inference import infer as default_infer
+        if len(relations) > configured.bounds.max_list_items and "evidence_relation_bound_reached" not in result["gaps"]:
+            result["gaps"].append("evidence_relation_bound_reached")
+        task = reviewer_task(finding, plan, relations, context, patch.document, configured.bounds)
+        evidence_ids = {row["relation_id"] for row in task["accepted_evidence"]}
         answer, receipt = run_model(
             infer=infer or default_infer, profile=configured.reviewer, role="remediation_reviewer",
             cell_id=f"remediation-reviewer:{finding['claim_id']}", guidance_text=role_text,
-            guidance_sha256=guidance_sha,
-            task={"kind": "independent_semantic_assessment",
-                  "accepted_finding": {"finding": binding(finding), "title": finding["title"],
-                                       "adjudication_id": finding["adjudication_id"],
-                                       "direct_evidence": finding["direct_evidence"]},
-                  "requirement": {"violated_invariant": plan["violated_invariant"],
-                                  "corrected_invariant": plan["corrected_invariant"]},
-                  "accepted_evidence": relations, "source_files": context["files"], "patch": patch.document,
-                  "regression_spec": plan["regression_spec"],
-                  "output_fields": ["decision", "reason", "evidence_ids", "residual_concerns"]},
-            validate=lambda value: semantic_answer(value, configured, {row["relation_id"] for row in relations}))
+            guidance_sha256=guidance_sha, task=task,
+            validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
         semantic_ref = write_json(unit, f"{index}/semantic-review.json",
                                   {"receipt": receipt, "assessment": answer, "basis": "analyst_assessed"})
         emit_model_event(unit.job.events, receipt)
