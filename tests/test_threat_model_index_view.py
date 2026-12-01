@@ -32,9 +32,11 @@ from appsec_review.runtime.datasets import dataset_contract, shard_owner
 from appsec_review.runtime.inputs import input_read_scope
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.threat_model.contract import (
-    JOB_ID, Basis, EvidenceRef, FactKind, InputState, Limits, Publication, SourceSpan, cite, element_id,
+    JOB_ID, Basis, EvidenceRef, FactKind, InputState, Limits, Publication, SourceSpan, cite, cite_artifact, element_id,
 )
-from appsec_review.threat_model.index_view import DECLARED_INPUTS, IndexEvidenceView
+from appsec_review.threat_model.index_view import (
+    BASE_DECLARED_INPUTS, DECLARATION_INPUTS, DECLARED_INPUTS, OWASP_SHARD_SCHEMA, IndexEvidenceView,
+)
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.structure import structure
 from appsec_review.threat_model.reference import load_reference
@@ -134,6 +136,38 @@ class Run:
         """The catalog's five required datasets (handoff verification rejects a catalog without them)."""
         return self.accept(CATALOG, [self.shard(CATALOG, index, "default", entities.get(index, ()))
                                      for index in ("analysis", "build", "components", "documents", "source")])
+
+    def accept_artifacts(self, producer: str, paths: Sequence[Path], *, unit: str = "publication.publish",
+                         shards: Sequence[IndexIdentity] = (), gaps: Sequence[str] = ()) -> str:
+        """Accept a producer handoff carrying bound JSON artifacts (with optional retrieval shards)."""
+        datasets = _datasets(producer)
+        attempt = self.root / "data" / "jobs" / producer / "attempts" / "attempt_0001"
+        atomic_json(attempt / "claim.json", {"dataset_contract": dataset_contract(
+            producer, sorted({*(item.step for item in datasets), unit.split(".")[0]}), datasets)})
+        outputs: dict[str, dict[str, Any]] = {}
+        if shards:
+            manifest = self.root / "data" / "indices" / "manifests" / f"{producer}.json"
+            write_manifest(manifest, run_id=self.root.name, target_snapshot=SNAPSHOT,
+                           target_root=self.root.parent / "target", indexes=shards)
+            for item in shards:
+                outputs[item.producer["unit"]] = {
+                    "index_identity": asdict(item), "index_manifest": artifact_ref(self.root, manifest)}
+        if not outputs:
+            outputs[unit] = {"terminal_status": "SUCCEEDED"}
+        if gaps:
+            first_unit = next(iter(outputs))
+            outputs[first_unit].update(gaps=list(gaps), terminal_status="COMPLETED_WITH_GAPS")
+        bound_refs = [artifact_ref(self.root, self.root / item.relative_path) for item in shards]
+        bound_refs.extend(artifact_ref(self.root, item) for item in paths)
+        handoff = attempt / "handoff.json"
+        write_fixture_handoff(self.root, handoff, {
+            "job_id": producer, "source_fingerprint": SNAPSHOT, "outputs": outputs, "artifacts": bound_refs})
+        digest = file_sha256(handoff)
+        atomic_json(self.root / "data" / "jobs" / producer / "latest.json", {
+            "handoff_path": handoff.relative_to(self.root).as_posix(), "handoff_sha256": digest})
+        self.pins[producer] = digest
+        self.handoffs[producer] = json.loads(handoff.read_text(encoding="utf-8"))
+        return digest
 
     def view(self) -> IndexEvidenceView:
         return IndexEvidenceView(self.root, self.pins)
@@ -425,3 +459,171 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
     assert states[(BUILD, "build_actions")] == (InputState.ABSENT, 0)
     assert states[SYNTAX] == (InputState.READ, 1)
     assert states[GRAPH] == (InputState.ABSENT, 0)
+
+
+def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
+    assert len(BASE_DECLARED_INPUTS) == 10
+    assert len(DECLARATION_INPUTS) == 10
+    assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
+    assert DECLARATION_INPUTS == (
+        ("job_target_catalog", "declaration_symbols"),
+        ("job_target_catalog", "target_documents"),
+        ("job_dependency_intelligence", "dependency_context"),
+        ("job_dependency_intelligence", "native_spdx"),
+        ("job_security_tagging", "tag_assignments"),
+        ("job_ci_configuration_analysis", "ci_observations"),
+        ("job_ci_configuration_analysis", "ci_findings"),
+        ("job_evidence_collection", "static_tool_observations"),
+        ("job_owasp_control_assessment", "owasp_workbench"),
+        ("job_owasp_control_assessment", "owasp_control_gaps"),
+    )
+
+
+def test_owasp_records_reads_bound_shards_records_receipts_truncates_and_resolves_citations(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    producer = "job_owasp_control_assessment"
+    shard_path = run.root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(shard_path, {
+        "schema": OWASP_SHARD_SCHEMA,
+        "family": "control-result",
+        "target_snapshot": SNAPSHOT,
+        "records": [
+            {"control_id": "ASVS-V2.1.1", "outcome": "pass", "component_id": "comp-auth", "summary": "Password length enforced"},
+            {"id": "cr-002", "control_id": "ASVS-V3.2.1", "outcome": "fail", "component_id": "comp-session", "summary": "Session fixation"},
+            {"work_item_id": "wi-003", "outcome": "partial", "component_id": "comp-api", "summary": "Partial rate limit"},
+        ],
+    })
+    manifest_meta = run.root / "data" / "indexes" / "owasp" / "manifests" / "manifest.json"
+    atomic_json(manifest_meta, {"schema": "appsec-review/owasp-manifest/1", "target_snapshot": SNAPSHOT})
+    run.accept_artifacts(producer, [shard_path, manifest_meta])
+
+    with admitted(run) as reads:
+        view = run.view()
+        status = view.input_status(producer, "owasp_workbench")
+        gap_status = view.input_status(producer, "owasp_control_gaps")
+        full = view.owasp_records("control-result", limit=10)
+        bounded = view.owasp_records("control-result", limit=2)
+        other_family = view.owasp_records("finding-package", limit=10)
+        blank_family = view.owasp_records("", limit=10)
+        citations = [cite_artifact(rec, Basis.DECLARED, "owasp.control", locator=rec.name) for rec in full.records]
+        assert all(view.resolves(ref) for ref in citations)
+
+    assert status.state is InputState.READ
+    assert gap_status.state is InputState.EMPTY
+    assert not full.truncated and len(full.records) == 3
+    assert [rec.name for rec in full.records] == ["ASVS-V2.1.1", "cr-002", "wi-003"]
+    assert all(rec.entity_id == "data/indexes/owasp/control-result/shard-0000.json" for rec in full.records)
+    assert all(rec.entity_kind == "owasp_control-result" for rec in full.records)
+    assert all(rec.publication.index == "owasp" and rec.publication.shard_id == "control-result" for rec in full.records)
+    assert len({ref.ref for ref in citations}) == 3  # distinct ev:<16hex> per record in the shard
+    assert bounded.truncated and bounded.records == full.records[:2]
+    assert other_family == Page() and blank_family == Page()
+
+    shard_sha = file_sha256(shard_path)
+    observed = {(item["producer"], item["output_kind"], item.get("path"), item.get("sha256"))
+                for item in reads.document()["reads"]}
+    assert (producer, "owasp_workbench", "data/indexes/owasp/control-result/shard-0000.json", shard_sha) in observed
+
+
+def test_owasp_records_rejects_tampered_bytes_and_wrong_schema_or_family(tmp_path: Path) -> None:
+    producer = "job_owasp_control_assessment"
+
+    # 1. Byte tampering after handoff acceptance raises UpstreamIntegrityError
+    run_tamper = Run(tmp_path, "run_tamper")
+    shard_tamper = run_tamper.root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(shard_tamper, {
+        "schema": OWASP_SHARD_SCHEMA, "family": "control-result", "target_snapshot": SNAPSHOT,
+        "records": [{"id": "r1", "outcome": "pass"}],
+    })
+    run_tamper.accept_artifacts(producer, [shard_tamper])
+    with pytest.raises(UpstreamIntegrityError, match="bytes changed after acceptance"):
+        with admitted(run_tamper):
+            view = run_tamper.view()
+            assert len(view.owasp_records("control-result", limit=5).records) == 1
+            shard_tamper.write_text('{"schema":"tampered"}\n', encoding="utf-8")
+            view.owasp_records("control-result", limit=5)
+
+    # 2. Wrong schema in accepted shard raises UpstreamIntegrityError
+    run_schema = Run(tmp_path, "run_schema")
+    shard_schema = run_schema.root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(shard_schema, {
+        "schema": "appsec-review/wrong-schema/1", "family": "control-result", "target_snapshot": SNAPSHOT,
+        "records": [{"id": "r1"}],
+    })
+    run_schema.accept_artifacts(producer, [shard_schema])
+    with pytest.raises(UpstreamIntegrityError, match="malformed OWASP index shard"):
+        with admitted(run_schema):
+            run_schema.view().owasp_records("control-result", limit=5)
+
+    # 3. Family mismatch in accepted shard raises UpstreamIntegrityError
+    run_family = Run(tmp_path, "run_family")
+    shard_family = run_family.root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(shard_family, {
+        "schema": OWASP_SHARD_SCHEMA, "family": "finding-package", "target_snapshot": SNAPSHOT,
+        "records": [{"id": "r1"}],
+    })
+    run_family.accept_artifacts(producer, [shard_family])
+    with pytest.raises(UpstreamIntegrityError, match="malformed OWASP index shard"):
+        with admitted(run_family):
+            run_family.view().owasp_records("control-result", limit=5)
+
+
+def test_artifacts_reads_owned_json_artifacts_reports_read_status_and_detects_tamper(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    dep_producer = "job_dependency_intelligence"
+    owasp_producer = "job_owasp_control_assessment"
+
+    spdx_path = (run.root / "data" / "jobs" / dep_producer / "attempts" / "attempt_0001"
+                 / "steps" / "publication" / "tasks" / "publish_sbom" / "bom.spdx.json")
+    atomic_json(spdx_path, {
+        "spdxVersion": "SPDX-2.3",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "target_snapshot": SNAPSHOT,
+        "packages": [{"SPDXID": "SPDXRef-redis", "name": "redis", "versionInfo": "7.2.0"}],
+    })
+    run.accept_artifacts(dep_producer, [spdx_path], unit="publication.publish_sbom")
+
+    gap_a = (run.root / "data" / "jobs" / owasp_producer / "attempts" / "attempt_0001"
+             / "artifacts" / "owasp-control-gaps" / "a-gaps.json")
+    gap_b = (run.root / "data" / "jobs" / owasp_producer / "attempts" / "attempt_0001"
+             / "artifacts" / "owasp-control-gaps" / "b-gaps.json")
+    atomic_json(gap_a, {"target_snapshot": SNAPSHOT, "gaps": [{"id": "gap-1", "control_id": "ASVS-V4.1.1"}]})
+    atomic_json(gap_b, [{"id": "gap-2", "control_id": "ASVS-V5.1.1"}])
+    run.accept_artifacts(owasp_producer, [gap_b, gap_a])
+
+    with admitted(run) as reads:
+        view = run.view()
+        # Artifact-only outputs without SQLite shards report InputState.READ, not EMPTY!
+        assert view.input_status(dep_producer, "native_spdx").state is InputState.READ
+        assert view.input_status(dep_producer, "dependency_context").state is InputState.EMPTY
+        assert view.input_status(owasp_producer, "owasp_control_gaps").state is InputState.READ
+        assert view.input_status(owasp_producer, "owasp_workbench").state is InputState.EMPTY
+
+        spdx_page = view.artifacts(dep_producer, "native_spdx", limit=5)
+        gaps_full = view.artifacts(owasp_producer, "owasp_control_gaps", limit=5)
+        gaps_bounded = view.artifacts(owasp_producer, "owasp_control_gaps", limit=1)
+
+        assert not spdx_page.truncated and len(spdx_page.records) == 1
+        (spdx_rec,) = spdx_page.records
+        assert spdx_rec.name == "bom.spdx.json" and spdx_rec.entity_kind == "native_spdx"
+        assert spdx_rec.payload["packages"][0]["name"] == "redis"
+        assert view.resolves(cite_artifact(spdx_rec, Basis.DECLARED, "spdx.pkg", locator="SPDXRef-redis"))
+
+        assert not gaps_full.truncated and [r.name for r in gaps_full.records] == ["a-gaps.json", "b-gaps.json"]
+        assert len(gaps_full.records[1].payload["items"]) == 1
+        assert dict(gaps_full.records[1].payload["items"][0]) == {"id": "gap-2", "control_id": "ASVS-V5.1.1"}
+        assert gaps_bounded.truncated and len(gaps_bounded.records) == 1
+
+    observed_paths = {item.get("path") for item in reads.document()["reads"]}
+    assert spdx_path.relative_to(run.root).as_posix() in observed_paths
+    assert gap_a.relative_to(run.root).as_posix() in observed_paths
+
+    # Tamper detection on artifact bytes (cached producer raises UpstreamIntegrityError; fresh view fails handoff verification)
+    with pytest.raises(UpstreamIntegrityError, match="bytes changed after acceptance"):
+        with admitted(run):
+            view = run.view()
+            assert len(view.artifacts(dep_producer, "native_spdx", limit=5).records) == 1
+            spdx_path.write_text("not-the-accepted-bytes\n", encoding="utf-8")
+            view.artifacts(dep_producer, "native_spdx", limit=5)
+    with pytest.raises(ValueError):
+        run.view().artifacts(dep_producer, "native_spdx", limit=5)

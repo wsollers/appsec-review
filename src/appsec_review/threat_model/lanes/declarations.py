@@ -1,0 +1,1426 @@
+"""The declarations, inventory, tagging, CI, static-observation and OWASP lane (step ``facts.declarations``).
+
+Extracts deterministic, evidence-backed ``Fact`` records across declared upstream evidence without
+reading the target tree or opening shards directly:
+- ``job_target_catalog``: ``declaration_symbols``, ``target_documents``
+- ``job_dependency_intelligence``: ``dependency_context``, ``native_spdx``
+- ``job_security_tagging``: ``tag_assignments``
+- ``job_ci_configuration_analysis``: ``ci_observations``, ``ci_findings``
+- ``job_evidence_collection``: ``static_tool_observations``
+- ``job_owasp_control_assessment``: ``owasp_workbench``, ``owasp_control_gaps``
+
+Trust invariant (AGENTS.md): target-owned documents (``target_documents``) are untrusted declarations,
+never verified security controls. Every citation from ``target_documents`` uses ``Basis.DECLARED``,
+carries ``supplied_document`` in ``attributes``, and never emits ``MITIGATION_HINT`` with
+``state_hint="evidence_found"``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any, Mapping, Sequence
+
+from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.threat_model import view as views
+from appsec_review.threat_model.contract import (
+    BASIS_PRECEDENCE,
+    AssetKind,
+    AssetSensitivity,
+    AssumptionCategory,
+    AssumptionState,
+    Basis,
+    BoundaryKind,
+    EvidenceRecord,
+    EvidenceRef,
+    Fact,
+    FactKind,
+    InputLedgerRow,
+    InputState,
+    LaneResult,
+    Limits,
+    MitigationState,
+    RoleKind,
+    SecurityProperty,
+    Stride,
+    TrustLevel,
+    canonical_sha256,
+    cite,
+    cite_artifact,
+    merge_evidence,
+    strongest,
+)
+from appsec_review.threat_model.reference import Reference
+from appsec_review.threat_model.view import EvidenceView
+
+SYMBOLS_INPUT = ("job_target_catalog", "declaration_symbols")
+DOCUMENTS_INPUT = ("job_target_catalog", "target_documents")
+DEPENDENCY_INPUT = ("job_dependency_intelligence", "dependency_context")
+SPDX_INPUT = ("job_dependency_intelligence", "native_spdx")
+TAGS_INPUT = ("job_security_tagging", "tag_assignments")
+CI_OBSERVATIONS_INPUT = ("job_ci_configuration_analysis", "ci_observations")
+CI_FINDINGS_INPUT = ("job_ci_configuration_analysis", "ci_findings")
+STATIC_OBS_INPUT = ("job_evidence_collection", "static_tool_observations")
+OWASP_WORKBENCH_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
+OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
+
+DECLARATION_BOUND = "declarations.max_declaration_records"
+OWASP_FAMILIES = ("control-result", "finding-package", "component-classification")
+
+_DATASTORE_PACKAGES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("psycopg", "psycopg2", "asyncpg", "pg", "postgres", "postgresql", "mysql", "pymysql", "mariadb",
+      "sqlite", "sqlite3", "aiosqlite", "sqlalchemy", "sqlmodel", "prisma", "typeorm", "sequelize",
+      "knex", "hibernate", "jdbc", "jooq", "diesel", "sqlx", "gorm", "ent", "mssql", "pyodbc", "oracle"), "sql"),
+    (("mongodb", "pymongo", "motor", "mongoose", "dynamodb", "cassandra", "scylla", "couchdb", "couchbase",
+      "neo4j", "arangodb", "firestore", "cosmos", "elasticsearch", "opensearch", "leveldb", "rocksdb",
+      "etcd", "consul"), "nosql"),
+    (("redis", "ioredis", "aioredis", "valkey", "memcached", "pymemcache", "hazelcast"), "cache"),
+    (("kafka", "aiokafka", "confluent-kafka", "kafkajs", "rabbitmq", "pika", "aio-pika", "amqplib",
+      "celery", "bull", "bullmq", "nats", "pulsar", "activemq", "sqs"), "queue"),
+    (("boto3", "botocore", "s3", "aws-sdk-s3", "@aws-sdk/client-s3", "minio", "azure-storage-blob",
+      "@azure/storage-blob", "google-cloud-storage", "@google-cloud/storage", "gcs"), "object_store"),
+)
+
+_EXTERNAL_SDK_PACKAGES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("oauthlib", "authlib", "requests-oauthlib", "auth0", "okta", "msal", "pyjwt", "python-jose",
+      "jose", "jsonwebtoken", "jwks-rsa", "passport", "keycloak", "oidc", "openid", "cognito",
+      "firebase-admin"), "idp"),
+    (("boto3", "botocore", "aws-sdk", "@aws-sdk/", "azure-identity", "azure-keyvault", "azure-mgmt",
+      "@azure/", "google-cloud-", "@google-cloud/", "kubernetes"), "cloud_api"),
+    (("grpc", "grpcio", "@grpc/grpc-js", "protobuf", "thrift", "twirp", "connectrpc"), "rpc_peer"),
+    (("stripe", "braintree", "adyen", "paypal", "twilio", "sendgrid", "slack-sdk", "@slack/",
+      "openai", "anthropic", "langchain", "sentry-sdk", "datadog"), "third_party_api"),
+    (("requests", "httpx", "aiohttp", "urllib3", "axios", "node-fetch", "undici", "got", "superagent",
+      "okhttp", "retrofit", "reqwest", "libcurl", "curl"), "http_peer"),
+)
+
+_STRIDE_VALUES = frozenset(item.value for item in Stride)
+_ROLE_KIND_MAP: Mapping[str, str] = {
+    "external_user": RoleKind.UNAUTHENTICATED_EXTERNAL.value,
+    "unauthenticated": RoleKind.UNAUTHENTICATED_EXTERNAL.value,
+    "anonymous": RoleKind.UNAUTHENTICATED_EXTERNAL.value,
+    "public": RoleKind.UNAUTHENTICATED_EXTERNAL.value,
+    "unauthenticated_external": RoleKind.UNAUTHENTICATED_EXTERNAL.value,
+    "authenticated_user": RoleKind.AUTHENTICATED_USER.value,
+    "user": RoleKind.AUTHENTICATED_USER.value,
+    "member": RoleKind.AUTHENTICATED_USER.value,
+    "customer": RoleKind.AUTHENTICATED_USER.value,
+    "administrator": RoleKind.PRIVILEGED_ADMINISTRATOR.value,
+    "admin": RoleKind.PRIVILEGED_ADMINISTRATOR.value,
+    "superuser": RoleKind.PRIVILEGED_ADMINISTRATOR.value,
+    "root": RoleKind.PRIVILEGED_ADMINISTRATOR.value,
+    "privileged_administrator": RoleKind.PRIVILEGED_ADMINISTRATOR.value,
+    "service_account": RoleKind.SERVICE_IDENTITY.value,
+    "service": RoleKind.SERVICE_IDENTITY.value,
+    "workload": RoleKind.SERVICE_IDENTITY.value,
+    "daemon": RoleKind.SERVICE_IDENTITY.value,
+    "service_identity": RoleKind.SERVICE_IDENTITY.value,
+    "operator": RoleKind.LOCAL_OPERATOR.value,
+    "local_operator": RoleKind.LOCAL_OPERATOR.value,
+    "maintainer": RoleKind.LOCAL_OPERATOR.value,
+    "ci_automation": RoleKind.BUILD_AUTOMATION.value,
+    "ci": RoleKind.BUILD_AUTOMATION.value,
+    "build_automation": RoleKind.BUILD_AUTOMATION.value,
+    "third_party": RoleKind.THIRD_PARTY_SYSTEM.value,
+    "webhook": RoleKind.THIRD_PARTY_SYSTEM.value,
+    "partner": RoleKind.THIRD_PARTY_SYSTEM.value,
+    "third_party_system": RoleKind.THIRD_PARTY_SYSTEM.value,
+}
+_TRUST_LEVEL_MAP: Mapping[str, str] = {
+    "untrusted": TrustLevel.UNTRUSTED.value,
+    "public": TrustLevel.UNTRUSTED.value,
+    "external": TrustLevel.UNTRUSTED.value,
+    "authenticated": TrustLevel.AUTHENTICATED.value,
+    "semi_trusted": TrustLevel.AUTHENTICATED.value,
+    "user": TrustLevel.AUTHENTICATED.value,
+    "privileged": TrustLevel.PRIVILEGED.value,
+    "admin": TrustLevel.PRIVILEGED.value,
+    "high": TrustLevel.PRIVILEGED.value,
+    "system_internal": TrustLevel.SYSTEM_INTERNAL.value,
+    "internal": TrustLevel.SYSTEM_INTERNAL.value,
+    "system": TrustLevel.SYSTEM_INTERNAL.value,
+}
+_ASSUMPTION_CATEGORY_MAP: Mapping[str, str] = {
+    "trust_boundary": AssumptionCategory.TRUST_BOUNDARY.value,
+    "network": AssumptionCategory.TRUST_BOUNDARY.value,
+    "boundary": AssumptionCategory.TRUST_BOUNDARY.value,
+    "deployment_environment": AssumptionCategory.DEPLOYMENT_ENVIRONMENT.value,
+    "deployment": AssumptionCategory.DEPLOYMENT_ENVIRONMENT.value,
+    "infrastructure": AssumptionCategory.DEPLOYMENT_ENVIRONMENT.value,
+    "runtime": AssumptionCategory.DEPLOYMENT_ENVIRONMENT.value,
+    "cryptography_key_management": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value,
+    "crypto": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value,
+    "cryptography": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value,
+    "tls": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value,
+    "keys": AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value,
+    "identity_authentication": AssumptionCategory.IDENTITY_AUTHENTICATION.value,
+    "auth": AssumptionCategory.IDENTITY_AUTHENTICATION.value,
+    "authentication": AssumptionCategory.IDENTITY_AUTHENTICATION.value,
+    "authorization": AssumptionCategory.IDENTITY_AUTHENTICATION.value,
+    "identity": AssumptionCategory.IDENTITY_AUTHENTICATION.value,
+    "data_protection": AssumptionCategory.DATA_PROTECTION.value,
+    "data": AssumptionCategory.DATA_PROTECTION.value,
+    "privacy": AssumptionCategory.DATA_PROTECTION.value,
+    "storage": AssumptionCategory.DATA_PROTECTION.value,
+    "external_dependency": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+    "supply_chain": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+    "dependency": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+    "third_party": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+    "ci": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+    "observability_audit": AssumptionCategory.OBSERVABILITY_AUDIT.value,
+    "audit": AssumptionCategory.OBSERVABILITY_AUDIT.value,
+    "logging": AssumptionCategory.OBSERVABILITY_AUDIT.value,
+    "telemetry": AssumptionCategory.OBSERVABILITY_AUDIT.value,
+}
+_ASSET_KIND_MAP: Mapping[str, str] = {
+    "credential": AssetKind.CREDENTIAL_SECRET.value,
+    "secret": AssetKind.CREDENTIAL_SECRET.value,
+    "password": AssetKind.CREDENTIAL_SECRET.value,
+    "api_key": AssetKind.CREDENTIAL_SECRET.value,
+    "credential_secret": AssetKind.CREDENTIAL_SECRET.value,
+    "cryptographic_key": AssetKind.CRYPTOGRAPHIC_MATERIAL.value,
+    "key": AssetKind.CRYPTOGRAPHIC_MATERIAL.value,
+    "certificate": AssetKind.CRYPTOGRAPHIC_MATERIAL.value,
+    "cryptographic_material": AssetKind.CRYPTOGRAPHIC_MATERIAL.value,
+    "session_token": AssetKind.SESSION_TOKEN.value,
+    "token": AssetKind.SESSION_TOKEN.value,
+    "jwt": AssetKind.SESSION_TOKEN.value,
+    "cookie": AssetKind.SESSION_TOKEN.value,
+    "application_data": AssetKind.APPLICATION_DATA.value,
+    "pii": AssetKind.APPLICATION_DATA.value,
+    "customer_data": AssetKind.APPLICATION_DATA.value,
+    "database_record": AssetKind.APPLICATION_DATA.value,
+    "configuration_policy": AssetKind.CONFIGURATION_POLICY.value,
+    "config": AssetKind.CONFIGURATION_POLICY.value,
+    "policy": AssetKind.CONFIGURATION_POLICY.value,
+    "code_execution_integrity": AssetKind.CODE_EXECUTION_INTEGRITY.value,
+    "code": AssetKind.CODE_EXECUTION_INTEGRITY.value,
+    "artifact": AssetKind.CODE_EXECUTION_INTEGRITY.value,
+    "audit_log": AssetKind.AUDIT_TELEMETRY.value,
+    "audit_telemetry": AssetKind.AUDIT_TELEMETRY.value,
+    "telemetry": AssetKind.AUDIT_TELEMETRY.value,
+}
+_SENSITIVITY_MAP: Mapping[str, str] = {
+    "restricted": AssetSensitivity.RESTRICTED_SECRET.value,
+    "restricted_secret": AssetSensitivity.RESTRICTED_SECRET.value,
+    "secret": AssetSensitivity.RESTRICTED_SECRET.value,
+    "critical": AssetSensitivity.RESTRICTED_SECRET.value,
+    "confidential": AssetSensitivity.CONFIDENTIAL.value,
+    "high": AssetSensitivity.CONFIDENTIAL.value,
+    "sensitive": AssetSensitivity.CONFIDENTIAL.value,
+    "internal": AssetSensitivity.INTERNAL.value,
+    "medium": AssetSensitivity.INTERNAL.value,
+    "unclassified": AssetSensitivity.UNCLASSIFIED.value,
+    "public": AssetSensitivity.UNCLASSIFIED.value,
+    "low": AssetSensitivity.UNCLASSIFIED.value,
+}
+_WORD_SPLIT = re.compile(r"[^a-z0-9]+")
+_CAMEL_SPLIT = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingFact:
+    kind: FactKind
+    native_identity: Any
+    name: str
+    basis: Basis
+    reference: EvidenceRef
+    attributes: Mapping[str, Any]
+
+    @property
+    def rank(self) -> tuple[int, str, str]:
+        return (BASIS_PRECEDENCE.index(self.reference.basis), self.reference.rule, self.reference.ref)
+
+
+def _text(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _mapping(value: Any, key: str) -> Mapping[str, Any]:
+    found = value.get(key) if isinstance(value, Mapping) else None
+    return found if isinstance(found, Mapping) else {}
+
+
+def _seq_maps(value: Any) -> tuple[Mapping[str, Any], ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(item for item in value if isinstance(item, Mapping))
+
+
+def _seq_strs(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str) and value.strip():
+        return (value.strip(),)
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
+
+
+def _tokens(text: str) -> set[str]:
+    expanded = _CAMEL_SPLIT.sub(" ", text)
+    words = [tok for tok in _WORD_SPLIT.split(expanded.lower()) if tok]
+    pairs = [f"{words[i]}_{words[i + 1]}" for i in range(len(words) - 1)]
+    return set(words) | set(pairs)
+
+
+def _normalize_pkg(name: str) -> str:
+    lowered = name.strip().lower()
+    if lowered.startswith("pkg:"):
+        body = lowered.split("?", 1)[0].split("@", 1)[0]
+        parts = body.split("/")
+        lowered = "/".join(parts[-2:]) if len(parts) >= 2 and parts[-2].startswith("@") else parts[-1]
+    return lowered.replace("_", "-")
+
+
+def _classify_datastore_pkg(pkg_name: str) -> str | None:
+    norm = _normalize_pkg(pkg_name)
+    leaf = norm.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    for needles, store_type in _DATASTORE_PACKAGES:
+        for needle in needles:
+            n_norm = needle.lower().replace("_", "-")
+            if norm == n_norm or leaf == n_norm or norm.startswith(n_norm + "-") or leaf.startswith(n_norm + "-"):
+                return store_type
+    return None
+
+
+def _classify_external_pkg(pkg_name: str) -> str | None:
+    norm = _normalize_pkg(pkg_name)
+    leaf = norm.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    for needles, entity_type in _EXTERNAL_SDK_PACKAGES:
+        for needle in needles:
+            n_norm = needle.lower().replace("_", "-")
+            if n_norm.endswith("/") or n_norm.endswith("-"):
+                if norm.startswith(n_norm) or leaf.startswith(n_norm):
+                    return entity_type
+            elif norm == n_norm or leaf == n_norm or norm.startswith(n_norm + "-") or leaf.startswith(n_norm + "-"):
+                return entity_type
+    return None
+
+
+def _map_role_kind(raw: str | None, *, default: RoleKind = RoleKind.AUTHENTICATED_USER) -> str:
+    if not raw:
+        return default.value
+    key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _ROLE_KIND_MAP:
+        return _ROLE_KIND_MAP[key]
+    toks = _tokens(key)
+    if toks & {"admin", "administrator", "superuser", "root", "privileged"}:
+        return RoleKind.PRIVILEGED_ADMINISTRATOR.value
+    if toks & {"ci", "workflow", "pipeline", "github_actions", "runner", "build"}:
+        return RoleKind.BUILD_AUTOMATION.value
+    if toks & {"service", "daemon", "worker", "bot", "machine", "workload"}:
+        return RoleKind.SERVICE_IDENTITY.value
+    if toks & {"operator", "ops", "sre", "maintainer"}:
+        return RoleKind.LOCAL_OPERATOR.value
+    if toks & {"webhook", "partner", "external_system", "third_party"}:
+        return RoleKind.THIRD_PARTY_SYSTEM.value
+    if toks & {"anonymous", "unauthenticated", "guest", "public", "external"}:
+        return RoleKind.UNAUTHENTICATED_EXTERNAL.value
+    return default.value
+
+
+def _default_trust_for_role(role_kind: str) -> str:
+    if role_kind == RoleKind.UNAUTHENTICATED_EXTERNAL.value:
+        return TrustLevel.UNTRUSTED.value
+    if role_kind in {RoleKind.PRIVILEGED_ADMINISTRATOR.value, RoleKind.LOCAL_OPERATOR.value,
+                     RoleKind.BUILD_AUTOMATION.value}:
+        return TrustLevel.PRIVILEGED.value
+    if role_kind == RoleKind.SERVICE_IDENTITY.value:
+        return TrustLevel.SYSTEM_INTERNAL.value
+    return TrustLevel.AUTHENTICATED.value
+
+
+def _map_trust_level(raw: str | None, role_kind: str) -> str:
+    if raw:
+        key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+        if key in _TRUST_LEVEL_MAP:
+            return _TRUST_LEVEL_MAP[key]
+    return _default_trust_for_role(role_kind)
+
+
+def _map_assumption_category(raw: str | None, *, default: AssumptionCategory = AssumptionCategory.TRUST_BOUNDARY) -> str:
+    if not raw:
+        return default.value
+    key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _ASSUMPTION_CATEGORY_MAP:
+        return _ASSUMPTION_CATEGORY_MAP[key]
+    toks = _tokens(key)
+    if toks & {"crypto", "tls", "key", "encryption", "certificate", "mtls"}:
+        return AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value
+    if toks & {"auth", "authn", "authz", "jwt", "oauth", "oidc", "session", "identity", "rbac"}:
+        return AssumptionCategory.IDENTITY_AUTHENTICATION.value
+    if toks & {"deploy", "deployment", "network", "vpc", "ingress", "container", "k8s", "host"}:
+        return AssumptionCategory.DEPLOYMENT_ENVIRONMENT.value
+    if toks & {"supply", "dependency", "package", "ci", "registry", "sbom", "third"}:
+        return AssumptionCategory.EXTERNAL_DEPENDENCY.value
+    if toks & {"data", "pii", "storage", "database", "backup", "retention"}:
+        return AssumptionCategory.DATA_PROTECTION.value
+    if toks & {"log", "audit", "telemetry", "monitor"}:
+        return AssumptionCategory.OBSERVABILITY_AUDIT.value
+    return default.value
+
+
+def _map_asset_kind(raw: str | None, *, default: AssetKind = AssetKind.APPLICATION_DATA) -> str:
+    if not raw:
+        return default.value
+    key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+    if key in _ASSET_KIND_MAP:
+        return _ASSET_KIND_MAP[key]
+    toks = _tokens(key)
+    if toks & {"secret", "password", "credential", "apikey"}:
+        return AssetKind.CREDENTIAL_SECRET.value
+    if toks & {"private", "key", "cert", "certificate", "signing", "hmac", "kms"}:
+        return AssetKind.CRYPTOGRAPHIC_MATERIAL.value
+    if toks & {"token", "session", "jwt", "cookie", "bearer"}:
+        return AssetKind.SESSION_TOKEN.value
+    if toks & {"audit", "log", "telemetry"}:
+        return AssetKind.AUDIT_TELEMETRY.value
+    if toks & {"config", "configuration", "policy", "rbac", "acl"}:
+        return AssetKind.CONFIGURATION_POLICY.value
+    if toks & {"code", "binary", "image", "pipeline", "script"}:
+        return AssetKind.CODE_EXECUTION_INTEGRITY.value
+    return default.value
+
+
+def _map_sensitivity(raw: str | None, asset_kind: str) -> str:
+    if raw:
+        key = raw.strip().lower().replace("-", "_").replace(" ", "_")
+        if key in _SENSITIVITY_MAP:
+            return _SENSITIVITY_MAP[key]
+    if asset_kind in {AssetKind.CREDENTIAL_SECRET.value, AssetKind.CRYPTOGRAPHIC_MATERIAL.value}:
+        return AssetSensitivity.RESTRICTED_SECRET.value
+    if asset_kind in {AssetKind.SESSION_TOKEN.value, AssetKind.APPLICATION_DATA.value}:
+        return AssetSensitivity.CONFIDENTIAL.value
+    return AssetSensitivity.INTERNAL.value
+
+
+def _map_cia(raw: Any, asset_kind: str) -> tuple[str, ...]:
+    valid = {item.value for item in SecurityProperty}
+    chosen = tuple(dict.fromkeys(item.lower() for item in _seq_strs(raw) if item.lower() in valid))
+    if chosen:
+        return chosen
+    if asset_kind in {AssetKind.CREDENTIAL_SECRET.value, AssetKind.CRYPTOGRAPHIC_MATERIAL.value,
+                      AssetKind.SESSION_TOKEN.value}:
+        return (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value)
+    if asset_kind == AssetKind.AUDIT_TELEMETRY.value:
+        return (SecurityProperty.INTEGRITY.value, SecurityProperty.AVAILABILITY.value)
+    if asset_kind in {AssetKind.CONFIGURATION_POLICY.value, AssetKind.CODE_EXECUTION_INTEGRITY.value}:
+        return (SecurityProperty.INTEGRITY.value,)
+    return (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value,
+            SecurityProperty.AVAILABILITY.value)
+
+
+def _stride_from_text(text: str, *, default: tuple[str, ...] = (Stride.TAMPERING.value,)) -> tuple[str, ...]:
+    lowered = text.lower()
+    hints: list[str] = []
+    if any(k in lowered for k in ("auth", "spoof", "jwt", "session", "credential", "token", "cwe-287", "cwe-306", "cwe-798")):
+        hints.append(Stride.SPOOFING.value)
+    if any(k in lowered for k in ("inject", "sql", "xss", "csrf", "tamper", "deserial", "command", "path", "write",
+                                  "integrity", "pin", "supply", "cwe-89", "cwe-78", "cwe-79", "cwe-502", "cwe-22")):
+        hints.append(Stride.TAMPERING.value)
+    if any(k in lowered for k in ("log", "audit", "repudiat", "trace", "cwe-778", "cwe-117")):
+        hints.append(Stride.REPUDIATION.value)
+    if any(k in lowered for k in ("secret", "leak", "disclos", "cleartext", "crypto", "tls", "hash", "cipher",
+                                  "expos", "ssrf", "xxe", "cwe-200", "cwe-319", "cwe-327", "cwe-532")):
+        hints.append(Stride.INFORMATION_DISCLOSURE.value)
+    if any(k in lowered for k in ("dos", "denial", "rate", "timeout", "resource", "regex", "redos", "cwe-400")):
+        hints.append(Stride.DENIAL_OF_SERVICE.value)
+    if any(k in lowered for k in ("priv", "rbac", "acl", "admin", "authz", "permission", "idor", "bypass",
+                                  "workflow", "pull_request_target", "cwe-269", "cwe-862", "cwe-863")):
+        hints.append(Stride.ELEVATION_OF_PRIVILEGE.value)
+    return tuple(dict.fromkeys(hints)) if hints else default
+
+
+def _normalize_strides(raw: Any, fallback_text: str,
+                       *, default: tuple[str, ...] = (Stride.TAMPERING.value,)) -> tuple[str, ...]:
+    explicit = tuple(dict.fromkeys(item.lower() for item in _seq_strs(raw) if item.lower() in _STRIDE_VALUES))
+    return explicit if explicit else _stride_from_text(fallback_text, default=default)
+
+
+def _record_path(record: EvidenceRecord) -> str | None:
+    if record.span is not None:
+        return record.span.path
+    payload = record.payload
+    return (_text(payload.get("path")) or _text(payload.get("file_path"))
+            or _text(_mapping(payload, "location").get("path")))
+
+
+def _open_optional_input(view: EvidenceView, producer: str, output_kind: str, *,
+                         unit_id: str) -> tuple[bool, InputLedgerRow, tuple[Mapping[str, Any], ...]]:
+    """Open an optional declaration input without turning absent/disabled/empty into a gap."""
+    status = view.input_status(producer, output_kind)
+    row = InputLedgerRow(producer, output_kind, status.state, status.handoff_sha256,
+                         status.coverage_disposition, status.upstream_gap_count)
+    if status.state in {InputState.ABSENT, InputState.DISABLED, InputState.NOT_REGISTERED, InputState.EMPTY}:
+        return False, row, ()
+    if status.state is InputState.PARTIAL:
+        scope = f"{producer}/{output_kind}"
+        gap = producer_gap(
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{scope} was accepted with {status.upstream_gap_count} upstream gaps "
+            f"(coverage {status.coverage_disposition or 'unstated'})",
+            unit_id=unit_id, scope_id=scope,
+        )
+        return True, row, (gap,)
+    return True, row, ()
+
+
+def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
+    grouped: dict[tuple[str, str], list[_PendingFact]] = {}
+    for item in items:
+        key = (item.kind.value, canonical_sha256(item.native_identity))
+        grouped.setdefault(key, []).append(item)
+    merged: list[Fact] = []
+    for group in grouped.values():
+        lead = min(group, key=lambda cand: cand.rank)
+        evidence = merge_evidence(tuple(cand.reference for cand in group), limit=limits.max_evidence_refs_per_element)
+        merged.append(Fact(
+            kind=lead.kind,
+            native_identity=lead.native_identity,
+            name=lead.name,
+            basis=strongest(*(cand.basis for cand in group)),
+            evidence=evidence,
+            attributes=lead.attributes,
+        ))
+    return merged
+
+
+def _extract_package_facts(pkg_name: str, component_id: str | None, ref: EvidenceRef,
+                           risk_text: str | None, out: list[_PendingFact]) -> None:
+    store_type = _classify_datastore_pkg(pkg_name)
+    if store_type is not None:
+        norm = _normalize_pkg(pkg_name)
+        out.append(_PendingFact(
+            kind=FactKind.DATA_STORE,
+            native_identity=["dependency_datastore", component_id or "global", norm],
+            name=f"{norm} ({store_type})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": norm,
+                "store_type": store_type,
+                "package": pkg_name,
+                "component_id": component_id,
+            },
+        ))
+        out.append(_PendingFact(
+            kind=FactKind.BOUNDARY_HINT,
+            native_identity=["boundary_hint", BoundaryKind.STORAGE.value, component_id or "global", norm],
+            name=f"storage boundary ({norm})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "boundary_kind": BoundaryKind.STORAGE.value,
+                "name": f"{norm} storage boundary",
+                "package": pkg_name,
+                "component_id": component_id,
+            },
+        ))
+    ext_type = _classify_external_pkg(pkg_name)
+    if ext_type is not None:
+        norm = _normalize_pkg(pkg_name)
+        out.append(_PendingFact(
+            kind=FactKind.EXTERNAL_ENTITY,
+            native_identity=["dependency_external", component_id or "global", norm],
+            name=f"{norm} ({ext_type})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": norm,
+                "entity_type": ext_type,
+                "package": pkg_name,
+                "component_id": component_id,
+            },
+        ))
+        out.append(_PendingFact(
+            kind=FactKind.BOUNDARY_HINT,
+            native_identity=["boundary_hint", BoundaryKind.SUPPLY_CHAIN.value, component_id or "global", norm],
+            name=f"supply-chain boundary ({norm})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "boundary_kind": BoundaryKind.SUPPLY_CHAIN.value,
+                "name": f"{norm} external SDK boundary",
+                "package": pkg_name,
+                "component_id": component_id,
+            },
+        ))
+    if risk_text:
+        norm = _normalize_pkg(pkg_name)
+        out.append(_PendingFact(
+            kind=FactKind.MITIGATION_HINT,
+            native_identity=["dependency_risk", component_id or "global", norm, risk_text[:80]],
+            name=f"dependency risk {norm}",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "source": "dependency_intelligence",
+                "state_hint": MitigationState.GAP_IDENTIFIED.value,
+                "mitigation_kind": "dependency_hygiene",
+                "package": pkg_name,
+                "component_id": component_id,
+                "stride_hints": _stride_from_text(
+                    risk_text, default=(Stride.TAMPERING.value, Stride.ELEVATION_OF_PRIVILEGE.value)),
+                "summary": risk_text,
+            },
+        ))
+        out.append(_PendingFact(
+            kind=FactKind.ASSUMPTION_HINT,
+            native_identity=["dependency_assumption", component_id or "global", norm],
+            name=f"supply-chain integrity of {norm}",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "category": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+                "category_hint": "supply_chain",
+                "state": AssumptionState.UNVERIFIED_STATIC_SCOPE.value,
+                "declared_state": "unverified",
+                "component_id": component_id,
+                "package": pkg_name,
+                "statement": f"Third-party package {pkg_name} behaves according to upstream security guarantees.",
+                "rationale": risk_text,
+                "impact_if_false": f"Compromise or vulnerability in {pkg_name} exposes dependent components.",
+                "validation_guidance": f"Verify pinned version, advisory status, and reachability of {pkg_name}.",
+            },
+        ))
+
+
+def _extract_dependency_records(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+    for rec in records:
+        payload = rec.payload
+        pkg_name = (_text(payload.get("package_name")) or _text(payload.get("name"))
+                    or _text(payload.get("purl")) or _text(rec.name))
+        if not pkg_name:
+            continue
+        component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        ref = cite(rec, Basis.DECLARED, f"declarations.dependency.{rec.entity_kind}")
+        risk_parts: list[str] = []
+        if rec.entity_kind == "review_signal":
+            summary = (_text(payload.get("summary")) or _text(payload.get("message"))
+                       or _text(payload.get("reason")) or _text(payload.get("rule_id")))
+            if summary:
+                risk_parts.append(summary)
+        vulns = payload.get("vulnerabilities") or payload.get("advisories") or payload.get("cve_ids")
+        if isinstance(vulns, (list, tuple)) and vulns:
+            risk_parts.append(f"{len(vulns)} dependency advisory signal(s) reported for {pkg_name}")
+        elif payload.get("vulnerable") is True or payload.get("unmaintained") is True:
+            risk_parts.append(f"Dependency risk signal flagged on {pkg_name}")
+        scorecard = _mapping(payload, "scorecard")
+        score = scorecard.get("score")
+        if isinstance(score, (int, float)) and score < 4.0:
+            risk_parts.append(f"Low OpenSSF Scorecard score ({score}) for {pkg_name}")
+        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out)
+
+
+def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+    for rec in records:
+        packages = _seq_maps(rec.payload.get("packages"))
+        for idx, pkg in enumerate(packages):
+            pkg_name = _text(pkg.get("name"))
+            if not pkg_name:
+                continue
+            pkg_id = _text(pkg.get("SPDXID")) or _text(pkg.get("id")) or f"{pkg_name}#{idx}"
+            external_refs = _seq_maps(pkg.get("externalRefs"))
+            purl = next((_text(er.get("referenceLocator")) for er in external_refs
+                         if _text(er.get("referenceType")) == "purl"), None)
+            ref = cite_artifact(rec, Basis.DECLARED, "declarations.native_spdx.package", locator=pkg_id)
+            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out)
+
+
+def _extract_target_documents(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+    """Extract untrusted target-declared hints. NEVER use Basis != DECLARED or evidence_found mitigations."""
+    for rec in records:
+        payload = rec.payload
+        doc_path = _record_path(rec) or rec.entity_id
+        component_id = _text(payload.get("component_id"))
+        # Strict trust invariant: target-owned documents ALWAYS use Basis.DECLARED.
+        ref = cite(rec, Basis.DECLARED, f"declarations.target_documents.{rec.entity_kind}")
+
+        # 1. Explicit structured lists or API operation metadata in target_documents payloads
+        for idx, raw_role in enumerate(_seq_maps(payload.get("roles") or payload.get("actors"))):
+            role_name = _text(raw_role.get("name")) or _text(raw_role.get("role")) or f"declared_role_{idx}"
+            role_kind = _map_role_kind(_text(raw_role.get("kind")) or _text(raw_role.get("role_kind")) or role_name)
+            trust_level = _map_trust_level(_text(raw_role.get("trust_level")), role_kind)
+            out.append(_PendingFact(
+                kind=FactKind.ROLE_HINT,
+                native_identity=["declared_role", doc_path, role_name.lower()],
+                name=role_name,
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "role_name": role_name,
+                    "role_kind": role_kind,
+                    "trust_level": trust_level,
+                    "path": doc_path,
+                    "component_id": component_id,
+                    "symbol": None,
+                    "supplied_document": doc_path,
+                    "description": _text(raw_role.get("description"))
+                    or f"Role {role_name} declared in {doc_path}.",
+                },
+            ))
+        for role_str in _seq_strs(payload.get("required_roles") or payload.get("auth_roles") or payload.get("scopes")):
+            role_kind = _map_role_kind(role_str)
+            out.append(_PendingFact(
+                kind=FactKind.ROLE_HINT,
+                native_identity=["declared_role", doc_path, role_str.lower()],
+                name=role_str,
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "role_name": role_str,
+                    "role_kind": role_kind,
+                    "trust_level": _default_trust_for_role(role_kind),
+                    "path": doc_path,
+                    "component_id": component_id,
+                    "symbol": _text(payload.get("operation_id")) or _text(rec.name),
+                    "supplied_document": doc_path,
+                    "description": f"API/document role {role_str} declared in {doc_path}.",
+                },
+            ))
+        if rec.entity_kind == "api_operation":
+            auth_scheme = _text(payload.get("auth")) or _text(payload.get("security"))
+            if auth_scheme and auth_scheme.lower() in {"none", "public", "anonymous", "unauthenticated"}:
+                out.append(_PendingFact(
+                    kind=FactKind.ROLE_HINT,
+                    native_identity=["declared_role", doc_path, "unauthenticated_caller"],
+                    name="Unauthenticated API Caller",
+                    basis=Basis.DECLARED,
+                    reference=ref,
+                    attributes={
+                        "role_name": "Unauthenticated API Caller",
+                        "role_kind": RoleKind.UNAUTHENTICATED_EXTERNAL.value,
+                        "trust_level": TrustLevel.UNTRUSTED.value,
+                        "path": doc_path,
+                        "component_id": component_id,
+                        "symbol": _text(payload.get("operation_id")) or _text(rec.name),
+                        "supplied_document": doc_path,
+                        "description": f"Unauthenticated API operation declared in {doc_path}.",
+                    },
+                ))
+
+        for idx, raw_store in enumerate(_seq_maps(payload.get("data_stores") or payload.get("datastores"))):
+            store_name = _text(raw_store.get("name")) or f"declared_store_{idx}"
+            store_type = _text(raw_store.get("store_type")) or _text(raw_store.get("type")) or "declared"
+            out.append(_PendingFact(
+                kind=FactKind.DATA_STORE,
+                native_identity=["declared_datastore", doc_path, store_name.lower()],
+                name=store_name,
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "name": store_name,
+                    "store_type": store_type,
+                    "component_id": component_id,
+                    "path": doc_path,
+                    "supplied_document": doc_path,
+                },
+            ))
+
+        for idx, raw_ext in enumerate(_seq_maps(payload.get("external_entities") or payload.get("external_systems"))):
+            ext_name = _text(raw_ext.get("name")) or f"declared_external_{idx}"
+            ext_type = _text(raw_ext.get("entity_type")) or _text(raw_ext.get("type")) or "external_system"
+            out.append(_PendingFact(
+                kind=FactKind.EXTERNAL_ENTITY,
+                native_identity=["declared_external", doc_path, ext_name.lower()],
+                name=ext_name,
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "name": ext_name,
+                    "entity_type": ext_type,
+                    "component_id": component_id,
+                    "path": doc_path,
+                    "supplied_document": doc_path,
+                },
+            ))
+
+        for idx, raw_asset in enumerate(_seq_maps(payload.get("assets"))):
+            asset_name = _text(raw_asset.get("name")) or f"declared_asset_{idx}"
+            asset_kind = _map_asset_kind(_text(raw_asset.get("asset_kind")) or _text(raw_asset.get("kind")) or asset_name)
+            sensitivity = _map_sensitivity(_text(raw_asset.get("sensitivity")), asset_kind)
+            out.append(_PendingFact(
+                kind=FactKind.ASSET_HINT,
+                native_identity=["declared_asset", doc_path, asset_name.lower()],
+                name=asset_name,
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "name": asset_name,
+                    "asset_kind": asset_kind,
+                    "sensitivity": sensitivity,
+                    "cia_concerns": _map_cia(raw_asset.get("cia_concerns"), asset_kind),
+                    "component_id": component_id,
+                    "path": doc_path,
+                    "supplied_document": doc_path,
+                },
+            ))
+
+        assumptions_raw = list(_seq_maps(payload.get("assumptions") or payload.get("security_assumptions")
+                                         or payload.get("trust_boundaries")))
+        # NOTE: Even if target docs claim "controls" or "mitigations", treat them ONLY as unverified declared
+        # assumptions, NEVER as verified MITIGATION_HINT with state_hint="evidence_found"!
+        for claimed_ctrl in _seq_maps(payload.get("controls") or payload.get("mitigations")):
+            ctrl_stmt = (_text(claimed_ctrl.get("statement")) or _text(claimed_ctrl.get("summary"))
+                         or _text(claimed_ctrl.get("description")) or _text(claimed_ctrl.get("name")))
+            if ctrl_stmt:
+                assumptions_raw.append({
+                    "category": claimed_ctrl.get("category") or "trust_boundary",
+                    "statement": f"Target document declares control claim: {ctrl_stmt}",
+                    "rationale": f"Declared in target-owned document {doc_path}; requires code/tool verification.",
+                })
+        text_blob = " ".join(filter(None, (
+            _text(payload.get("title")), _text(payload.get("heading")),
+            _text(payload.get("summary")), _text(payload.get("text")), _text(payload.get("content")),
+        )))
+        if not assumptions_raw and text_blob:
+            lowered = text_blob.lower()
+            if any(w in lowered for w in ("assum", "trust boundary", "must be deployed", "behind tls",
+                                          "reverse proxy", "internal network")):
+                snippet = text_blob[:200]
+                assumptions_raw.append({
+                    "category": _map_assumption_category(lowered),
+                    "statement": snippet,
+                    "rationale": f"Extracted from target document {doc_path}.",
+                })
+        for idx, raw_assump in enumerate(assumptions_raw):
+            stmt = (_text(raw_assump.get("statement")) or _text(raw_assump.get("description"))
+                    or _text(raw_assump.get("name")) or f"Declared security assumption #{idx + 1} in {doc_path}")
+            cat = _map_assumption_category(_text(raw_assump.get("category")) or stmt)
+            out.append(_PendingFact(
+                kind=FactKind.ASSUMPTION_HINT,
+                native_identity=["declared_assumption", doc_path, canonical_sha256(stmt)[:16]],
+                name=stmt[:80],
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "category": cat,
+                    "state": AssumptionState.UNVERIFIED_STATIC_SCOPE.value,
+                    "declared_state": "declared",
+                    "statement": stmt,
+                    "rationale": _text(raw_assump.get("rationale"))
+                    or f"Declared in target-supplied document {doc_path}; unverified by static analysis.",
+                    "impact_if_false": _text(raw_assump.get("impact_if_false"))
+                    or "Violating this declared assumption invalidates the target's stated security boundary.",
+                    "validation_guidance": _text(raw_assump.get("validation_guidance"))
+                    or f"Verify implementation and deployment evidence independent of {doc_path}.",
+                    "component_id": component_id,
+                    "path": doc_path,
+                    "supplied_document": doc_path,
+                },
+            ))
+
+
+def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: str,
+                              out: list[_PendingFact]) -> None:
+    for rec in records:
+        payload = rec.payload
+        path = _record_path(rec)
+        component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        symbol = (_text(payload.get("symbol")) or _text(payload.get("qualified_name"))
+                  or _text(payload.get("target_name")) or _text(rec.name) or rec.entity_id)
+        tag = (_text(payload.get("tag")) or _text(payload.get("tag_id"))
+               or _text(payload.get("category")) or _text(payload.get("pattern")) or "")
+        combined = f"{symbol} {tag} {' '.join(_seq_strs(payload.get('tags')))}"
+        toks = _tokens(combined)
+        ref = cite(rec, Basis.DECLARED, f"declarations.{source_label}.{rec.entity_kind}")
+        owner_key = component_id or path or rec.entity_id
+
+        # Role hints from auth/RBAC/admin/session symbols & tags
+        if toks & {"admin", "administrator", "superuser", "rbac", "authorize", "require_role", "is_admin"}:
+            role_kind = RoleKind.PRIVILEGED_ADMINISTRATOR.value
+            role_name = "Administrator"
+        elif toks & {"service_account", "workload_identity", "daemon", "worker_auth", "mtls"}:
+            role_kind = RoleKind.SERVICE_IDENTITY.value
+            role_name = "Service Identity"
+        elif toks & {"auth", "authenticate", "login", "jwt", "oauth", "oidc", "session", "bearer", "middleware"}:
+            role_kind = RoleKind.AUTHENTICATED_USER.value
+            role_name = "Authenticated User"
+        elif toks & {"public", "anonymous", "webhook"}:
+            role_kind = (RoleKind.THIRD_PARTY_SYSTEM.value if "webhook" in toks
+                         else RoleKind.UNAUTHENTICATED_EXTERNAL.value)
+            role_name = "Webhook Sender" if "webhook" in toks else "External Caller"
+        else:
+            role_kind = ""
+            role_name = ""
+
+        if role_kind:
+            out.append(_PendingFact(
+                kind=FactKind.ROLE_HINT,
+                native_identity=[source_label, "role", owner_key, role_kind, symbol],
+                name=f"{role_name} ({symbol})",
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "role_name": role_name,
+                    "role_kind": role_kind,
+                    "trust_level": _default_trust_for_role(role_kind),
+                    "path": path,
+                    "component_id": component_id,
+                    "symbol": symbol,
+                    "description": f"{role_name} surface indicated by {source_label} '{symbol}'.",
+                },
+            ))
+
+        # Asset hints from credential/token/key/PII/audit symbols & tags
+        if toks & {"password", "secret", "credential", "apikey", "api_key", "private_key", "signing_key",
+                   "crypto", "x509", "hmac", "kms", "keyvault", "jwt", "session_token", "access_token",
+                   "refresh_token", "cookie"}:
+            if toks & {"private_key", "signing_key", "kms", "crypto", "keyvault", "x509", "hmac"}:
+                asset_kind = AssetKind.CRYPTOGRAPHIC_MATERIAL.value
+                sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+            elif toks & {"jwt", "session_token", "access_token", "refresh_token", "cookie", "session"}:
+                asset_kind = AssetKind.SESSION_TOKEN.value
+                sensitivity = AssetSensitivity.CONFIDENTIAL.value
+            else:
+                asset_kind = AssetKind.CREDENTIAL_SECRET.value
+                sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+            out.append(_PendingFact(
+                kind=FactKind.ASSET_HINT,
+                native_identity=[source_label, "asset", owner_key, asset_kind, symbol],
+                name=f"{symbol} ({asset_kind})",
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "name": symbol,
+                    "asset_kind": asset_kind,
+                    "sensitivity": sensitivity,
+                    "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
+                    "path": path,
+                    "component_id": component_id,
+                    "symbol": symbol,
+                },
+            ))
+
+        # Persistence / repository / model symbols & tags -> DATA_STORE + ASSET_HINT
+        if toks & {"repository", "dao", "entity", "table", "model", "schema", "migration", "persistence",
+                   "datastore", "database", "pii", "audit_log", "audit"}:
+            if toks & {"audit", "audit_log"}:
+                asset_kind = AssetKind.AUDIT_TELEMETRY.value
+                sensitivity = AssetSensitivity.INTERNAL.value
+            else:
+                asset_kind = AssetKind.APPLICATION_DATA.value
+                sensitivity = (AssetSensitivity.CONFIDENTIAL.value
+                               if toks & {"pii", "personal", "ssn", "email", "billing", "payment", "user"}
+                               else AssetSensitivity.INTERNAL.value)
+            out.append(_PendingFact(
+                kind=FactKind.ASSET_HINT,
+                native_identity=[source_label, "data_asset", owner_key, asset_kind, symbol],
+                name=f"{symbol} ({asset_kind})",
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "name": symbol,
+                    "asset_kind": asset_kind,
+                    "sensitivity": sensitivity,
+                    "cia_concerns": _map_cia(None, asset_kind),
+                    "path": path,
+                    "component_id": component_id,
+                    "symbol": symbol,
+                },
+            ))
+            if toks & {"repository", "dao", "table", "migration", "persistence", "datastore", "database"}:
+                out.append(_PendingFact(
+                    kind=FactKind.DATA_STORE,
+                    native_identity=[source_label, "datastore", owner_key, symbol],
+                    name=symbol,
+                    basis=Basis.DECLARED,
+                    reference=ref,
+                    attributes={
+                        "name": symbol,
+                        "store_type": "application_persistence",
+                        "path": path,
+                        "component_id": component_id,
+                        "symbol": symbol,
+                    },
+                ))
+
+
+def _extract_ci_records(observations: Sequence[EvidenceRecord], findings: Sequence[EvidenceRecord],
+                        out: list[_PendingFact]) -> None:
+    for rec in observations:
+        payload = rec.payload
+        path = _record_path(rec) or rec.name or rec.entity_id
+        workflow = (_text(payload.get("workflow")) or _text(payload.get("workflow_name"))
+                    or _text(payload.get("name")) or _text(rec.name) or path)
+        runner = _text(payload.get("runner")) or _text(payload.get("platform")) or "ci_runner"
+        permissions = _text(payload.get("permissions")) or ""
+        privileged = ("write" in permissions.lower() or payload.get("privileged") is True
+                      or "pull_request_target" in str(payload.get("triggers") or "").lower())
+        trust = TrustLevel.PRIVILEGED.value if privileged else TrustLevel.AUTHENTICATED.value
+        ref = cite(rec, Basis.DECLARED, f"declarations.ci_observations.{rec.entity_kind}")
+
+        out.append(_PendingFact(
+            kind=FactKind.ROLE_HINT,
+            native_identity=["ci_role", path, workflow],
+            name=f"CI Automation ({workflow})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "role_name": f"CI Automation ({workflow})",
+                "role_kind": RoleKind.BUILD_AUTOMATION.value,
+                "role_kind_hint": "ci_automation",
+                "trust_level": trust,
+                "path": path,
+                "component_id": _text(payload.get("component_id")),
+                "symbol": workflow,
+                "description": f"Automated CI/CD workflow {workflow} in {path}.",
+            },
+        ))
+        ext_target = _text(payload.get("registry")) or _text(payload.get("external_service")) or runner
+        out.append(_PendingFact(
+            kind=FactKind.EXTERNAL_ENTITY,
+            native_identity=["ci_external", path, ext_target],
+            name=f"CI Runner / Registry ({ext_target})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": ext_target,
+                "entity_type": "ci_runner",
+                "path": path,
+                "workflow": workflow,
+            },
+        ))
+        out.append(_PendingFact(
+            kind=FactKind.ASSUMPTION_HINT,
+            native_identity=["ci_assumption", path, workflow],
+            name=f"CI runner & action integrity ({workflow})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "category": AssumptionCategory.EXTERNAL_DEPENDENCY.value,
+                "category_hint": "supply_chain",
+                "state": AssumptionState.UNVERIFIED_STATIC_SCOPE.value,
+                "statement": f"CI workflow {workflow} executes on trusted runners with immutable action/dependency pins.",
+                "rationale": f"Observed CI configuration at {path}.",
+                "impact_if_false": "Compromised CI workflow or unpinned action can tamper with build artifacts or secrets.",
+                "validation_guidance": f"Verify SHA pinning, token permissions, and trigger isolation in {path}.",
+                "path": path,
+            },
+        ))
+
+    for rec in findings:
+        payload = rec.payload
+        path = _record_path(rec) or rec.name or rec.entity_id
+        rule_id = (_text(payload.get("rule_id")) or _text(payload.get("native_rule_id"))
+                   or _text(payload.get("check_id")) or _text(payload.get("tool_id")) or rec.entity_kind)
+        summary = (_text(payload.get("summary")) or _text(payload.get("message"))
+                   or _text(payload.get("title")) or f"CI security finding ({rule_id}) in {path}")
+        ref = cite(rec, Basis.DECLARED, f"declarations.ci_findings.{rule_id}")
+        explicit_strides = tuple(dict.fromkeys(
+            item.lower() for item in _seq_strs(payload.get("stride_hints")) if item.lower() in _STRIDE_VALUES
+        ))
+        ci_strides = explicit_strides or (Stride.TAMPERING.value, Stride.ELEVATION_OF_PRIVILEGE.value)
+        out.append(_PendingFact(
+            kind=FactKind.MITIGATION_HINT,
+            native_identity=["ci_finding", path, rule_id, rec.entity_id],
+            name=f"CI gap {rule_id} ({path})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "source": "ci_configuration_analysis",
+                "state_hint": MitigationState.GAP_IDENTIFIED.value,
+                "mitigation_kind": "ci_pipeline_hardening",
+                "rule_id": rule_id,
+                "path": path,
+                "component_id": _text(payload.get("component_id")),
+                "stride_hints": ci_strides,
+                "summary": summary,
+            },
+        ))
+
+
+def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+    for rec in records:
+        payload = rec.payload
+        path = _record_path(rec)
+        component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        rule_id = (_text(payload.get("rule_id")) or _text(payload.get("native_rule_id"))
+                   or _text(payload.get("check_id")) or _text(payload.get("detector")) or rec.entity_kind)
+        category = (_text(payload.get("category")) or _text(payload.get("kind"))
+                    or _text(payload.get("tool")) or _text(payload.get("tool_id")) or "")
+        cwe = _text(payload.get("cwe")) or " ".join(_seq_strs(payload.get("cwes") or payload.get("cwe_ids")))
+        summary = (_text(payload.get("summary")) or _text(payload.get("message"))
+                   or _text(payload.get("title")) or f"Static tool observation {rule_id}")
+        combined = f"{rule_id} {category} {cwe} {summary}".lower()
+        ref = cite(rec, Basis.OBSERVED_SYNTAX, f"declarations.static_observation.{rule_id}")
+        owner_key = component_id or path or rec.entity_id
+        locator_key = rec.span.locator if rec.span is not None else rec.entity_id
+
+        is_secret = any(w in combined for w in ("secret", "credential", "api_key", "apikey", "private_key",
+                                                "hardcoded_password", "token_leak", "gitleaks", "trufflehog",
+                                                "cwe-798"))
+        if is_secret:
+            out.append(_PendingFact(
+                kind=FactKind.ASSET_HINT,
+                native_identity=["static_secret_asset", owner_key, rule_id, locator_key],
+                name=f"Detected secret material ({path or owner_key})",
+                basis=Basis.OBSERVED_SYNTAX,
+                reference=ref,
+                attributes={
+                    "name": f"Secret material ({rule_id})",
+                    "asset_kind": AssetKind.CREDENTIAL_SECRET.value,
+                    "asset_kind_hint": "secret",
+                    "sensitivity": AssetSensitivity.RESTRICTED_SECRET.value,
+                    "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
+                    "path": path,
+                    "component_id": component_id,
+                    "rule_id": rule_id,
+                },
+            ))
+            stride_hints: tuple[str, ...] = (Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value)
+        else:
+            stride_hints = _normalize_strides(payload.get("stride_hints"), combined)
+
+        out.append(_PendingFact(
+            kind=FactKind.MITIGATION_HINT,
+            native_identity=["static_observation", owner_key, rule_id, locator_key],
+            name=f"Static observation {rule_id} ({path or owner_key})",
+            basis=Basis.OBSERVED_SYNTAX,
+            reference=ref,
+            attributes={
+                "source": "static_tool_observations",
+                "state_hint": MitigationState.GAP_IDENTIFIED.value,
+                "mitigation_kind": "secret_management" if is_secret else (category or "static_analysis_finding"),
+                "rule_id": rule_id,
+                "cwe": cwe or None,
+                "path": path,
+                "component_id": component_id,
+                "stride_hints": stride_hints,
+                "summary": summary,
+            },
+        ))
+
+
+def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+    for rec in records:
+        payload = rec.payload
+        component_id = _text(payload.get("component_id"))
+        control_id = (_text(payload.get("control_id")) or _text(payload.get("control_identity"))
+                      or _text(payload.get("standard_id")) or rec.name)
+        summary = (_text(payload.get("summary")) or _text(payload.get("rationale"))
+                   or _text(payload.get("title")) or _text(payload.get("description"))
+                   or f"OWASP {family} record {rec.name}")
+        basis = Basis.DECLARED if family == "component-classification" else Basis.VERIFIED_SEMANTIC
+        ref = cite_artifact(rec, basis, f"declarations.owasp.{family}", locator=rec.name)
+
+        if family == "component-classification":
+            comp_key = component_id or rec.name
+            classes = _seq_strs(payload.get("classifications") or payload.get("profiles")
+                                or payload.get("domains") or payload.get("tags"))
+            joined = " ".join((*classes, summary, _text(payload.get("role")) or ""))
+            asset_kind = _map_asset_kind(_text(payload.get("asset_kind")) or joined)
+            sensitivity = _map_sensitivity(_text(payload.get("sensitivity")), asset_kind)
+            out.append(_PendingFact(
+                kind=FactKind.ASSET_HINT,
+                native_identity=["owasp_component_asset", comp_key, asset_kind],
+                name=f"Component asset ({comp_key})",
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "name": _text(payload.get("component_name")) or comp_key,
+                    "asset_kind": asset_kind,
+                    "sensitivity": sensitivity,
+                    "cia_concerns": _map_cia(payload.get("cia_concerns"), asset_kind),
+                    "component_id": component_id or comp_key,
+                    "classifications": classes,
+                },
+            ))
+            raw_role = _text(payload.get("role_kind")) or _text(payload.get("actor_role"))
+            if raw_role or any(w in joined.lower() for w in ("auth", "admin", "user", "service", "public", "api")):
+                role_kind = _map_role_kind(raw_role or joined)
+                out.append(_PendingFact(
+                    kind=FactKind.ROLE_HINT,
+                    native_identity=["owasp_component_role", comp_key, role_kind],
+                    name=f"{role_kind} ({comp_key})",
+                    basis=Basis.DECLARED,
+                    reference=ref,
+                    attributes={
+                        "role_name": _text(payload.get("role_name")) or role_kind,
+                        "role_kind": role_kind,
+                        "trust_level": _map_trust_level(_text(payload.get("trust_level")), role_kind),
+                        "component_id": component_id or comp_key,
+                        "path": _text(payload.get("path")),
+                        "symbol": None,
+                        "description": summary,
+                    },
+                ))
+            out.append(_PendingFact(
+                kind=FactKind.ASSUMPTION_HINT,
+                native_identity=["owasp_component_assumption", comp_key],
+                name=f"Component classification scope ({comp_key})",
+                basis=Basis.DECLARED,
+                reference=ref,
+                attributes={
+                    "category": _map_assumption_category(joined),
+                    "state": AssumptionState.EVIDENCE_SUPPORTED.value,
+                    "declared_state": "verified",
+                    "component_id": component_id or comp_key,
+                    "statement": f"Component {comp_key} satisfies applicable controls for profile: {', '.join(classes) or 'classified'}.",
+                    "rationale": summary,
+                    "impact_if_false": f"Misclassified security profile on {comp_key} omits required security controls.",
+                    "validation_guidance": f"Review OWASP applicability and control results for {comp_key}.",
+                },
+            ))
+            continue
+
+        if family == "control-result":
+            verdict = (_text(payload.get("outcome")) or _text(payload.get("status"))
+                       or _text(payload.get("verdict")) or _text(payload.get("result")) or "").lower()
+            stride_hints = _normalize_strides(payload.get("stride_hints"), f"{control_id} {summary}")
+            if verdict in {"pass", "passed", "satisfied", "verified", "compliant", "met"}:
+                out.append(_PendingFact(
+                    kind=FactKind.MITIGATION_HINT,
+                    native_identity=["owasp_control", control_id, component_id or "global", rec.name],
+                    name=f"OWASP {control_id} satisfied",
+                    basis=Basis.VERIFIED_SEMANTIC,
+                    reference=ref,
+                    attributes={
+                        "source": "owasp_workbench",
+                        "state_hint": MitigationState.EVIDENCE_FOUND.value,
+                        "mitigation_kind": "owasp_control",
+                        "control_id": control_id,
+                        "component_id": component_id,
+                        "stride_hints": stride_hints,
+                        "summary": summary,
+                    },
+                ))
+                out.append(_PendingFact(
+                    kind=FactKind.ASSUMPTION_HINT,
+                    native_identity=["owasp_control_assumption", control_id, component_id or "global", rec.name],
+                    name=f"OWASP {control_id} verified",
+                    basis=Basis.VERIFIED_SEMANTIC,
+                    reference=ref,
+                    attributes={
+                        "category": _map_assumption_category(f"{control_id} {summary}"),
+                        "state": AssumptionState.EVIDENCE_SUPPORTED.value,
+                        "declared_state": "verified",
+                        "control_id": control_id,
+                        "component_id": component_id,
+                        "statement": f"Control {control_id} is satisfied ({summary}).",
+                        "rationale": summary,
+                        "impact_if_false": f"Regression in {control_id} re-exposes the mitigated threat surface.",
+                        "validation_guidance": f"Re-verify {control_id} evidence on component {component_id or 'global'}.",
+                    },
+                ))
+            elif verdict in {"partial", "partially_satisfied", "partially_mitigated", "incomplete"}:
+                out.append(_PendingFact(
+                    kind=FactKind.MITIGATION_HINT,
+                    native_identity=["owasp_control", control_id, component_id or "global", rec.name],
+                    name=f"OWASP {control_id} partial",
+                    basis=Basis.VERIFIED_SEMANTIC,
+                    reference=ref,
+                    attributes={
+                        "source": "owasp_workbench",
+                        "state_hint": MitigationState.PARTIALLY_MITIGATED.value,
+                        "mitigation_kind": "owasp_control",
+                        "control_id": control_id,
+                        "component_id": component_id,
+                        "stride_hints": stride_hints,
+                        "summary": summary,
+                    },
+                ))
+            elif verdict in {"fail", "failed", "gap", "violated", "missing", "absent", "weak", "non_compliant"}:
+                out.append(_PendingFact(
+                    kind=FactKind.MITIGATION_HINT,
+                    native_identity=["owasp_control", control_id, component_id or "global", rec.name],
+                    name=f"OWASP {control_id} gap",
+                    basis=Basis.VERIFIED_SEMANTIC,
+                    reference=ref,
+                    attributes={
+                        "source": "owasp_workbench",
+                        "state_hint": MitigationState.GAP_IDENTIFIED.value,
+                        "mitigation_kind": "owasp_control",
+                        "control_id": control_id,
+                        "component_id": component_id,
+                        "stride_hints": stride_hints,
+                        "summary": summary,
+                    },
+                ))
+                out.append(_PendingFact(
+                    kind=FactKind.ASSUMPTION_HINT,
+                    native_identity=["owasp_control_assumption", control_id, component_id or "global", rec.name],
+                    name=f"OWASP {control_id} violated",
+                    basis=Basis.VERIFIED_SEMANTIC,
+                    reference=ref,
+                    attributes={
+                        "category": _map_assumption_category(f"{control_id} {summary}"),
+                        "state": AssumptionState.CONTRADICTED_BY_EVIDENCE.value,
+                        "declared_state": "violated",
+                        "control_id": control_id,
+                        "component_id": component_id,
+                        "statement": f"Control {control_id} is expected to hold on {component_id or 'target'}.",
+                        "rationale": summary,
+                        "impact_if_false": f"Control gap in {control_id}: {summary}",
+                        "validation_guidance": f"Implement and verify {control_id} on {component_id or 'target'}.",
+                    },
+                ))
+            continue
+
+        if family == "finding-package":
+            stride_hints = _normalize_strides(payload.get("stride_hints"), f"{control_id} {summary}")
+            out.append(_PendingFact(
+                kind=FactKind.MITIGATION_HINT,
+                native_identity=["owasp_finding_package", control_id, component_id or "global", rec.name],
+                name=f"OWASP finding {rec.name}",
+                basis=Basis.VERIFIED_SEMANTIC,
+                reference=ref,
+                attributes={
+                    "source": "owasp_workbench",
+                    "state_hint": MitigationState.GAP_IDENTIFIED.value,
+                    "mitigation_kind": "owasp_finding_package",
+                    "control_id": control_id,
+                    "component_id": component_id,
+                    "stride_hints": stride_hints,
+                    "summary": summary,
+                },
+            ))
+
+
+def _extract_owasp_gap_artifacts(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+    for rec in records:
+        payload = rec.payload
+        raw_gaps: Sequence[Mapping[str, Any]]
+        if isinstance(payload.get("gaps"), (list, tuple)):
+            raw_gaps = _seq_maps(payload.get("gaps"))
+        elif isinstance(payload.get("records"), (list, tuple)):
+            raw_gaps = _seq_maps(payload.get("records"))
+        elif isinstance(payload.get("items"), (list, tuple)):
+            raw_gaps = _seq_maps(payload.get("items"))
+        elif payload.get("control_id") or payload.get("id") or payload.get("summary"):
+            raw_gaps = (payload,)
+        else:
+            raw_gaps = ()
+        for idx, item in enumerate(raw_gaps):
+            gap_id = (_text(item.get("id")) or _text(item.get("gap_id"))
+                      or _text(item.get("control_id")) or f"{rec.name}#{idx}")
+            control_id = _text(item.get("control_id")) or _text(item.get("control_identity")) or gap_id
+            component_id = _text(item.get("component_id"))
+            summary = (_text(item.get("summary")) or _text(item.get("description"))
+                       or _text(item.get("message")) or f"OWASP control gap {control_id}")
+            ref = cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "declarations.owasp_control_gaps", locator=gap_id)
+            out.append(_PendingFact(
+                kind=FactKind.MITIGATION_HINT,
+                native_identity=["owasp_control_gap", control_id, component_id or "global", gap_id],
+                name=f"OWASP control gap {control_id}",
+                basis=Basis.VERIFIED_SEMANTIC,
+                reference=ref,
+                attributes={
+                    "source": "owasp_control_gaps",
+                    "state_hint": MitigationState.GAP_IDENTIFIED.value,
+                    "mitigation_kind": "owasp_control_gap",
+                    "control_id": control_id,
+                    "component_id": component_id,
+                    "path": _text(item.get("path")),
+                    "stride_hints": _normalize_strides(item.get("stride_hints"), f"{control_id} {summary}"),
+                    "summary": summary,
+                },
+            ))
+
+
+def extract_declarations(
+    view: EvidenceView,
+    reference: Reference,
+    limits: Limits,
+    *,
+    unit_id: str = "facts.declarations",
+    require_deployment_inventory: bool = False,
+) -> LaneResult:
+    """Extract deterministic declaration, dependency, tagging, CI, static-tool and OWASP facts."""
+    _ = reference  # Reserved for deterministic catalog lookups without changing caller signature.
+    pending: list[_PendingFact] = []
+    gaps: list[Mapping[str, Any]] = []
+    ledger: list[InputLedgerRow] = []
+
+    if require_deployment_inventory:
+        gaps.append(producer_gap(
+            GapCode.INPUT_UNAVAILABLE,
+            "deployment_inventory_unavailable: job_deployment_inventory is not registered or supplied",
+            unit_id=unit_id,
+            scope_id="deployment_inventory_unavailable",
+        ))
+
+    def query_entities(producer: str, output_kind: str, kinds: Sequence[str]) -> list[EvidenceRecord]:
+        readable, row, in_gaps = _open_optional_input(view, producer, output_kind, unit_id=unit_id)
+        gaps.extend(in_gaps)
+        collected: list[EvidenceRecord] = []
+        seen_ids: set[str] = set()
+        if readable:
+            for kind in kinds:
+                page = view.entities(producer, output_kind, kind, limit=limits.max_query_rows)
+                if page.truncated:
+                    gaps.append(views.truncated_gap(
+                        f"declarations.{output_kind}.{kind}", limits.max_query_rows, unit_id=unit_id))
+                for item in page.records:
+                    if item.entity_id not in seen_ids:
+                        seen_ids.add(item.entity_id)
+                        collected.append(item)
+        ledger.append(views.with_count(row, len(collected)))
+        return collected
+
+    def query_artifacts(producer: str, output_kind: str) -> list[EvidenceRecord]:
+        readable, row, in_gaps = _open_optional_input(view, producer, output_kind, unit_id=unit_id)
+        gaps.extend(in_gaps)
+        if not readable:
+            ledger.append(views.with_count(row, 0))
+            return []
+        page = view.artifacts(producer, output_kind, limit=limits.max_query_rows)
+        if page.truncated:
+            gaps.append(views.truncated_gap(
+                f"declarations.artifacts.{output_kind}", limits.max_query_rows, unit_id=unit_id))
+        ledger.append(views.with_count(row, len(page.records)))
+        return list(page.records)
+
+    # 1. Declaration symbols & security tagging
+    symbol_records = query_entities(*SYMBOLS_INPUT, ("symbol", "declaration_symbol"))
+    _extract_symbols_and_tags(symbol_records, "declaration_symbols", pending)
+
+    # 2. Target documents (STRICT: Basis.DECLARED + supplied_document only)
+    doc_records = query_entities(*DOCUMENTS_INPUT, ("document_record", "document", "api_operation", "section", "api_spec"))
+    _extract_target_documents(doc_records, pending)
+
+    # 3. Dependency intelligence & SPDX fallback/enrichment
+    dep_records = query_entities(*DEPENDENCY_INPUT, ("dependency_package", "package", "tool_observation", "review_signal"))
+    _extract_dependency_records(dep_records, pending)
+    spdx_records = query_artifacts(*SPDX_INPUT)
+    _extract_spdx_artifacts(spdx_records, pending)
+
+    # 4. Security tagging
+    tag_records = query_entities(*TAGS_INPUT, ("tag_assignment", "security_tag", "tag"))
+    _extract_symbols_and_tags(tag_records, "tag_assignments", pending)
+
+    # 5. CI configuration analysis
+    ci_obs = query_entities(*CI_OBSERVATIONS_INPUT, ("tool_observation", "ci_observation", "workflow", "observation"))
+    ci_find = query_entities(*CI_FINDINGS_INPUT, ("finding_package", "ci_finding", "finding", "observation"))
+    _extract_ci_records(ci_obs, ci_find, pending)
+
+    # 6. Static tool observations
+    static_obs = query_entities(*STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"))
+    _extract_static_observations(static_obs, pending)
+
+    # 7. OWASP workbench shards & control gaps
+    readable_owasp, owasp_row, owasp_gaps = _open_optional_input(view, *OWASP_WORKBENCH_INPUT, unit_id=unit_id)
+    gaps.extend(owasp_gaps)
+    owasp_read = 0
+    if readable_owasp:
+        for family in OWASP_FAMILIES:
+            page = view.owasp_records(family, limit=limits.max_owasp_records)
+            if page.truncated:
+                gaps.append(views.truncated_gap(
+                    f"declarations.owasp.{family}", limits.max_owasp_records, unit_id=unit_id))
+            owasp_read += len(page.records)
+            _extract_owasp_records(family, page.records, pending)
+    ledger.append(views.with_count(owasp_row, owasp_read))
+
+    owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
+    _extract_owasp_gap_artifacts(owasp_gap_artifacts, pending)
+
+    facts = _merge_pending(pending, limits)
+    facts.sort(key=lambda fact: (
+        BASIS_PRECEDENCE.index(fact.basis),
+        fact.kind.value,
+        canonical_sha256(fact.native_identity),
+    ))
+    if len(facts) > limits.max_declaration_records:
+        facts = facts[:limits.max_declaration_records]
+        gaps.append(views.truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
+    facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
+    return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))

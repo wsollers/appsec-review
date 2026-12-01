@@ -1,0 +1,422 @@
+"""Focused unit tests for ``extract_declarations`` (Wave 1 Chunk A — ``facts.declarations``)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from appsec_review.threat_model.contract import (
+    AssetKind,
+    AssetSensitivity,
+    AssumptionCategory,
+    AssumptionState,
+    Basis,
+    BoundaryKind,
+    EvidenceRecord,
+    FactKind,
+    InputState,
+    Limits,
+    MitigationState,
+    Publication,
+    RoleKind,
+    SecurityProperty,
+    Stride,
+    TrustLevel,
+    canonical_sha256,
+)
+from appsec_review.threat_model.lanes import extract_declarations
+from appsec_review.threat_model.reference import load_reference
+from tests.test_threat_model_index_view import CATALOG, Run, admitted, entity
+from tests.threat_model_support import FakeEvidenceView, record, span
+from appsec_review.retrieval import EntityKind
+from appsec_review.storage import atomic_json
+
+ROOT = Path(__file__).resolve().parents[1]
+REF = load_reference(ROOT)
+
+
+def _artifact_record(producer: str, output_kind: str, path: str, payload: dict, *, sha: str = "d" * 64) -> EvidenceRecord:
+    return EvidenceRecord(
+        entity_id=path,
+        entity_kind=output_kind,
+        name=Path(path).name,
+        payload=payload,
+        publication=Publication(producer, output_kind, None, None, sha),
+    )
+
+
+def _owasp_record(family: str, rec_name: str, payload: dict, *,
+                  shard_path: str | None = None, sha: str = "e" * 64) -> EvidenceRecord:
+    rel = shard_path or f"data/indexes/owasp/{family}/shard-0000.json"
+    return EvidenceRecord(
+        entity_id=rel,
+        entity_kind=f"owasp_{family}",
+        name=rec_name,
+        payload=payload,
+        publication=Publication("job_owasp_control_assessment", "owasp_workbench", "owasp", family, sha),
+    )
+
+
+def test_deployment_inventory_gap_is_emitted_only_when_required() -> None:
+    view = FakeEvidenceView()
+    default_res = extract_declarations(view, REF, Limits())
+    assert default_res.facts == ()
+    assert default_res.gaps == ()
+    assert len(default_res.ledger) == 10
+    assert all(row.state is InputState.ABSENT for row in default_res.ledger)
+
+    required_res = extract_declarations(view, REF, Limits(), require_deployment_inventory=True)
+    assert len(required_res.gaps) == 1
+    gap = required_res.gaps[0]
+    assert gap["code"] == "input_unavailable"
+    assert gap["unit_id"] == "facts.declarations"
+    assert "deployment_inventory_unavailable" in gap["reason"]
+
+
+def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundaries_and_risks() -> None:
+    view = FakeEvidenceView().add(
+        record(
+            "job_dependency_intelligence",
+            "dependency_context",
+            "dependency_package",
+            "dep:psycopg",
+            {"name": "psycopg2-binary", "component_id": "comp-backend"},
+        ),
+        record(
+            "job_dependency_intelligence",
+            "dependency_context",
+            "dependency_package",
+            "dep:auth0",
+            {"name": "auth0-python", "component_id": "comp-auth", "vulnerabilities": ["GHSA-1234"]},
+        ),
+        record(
+            "job_dependency_intelligence",
+            "dependency_context",
+            "review_signal",
+            "dep:signal:redis",
+            {"package_name": "redis", "component_id": "comp-cache", "summary": "Unpinned redis client advisory"},
+        ),
+    ).add_artifact(
+        _artifact_record(
+            "job_dependency_intelligence",
+            "native_spdx",
+            "data/jobs/job_dependency_intelligence/attempts/attempt_0001/steps/publication/tasks/publish_sbom/bom.spdx.json",
+            {
+                "spdxVersion": "SPDX-2.3",
+                "packages": [
+                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing"},
+                    {"SPDXID": "SPDXRef-kafka", "name": "confluent-kafka", "component_id": "comp-events"},
+                ],
+            },
+        )
+    )
+
+    res = extract_declarations(view, REF, Limits())
+    assert res.gaps == ()
+
+    stores = {f.attributes["name"]: f for f in res.facts if f.kind is FactKind.DATA_STORE}
+    assert stores["psycopg2-binary"].attributes["store_type"] == "sql"
+    assert stores["redis"].attributes["store_type"] == "cache"
+    assert stores["confluent-kafka"].attributes["store_type"] == "queue"
+
+    externals = {f.attributes["name"]: f for f in res.facts if f.kind is FactKind.EXTERNAL_ENTITY}
+    assert externals["auth0-python"].attributes["entity_type"] == "idp"
+    assert externals["stripe"].attributes["entity_type"] == "third_party_api"
+    # SPDX citations must be run_artifact citations carrying the package SPDXID locator
+    assert externals["stripe"].evidence[0].kind == "run_artifact"
+    assert externals["stripe"].evidence[0].locator == "SPDXRef-stripe"
+
+    boundaries = {f.attributes["boundary_kind"] for f in res.facts if f.kind is FactKind.BOUNDARY_HINT}
+    assert boundaries == {BoundaryKind.STORAGE.value, BoundaryKind.SUPPLY_CHAIN.value}
+
+    mit_gaps = [f for f in res.facts if f.kind is FactKind.MITIGATION_HINT]
+    assert len(mit_gaps) == 2
+    assert all(f.attributes["state_hint"] == MitigationState.GAP_IDENTIFIED.value for f in mit_gaps)
+
+    assumptions = [f for f in res.facts if f.kind is FactKind.ASSUMPTION_HINT]
+    assert len(assumptions) == 2
+    assert all(f.attributes["category"] == AssumptionCategory.EXTERNAL_DEPENDENCY.value for f in assumptions)
+    assert all(f.attributes["state"] == AssumptionState.UNVERIFIED_STATIC_SCOPE.value for f in assumptions)
+
+
+def test_target_documents_enforce_declared_basis_supplied_document_and_never_evidence_found() -> None:
+    doc_path = "docs/security-architecture.md"
+    api_path = "openapi/public-v1.yaml"
+    view = FakeEvidenceView().add(
+        record(
+            "job_target_catalog",
+            "target_documents",
+            "document",
+            "doc:sec-arch",
+            {
+                "path": doc_path,
+                "component_id": "comp-core",
+                "roles": [{"name": "Tenant Admin", "kind": "administrator", "trust_level": "privileged"}],
+                "data_stores": [{"name": "CustomerLedgerDB", "store_type": "sql"}],
+                "external_systems": [{"name": "CorporateOkta", "entity_type": "idp"}],
+                "assets": [{"name": "MasterSigningKey", "asset_kind": "cryptographic_key", "sensitivity": "restricted"}],
+                "assumptions": [{"category": "deployment", "statement": "Ingress terminates mTLS at Envoy"}],
+                # Hostile/optimistic target-owned control claim: must NEVER become MITIGATION_HINT evidence_found!
+                "controls": [{"name": "WAF blocks all SQLi", "statement": "All SQL injection is mitigated by WAF"}],
+            },
+            at=span(doc_path, 1, 40),
+        ),
+        record(
+            "job_target_catalog",
+            "target_documents",
+            "api_operation",
+            "doc:openapi:health",
+            {"path": api_path, "operation_id": "getPublicStatus", "auth": "none"},
+            at=span(api_path, 10, 20),
+        ),
+    )
+
+    res = extract_declarations(view, REF, Limits())
+    assert res.facts
+    for fact in res.facts:
+        # Trust invariant: EVERY fact and citation from target_documents is Basis.DECLARED with supplied_document
+        assert fact.basis is Basis.DECLARED
+        assert all(ev.basis is Basis.DECLARED for ev in fact.evidence)
+        assert fact.attributes["supplied_document"] in {doc_path, api_path}
+        assert not (
+            fact.kind is FactKind.MITIGATION_HINT
+            and fact.attributes.get("state_hint") == MitigationState.EVIDENCE_FOUND.value
+        )
+
+    kinds = {fact.kind for fact in res.facts}
+    assert kinds == {
+        FactKind.ROLE_HINT,
+        FactKind.DATA_STORE,
+        FactKind.EXTERNAL_ENTITY,
+        FactKind.ASSET_HINT,
+        FactKind.ASSUMPTION_HINT,
+    }
+    assumptions = [f for f in res.facts if f.kind is FactKind.ASSUMPTION_HINT]
+    assert len(assumptions) == 2
+    assert all(f.attributes["declared_state"] == "declared" for f in assumptions)
+    assert all(f.attributes["state"] == AssumptionState.UNVERIFIED_STATIC_SCOPE.value for f in assumptions)
+
+
+def test_symbols_tags_ci_and_static_observations_emit_grounded_hints() -> None:
+    view = FakeEvidenceView().add(
+        record(
+            "job_target_catalog",
+            "declaration_symbols",
+            "symbol",
+            "sym:admin_rbac",
+            {"symbol": "require_admin_rbac", "component_id": "comp-admin"},
+            at=span("src/auth/rbac.py", 12),
+        ),
+        record(
+            "job_target_catalog",
+            "declaration_symbols",
+            "symbol",
+            "sym:user_repo",
+            {"symbol": "UserPiiRepository", "component_id": "comp-users"},
+            at=span("src/db/users_repo.py", 30),
+        ),
+        record(
+            "job_security_tagging",
+            "tag_assignments",
+            "tag_assignment",
+            "tag:jwt_secret",
+            {"symbol": "load_signing_private_key", "tag": "crypto.private_key", "component_id": "comp-auth"},
+            at=span("src/auth/keys.py", 8),
+        ),
+        record(
+            "job_ci_configuration_analysis",
+            "ci_observations",
+            "ci_observation",
+            "ci:obs:release",
+            {"workflow": "release.yml", "runner": "ubuntu-latest", "permissions": "contents: write", "registry": "ghcr.io"},
+            at=span(".github/workflows/release.yml", 1),
+        ),
+        record(
+            "job_ci_configuration_analysis",
+            "ci_findings",
+            "ci_finding",
+            "ci:find:unpinned",
+            {"rule_id": "ci.unpinned_action", "summary": "Third-party GitHub Action is not pinned to a commit SHA"},
+            at=span(".github/workflows/release.yml", 24),
+        ),
+        record(
+            "job_evidence_collection",
+            "static_tool_observations",
+            "observation",
+            "obs:secret:1",
+            {"rule_id": "gitleaks.aws-access-token", "category": "secret", "summary": "Hardcoded AWS token"},
+            at=span("src/config/dev.env", 4),
+        ),
+        record(
+            "job_evidence_collection",
+            "static_tool_observations",
+            "observation",
+            "obs:sast:sqli",
+            {"rule_id": "semgrep.raw-sql", "cwe": "CWE-89", "summary": "Unparameterized SQL query construction"},
+            at=span("src/db/raw.py", 55),
+        ),
+    )
+
+    res = extract_declarations(view, REF, Limits())
+    roles = [f for f in res.facts if f.kind is FactKind.ROLE_HINT]
+    role_kinds = {f.attributes["role_kind"] for f in roles}
+    assert RoleKind.PRIVILEGED_ADMINISTRATOR.value in role_kinds
+    assert RoleKind.BUILD_AUTOMATION.value in role_kinds
+
+    assets = [f for f in res.facts if f.kind is FactKind.ASSET_HINT]
+    asset_kinds = {f.attributes["asset_kind"]: f for f in assets}
+    assert asset_kinds[AssetKind.CRYPTOGRAPHIC_MATERIAL.value].attributes["sensitivity"] == AssetSensitivity.RESTRICTED_SECRET.value
+    assert asset_kinds[AssetKind.CREDENTIAL_SECRET.value].basis is Basis.OBSERVED_SYNTAX
+    assert asset_kinds[AssetKind.APPLICATION_DATA.value].attributes["sensitivity"] == AssetSensitivity.CONFIDENTIAL.value
+
+    mit_by_rule = {f.attributes.get("rule_id"): f for f in res.facts if f.kind is FactKind.MITIGATION_HINT}
+    assert mit_by_rule["ci.unpinned_action"].attributes["stride_hints"] == (
+        Stride.TAMPERING.value, Stride.ELEVATION_OF_PRIVILEGE.value,
+    )
+    assert mit_by_rule["gitleaks.aws-access-token"].attributes["stride_hints"] == (
+        Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value,
+    )
+    assert Stride.TAMPERING.value in mit_by_rule["semgrep.raw-sql"].attributes["stride_hints"]
+
+
+def test_owasp_workbench_and_control_gaps_emit_pass_partial_fail_mitigations_and_assumptions() -> None:
+    view = FakeEvidenceView().add_owasp(
+        "component-classification",
+        _owasp_record("component-classification", "comp-auth-cls", {
+            "component_id": "comp-auth",
+            "component_name": "AuthService",
+            "classifications": ["authentication", "session_token"],
+            "role_kind": "authenticated_user",
+            "summary": "Handles JWT authentication and session issuance",
+        }),
+    ).add_owasp(
+        "control-result",
+        _owasp_record("control-result", "cr-pass", {
+            "control_id": "ASVS-V2.1.1",
+            "component_id": "comp-auth",
+            "outcome": "pass",
+            "summary": "Argon2id password hashing verified",
+        }),
+        _owasp_record("control-result", "cr-partial", {
+            "control_id": "ASVS-V3.3.1",
+            "component_id": "comp-auth",
+            "status": "partial",
+            "summary": "Logout invalidates access token cookie but refresh rotation is incomplete",
+        }),
+        _owasp_record("control-result", "cr-fail", {
+            "control_id": "ASVS-V4.1.3",
+            "component_id": "comp-admin",
+            "verdict": "fail",
+            "summary": "Admin endpoint missing tenant-level authorization check",
+        }),
+    ).add_owasp(
+        "finding-package",
+        _owasp_record("finding-package", "fp-001", {
+            "control_id": "ASVS-V5.3.4",
+            "component_id": "comp-db",
+            "summary": "String-concatenated SQL query in reporting endpoint",
+        }),
+    ).add_artifact(
+        _artifact_record(
+            "job_owasp_control_assessment",
+            "owasp_control_gaps",
+            "data/jobs/job_owasp_control_assessment/attempts/attempt_0001/artifacts/owasp-control-gaps/gaps.json",
+            {"gaps": [{"id": "cg-001", "control_id": "ASVS-V7.1.1", "component_id": "comp-audit",
+                       "summary": "Security login failures are not logged"}]},
+        )
+    )
+
+    res = extract_declarations(view, REF, Limits())
+    assert res.gaps == ()
+
+    # Every OWASP citation uses cite_artifact (kind == "run_artifact") with record locator
+    for fact in res.facts:
+        for ev in fact.evidence:
+            assert ev.kind == "run_artifact"
+            assert ev.locator is not None
+
+    mit_by_ctrl = {f.attributes.get("control_id"): f for f in res.facts if f.kind is FactKind.MITIGATION_HINT}
+    assert mit_by_ctrl["ASVS-V2.1.1"].basis is Basis.VERIFIED_SEMANTIC
+    assert mit_by_ctrl["ASVS-V2.1.1"].attributes["state_hint"] == MitigationState.EVIDENCE_FOUND.value
+    assert mit_by_ctrl["ASVS-V3.3.1"].attributes["state_hint"] == MitigationState.PARTIALLY_MITIGATED.value
+    assert mit_by_ctrl["ASVS-V4.1.3"].attributes["state_hint"] == MitigationState.GAP_IDENTIFIED.value
+    assert mit_by_ctrl["ASVS-V5.3.4"].attributes["state_hint"] == MitigationState.GAP_IDENTIFIED.value
+    assert mit_by_ctrl["ASVS-V7.1.1"].attributes["state_hint"] == MitigationState.GAP_IDENTIFIED.value
+
+    assump_by_ctrl = {
+        f.attributes.get("control_id"): f
+        for f in res.facts
+        if f.kind is FactKind.ASSUMPTION_HINT and f.attributes.get("control_id")
+    }
+    assert assump_by_ctrl["ASVS-V2.1.1"].attributes["state"] == AssumptionState.EVIDENCE_SUPPORTED.value
+    assert assump_by_ctrl["ASVS-V4.1.3"].attributes["state"] == AssumptionState.CONTRADICTED_BY_EVIDENCE.value
+
+
+def test_partial_upstream_and_bounds_emit_structured_producer_gaps() -> None:
+    view = FakeEvidenceView()
+    for idx in range(4):
+        view.add(record(
+            "job_evidence_collection",
+            "static_tool_observations",
+            "observation",
+            f"obs:{idx}",
+            {"rule_id": f"rule.{idx}", "summary": f"SQL injection finding {idx}"},
+            at=span("src/app.py", idx + 1),
+        ))
+    view.set_status("job_evidence_collection", "static_tool_observations", InputState.PARTIAL,
+                    coverage="partial", upstream_gap_count=2)
+    for idx in range(3):
+        view.add_owasp("control-result", _owasp_record(
+            "control-result", f"cr-{idx}", {"control_id": f"ASVS-V2.1.{idx + 1}", "outcome": "fail", "summary": "gap"},
+        ))
+
+    limits = Limits(max_query_rows=2, max_owasp_records=2, max_declaration_records=3)
+    res = extract_declarations(view, REF, limits)
+    assert len(res.facts) == 3
+    # Deterministic sort check: (fact.kind.value, canonical_sha256(fact.native_identity))
+    sort_keys = [(f.kind.value, canonical_sha256(f.native_identity)) for f in res.facts]
+    assert sort_keys == sorted(sort_keys)
+
+    codes_and_scopes = {(g["code"], g["scope_id"]) for g in res.gaps}
+    assert ("producer_reported_gap", "job_evidence_collection/static_tool_observations") in codes_and_scopes
+    assert ("truncated", "declarations.static_tool_observations.observation") in codes_and_scopes
+    assert ("truncated", "declarations.owasp.control-result") in codes_and_scopes
+    assert ("truncated", "declarations.max_declaration_records") in codes_and_scopes
+
+
+def test_extract_declarations_end_to_end_over_real_index_evidence_view_resolves_all_citations(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    doc_entity = entity(
+        EntityKind.DOCUMENT_RECORD,
+        "doc-arch",
+        {
+            "path": "docs/threat-notes.md",
+            "roles": [{"name": "Operator", "kind": "operator"}],
+            "assumptions": [{"category": "crypto", "statement": "TLS 1.3 enforced on ingress"}],
+        },
+        name="threat-notes.md",
+        line=5,
+        path="docs/threat-notes.md",
+    )
+    sym_entity = entity(
+        EntityKind.SYMBOL,
+        "sym-auth",
+        {"symbol": "verify_admin_session_token", "component_id": "comp-web"},
+        name="verify_admin_session_token",
+        line=18,
+        path="src/auth.c",
+    )
+    run.accept_catalog(documents=[doc_entity], analysis=[sym_entity])
+
+    owasp_shard = run.root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(owasp_shard, {
+        "schema": "appsec-review/owasp-index-shard/1",
+        "family": "control-result",
+        "target_snapshot": "target-sha256:" + "7" * 64,
+        "records": [{"id": "cr-1", "control_id": "ASVS-V2.2.1", "outcome": "pass", "summary": "Anti-automation active"}],
+    })
+    run.accept_artifacts("job_owasp_control_assessment", [owasp_shard])
+
+    with admitted(run):
+        view = run.view()
+        res = extract_declarations(view, REF, Limits())
+        assert res.facts
+        assert all(view.resolves(ev) for fact in res.facts for ev in fact.evidence)
