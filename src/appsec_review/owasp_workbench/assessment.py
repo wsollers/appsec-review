@@ -29,6 +29,14 @@ from .standards import digest
 TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 OUTCOMES = {"satisfied", "not_satisfied", "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/4"
+DEFAULT_MAX_REQUESTS_PER_TURN = 8
+MAX_REQUESTS_PER_TURN_CEILING = 20
+
+
+def _max_requests_per_turn(settings: OwaspSettings | None = None) -> int:
+    if settings is None:
+        return DEFAULT_MAX_REQUESTS_PER_TURN
+    return min(max(DEFAULT_MAX_REQUESTS_PER_TURN, int(settings.max_queries)), MAX_REQUESTS_PER_TURN_CEILING)
 
 
 def _clean(value: Any) -> Any:
@@ -84,20 +92,51 @@ def _locator(value: object, *, optional: bool = False) -> None:
         raise ValueError("OWASP citation locator kind is invalid")
 
 
-def _validate_retrieval(proposal: Mapping[str, Any]) -> None:
+def _validate_retrieval(proposal: Mapping[str, Any], *,
+                        max_requests: int = DEFAULT_MAX_REQUESTS_PER_TURN) -> None:
+    expected_keys = {"schema", "action", "requests"}
+    if set(proposal) != expected_keys or proposal.get("schema") != TURN_SCHEMA or proposal.get("action") != "retrieve":
+        if "retrieve" in proposal and "requests" not in proposal:
+            raise ValueError(
+                f'OWASP retrieve turn must place "requests" at top level '
+                f'({{"schema": "{TURN_SCHEMA}", "action": "retrieve", "requests": [...]}}), '
+                f'not nested under "retrieve"'
+            )
+        unexpected = sorted(str(key) for key in set(proposal) - expected_keys)
+        missing = sorted(expected_keys - set(proposal))
+        details = []
+        if unexpected:
+            details.append(f"unexpected keys {unexpected}")
+        if missing:
+            details.append(f"missing keys {missing}")
+        suffix = f" ({'; '.join(details)})" if details else ""
+        raise ValueError(
+            'OWASP retrieve turn must have exact top-level keys {"schema", "action", "requests"}' + suffix
+        )
     requests = proposal.get("requests")
-    if (set(proposal) != {"schema", "action", "requests"} or not isinstance(requests, list)
-            or not 1 <= len(requests) <= 8):
-        raise ValueError("OWASP retrieval requests must be a bounded array")
+    if not isinstance(requests, list):
+        raise ValueError("OWASP retrieval requests must be a JSON array")
+    if not requests:
+        raise ValueError(f"OWASP retrieval requests must contain 1..{max_requests} items, got 0")
+    if len(requests) > max_requests:
+        raise ValueError(
+            f"OWASP retrieval requests length {len(requests)} exceeds per-turn limit {max_requests} (1..{max_requests})"
+        )
     for query in requests:
         if not isinstance(query, Mapping) or set(query) != {"source_identity", "locator"}:
-            raise ValueError("OWASP retrieval request has an invalid shape")
+            raise ValueError('OWASP retrieval request must have exact keys {"source_identity", "locator"}')
         _text(query["source_identity"], "source_identity")
         _locator(query["locator"], optional=True)
 
 
 def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]) -> None:
     if set(proposal) != {"schema", "action", "results"} or proposal.get("schema") != TURN_SCHEMA or proposal["action"] != "final":
+        if "final" in proposal and "results" not in proposal:
+            raise ValueError(
+                f'OWASP final turn must place "results" at top level '
+                f'({{"schema": "{TURN_SCHEMA}", "action": "final", "results": [...]}}), '
+                f'not nested under "final"'
+            )
         raise ValueError("OWASP final response does not match the turn contract")
     results = proposal["results"]
     expected = {package["row_id"]: {item["obligation_id"] for item in package["proof_obligations"]
@@ -213,13 +252,26 @@ def _rebind(proposal: Mapping[str, Any], resolver: EvidenceResolver,
 
 _CONTRACT = {
     "schema": TURN_SCHEMA, "actions": ["retrieve", "final"],
-    "retrieve": {"requests": [{"source_identity": "an allowed expansion identity", "locator": None}]},
-    "final": {"results": [{"row_id": "supplied row id", "obligations": [{
-        "obligation_id": "supplied supported obligation id", "subject_id": "supplied subject id",
-        "outcome": "satisfied|not_satisfied|cannot_verify", "rationale": "concise reasoning",
-        "supporting": [], "contradictory": [], "assumptions": [], "evidence_requests": [],
-        "hypotheses": [], "limitations": [],
-    }]}]}, "citation": "Copy a complete typed reference from accepted evidence or expansion.",
+    "top_level_rule": (
+        'Return one top-level JSON object with exact keys {"schema", "action", "requests"} for retrieve '
+        'or {"schema", "action", "results"} for final; never nest under "retrieve" or "final" wrapper keys.'
+    ),
+    "retrieve": {
+        "schema": TURN_SCHEMA,
+        "action": "retrieve",
+        "requests": [{"source_identity": "an allowed expansion identity", "locator": None}],
+    },
+    "final": {
+        "schema": TURN_SCHEMA,
+        "action": "final",
+        "results": [{"row_id": "supplied row id", "obligations": [{
+            "obligation_id": "supplied supported obligation id", "subject_id": "supplied subject id",
+            "outcome": "satisfied|not_satisfied|cannot_verify", "rationale": "concise reasoning",
+            "supporting": [], "contradictory": [], "assumptions": [], "evidence_requests": [],
+            "hypotheses": [], "limitations": [],
+        }]}],
+    },
+    "citation": "Copy a complete typed reference from accepted evidence or expansion.",
     "hypothesis": {"mechanism": "concrete potential failure mechanism",
                    "severity": "unknown|info|low|medium|high|critical", "ship_blocking": False},
 }
@@ -228,12 +280,18 @@ _CONTRACT = {
 def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, guidance: Mapping[str, str],
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
-             part: int | None) -> ReviewModelRequest:
+             part: int | None, repair_errors: Sequence[str] = ()) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
-    task = {"mode": "assessment", **_clean(view), "contract": _CONTRACT,
-            "capability_limits": {"max_queries": settings.max_queries, "max_turns": settings.max_turns,
+    max_requests = _max_requests_per_turn(settings)
+    remaining_queries = max(0, settings.max_queries - queries)
+    task = {"mode": "assessment", **_clean(view),
+            "contract": {**_CONTRACT, "max_requests_per_turn": max_requests},
+            "capability_limits": {"max_queries": settings.max_queries,
+                                  "max_requests_per_turn": max_requests,
+                                  "max_turns": settings.max_turns,
                                   "max_source_lines": settings.max_source_lines},
-            "remaining_budget": {"remaining_queries": max(0, settings.max_queries - queries),
+            "remaining_budget": {"remaining_queries": remaining_queries,
+                                 "max_requests_this_turn": min(max_requests, remaining_queries),
                                  "remaining_turns": settings.max_turns - turn,
                                  "final_required": turn + 1 == settings.max_turns
                                  or queries >= settings.max_queries}}
@@ -242,6 +300,7 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         guidance["bundle_sha256"], text, task, tuple(transcript),
         str(profile["provider"]), str(profile["model"]), str(profile["reasoning"]),
         int(profile["max_input_tokens"]), int(profile["max_output_tokens"]),
+        repair_errors=tuple(repair_errors),
         cell_id=f"owasp:{batch['batch_id']}:{role}:{turn}:{retry}" + (f":part{part}" if part is not None else ""))
 
 
@@ -424,27 +483,29 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     current_view = part.view
     max_tokens = int(profile["max_input_tokens"])
     part_tag = number if parts > 1 else None
+    max_requests = _max_requests_per_turn(settings)
     for turn in range(settings.max_turns):
         retry_reason = None
+        repair_errors: tuple[str, ...] = ()
         for retry in range(policy.attempts):
             request = _request(current_view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
-                               part=part_tag)
+                               part=part_tag, repair_errors=repair_errors)
             estimate = estimate_tokens(request)
-            if estimate > max_tokens and transcript:
+            if estimate > max_tokens and (transcript or repair_errors):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
                     estimate=lambda candidate: estimate_tokens(_request(
                         candidate, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
                         settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
-                        part=part_tag)),
+                        part=part_tag, repair_errors=repair_errors)),
                     budget=max_tokens, before=estimate)
                 if trimmed_after <= max_tokens:
                     current_view = trimmed_view
                     request = _request(current_view, batch=batch, role=role, guidance=guidance, text=text,
                                        profile=profile, settings=settings, transcript=transcript, queries=queries,
-                                       turn=turn, retry=retry, part=part_tag)
+                                       turn=turn, retry=retry, part=part_tag, repair_errors=repair_errors)
                     estimate = trimmed_after
             if estimate > max_tokens:
                 terminal = "input_budget"
@@ -497,9 +558,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     if proposal.get("action") == "final":
                         validate_final(proposal, packages)
                     elif proposal.get("action") == "retrieve":
-                        _validate_retrieval(proposal)
+                        _validate_retrieval(proposal, max_requests=max_requests)
                     else:
-                        raise ValueError("OWASP model returned an unsupported action")
+                        raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
                 except ValueError as exc:
                     raise ModelOutputError(str(exc)) from exc
                 terminal = "succeeded"
@@ -536,6 +597,10 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             except ExecutionLimit:
                 terminal = "execution_deadline"
                 break
+            if isinstance(retry_error, ModelOutputError):
+                cleaned_error = redact(str(retry_error))[0][:240]
+                if cleaned_error and cleaned_error not in repair_errors:
+                    repair_errors = (*repair_errors, cleaned_error)[-4:]
             retry_reason = failure_category(retry_error).value
         if terminal != "succeeded":
             break

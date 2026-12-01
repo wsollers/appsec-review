@@ -1329,3 +1329,44 @@ def test_sdk_jsonrpc_context_length_error_maps_to_model_token_cap(sdk):
     assert raised.value.code == "model_token_cap"
     assert failure_category(raised.value) is FailureCategory.BUDGET
     assert "secret-prompt" not in str(raised.value)
+
+
+
+def test_invalid_output_preserves_reported_usage_and_failure_class(sdk):
+    from appsec_review.inference.execution import Execution
+
+    sdk.input_tokens, sdk.output_tokens, sdk.cache_read_tokens = 14, 29, 5
+    sdk.response = "I cannot emit a JSON payload."
+    execution = Execution(timeout_seconds=10, max_calls=4)
+    with pytest.raises(ModelOutputError) as no_json:
+        execution.call(copilot_sdk.send, request(), timeout_seconds=5)
+    assert no_json.value.failure_class == "no_json_object"
+    assert no_json.value.raw_response_truncated is False
+    assert no_json.value.usage == {
+        "input_tokens": 14,
+        "output_tokens": 29,
+        "cache_tokens": 5,
+        "cache_write_tokens": None,
+    }
+    receipt = execution.receipts[-1]
+    assert receipt.usage.actual == {"input_tokens": 14, "output_tokens": 29, "cache_tokens": 5}
+    assert receipt.usage.unavailable_reason is None
+
+    sdk.response = json.dumps({"schema": "appsec-review/other/1", "x": 1})
+    with pytest.raises(ModelOutputError) as mismatch:
+        execution.call(copilot_sdk.send, request(), timeout_seconds=5)
+    assert mismatch.value.failure_class == "schema_mismatch"
+    assert execution.receipts[-1].usage.actual == {"input_tokens": 14, "output_tokens": 29, "cache_tokens": 5}
+
+    sdk.response = "x" * (2 * 1024 * 1024 + 5)
+    with pytest.raises(ModelOutputError) as oversized:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert oversized.value.raw_response_truncated is True
+    assert oversized.value.usage["output_tokens"] == 29
+
+    sdk.usage = False
+    sdk.response = "not JSON"
+    with pytest.raises(ModelOutputError) as missing_usage:
+        execution.call(copilot_sdk.send, request(), timeout_seconds=5)
+    assert missing_usage.value.usage is None
+    assert execution.receipts[-1].usage.unavailable_reason == "no_provider_response"

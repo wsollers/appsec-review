@@ -765,3 +765,148 @@ def test_incomplete_auxiliary_citation_does_not_poison_complete_primary_obligati
     )
     contra_obl = assessment.accept_obligations(package, contradicted_sat, boundary.resolver)[0]
     assert contra_obl["outcome"] == "cannot_verify" and contra_obl["gaps"]
+
+
+@pytest.mark.parametrize("burst_size", [9, 12])
+def test_twelve_query_retrieve_burst_succeeds_and_contract_discloses_turn_bound(
+    accepted, settings, tmp_path, burst_size,
+):
+    from dataclasses import replace
+
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = assessment_package(evidence)
+    settings_12 = replace(settings, max_queries=12, max_turns=4)
+    max_requests = assessment._max_requests_per_turn(settings_12)
+    assert max_requests == 12
+
+    with pytest.raises(ValueError, match='not nested under "retrieve"'):
+        assessment._validate_retrieval(
+            {"schema": assessment.TURN_SCHEMA, "action": "retrieve", "retrieve": {"requests": []}},
+            max_requests=max_requests,
+        )
+    with pytest.raises(ValueError, match="1..12 items, got 0"):
+        assessment._validate_retrieval(
+            {"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": []},
+            max_requests=max_requests,
+        )
+    with pytest.raises(ValueError, match="length 13 exceeds per-turn limit 12"):
+        assessment._validate_retrieval(
+            {
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}] * 13,
+            },
+            max_requests=max_requests,
+        )
+
+    calls = []
+
+    def infer(request, *, timeout_seconds):
+        calls.append(request)
+        if not request.transcript:
+            return ModelResult({
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "requests": [
+                    {"source_identity": evidence["reference"]["source_identity"], "locator": None}
+                ] * burst_size,
+            })
+        return ModelResult(unknown_turn(request))
+
+    result = assessment.investigate(
+        repository_root=ROOT, run_root=tmp_path / f"burst-{burst_size}", batch=BATCH, packages=[package],
+        role="control_assessor", profile=PROFILE, settings=settings_12, resolver=boundary.resolver, infer=infer,
+    )
+    assert result["status"] == "succeeded" and len(calls) == 2
+    assert result["retrieval_requests"] == burst_size
+    assert calls[0].task_input["capability_limits"]["max_requests_per_turn"] == 12
+    assert calls[0].capability_artifact_card["limits"]["max_requests_per_turn"] == 12
+    contract = calls[0].task_input["contract"]
+    assert contract["max_requests_per_turn"] == 12
+    assert set(contract["retrieve"]) == {"schema", "action", "requests"}
+    assert contract["retrieve"]["schema"] == assessment.TURN_SCHEMA
+    assert contract["retrieve"]["action"] == "retrieve"
+    assert set(contract["final"]) == {"schema", "action", "results"}
+    assert contract["final"]["schema"] == assessment.TURN_SCHEMA
+    assert contract["final"]["action"] == "final"
+
+
+def test_malformed_turn_propagates_repair_errors_across_retries_and_resets_next_turn(
+    accepted, settings, tmp_path,
+):
+    from dataclasses import replace
+    from appsec_review.owasp_workbench.batching import estimate_tokens
+
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = assessment_package(evidence)
+    package["graph_context"] = [
+        {"identity": f"graph:{idx}", "tag": "call", "payload": {"text": "g" * 300}}
+        for idx in range(6)
+    ]
+    settings_12 = replace(settings, max_queries=12, max_turns=4)
+    profile_retries = {**PROFILE, "retries": 2}
+    calls = []
+
+    def infer(request, *, timeout_seconds):
+        calls.append(request)
+        if len(calls) == 1:
+            return ModelResult({
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "retrieve": {"requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}]},
+            })
+        if len(calls) == 2:
+            return ModelResult({
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}] * 13,
+            })
+        if len(calls) == 3:
+            return ModelResult({
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}],
+            })
+        return ModelResult(unknown_turn(request))
+
+    result = assessment.investigate(
+        repository_root=ROOT, run_root=tmp_path / "repair-prop", batch=BATCH, packages=[package],
+        role="control_assessor", profile=profile_retries, settings=settings_12,
+        resolver=boundary.resolver, infer=infer,
+    )
+    assert result["status"] == "succeeded" and len(calls) == 4
+    assert calls[0].repair_errors == ()
+    assert len(calls[1].repair_errors) == 1
+    assert 'not nested under "retrieve"' in calls[1].repair_errors[0]
+    assert len(calls[2].repair_errors) == 2
+    assert "exceeds per-turn limit 12" in calls[2].repair_errors[1]
+    assert calls[3].repair_errors == ()
+    assert len(calls[3].transcript) == 2
+
+    # Also verify retry token estimation accounts for repair_errors and trims context when tight.
+    turn0_tokens = estimate_tokens(calls[0])
+    tight_budget = turn0_tokens + 5
+    tight_calls = []
+
+    def tight_infer(request, *, timeout_seconds):
+        tight_calls.append(request)
+        assert estimate_tokens(request) <= tight_budget
+        if len(tight_calls) == 1:
+            return ModelResult({
+                "schema": assessment.TURN_SCHEMA,
+                "action": "retrieve",
+                "retrieve": {"requests": []},
+            })
+        return ModelResult(unknown_turn(request))
+
+    tight_result = assessment.investigate(
+        repository_root=ROOT, run_root=tmp_path / "repair-budget", batch=BATCH, packages=[package],
+        role="control_assessor", profile={**profile_retries, "max_input_tokens": tight_budget},
+        settings=settings_12, resolver=boundary.resolver, infer=tight_infer,
+    )
+    assert tight_result["status"] == "succeeded" and len(tight_calls) == 2
+    assert "trimmed" not in tight_calls[0].task_input
+    assert tight_calls[1].repair_errors
+    assert tight_calls[1].task_input.get("trimmed") is not None

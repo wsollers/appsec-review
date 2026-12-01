@@ -36,6 +36,7 @@ def _text_from_envelope(value: Any) -> str:
 
 
 _WORKER_TURN_SCHEMA = "appsec-review/worker-turn/1"
+_OWASP_TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 _NATIVE_RESOLUTION_SCHEMA = "appsec-review/native-dependency-resolution-proposal/1"
 # The proposal's complete field set. On run 2026-11-14-0005 every one of the 79 failed native
 # resolution replies was exactly this object without a `schema` field (T-5022); the authenticated
@@ -94,10 +95,11 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
             # only this exact, unambiguous omission; conflicting or extra fields remain
             # invalid and the ordinary proposal validators still authorize every value.
             candidates.append({"schema": schema, **value})
-        elif (schema == _WORKER_TURN_SCHEMA and isinstance(value, Mapping) and "schema" not in value and
-              value.get("action") in {"retrieve", "final"}):
-            # Same rule for a review cell's turn: the authenticated request fixes the schema, the model often
-            # leaves the field out of an otherwise valid turn, and the turn validators still check every other field.
+        elif (schema in {_WORKER_TURN_SCHEMA, _OWASP_TURN_SCHEMA} and isinstance(value, Mapping) and
+              "schema" not in value and value.get("action") in {"retrieve", "final"}):
+            # Same rule for a review cell's or OWASP worker's turn: the authenticated request fixes the schema,
+            # the model often leaves the field out of an otherwise valid turn, and the turn validators still check
+            # every other field.
             candidates.append({"schema": schema, **value})
     unique = {json.dumps(value, sort_keys=True, separators=(",", ":")): value for value in candidates}
     if len(unique) != 1:

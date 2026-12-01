@@ -394,14 +394,6 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 served.add(data.model)
             if served != {request.model}:
                 raise ModelOutputError("Copilot did not confirm the exact requested model")
-            raw = data.content
-            try:
-                proposal = parse_model_payload(raw, request.schema)
-            except ModelOutputError as exc:
-                bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
-                raise ModelOutputError(str(exc), raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
-                                       rejected_output=bounded[:131072].decode("utf-8", "ignore")) from exc
-
             def counts(item):
                 return {"input_tokens": getattr(item, "input_tokens", None),
                         "output_tokens": getattr(item, "output_tokens", None),
@@ -413,6 +405,19 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                       for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
             invalid_usage = any(value is not None and token_count(value) is None
                                 for row in reports for value in row.values())
+            raw = data.content
+            try:
+                proposal = parse_model_payload(raw, request.schema)
+            except ModelOutputError as exc:
+                bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
+                raise ModelOutputError(
+                    str(exc),
+                    raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
+                    rejected_output=bounded[:131072].decode("utf-8", "ignore"),
+                    failure_class=exc.failure_class,
+                    usage=totals if usage else None,
+                    raw_response_truncated=len(bounded) > 2 * 1024 * 1024,
+                ) from exc
             result = ModelResult(proposal=proposal, **totals, raw_response=raw, served_model=request.model,
                                  served_provider="copilot-sdk",
                                  usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None)
