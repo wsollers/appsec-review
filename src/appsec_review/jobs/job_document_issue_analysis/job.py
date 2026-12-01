@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, fields
 import hashlib
+import inspect
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -10,6 +12,7 @@ from typing import Any, Mapping
 from jsonschema import Draft202012Validator
 
 from appsec_review.application_paths import application_asset
+from appsec_review.config.loader import DocumentIssueSettings
 from appsec_review.document_issues import (
     DRIFT_SCHEMA,
     SCHEMA,
@@ -37,19 +40,89 @@ UNADJUDICATED_GAP = ("document issue candidates are not adjudicated: finding pub
                      "implemented, so an empty ledger says nothing about target security")
 PROJECTION_RULE = "appsec-review/document-navigation/1"
 
+MAX_COMMENTS_PER_FILE = 2000
+MAX_COMMENT_BYTES = 16_384
+MAX_PROSE_RECORDS = 20_000
+MAX_PROSE_BYTES = 16_384
+MAX_ISSUE_RECORDS = 10_000
+
+_DOC_ISSUE_REQUIRED_KEYS = frozenset({"max_source_files", "max_source_file_bytes"})
+_DOC_ISSUE_ALLOWED_KEYS = frozenset(item.name for item in fields(DocumentIssueSettings))
+
+
+def _resolve_settings(config: Any) -> DocumentIssueSettings:
+    typed = getattr(config, "typed_settings", None)
+    settings = getattr(config, "settings", None)
+    if isinstance(typed, DocumentIssueSettings) and settings is None:
+        return typed
+    if not isinstance(settings, Mapping):
+        raise ValueError("document issue analysis requires positive bounded source settings")
+    if not _DOC_ISSUE_REQUIRED_KEYS <= set(settings) or set(settings) - _DOC_ISSUE_ALLOWED_KEYS:
+        raise ValueError("document issue analysis requires positive bounded source settings")
+    for key, value in settings.items():
+        if type(value) is not int or value < 1:
+            raise ValueError(f"document issue analysis requires positive bounded source settings: {key}")
+    base: dict[str, Any] = {}
+    if isinstance(typed, DocumentIssueSettings):
+        base.update(asdict(typed))
+    base.update(dict(settings))
+    try:
+        return DocumentIssueSettings(**base)
+    except ValueError as exc:
+        raise ValueError(f"document issue analysis requires positive bounded source settings: {exc}") from exc
+
+
+def _call_with_supported_bounds(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    sig = inspect.signature(fn)
+    if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()):
+        return fn(*args, **kwargs)
+    filtered = {key: value for key, value in kwargs.items() if key in sig.parameters}
+    return fn(*args, **filtered)
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
 
 def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[str, Any],
                         drift: Mapping[str, Any], artifact: Mapping[str, Any],
                         drift_artifact: Mapping[str, Any], *,
-                        shared: SharedArtifacts | None = None) -> Mapping[str, Any]:
+                        shared: SharedArtifacts | None = None,
+                        max_comments_per_file: int = MAX_COMMENTS_PER_FILE,
+                        max_comment_bytes: int = MAX_COMMENT_BYTES,
+                        max_prose_records: int = MAX_PROSE_RECORDS,
+                        max_prose_bytes: int = MAX_PROSE_BYTES,
+                        max_issue_records: int = MAX_ISSUE_RECORDS) -> Mapping[str, Any]:
     """Project bounded navigation records, never claims or adjudicated findings, after package assembly."""
     derived = Derived()
     derived.gap(UNADJUDICATED_GAP)
     for gap in drift["gaps"]:
         derived.gap(gap)
+    candidates = list(ledger["candidates"])
+    if len(candidates) > max_prose_records:
+        derived.gap(
+            f"document prose candidates truncated: {len(candidates) - max_prose_records} records beyond {max_prose_records}"
+        )
+        candidates = candidates[:max_prose_records]
     rows = [("drift", item["drift_id"], item) for item in drift["mismatches"]]
-    rows.extend(("mapping", item["candidate_id"], item) for item in ledger["candidates"])
-    bound = unit.job.config.settings["max_source_files"]
+    rows.extend(("mapping", item["candidate_id"], item) for item in candidates)
+    typed = _resolve_settings(unit.job.config)
+    explicit_issue_cap = (
+        max_issue_records != MAX_ISSUE_RECORDS
+        or "max_issue_records" in unit.job.config.settings
+        or typed.max_issue_records != MAX_ISSUE_RECORDS
+    )
+    effective_issue_records = (
+        max_issue_records if max_issue_records != MAX_ISSUE_RECORDS else typed.max_issue_records
+    )
+    bound = (
+        effective_issue_records
+        if explicit_issue_cap
+        else min(typed.max_source_files, effective_issue_records)
+    )
     ordered = sorted(rows, key=lambda row: (row[0], row[1]))
     if len(ordered) > bound:
         derived.gap(f"document navigation projection truncated: {len(ordered) - bound} records beyond {bound}")
@@ -74,21 +147,32 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
         if kind == "drift":
             ids = [value for value in (item["handler_source_id"], item["spec_source_id"]) if value]
             result = dict(item)
+            if isinstance(result.get("comments"), list) and len(result["comments"]) > max_comments_per_file:
+                result["comments"] = [
+                    _truncate_utf8(str(entry), max_comment_bytes) if isinstance(entry, str) else entry
+                    for entry in result["comments"][:max_comments_per_file]
+                ]
             path = item["handler_path"] or item["spec_path"]
             payload = drift_artifact
-            summary = item["summary"]
+            summary = _truncate_utf8(str(item["summary"]), max_prose_bytes)
         else:
             ids = sorted({entry["entity_id"] for entry in item["implementation_evidence"]})
             ids.extend(sorted({entry["entity_id"] for entry in item["document_evidence"]
                                if LogicalIdentity.parse(entry["entity_id"]).kind is EntityKind.DOCUMENT_RECORD}))
             result = {name: item[name] for name in ("candidate_id", "package_id", "subject", "mapping_status")}
             result["state"] = "insufficient_evidence"
-            result["document_evidence"] = item["document_evidence"][:32]
-            if len(item["document_evidence"]) > 32:
-                gaps.append(f"document evidence references truncated: {len(item['document_evidence']) - 32} omitted")
+            doc_ev_cap = min(32, max_comments_per_file)
+            result["document_evidence"] = item["document_evidence"][:doc_ev_cap]
+            if len(item["document_evidence"]) > doc_ev_cap:
+                gaps.append(
+                    f"document evidence references truncated: {len(item['document_evidence']) - doc_ev_cap} omitted"
+                )
             path = next((entry["path"] for entry in item["implementation_evidence"]), None)
             payload = artifact
-            summary = "Verify document-to-implementation mapping; no behavior conclusion"
+            summary = _truncate_utf8(
+                "Verify document-to-implementation mapping; no behavior conclusion",
+                max_prose_bytes,
+            )
             gaps.extend(gap["reason"] for gap in item["coverage_gaps"])
         if len(ids) > 32:
             gaps.append(f"document navigation source references truncated: {len(ids) - 32} omitted")
@@ -141,11 +225,7 @@ def _drift_schema_path() -> Path:
 def _validate_config(context, _result) -> None:
     if tuple(context.config.steps) != ("analysis",) or tuple(context.config.step("analysis").tasks) != ("map_and_adjudicate",):
         raise ValueError("document issue analysis topology differs from central configuration")
-    settings = context.config.settings
-    if set(settings) != {"max_source_files", "max_source_file_bytes"} or any(
-        type(settings[key]) is not int or settings[key] < 1 for key in settings
-    ):
-        raise ValueError("document issue analysis requires positive bounded source settings")
+    _resolve_settings(context.config)
 
 
 def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> None:
@@ -199,13 +279,21 @@ def build_job() -> Job:
                    and item["sha256"] == file_sha256(directory / "manifest.json")
                    for item in handoff.handoff["artifacts"]):
             raise ValueError("review package manifest is not bound to its accepted handoff")
+        typed = _resolve_settings(unit.job.config)
+        default_typed = DocumentIssueSettings(
+            max_source_files=typed.max_source_files,
+            max_source_file_bytes=typed.max_source_file_bytes,
+        )
+        effective_settings = dict(unit.job.config.settings)
+        if typed != default_typed:
+            effective_settings = asdict(typed)
         shared = SharedArtifacts.for_job(unit.job)
         releases = unit.job.review_policy.releases
         implementation_key = JOB_ID if JOB_ID in releases.values else "platform"
         reusable, miss_reason = releases.require(implementation_key, "validation")
         computation = {"accepted_manifest_sha256": core.manifest_sha256,
                        "package_manifest_sha256": file_sha256(directory / "manifest.json"),
-                       "settings": dict(unit.job.config.settings),
+                       "settings": effective_settings,
                        "schema": SCHEMA, "target_snapshot": unit.job.source_fingerprint,
                        "component_releases": {
                            key: releases.values.get(key) for key in (implementation_key, "validation")}}
@@ -215,13 +303,20 @@ def build_job() -> Job:
         unit.job.events.write("CHECKPOINT_REUSED" if hit is not None else "CHECKPOINT_MISSED",
                               unit_id=unit.unit_id, action="document-issues", fingerprint=fingerprint,
                               reason=None if hit is not None else (miss_reason or "missing"))
-        max_files = unit.job.config.settings["max_source_files"]
-        max_bytes = unit.job.config.settings["max_source_file_bytes"]
+        bound_kwargs = {
+            "max_files": typed.max_source_files,
+            "max_file_bytes": typed.max_source_file_bytes,
+            "max_comments_per_file": typed.max_comments_per_file,
+            "max_comment_bytes": typed.max_comment_bytes,
+            "max_prose_records": typed.max_prose_records,
+            "max_prose_bytes": typed.max_prose_bytes,
+            "max_issue_records": typed.max_issue_records,
+        }
         if hit is None:
-            ledger = analyze_document_hunts(core, directory, max_files=max_files, max_file_bytes=max_bytes)
+            ledger = _call_with_supported_bounds(analyze_document_hunts, core, directory, **bound_kwargs)
         else:
             value, receipt = hit
-            verify_document_issue_inputs(core, directory, max_files=max_files, max_file_bytes=max_bytes)
+            _call_with_supported_bounds(verify_document_issue_inputs, core, directory, **bound_kwargs)
             ledger = verify_document_issue_ledger(core, verify_reference(run_root, value["object"]))
         schema = json.loads(_schema_path().read_text(encoding="utf-8"))
         Draft202012Validator(schema).validate(ledger)
@@ -231,7 +326,7 @@ def build_job() -> Job:
         else:
             artifact = value["object"]
 
-        drift_report = analyze_api_spec_drift(core, max_files=max_files, max_file_bytes=max_bytes)
+        drift_report = _call_with_supported_bounds(analyze_api_spec_drift, core, **bound_kwargs)
         drift_schema = json.loads(_drift_schema_path().read_text(encoding="utf-8"))
         Draft202012Validator(drift_schema).validate(drift_report)
         drift_artifact = immutable_bytes(
@@ -239,7 +334,20 @@ def build_job() -> Job:
             f"data/document-issues/{unit.job.attempt_id}/drift-issues.json",
             canonical_json(drift_report),
         )
-        projection = _publish_projection(unit, core, ledger, drift_report, artifact, drift_artifact, shared=shared)
+        projection = _publish_projection(
+            unit,
+            core,
+            ledger,
+            drift_report,
+            artifact,
+            drift_artifact,
+            shared=shared,
+            max_comments_per_file=typed.max_comments_per_file,
+            max_comment_bytes=typed.max_comment_bytes,
+            max_prose_records=typed.max_prose_records,
+            max_prose_bytes=typed.max_prose_bytes,
+            max_issue_records=typed.max_issue_records,
+        )
 
         unit.job.events.write("DOCUMENT_ISSUES_PUBLISHED", **ledger["counts"])
         unit.job.events.write(

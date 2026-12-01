@@ -94,8 +94,12 @@ synthetic integration exercise, visibly qualification-only, with no production-e
 
 All keys live under `[jobs.job_owasp_control_assessment.settings]` in `appsec-review.toml`.
 The closed typed settings parser rejects missing required keys, unknown keys and out-of-range
-values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records` and
-`source_dispositions` are optional and receive their typed defaults.
+values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records`,
+`min_requests_per_turn`, `max_requests_per_turn`, `max_text_chars`, `max_list_items`,
+`max_citations`, `max_hypotheses`, `max_obligations_per_batch`,
+`high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, and
+`source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
+and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the job section).
 
 | Key | Default | Allowed | Meaning |
 |---|---|---|---|
@@ -117,6 +121,15 @@ values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records` and
 | `max_batches` | 200 | 1–10000 | Admitted validation batches; excluded work remains gaps |
 | `max_turns` | 4 | 1–16 | Turns per bounded investigation |
 | `max_queries` | 12 | 1–100 | Model-requested retrieval budget per investigation |
+| `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
+| `max_requests_per_turn` | 12 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
+| `max_text_chars` | 4000 | 128–65536 | Maximum UTF-8 characters per final-turn rationale/summary string; disclosed in `capability_limits` |
+| `max_list_items` | 20 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`, `blocking_conditions`); disclosed in `capability_limits` |
+| `max_citations` | 12 | 1–100 | Maximum citations per subject assessment or hypothesis; disclosed in `capability_limits` |
+| `max_hypotheses` | 4 | 1–32 | Maximum adverse finding hypotheses per control-component row; disclosed in `capability_limits` |
+| `max_obligations_per_batch` | 48 | 1–512 | Total subject obligations permitted per batch before splitting |
+| `high_reasoning_tokens_per_subject` | 1250 | 50–20000 | Output-token reserve per subject obligation when computing output-safe batch splits on high/xhigh/max reasoning models |
+| `standard_tokens_per_subject` | 250 | 50–20000 | Output-token reserve per subject obligation when computing output-safe batch splits on standard reasoning models |
 | `dynamic_authorized` | false | boolean | Authorization policy, not adapter availability; no runtime/manual evidence adapter is implemented |
 | `model.*` | enabled, `claude-cli`, `claude-haiku-5-5`, `medium`, 24000 / 6000 tokens, 120 s, 1 retry | complete selected model profile | Worker policy; separate job-level gate controls dispatch |
 | `models.reviewer.*` | same as worker | complete selected model profile | Separate fresh request context using original evidence, no prior worker answer/transcript |
@@ -252,18 +265,28 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
+| `settings.high_reasoning_tokens_per_subject` | `1250` | coverage | 50..20000; exact parser/cross-field bounds† |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_batches` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_citations` | `12` | coverage | 1..100; exact parser/cross-field bounds† |
 | `settings.max_components` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_components_per_batch` | `5` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_discovery_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_discovery_files` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_evidence_per_component` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_hypotheses` | `4` | coverage | 1..32; exact parser/cross-field bounds† |
+| `settings.max_list_items` | `20` | coverage | 1..200; exact parser/cross-field bounds† |
+| `settings.max_obligations_per_batch` | `48` | coverage | 1..512; exact parser/cross-field bounds† |
 | `settings.max_queries` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.max_source_lines` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_subjects_per_control` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_tag_records` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_text_chars` | `4000` | coverage | 128..65536; exact parser/cross-field bounds† |
 | `settings.max_turns` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.model.max_input_tokens` | `24000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `6000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.retries` | `1` | coverage | integer >=0; exact parser/cross-field bounds† |
@@ -272,6 +295,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.reviewer.max_output_tokens` | `6000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.models.reviewer.retries` | `1` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.models.reviewer.timeout_seconds` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.standard_tokens_per_subject` | `250` | coverage | 50..20000; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

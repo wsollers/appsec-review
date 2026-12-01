@@ -223,7 +223,12 @@ Assessment dispatches actual configured `Infer` requests over bounded packages. 
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are
-validated inside the existing model-output retry boundary. Exhausted retries preserve the original
+validated inside the existing model-output retry boundary. Per-turn retrieval request bounds
+(`min_requests_per_turn`, `max_requests_per_turn`) and final-turn text, list, citation and
+hypothesis ceilings are configured in `[jobs.job_owasp_control_assessment.settings]` (inheriting
+from `[turn_limits]` when omitted) and disclosed in the prompt `contract`, `capability_limits`,
+`remaining_budget` and `Capability & Artifact Cards` so no invisible post-call threshold is
+enforced against the model. Exhausted retries preserve the original
 validation reason as a row gap rather than throwing away earlier batches in the cell.
 
 - `not_satisfied` is a scoped adverse assessment, **not an exploitable vulnerability**.

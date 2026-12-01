@@ -55,11 +55,18 @@ class HuntingSettings:
     max_areas: int = 8
     planner_profile: str = "planner"
     brief_bounds: BriefBounds = BriefBounds()
+    max_mission_chars: int = 1000
+    max_text_chars: int = 2400
 
     def __post_init__(self) -> None:
         if not isinstance(self.enabled, bool):
             raise ValueError("hunting.enabled must be a Boolean")
-        for name, low, high in (("agents", 1, 64), ("max_areas", 1, 64)):
+        for name, low, high in (
+            ("agents", 1, 64),
+            ("max_areas", 1, 64),
+            ("max_mission_chars", 16, 4096),
+            ("max_text_chars", 16, 8192),
+        ):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"hunting.{name} must be an integer between {low} and {high}")
@@ -88,10 +95,21 @@ class HuntingSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
     def record(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "agents": self.agents, "max_areas": self.max_areas,
-                "planner_profile": self.planner_profile,
-                "brief_bounds": {"max_functions": self.brief_bounds.max_functions,
-                                 "max_files": self.brief_bounds.max_files, "max_leads": self.brief_bounds.max_leads}}
+        return {
+            "enabled": self.enabled,
+            "agents": self.agents,
+            "max_areas": self.max_areas,
+            "planner_profile": self.planner_profile,
+            "brief_bounds": {
+                "max_functions": self.brief_bounds.max_functions,
+                "max_files": self.brief_bounds.max_files,
+                "max_leads": self.brief_bounds.max_leads,
+            },
+            "max_mission_chars": self.max_mission_chars,
+            "max_text_chars": self.max_text_chars,
+        }
 
 
-__all__ = ["BriefBounds", "HuntingSettings"]
+HuntPlanningSettings = HuntingSettings
+
+__all__ = ["BriefBounds", "HuntPlanningSettings", "HuntingSettings"]

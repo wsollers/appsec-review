@@ -783,3 +783,136 @@ def test_validate_patch_semantic_adapter_and_integrity_branches(tmp_path: Path, 
                 {"load.verify_inputs": out_load, "assess.validate": out_val},
             )
         )
+
+
+def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "run-val-33"
+    ws = root / "data" / "workspace"
+    primary_path = "native/src/parse.c"
+    src_file = ws / primary_path
+    src_file.parent.mkdir(parents=True, exist_ok=True)
+    src_text = "void p(char *s) {\n  char b[8];\n  strcpy(b, s);\n}\n"
+    src_file.write_text(src_text, encoding="utf-8")
+    sha = hashlib.sha256(src_file.read_bytes()).hexdigest()
+    ws_manifest = {primary_path: sha}
+    builds = support.builds_for(root, ws, ws_manifest)
+
+    relations = [{"relation_id": f"evrel-{idx}", "entity_id": f"entity-{idx}"} for idx in range(1, 34)]
+    projection_ref = _write(root, "projection.json", {"relations": {"claim-1": relations}})
+    scope_manifest_ref = _write(root, "scope-manifest.json", {"run_id": root.name})
+    scope_ref = _write(
+        root,
+        "scope.json",
+        {"manifest_path": scope_manifest_ref["path"], "manifest_sha256": scope_manifest_ref["sha256"]},
+    )
+    job_handoff_ref = _write(
+        root,
+        "job-handoff.json",
+        {"outputs": {"scope.accept_manifest": {"artifact": scope_ref}}},
+    )
+    review_handoff_ref = _write(root, "review-handoff.json", {"run_id": root.name})
+    binding_ref = _write(root, "bound-item.json", {"ok": True})
+    review_doc = {
+        "run_id": root.name,
+        "partition": {"confirmed": ["finding-1"], "supported": []},
+        "packages": [
+            {
+                "claim_id": "claim-1",
+                "finding_package_id": "finding-1",
+                "sha256": "1" * 64,
+                "adjudication_id": "adj-1",
+                "state": "confirmed",
+                "title": "Command injection with 33 evidence relations",
+                "direct_evidence": [row["relation_id"] for row in relations],
+            }
+        ],
+        "inputs": {
+            "projection": projection_ref,
+            "job_handoff": job_handoff_ref,
+            "review_handoff": review_handoff_ref,
+        },
+        "bindings": [binding_ref],
+    }
+    monkeypatch.setattr(
+        accepted_review,
+        "load_accepted_review",
+        lambda *_a, **_k: SimpleNamespace(document=copy.deepcopy(review_doc)),
+    )
+
+    class FakeCore:
+        def find(self, *, identity: str, limit: int = 1) -> dict:
+            return {"results": [{"entity_id": identity, "location": {"path": primary_path, "file_sha256": sha}}]}
+
+    reviewer_tasks: list[dict] = []
+    reviewer_cap_limits: list[dict] = []
+
+    def cite_all_supplied(request, *, timeout_seconds):
+        task = request.task_input["task"]
+        cites = [row["relation_id"] for row in task["accepted_evidence"]]
+        if request.role == "remediation_reviewer":
+            reviewer_tasks.append(task)
+            reviewer_cap_limits.append(dict(request.task_input["capability_limits"]))
+            return ModelResult(
+                {
+                    "action": "final",
+                    "result": {
+                        "decision": "supported",
+                        "reason": "bounded semantic review passed",
+                        "evidence_ids": cites,
+                        "residual_concerns": ["Compile-only syntax checking is not runtime verification."],
+                    },
+                },
+                input_tokens=9,
+                output_tokens=7,
+            )
+        source = task["source_files"][0]
+        patch = support.patch(source["path"], source["sha256"], start=source["text"].index("strcpy"))
+        return ModelResult({"action": "final", "result": support.answer(cites, patch)}, input_tokens=11, output_tokens=9)
+
+    p_res = build_planning_job(
+        infer=cite_all_supplied,
+        builds_factory=lambda _r: builds,
+        core_factory=lambda _r, _rev: FakeCore(),
+        repository_root=support.ROOT,
+    ).execute(_plan_ctx(root, support.planning_settings(max_list_items=32, max_text_chars=4000)))
+    assert not p_res["failed_units"], p_res
+    pub_out = p_res["outputs"]["acceptance.publish_handoff"]
+    handoff_doc = {"job_id": REMEDIATION_PLANNING_JOB, "outputs": {"acceptance.publish_handoff": pub_out}}
+    handoff_ref = _write(root, "planning-handoff.json", handoff_doc)
+    accepted = AcceptedHandoff(REMEDIATION_PLANNING_JOB, handoff_doc, handoff_ref["sha256"], handoff_ref["path"])
+    monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda _r, _j: accepted)
+
+    v_res = build_job(
+        infer=cite_all_supplied,
+        executor_factory=lambda _u, _p: support.Executor(codes=(0, 0)),
+        builds_factory=lambda _r: builds,
+        repository_root=support.ROOT,
+    ).execute(_val_ctx(root, support.validation_settings(max_list_items=32, max_text_chars=4000), "att-val-33"))
+    assert not v_res["failed_units"], v_res
+    assert len(reviewer_tasks) == 1
+    r_task = reviewer_tasks[0]
+    assert len(r_task["accepted_evidence"]) == 32
+    assert r_task["accepted_finding"]["direct_evidence"] == [f"evrel-{idx}" for idx in range(1, 33)]
+    assert r_task["bounds"] == {"max_list_items": 32, "max_text_chars": 4000}
+    assert "evidence_relation_bound_reached" in r_task["source_gaps"]
+    assert reviewer_cap_limits[0]["max_list_items"] == 32
+    assert reviewer_cap_limits[0]["max_text_chars"] == 4000
+    assert reviewer_cap_limits[0]["max_id_items"] == 64
+
+    id_capped = validation_inputs.reviewer_task(
+        review_doc["packages"][0],
+        {"violated_invariant": "v", "corrected_invariant": "c", "regression_spec": {}},
+        relations,
+        {"files": [], "gaps": []},
+        {},
+        replace(support.bounds(), max_list_items=32, max_id_items=5),
+    )
+    assert [row["relation_id"] for row in id_capped["accepted_evidence"]] == [f"evrel-{idx}" for idx in range(1, 6)]
+    assert "evidence_relation_bound_reached" in id_capped["source_gaps"]
+
+    v_pub = v_res["outputs"]["acceptance.publish_handoff"]
+    v_summary = read_bound_json(root, v_pub["artifact"])
+    assert v_summary["items"][0]["status"] == Status.BUILD_CHECKED.value
+    assert "evidence_relation_bound_reached" in v_summary["items"][0]["gap_ids"]

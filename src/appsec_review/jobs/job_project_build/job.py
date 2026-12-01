@@ -50,7 +50,10 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 
-from .repair import REPAIR_SCHEMA, apply_repair, repair_options, validate_repair_proposal
+from .repair import (
+    REPAIR_SCHEMA, BuildRepairBounds, apply_repair, image_repair_errors,
+    parse_build_repair_bounds, repair_options, validate_repair_proposal,
+)
 from appsec_review.jobs.job_project_build.datasets import CONTRACT, DATASETS
 from appsec_review.guidance.skills import load_runtime_skill
 from .enforcement import scoped_gaps, validate_enforcement
@@ -731,8 +734,13 @@ def _repair_guidance(unit: UnitContext, family: str, model: Mapping[str, Any]) -
 
 def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mapping[str, Any],
                   dockerfile: bytes, diagnostics: Mapping[str, Any], attempts: list[Mapping[str, Any]],
-                  repair_number: int, infer: Infer) -> Mapping[str, Any]:
+                  repair_number: int, infer: Infer,
+                  bounds: BuildRepairBounds | None = None) -> Mapping[str, Any]:
     model = unit.job.config.settings["model"]
+    repair_bounds = (
+        bounds if bounds is not None
+        else parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
+    )
     from dataclasses import replace
     from appsec_review.inference.errors import (
         ExecutionLimit, ModelOutputError, ProviderError, failure_category,
@@ -748,7 +756,12 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                             ("source_dir", "build_dir", "dependency_files", "configure_commands",
                              "build_commands", "expected_outputs", "network_required", "system_packages",
                              "environment", "image_repairs")},
-        "repair_options": repair_options(recipe, str(action["build_system"])),
+        "repair_options": repair_options(recipe, str(action["build_system"]), bounds=repair_bounds),
+        "repair_limits": repair_bounds.view(),
+        "capability_limits": {
+            "max_list_items": repair_bounds.max_system_packages,
+            "max_text_chars": repair_bounds.max_reason_bytes,
+        },
         "dockerfile": dockerfile.decode("utf-8", "replace"),
         "failure": diagnostics,
         "prior_attempts": attempts[-10:],
@@ -784,7 +797,8 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                              f"repair-{repair_number:03d}" / "model-response.txt",
                              result.raw_response.encode("utf-8")[:2 * 1024 * 1024])
             errors = validate_repair_proposal(result.proposal, recipe=recipe,
-                                              build_system=str(action["build_system"]))
+                                              build_system=str(action["build_system"]),
+                                              bounds=repair_bounds)
             if errors:
                 validation_errors = tuple(errors[:8])
                 raise ModelOutputError("; ".join(errors))
@@ -827,6 +841,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
                 "attempts": attempts, "repair_attempt_count": 0}
     model = unit.job.config.settings["model"]
     repair_limit = int(unit.job.config.settings["repair_attempts"])
+    repair_bounds = parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
     if not bool(model["enabled"]) or infer is None:
         gap = ("build image repair model is disabled" if not bool(model["enabled"])
                else "build image repair model is unavailable")
@@ -847,9 +862,11 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
             inference_pending = True
             proposal = _infer_repair(unit, action=action, recipe=current_recipe, dockerfile=dockerfile,
                                      diagnostics=diagnostics, attempts=attempts,
-                                     repair_number=repair_number, infer=infer)
+                                     repair_number=repair_number, infer=infer,
+                                     bounds=repair_bounds)
             inference_pending = False
-            candidate = apply_repair(current_recipe, proposal, build_system=str(action["build_system"]))
+            candidate = apply_repair(current_recipe, proposal, build_system=str(action["build_system"]),
+                                     bounds=repair_bounds)
             errors = validate_build_recipe(candidate, _repair_validation_unit(action, candidate))
             if errors:
                 raise ValueError("repaired build recipe is invalid: " + "; ".join(errors))
@@ -994,6 +1011,7 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
 def _validate_config(context, _result) -> None:
     from appsec_review.config.unity import parse_unity_build_settings
     parse_unity_build_settings(context.config.settings.get("unity"))
+    parse_build_repair_bounds(context.config.settings.get("repair_bounds"))
     expected = ("plan", "image", "static_dispatch", "probe", "build_dispatch", "acceptance")
     if tuple(context.config.steps) != expected:
         raise ValueError("project-build topology does not match central configuration")
@@ -1054,7 +1072,11 @@ def _reuse_accepted_repair(unit: UnitContext, action: Mapping[str, Any], base_id
     if (value.get("schema") != REPAIR_CACHE_SCHEMA or value.get("base_recipe_identity") != base_identity or
             not isinstance(recipe, Mapping)):
         raise ValueError("accepted build image repair cache is invalid")
-    errors = validate_build_recipe(recipe, _repair_validation_unit(action, recipe))
+    repair_bounds = parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
+    errors = list(dict.fromkeys([
+        *validate_build_recipe(recipe, _repair_validation_unit(action, recipe)),
+        *image_repair_errors(recipe, str(action["build_system"]), bounds=repair_bounds),
+    ]))
     if errors:
         raise ValueError("accepted build image repair recipe is invalid: " + "; ".join(errors))
     replaced = bind_actions(

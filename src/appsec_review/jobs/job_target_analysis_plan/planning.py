@@ -9,6 +9,7 @@ import json
 from pathlib import PurePosixPath
 from typing import Any
 
+from appsec_review.config.loader import ProposalBoundsSettings
 from appsec_review.storage import canonical_json
 from appsec_review.jobs.build_discovery import (
     BUILD_RECIPE_SCHEMA, DISCOVERED_BUILD_SYSTEMS, validate_build_recipe,
@@ -35,6 +36,11 @@ BUILD_SYSTEMS = DISCOVERED_BUILD_SYSTEMS | frozenset({
 })
 
 SOURCE_SUFFIXES = TOOL_SOURCE_SUFFIXES
+
+MAX_PROPOSALS = 256
+MAX_SCOPE_FILES = 10000
+MAX_DEPENDENCIES = 128
+MAX_REASON_BYTES = 2048
 
 
 def _under(path: str, root: str) -> bool:
@@ -373,7 +379,9 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
                       allowed_components: Collection[str] | None = None,
                       allowed_paths: Collection[str] | None = None,
                       allowed_scanners: Collection[str] | None = None,
-                      allowed_build_systems: Collection[str] | None = None) -> list[str]:
+                      allowed_build_systems: Collection[str] | None = None,
+                      proposal_bounds: ProposalBoundsSettings | None = None) -> list[str]:
+    bounds = proposal_bounds if proposal_bounds is not None else ProposalBoundsSettings()
     errors: list[str] = []
     if (not isinstance(proposal, Mapping) or
             set(proposal) != {"schema", "action", "component_proposals", "build_recipes", "hints", "abstentions"}
@@ -385,25 +393,25 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
                                    source_fingerprint=catalog["source_fingerprint"])
     fact_ids = {fact["fact_id"] for fact in graph["facts"]}
     hints = proposal.get("hints")
-    if (not isinstance(hints, list) or len(hints) > 256
+    if (not isinstance(hints, list) or len(hints) > bounds.max_proposals
             or any(not isinstance(item, str) or item not in fact_ids for item in hints)):
         errors.append("hints must resolve deterministic whole-bundle fact identities")
     abstentions = proposal.get("abstentions")
     unit_ids = {item["build_unit_id"] for item in catalog.get("build_units", ())}
     abstained = set()
-    if not isinstance(abstentions, list) or len(abstentions) > 256:
+    if not isinstance(abstentions, list) or len(abstentions) > bounds.max_proposals:
         errors.append("abstentions must be bounded")
     else:
         for item in abstentions:
             if (not isinstance(item, Mapping) or set(item) != {"build_unit_id", "reason"}
                     or item["build_unit_id"] not in unit_ids or item["build_unit_id"] in abstained
                     or not isinstance(item["reason"], str) or not item["reason"].strip()
-                    or len(item["reason"].encode()) > 2048):
+                    or len(item["reason"].encode()) > bounds.max_reason_bytes):
                 errors.append("abstention must name one accepted unit and a bounded reason")
             else:
                 abstained.add(item["build_unit_id"])
     values = proposal.get("component_proposals")
-    if not isinstance(values, list) or len(values) > 256:
+    if not isinstance(values, list) or len(values) > bounds.max_proposals:
         return ["component_proposals must be a bounded list"]
     components = {str(item["component_id"]): item for item in catalog["components"]}
     paths = {str(item["path"]) for item in catalog["files"]}
@@ -457,7 +465,7 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
             errors.append(f"{where}: build system is not allowlisted")
         elif not set(systems) <= component_systems[component_id]:
             errors.append(f"{where}: build system is not derived from accepted component build units")
-        scope_valid = (isinstance(scope, list) and len(scope) <= min(10000, len(paths)) and
+        scope_valid = (isinstance(scope, list) and len(scope) <= min(bounds.max_scope_files, len(paths)) and
                        all(isinstance(value, str) and len(value) <= 512 and value in paths and value in path_boundary and
                            value in owned_paths.get(component_id, ()) for value in scope) and
                        len(scope) == len(set(scope)))
@@ -467,7 +475,7 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
             for scanner in scanners:
                 if scanner in SCANNERS and (not scope or not set(scope) <= set(_scanner_scope(scanner, files, artifacts))):
                     errors.append(f"{where}: scope violates deterministic safety rules for {scanner}")
-        dependencies_valid = (isinstance(dependencies, list) and len(dependencies) <= 128 and
+        dependencies_valid = (isinstance(dependencies, list) and len(dependencies) <= bounds.max_dependencies and
                               all(isinstance(value, str) and value in components for value in dependencies) and
                               len(dependencies) == len(set(dependencies)) and component_id not in dependencies)
         if not dependencies_valid:
@@ -479,7 +487,7 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
             if any((component_id, dependency) not in derived_dependencies for dependency in dependencies):
                 errors.append(f"{where}: dependency is not derived from deterministic source relationships")
         reason = item["reason"]
-        if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 2048:
+        if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > bounds.max_reason_bytes:
             errors.append(f"{where}: reason is missing or exceeds the bound")
     def cyclic(node: str, visiting: set[str], visited: set[str]) -> bool:
         if node in visiting:
@@ -496,7 +504,7 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
         errors.append("component proposal dependencies contain a cycle")
     recipes = proposal.get("build_recipes")
     units = {str(item["build_unit_id"]): item for item in catalog.get("build_units", ())}
-    if not isinstance(recipes, list) or len(recipes) > 256:
+    if not isinstance(recipes, list) or len(recipes) > bounds.max_proposals:
         errors.append("build_recipes must be a bounded list")
     else:
         seen_recipes: set[str] = set()
@@ -520,9 +528,10 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
     return errors
 
 
-def merge_proposal(plan: Mapping[str, Any], proposal: Mapping[str, Any], catalog: Mapping[str, Any]) -> dict[str, Any]:
+def merge_proposal(plan: Mapping[str, Any], proposal: Mapping[str, Any], catalog: Mapping[str, Any],
+                   *, proposal_bounds: ProposalBoundsSettings | None = None) -> dict[str, Any]:
     if proposal.get("component_proposals") != []:
-        errors = validate_proposal(proposal, catalog=catalog)
+        errors = validate_proposal(proposal, catalog=catalog, proposal_bounds=proposal_bounds)
         if errors:
             raise ValueError("invalid bounded component proposal: " + "; ".join(errors))
     result = copy.deepcopy(dict(plan))
@@ -622,18 +631,48 @@ def _feedback_inventory(request, catalog):
             if any(_under(path, root) for root in roots) or (path, item["sha256"]) in descriptors}
 
 
-def feedback_request(request, catalog, limits):
+def _enrich_planning_summary(summary: Mapping[str, Any], limits, bounds: ProposalBoundsSettings) -> dict[str, Any]:
+    from dataclasses import asdict
+    enriched = dict(summary)
+    bounds_dict = asdict(bounds)
+    enriched["proposal_bounds"] = bounds_dict
+    cap: dict[str, Any] = {
+        **bounds_dict,
+        "max_text_chars": getattr(bounds, "max_text_chars", bounds.max_reason_bytes),
+        "max_list_items": 64,
+        "max_commands": 16,
+        "max_command_args": 128,
+        "max_env_vars": 32,
+    }
+    if limits is not None:
+        existing_fb = dict(enriched["feedback_limits"]) if isinstance(enriched.get("feedback_limits"), Mapping) else asdict(limits)
+        existing_fb["min_documents"] = limits.min_documents
+        existing_fb["max_documents"] = limits.max_documents
+        enriched["feedback_limits"] = existing_fb
+        cap["min_documents"] = limits.min_documents
+        cap["max_documents"] = limits.max_documents
+    existing_cap = dict(enriched["capability_limits"]) if isinstance(enriched.get("capability_limits"), Mapping) else {}
+    existing_cap.update(cap)
+    enriched["capability_limits"] = existing_cap
+    return enriched
+
+
+def feedback_request(request, catalog, limits=None, *, proposal_bounds: ProposalBoundsSettings | None = None):
     """Offer exact additional inventory identities within the existing request-byte budget."""
     from dataclasses import asdict, replace
-    captured = {(document["path"], document["sha256"]) for unit in request.summary.get("build_units", ())
+    bounds = proposal_bounds if proposal_bounds is not None else ProposalBoundsSettings()
+    base_summary = _enrich_planning_summary(request.summary, limits, bounds)
+    captured = {(document["path"], document["sha256"]) for unit in base_summary.get("build_units", ())
                 if unit["build_unit_id"] in request.allowed_build_units
                 for document in unit.get("descriptor_package", {}).get("documents", ())}
     eligible = sorted((item for item in _feedback_inventory(request, catalog).values()
                        if (item["path"], item["sha256"]) not in captured),
                       key=lambda item: item["path"])
     references = []
-    offered = replace(request, summary={**request.summary, "evidence_inventory": references,
+    offered = replace(request, summary={**base_summary, "evidence_inventory": references,
                                        "evidence_inventory_omitted": len(eligible)})
+    req_byte_cap = (min(limits.max_request_bytes, request.max_input_tokens * 4)
+                    if limits is not None else request.max_input_tokens * 4)
     for item in eligible:
         candidate = {key: item[key] for key in ("path", "sha256", "size_bytes")}
         references.append(candidate)
@@ -641,8 +680,7 @@ def feedback_request(request, catalog, limits):
             "evidence_inventory_omitted": len(eligible) - len(references)},
             allowed_paths=tuple(sorted({*request.allowed_paths, *(entry["path"] for entry in references)})))
         # Leave room for the first evidence response and repair metadata, not just identities.
-        if len(canonical_json(model_safe(asdict(offered)))) > min(
-                limits.max_request_bytes, request.max_input_tokens * 4) * 3 // 4:
+        if len(canonical_json(model_safe(asdict(offered)))) > req_byte_cap * 3 // 4:
             references.pop()
             return replace(offered, summary={**offered.summary, "evidence_inventory": list(references),
                 "evidence_inventory_omitted": len(eligible) - len(references)},
@@ -651,7 +689,8 @@ def feedback_request(request, catalog, limits):
 
 
 def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_root, identity,
-                     clock=None, on_call=None, call_timeout_seconds=None, context=None, guidance_sha256=None):
+                     clock=None, on_call=None, call_timeout_seconds=None, context=None, guidance_sha256=None,
+                     proposal_bounds: ProposalBoundsSettings | None = None):
     """One finite evidence/repair conversation. Only a validated complete final is reusable."""
     from dataclasses import asdict, replace
     import time
@@ -661,6 +700,8 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     from appsec_review.inference.execution import Execution, RetryPolicy
     from appsec_review.storage.shared import safe_path, immutable_bytes
     from appsec_review.jobs.build_discovery import normalize_build_recipe
+    bounds = proposal_bounds if proposal_bounds is not None else ProposalBoundsSettings()
+    request = replace(request, summary=_enrich_planning_summary(request.summary, limits, bounds))
     clock = clock or time.monotonic
     call_timeout_seconds = limits.deadline_seconds if call_timeout_seconds is None else call_timeout_seconds
     if type(call_timeout_seconds) is not int or call_timeout_seconds < 1:
@@ -677,6 +718,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     inventory = _feedback_inventory(request, catalog)
     key = hashlib.sha256(canonical_json({
         "identity": identity, "request": asdict(request), "limits": asdict(limits),
+        "proposal_bounds": asdict(bounds),
         "source": catalog["source_fingerprint"], "call_timeout_seconds": call_timeout_seconds,
         "guidance_sha256": guidance_sha256,
         "accepted_units": catalog.get("build_units", ()), "rules": "bounded-feedback/2",
@@ -702,7 +744,8 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 or validate_proposal(cached["proposal"], catalog=augmented,
                     allowed_components=request.allowed_components, allowed_paths=request.allowed_paths,
                     allowed_scanners=request.allowed_scanners,
-                    allowed_build_systems=request.allowed_build_systems)):
+                    allowed_build_systems=request.allowed_build_systems,
+                    proposal_bounds=bounds)):
             raise ValueError("feedback cache is not a complete validated final")
         metrics["evidence_bytes"] = sum(len(item["content"].encode()) for item in documents)
         return finish({"status": "ACCEPTED", "proposal": cached["proposal"], "documents": documents,
@@ -783,7 +826,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
         if proposal.get("schema") == PROPOSAL_SCHEMA and proposal.get("action") == "need_evidence":
             requests = proposal.get("requests")
             if (set(proposal) != {"schema", "action", "requests"} or not isinstance(requests, list)
-                    or not 1 <= len(requests) <= limits.max_documents):
+                    or not limits.min_documents <= len(requests) <= limits.max_documents):
                 errors = ["invalid_bounded_evidence_request"]
             elif rounds >= limits.max_evidence_rounds:
                 errors = ["evidence_rounds_exhausted"]
@@ -796,7 +839,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                     if (not isinstance(item, Mapping) or set(item) != {"path", "sha256", "reason"}
                             or not isinstance(item["path"], str)
                             or not isinstance(item["reason"], str) or not item["reason"].strip()
-                            or len(item["reason"].encode()) > 2048
+                            or len(item["reason"].encode()) > bounds.max_reason_bytes
                             or item["path"] not in inventory
                             or item["path"] not in current.allowed_paths
                             or inventory[item["path"]]["sha256"] != item["sha256"]):
@@ -855,7 +898,8 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             errors = validate_proposal(proposal, catalog=augmented,
                 allowed_components=current.allowed_components, allowed_paths=current.allowed_paths,
                 allowed_scanners=current.allowed_scanners,
-                allowed_build_systems=current.allowed_build_systems)
+                allowed_build_systems=current.allowed_build_systems,
+                proposal_bounds=bounds)
             if not errors:
                 withheld = proposal["abstentions"]
                 status = "PARTIAL" if withheld else "ACCEPTED"

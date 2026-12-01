@@ -29,14 +29,24 @@ from .standards import digest
 TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 OUTCOMES = {"satisfied", "not_satisfied", "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/4"
-DEFAULT_MAX_REQUESTS_PER_TURN = 8
-MAX_REQUESTS_PER_TURN_CEILING = 20
+DEFAULT_MIN_REQUESTS_PER_TURN = 1
+DEFAULT_MAX_REQUESTS_PER_TURN = 12
+DEFAULT_MAX_TEXT_CHARS = 4000
+DEFAULT_MAX_LIST_ITEMS = 20
+DEFAULT_MAX_CITATIONS = 12
+DEFAULT_MAX_HYPOTHESES = 4
+
+
+def _min_requests_per_turn(settings: OwaspSettings | None = None) -> int:
+    if settings is None:
+        return DEFAULT_MIN_REQUESTS_PER_TURN
+    return int(settings.min_requests_per_turn)
 
 
 def _max_requests_per_turn(settings: OwaspSettings | None = None) -> int:
     if settings is None:
         return DEFAULT_MAX_REQUESTS_PER_TURN
-    return min(max(DEFAULT_MAX_REQUESTS_PER_TURN, int(settings.max_queries)), MAX_REQUESTS_PER_TURN_CEILING)
+    return int(settings.max_requests_per_turn)
 
 
 def _clean(value: Any) -> Any:
@@ -59,41 +69,44 @@ def _semantic(value: Any) -> Any:
     return value
 
 
-def _text(value: object, field: str, *, empty: bool = False) -> str:
-    if not isinstance(value, str) or len(value) > 4000 or not empty and not value.strip():
+def _text(value: object, field: str, *, empty: bool = False, max_chars: int = DEFAULT_MAX_TEXT_CHARS) -> str:
+    if not isinstance(value, str) or len(value) > max_chars or not empty and not value.strip():
         raise ValueError(f"{field} must be a bounded {'string' if empty else 'nonempty string'}")
     return redact(value)[0]
 
 
-def _strings(value: object, field: str) -> list[str]:
-    if not isinstance(value, list) or len(value) > 20:
+def _strings(value: object, field: str, *, max_items: int = DEFAULT_MAX_LIST_ITEMS,
+             max_chars: int = DEFAULT_MAX_TEXT_CHARS) -> list[str]:
+    if not isinstance(value, list) or len(value) > max_items:
         raise ValueError(f"{field} must be a bounded string array")
-    return [_text(item, field) for item in value]
+    return [_text(item, field, max_chars=max_chars) for item in value]
 
 
-def _locator(value: object, *, optional: bool = False) -> None:
+def _locator(value: object, *, optional: bool = False, max_chars: int = DEFAULT_MAX_TEXT_CHARS) -> None:
     if value is None and optional:
         return
     if not isinstance(value, Mapping):
         raise ValueError("OWASP citation locator must be an object")
-    kind = _text(value.get("kind"), "locator.kind")
+    kind = _text(value.get("kind"), "locator.kind", max_chars=max_chars)
     if kind == "source":
         span = value.get("lines")
         if (not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
                 or not 1 <= span[0] <= span[1]):
             raise ValueError("OWASP citation locator.lines must be an ordered integer pair")
         for field in ("path", "file_sha256"):
-            _text(value.get(field), f"locator.{field}")
+            _text(value.get(field), f"locator.{field}", max_chars=max_chars)
         if value.get("source_custody") is not None and not isinstance(value["source_custody"], Mapping):
             raise ValueError("OWASP citation source custody must be an object or null")
     elif kind in {"artifact", "structured_fact"}:
-        _text(value.get("pointer"), "locator.pointer")
+        _text(value.get("pointer"), "locator.pointer", max_chars=max_chars)
     else:
         raise ValueError("OWASP citation locator kind is invalid")
 
 
 def _validate_retrieval(proposal: Mapping[str, Any], *,
-                        max_requests: int = DEFAULT_MAX_REQUESTS_PER_TURN) -> None:
+                        min_requests: int = DEFAULT_MIN_REQUESTS_PER_TURN,
+                        max_requests: int = DEFAULT_MAX_REQUESTS_PER_TURN,
+                        max_text_chars: int = DEFAULT_MAX_TEXT_CHARS) -> None:
     expected_keys = {"schema", "action", "requests"}
     if set(proposal) != expected_keys or proposal.get("schema") != TURN_SCHEMA or proposal.get("action") != "retrieve":
         if "retrieve" in proposal and "requests" not in proposal:
@@ -116,20 +129,28 @@ def _validate_retrieval(proposal: Mapping[str, Any], *,
     requests = proposal.get("requests")
     if not isinstance(requests, list):
         raise ValueError("OWASP retrieval requests must be a JSON array")
-    if not requests:
-        raise ValueError(f"OWASP retrieval requests must contain 1..{max_requests} items, got 0")
+    if len(requests) < min_requests:
+        raise ValueError(
+            f"OWASP retrieval requests must contain {min_requests}..{max_requests} items, got {len(requests)}"
+        )
     if len(requests) > max_requests:
         raise ValueError(
-            f"OWASP retrieval requests length {len(requests)} exceeds per-turn limit {max_requests} (1..{max_requests})"
+            f"OWASP retrieval requests length {len(requests)} exceeds per-turn limit {max_requests} "
+            f"({min_requests}..{max_requests})"
         )
     for query in requests:
         if not isinstance(query, Mapping) or set(query) != {"source_identity", "locator"}:
             raise ValueError('OWASP retrieval request must have exact keys {"source_identity", "locator"}')
-        _text(query["source_identity"], "source_identity")
-        _locator(query["locator"], optional=True)
+        _text(query["source_identity"], "source_identity", max_chars=max_text_chars)
+        _locator(query["locator"], optional=True, max_chars=max_text_chars)
 
 
-def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]) -> None:
+def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
+                   settings: OwaspSettings | None = None) -> None:
+    max_text_chars = settings.max_text_chars if settings is not None else DEFAULT_MAX_TEXT_CHARS
+    max_list_items = settings.max_list_items if settings is not None else DEFAULT_MAX_LIST_ITEMS
+    max_citations = settings.max_citations if settings is not None else DEFAULT_MAX_CITATIONS
+    max_hypotheses = settings.max_hypotheses if settings is not None else DEFAULT_MAX_HYPOTHESES
     if set(proposal) != {"schema", "action", "results"} or proposal.get("schema") != TURN_SCHEMA or proposal["action"] != "final":
         if "final" in proposal and "results" not in proposal:
             raise ValueError(
@@ -147,7 +168,7 @@ def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     for row in results:
         if not isinstance(row, Mapping) or set(row) != {"row_id", "obligations"}:
             raise ValueError("OWASP row response has an invalid shape")
-        row_id = _text(row["row_id"], "row_id")
+        row_id = _text(row["row_id"], "row_id", max_chars=max_text_chars)
         if row_id not in expected or row_id in seen:
             raise ValueError("OWASP proposal has an unknown or duplicate row")
         seen.add(row_id)
@@ -160,29 +181,30 @@ def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
                       "assumptions", "evidence_requests", "hypotheses", "limitations"}
             if not isinstance(item, Mapping) or set(item) != fields:
                 raise ValueError("OWASP obligation response has an invalid shape")
-            identity = _text(item["obligation_id"], "obligation_id")
-            outcome = _text(item["outcome"], "outcome")
-            _text(item["subject_id"], "subject_id")
+            identity = _text(item["obligation_id"], "obligation_id", max_chars=max_text_chars)
+            outcome = _text(item["outcome"], "outcome", max_chars=max_text_chars)
+            _text(item["subject_id"], "subject_id", max_chars=max_text_chars)
             if identity not in expected[row_id] or identity in ids or outcome not in OUTCOMES:
                 raise ValueError("OWASP proposal has a duplicate, unknown or invalid obligation")
             ids.add(identity)
-            _text(item["rationale"], "rationale")
+            _text(item["rationale"], "rationale", max_chars=max_text_chars)
             for key in ("assumptions", "evidence_requests", "limitations"):
-                _strings(item[key], key)
+                _strings(item[key], key, max_items=max_list_items, max_chars=max_text_chars)
             for key in ("supporting", "contradictory"):
-                if not isinstance(item[key], list) or len(item[key]) > 12 or any(
+                if not isinstance(item[key], list) or len(item[key]) > max_citations or any(
                         not isinstance(ref, Mapping) for ref in item[key]):
                     raise ValueError("OWASP citations must be bounded typed reference arrays")
                 for ref in item[key]:
-                    _text(ref.get("source_identity"), "citation.source_identity")
-                    _locator(ref.get("locator"))
-            if not isinstance(item["hypotheses"], list) or len(item["hypotheses"]) > 4:
+                    _text(ref.get("source_identity"), "citation.source_identity", max_chars=max_text_chars)
+                    _locator(ref.get("locator"), max_chars=max_text_chars)
+            if not isinstance(item["hypotheses"], list) or len(item["hypotheses"]) > max_hypotheses:
                 raise ValueError("OWASP hypotheses exceed bound")
             for hypothesis in item["hypotheses"]:
                 if not isinstance(hypothesis, Mapping) or set(hypothesis) != {"mechanism", "severity", "ship_blocking"}:
                     raise ValueError("OWASP hypothesis has an invalid shape")
-                _text(hypothesis["mechanism"], "mechanism")
-                if (_text(hypothesis["severity"], "severity") not in {"unknown", "info", "low", "medium", "high", "critical"}
+                _text(hypothesis["mechanism"], "mechanism", max_chars=max_text_chars)
+                if (_text(hypothesis["severity"], "severity", max_chars=max_text_chars)
+                        not in {"unknown", "info", "low", "medium", "high", "critical"}
                         or type(hypothesis["ship_blocking"]) is not bool):
                     raise ValueError("OWASP hypothesis severity/ship_blocking is invalid")
 
@@ -282,16 +304,31 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
              part: int | None, repair_errors: Sequence[str] = ()) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
+    min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     remaining_queries = max(0, settings.max_queries - queries)
+    min_this_turn = min(min_requests, remaining_queries) if remaining_queries > 0 else 0
+    max_this_turn = min(max_requests, remaining_queries)
     task = {"mode": "assessment", **_clean(view),
-            "contract": {**_CONTRACT, "max_requests_per_turn": max_requests},
+            "contract": {**_CONTRACT,
+                         "min_requests_per_turn": min_requests,
+                         "max_requests_per_turn": max_requests,
+                         "max_text_chars": settings.max_text_chars,
+                         "max_list_items": settings.max_list_items,
+                         "max_citations": settings.max_citations,
+                         "max_hypotheses": settings.max_hypotheses},
             "capability_limits": {"max_queries": settings.max_queries,
+                                  "min_requests_per_turn": min_requests,
                                   "max_requests_per_turn": max_requests,
                                   "max_turns": settings.max_turns,
-                                  "max_source_lines": settings.max_source_lines},
+                                  "max_source_lines": settings.max_source_lines,
+                                  "max_text_chars": settings.max_text_chars,
+                                  "max_list_items": settings.max_list_items,
+                                  "max_citations": settings.max_citations,
+                                  "max_hypotheses": settings.max_hypotheses},
             "remaining_budget": {"remaining_queries": remaining_queries,
-                                 "max_requests_this_turn": min(max_requests, remaining_queries),
+                                 "min_requests_this_turn": min_this_turn,
+                                 "max_requests_this_turn": max_this_turn,
                                  "remaining_turns": settings.max_turns - turn,
                                  "final_required": turn + 1 == settings.max_turns
                                  or queries >= settings.max_queries}}
@@ -447,9 +484,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         if cached.get("key") != key or cached.get("mode") != "assessment":
             raise ValueError("OWASP reuse receipt has incompatible mode or identity")
         try:
-            validate_final(cached["proposal"], packages)
+            validate_final(cached["proposal"], packages, settings)
             proposal = _rebind(cached["proposal"], resolver, packages)
-            validate_final(proposal, packages)
+            validate_final(proposal, packages, settings)
         except (ValueError, KeyError, OSError) as exc:
             # A changed reference is a reuse denial, never permission to copy prior conclusions.
             resolver.metrics["denials"] += 1
@@ -483,6 +520,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     current_view = part.view
     max_tokens = int(profile["max_input_tokens"])
     part_tag = number if parts > 1 else None
+    min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     for turn in range(settings.max_turns):
         retry_reason = None
@@ -556,9 +594,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     if not isinstance(proposal, Mapping) or proposal.get("schema") != TURN_SCHEMA:
                         raise ValueError("OWASP model returned a malformed turn")
                     if proposal.get("action") == "final":
-                        validate_final(proposal, packages)
+                        validate_final(proposal, packages, settings)
                     elif proposal.get("action") == "retrieve":
-                        _validate_retrieval(proposal, max_requests=max_requests)
+                        remaining_for_turn = max(0, settings.max_queries - queries)
+                        effective_min = min(min_requests, max(1, remaining_for_turn))
+                        _validate_retrieval(proposal, min_requests=effective_min, max_requests=max_requests,
+                                            max_text_chars=settings.max_text_chars)
                     else:
                         raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
                 except ValueError as exc:

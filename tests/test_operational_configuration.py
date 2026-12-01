@@ -209,3 +209,184 @@ def test_first_party_managed_graph_reuse_signs_original_resolved_config_sha256(t
         ("job_fixture", "work.only", "attempt_0001"),
     ]
     assert downstream_calls == ["attempt_0001", "attempt_0002"]
+
+
+def test_universal_turn_limits_inheritance_and_job_override_precedence(tmp_path):
+    import re
+    from pathlib import Path
+    from appsec_review.config.inference_review import parse_inference_review_settings
+    from appsec_review.config.owasp import parse_settings as parse_owasp_settings
+    from appsec_review.jobs.job_poc_generation.settings import PocGenerationSettings
+    from appsec_review.review.cells import _parse_turn
+
+    def _edit_section(text: str, header: str, *, drop: tuple[str, ...] = (), replace_kv: dict[str, str] | None = None) -> str:
+        pattern = re.compile(rf"(?ms)^(\[{re.escape(header)}\]\n)(.*?)(?=^\[|\Z)")
+        match = pattern.search(text)
+        assert match is not None, f"missing [{header}]"
+        lines = []
+        for line in match.group(2).splitlines(keepends=True):
+            stripped = line.strip()
+            if any(re.match(rf"^{re.escape(key)}\s*=", stripped) for key in drop):
+                continue
+            replaced = False
+            for key, raw_val in (replace_kv or {}).items():
+                if re.match(rf"^{re.escape(key)}\s*=", stripped):
+                    lines.append(f"{key} = {raw_val}\n")
+                    replaced = True
+                    break
+            if not replaced:
+                lines.append(line)
+        return text[:match.start(2)] + "".join(lines) + text[match.end(2):]
+
+    repo_root = Path(__file__).resolve().parents[1]
+    raw_toml = (repo_root / "appsec-review.toml").read_text(encoding="utf-8")
+    raw_toml = _edit_section(
+        raw_toml,
+        "turn_limits",
+        replace_kv={
+            "min_requests_per_turn": "2",
+            "max_requests_per_turn": "24",
+            "max_window_lines": "240",
+        },
+    )
+    raw_toml = _edit_section(
+        raw_toml,
+        "jobs.job_owasp_control_assessment.settings",
+        drop=("min_requests_per_turn", "max_requests_per_turn"),
+    )
+    raw_toml = _edit_section(
+        raw_toml,
+        "jobs.job_poc_generation.settings.bounds",
+        drop=("min_requests_per_turn", "max_requests_per_turn", "max_window_lines"),
+    )
+    raw_toml = _edit_section(
+        raw_toml,
+        "jobs.job_inference_security_review.settings.budgets",
+        drop=("min_requests_per_turn", "max_window_lines"),
+        replace_kv={"max_requests_per_turn": "30"},
+    )
+
+    cfg_path = tmp_path / "appsec-review.toml"
+    cfg_path.write_text(raw_toml, encoding="utf-8")
+    loaded = load_config(cfg_path)
+
+    owasp_parsed = parse_owasp_settings(loaded.job("job_owasp_control_assessment").settings)
+    assert (owasp_parsed.min_requests_per_turn, owasp_parsed.max_requests_per_turn) == (2, 24)
+
+    poc_parsed = PocGenerationSettings.from_mapping(loaded.job("job_poc_generation").settings)
+    assert (
+        poc_parsed.bounds.min_requests_per_turn,
+        poc_parsed.bounds.max_requests_per_turn,
+        poc_parsed.bounds.max_window_lines,
+    ) == (2, 24, 240)
+
+    isr_parsed = parse_inference_review_settings(loaded.job("job_inference_security_review").settings)
+    assert (
+        isr_parsed.budgets.min_requests_per_turn,
+        isr_parsed.budgets.max_requests_per_turn,
+        isr_parsed.budgets.max_window_lines,
+    ) == (2, 30, 240)
+    parsed_turn, err = _parse_turn(
+        {"action": "retrieve", "requests": [{"tool": "find", "parameters": {"identity": "x"}}]},
+        min_requests=isr_parsed.budgets.min_requests_per_turn,
+        max_requests=isr_parsed.budgets.max_requests_per_turn,
+    )
+    assert parsed_turn == {} and err == "requests must be a list of 2 to 30 retrieval requests"
+
+    bad_toml = _edit_section(raw_toml, "turn_limits", replace_kv={"min_requests_per_turn": "25"})
+    bad_path = tmp_path / "bad-appsec-review.toml"
+    bad_path.write_text(bad_toml, encoding="utf-8")
+    with pytest.raises(ValueError, match="min_requests_per_turn"):
+        load_config(bad_path)
+
+
+def test_new_tunables_are_operationally_compatible_with_legacy_snapshots():
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    loaded = load_config(repo_root / "appsec-review.toml")
+    after = json.loads(loaded.resolved_json)
+    before = deepcopy(after)
+
+    # Simulate an older run snapshot predating [turn_limits] and new job-level bounds.
+    before.pop("turn_limits", None)
+    before["jobs"]["job_owasp_control_assessment"]["settings"].pop("min_requests_per_turn", None)
+    before["jobs"]["job_owasp_control_assessment"]["settings"].pop("max_requests_per_turn", None)
+    before["jobs"]["job_project_build"]["settings"].pop("repair_bounds", None)
+    before["jobs"]["job_artifact_indexing"]["settings"].pop("max_artifacts", None)
+
+    # Identical defaults must yield zero operational changes against legacy snapshot.
+    assert operational_changes(before, after) == []
+
+    # Tuning the newly exposed limits must classify cleanly as coverage changes.
+    tuned = deepcopy(after)
+    tuned["turn_limits"]["max_requests_per_turn"] = 20
+    tuned["jobs"]["job_owasp_control_assessment"]["settings"]["max_requests_per_turn"] = 20
+    tuned["jobs"]["job_project_build"]["settings"]["repair_bounds"]["max_system_packages"] = 24
+    tuned["jobs"]["job_artifact_indexing"]["settings"]["max_artifacts"] = 20000
+    changes = operational_changes(before, tuned)
+    assert len(changes) == 4
+    assert all(item["category"] == "coverage" for item in changes)
+
+
+def test_all_other_new_job_tunables_load_and_validate_ranges():
+    from pathlib import Path
+    from appsec_review.config.cbmc import CbmcSettings
+    from appsec_review.config.collation import ModelPassSettings
+    from appsec_review.config.remediation import RemediationPlanningSettings, RemediationValidationSettings
+    from appsec_review.jobs.job_post_build_security_assessment.assessment import parse_post_build_bounds
+    from appsec_review.jobs.job_project_build.repair import parse_build_repair_bounds
+
+    repo_root = Path(__file__).resolve().parents[1]
+    loaded = load_config(repo_root / "appsec-review.toml")
+
+    rem_plan = RemediationPlanningSettings.from_mapping(loaded.job("job_remediation_planning").settings)
+    assert (rem_plan.bounds.min_requests_per_turn, rem_plan.bounds.max_requests_per_turn) == (1, 4)
+    assert (rem_plan.bounds.max_window_lines, rem_plan.bounds.max_id_items) == (120, 64)
+    bad_rem = deepcopy(dict(loaded.job("job_remediation_planning").settings))
+    bad_rem["bounds"] = {**bad_rem["bounds"], "min_requests_per_turn": 5, "max_requests_per_turn": 4}
+    with pytest.raises(ValueError, match="min_requests_per_turn"):
+        RemediationPlanningSettings.from_mapping(bad_rem)
+
+    rem_val = RemediationValidationSettings.from_mapping(loaded.job("job_remediation_validation").settings)
+    assert (rem_val.bounds.min_requests_per_turn, rem_val.bounds.max_requests_per_turn) == (1, 4)
+
+    mp = ModelPassSettings.from_mapping(loaded.job("job_security_tagging").settings["collation"]["model_pass"])
+    assert (mp.max_claims_per_component, mp.min_citations_per_claim, mp.max_citations_per_claim, mp.max_claim_chars) == (32, 1, 8, 512)
+    bad_mp = {**loaded.job("job_security_tagging").settings["collation"]["model_pass"], "min_citations_per_claim": 10, "max_citations_per_claim": 8}
+    with pytest.raises(ValueError, match="min_citations_per_claim"):
+        ModelPassSettings.from_mapping(bad_mp)
+
+    pb_bounds = parse_post_build_bounds(loaded.job("job_post_build_security_assessment").settings["bounds"])
+    assert pb_bounds.max_observations == 64 and pb_bounds.max_prompt_actions == 200
+
+    repair_bounds = parse_build_repair_bounds(loaded.job("job_project_build").settings["repair_bounds"])
+    assert repair_bounds.max_system_packages == 64 and repair_bounds.max_change_chars == 128
+
+    poc_settings = loaded.job("job_poc_generation").settings["bounds"]
+    assert (poc_settings["max_text_chars"], poc_settings["max_list_items"], poc_settings["max_functions"]) == (4000, 24, 2)
+    assert loaded.job("job_inference_security_review").settings["hunting"]["max_text_chars"] == 2400
+
+    from appsec_review.config.operational import OPERATIONAL_SETTINGS
+    poc_operational = {
+        s.path[-1]
+        for s in OPERATIONAL_SETTINGS
+        if s.job_id == "job_poc_generation" and len(s.path) == 3 and s.path[:2] == ("settings", "bounds")
+    }
+    assert {
+        "max_function_lines", "max_file_bytes", "max_includes", "max_functions",
+        "max_list_items", "max_text_chars", "max_string_literal_bytes",
+        "max_loop_iterations", "max_array_elements", "max_violations",
+        "min_requests_per_turn", "max_requests_per_turn", "max_window_lines",
+        "max_declaration_rows", "max_declaration_name_chars", "max_harness_bytes",
+    } <= poc_operational
+
+    cbmc = CbmcSettings.from_mapping(loaded.job("job_cbmc_analysis").settings)
+    assert cbmc.max_proof_runs == 64
+
+    assert loaded.job("job_target_analysis_plan").settings["feedback"]["min_documents"] == 1
+    assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 256
+    assert loaded.job("job_review_package_assembly").settings["max_scopes"] == 500
+    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 10000
+    assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 5000
+    assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 16384

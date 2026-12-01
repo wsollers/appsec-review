@@ -63,8 +63,19 @@ def publish_guidance_bundle(run_root: Path, *, persona: str, role: str, guidance
         texts={"persona": persona, "role": role, "procedure": guidance})[1]
 
 
-def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
-    if len(canonical_json(value)) > 32 * 1024 * 1024:
+def _job_proposal_bounds(job_obj: Any):
+    from appsec_review.config.loader import parse_proposal_bounds
+    config = getattr(job_obj, "config", None)
+    settings = getattr(config, "settings", None)
+    raw = settings.get("proposal_bounds") if isinstance(settings, Mapping) else None
+    return parse_proposal_bounds(raw)
+
+
+def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
+              *, max_artifact_bytes: int | None = None) -> dict[str, Any]:
+    bound = (max_artifact_bytes if max_artifact_bytes is not None
+             else _job_proposal_bounds(unit.job).max_artifact_bytes)
+    if len(canonical_json(value)) > bound:
         raise ValueError("planning artifact exceeds its 32 MiB reader bound")
     path = unit.job.attempt_root / "artifacts" / "analysis-plan" / name
     identity = write_json(path, value)
@@ -90,16 +101,19 @@ def _verify_source_topology(plan_bytes: bytes) -> None:
         raise ValueError("accepted graph/refinement does not reproduce from its whole evidence bundle")
 
 
-def load_accepted_plan(run_root: Path) -> Mapping[str, Any]:
+def load_accepted_plan(run_root: Path, *, max_artifact_bytes: int | None = None) -> Mapping[str, Any]:
+    from appsec_review.config.loader import ProposalBoundsSettings
     from appsec_review.storage.shared import safe_path
     from appsec_review.runtime.consume import accepted_upstream
     from appsec_review.runtime.inputs import observe_output
+    byte_bound = (max_artifact_bytes if max_artifact_bytes is not None
+                  else ProposalBoundsSettings().max_artifact_bytes)
     accepted = accepted_upstream(Path(run_root), "job_target_analysis_plan")
-    if safe_path(Path(run_root), accepted.path).stat().st_size > 32 * 1024 * 1024:
+    if safe_path(Path(run_root), accepted.path).stat().st_size > byte_bound:
         raise ValueError("accepted planning handoff exceeds its byte bound")
     handoff = accepted.handoff
     identity = handoff.get("outputs", {}).get("plan_acceptance.publish_handoff", {}).get("artifact")
-    plan = read_artifact(Path(run_root), identity or {}, byte_limit=32 * 1024 * 1024,
+    plan = read_artifact(Path(run_root), identity or {}, byte_limit=byte_bound,
         before_read=lambda: observe_output(
             Path(run_root), "job_target_analysis_plan", "analysis_plan_documents", identity or {}))
     if plan.get("schema") != PLAN_SCHEMA:
@@ -128,7 +142,9 @@ def load_accepted_plan(run_root: Path) -> Mapping[str, Any]:
 
 def _validate_config(context, result) -> None:
     from appsec_review.config import PlanningFeedbackSettings, parse_bounded_settings
+    from appsec_review.config.loader import parse_proposal_bounds
     parse_bounded_settings(context.config.settings.get("feedback", {}), PlanningFeedbackSettings)
+    parse_proposal_bounds(context.config.settings.get("proposal_bounds"))
     if tuple(context.config.steps) != tuple(TOPOLOGY):
         raise ValueError("target analysis plan topology does not match configuration")
     for step, tasks in TOPOLOGY.items():
@@ -221,10 +237,13 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             unit.output("catalog_summary.load_accepted_catalog")["catalog"],
             enabled=unit.job.tools.enable_swift)
         settings = unit.job.config.settings
+        proposal_bounds = _job_proposal_bounds(unit.job)
         value = summarize_catalog(catalog, max_items=int(settings["summary_max_items"]),
                                   max_bytes=int(settings["summary_max_bytes"]),
                                   sample_per_prefix=int(settings["summary_sample_per_prefix"]))
-        return {"schema": value["schema"], "artifact": _artifact(unit, "catalog-summary.json", value),
+        return {"schema": value["schema"],
+                "artifact": _artifact(unit, "catalog-summary.json", value,
+                                      max_artifact_bytes=proposal_bounds.max_artifact_bytes),
                 "summary": value, "gaps": (["analysis summary was truncated by configured bounds"]
                                               if value["bounds"]["truncated"] else [])}
 
@@ -279,8 +298,9 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         summary = unit.output("catalog_summary.summarize_components")["summary"]
         catalog_units = {str(value["build_unit_id"]): value for value in catalog.get("build_units", ())}
         from appsec_review.config import PlanningFeedbackSettings, parse_bounded_settings
+        from appsec_review.config.loader import parse_proposal_bounds
         limits = parse_bounded_settings(unit.job.config.settings.get("feedback", {}), PlanningFeedbackSettings)
-        from dataclasses import replace
+        proposal_bounds = parse_proposal_bounds(unit.job.config.settings.get("proposal_bounds"))
         limits = replace(limits, max_calls=min(limits.max_calls, 1 + model["retries"]))
         guidance = load_runtime_skill(unit.job.repository_root, "target-analysis-planning",
                                       job_id="job_target_analysis_plan").text
@@ -330,6 +350,11 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                                "accepted_artifacts": [], "build_units": build_units,
                                "build_environment": plan["build_environment"],
                                "feedback_limits": asdict(limits),
+                               "capability_limits": {
+                                   "min_documents": limits.min_documents,
+                                   "max_documents": limits.max_documents,
+                                   "max_proposals": proposal_bounds.max_proposals,
+                               },
                                "guidance_bundle_sha256": guidance_sha}
             request = ModelRequest(
                 schema=PROPOSAL_SCHEMA, persona=persona, role=role, guidance=governed,
@@ -354,10 +379,11 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 "environment": plan["build_environment"],
                 "profiles": plan["build_topology"]["evidence_bundle"]["profiles"],
                 "rules": plan["build_topology"]["executable_graph"]["rules"],
+                "proposal_bounds": asdict(proposal_bounds),
             }
             accepted_units = [catalog_units[str(value["build_unit_id"])] for value in build_units]
             group_catalog = {**catalog, "build_units": accepted_units}
-            request = feedback_request(request, group_catalog, limits)
+            request = feedback_request(request, group_catalog, limits, proposal_bounds=proposal_bounds)
             return request, group_catalog, request_identity, guidance_sha
 
         def partition_group(key, build_units):
@@ -402,7 +428,8 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 guidance_sha256=guidance_sha,
                 context=CallContext(unit.job.run_root, unit.job.run_id, "job_target_analysis_plan",
                                     unit.job.attempt_id, "inference", unit.unit_id),
-                call_timeout_seconds=int(model["timeout_seconds"]))
+                call_timeout_seconds=int(model["timeout_seconds"]),
+                proposal_bounds=proposal_bounds)
 
         workers = max(1, min(int(model.get("workers", 4)), len(partitions)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -423,7 +450,7 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         if accepted_recipes:
             proposal = {"schema": PROPOSAL_SCHEMA, "action": "final", "component_proposals": [],
                         "build_recipes": accepted_recipes, "hints": [], "abstentions": []}
-            plan = merge_proposal(plan, proposal, catalog)
+            plan = merge_proposal(plan, proposal, catalog, proposal_bounds=proposal_bounds)
             plan["model"] = {"status": "ACCEPTED" if not gaps else "PARTIAL",
                              "proposal_sha256": hashlib.sha256(canonical_json(proposal)).hexdigest(),
                              "groups": [{"status": value["status"]} for value in results]}
@@ -443,12 +470,14 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
 
     def validate(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
+        proposal_bounds = _job_proposal_bounds(unit.job)
         plan = unit.output("analysis_decisions.resolve_ambiguity")["plan"]
         catalog = apply_swift_catalog_policy(
             unit.output("catalog_summary.load_accepted_catalog")["catalog"],
             enabled=unit.job.tools.enable_swift)
         validate_plan(plan, catalog)
-        artifact = _artifact(unit, "accepted-analysis-plan.json", plan)
+        artifact = _artifact(unit, "accepted-analysis-plan.json", plan,
+                             max_artifact_bytes=proposal_bounds.max_artifact_bytes)
         return {"status": "VALID", "artifact": artifact, "plan": plan,
                 "gaps": list(plan["coverage_gaps"]),
                 "terminal_status": unit.output("analysis_decisions.resolve_ambiguity")["terminal_status"]}

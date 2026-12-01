@@ -114,20 +114,39 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                     if not text:
                         text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
                                                       job_id=unit.job.config.job_id)
-                    evidence_ids = {item["relation_id"] for item in relations}
                     task = writer_task(finding, relations, reader)
+                    if len(relations) > len(task["accepted_evidence"]) and "evidence_relation_bound_reached" not in gap_ids:
+                        gap_ids.append("evidence_relation_bound_reached")
+                    evidence_ids = {item["relation_id"] for item in task["accepted_evidence"]}
+                    def _parse_writer_answer(value: Any) -> PlanAnswer:
+                        from dataclasses import replace as _replace
+                        from .contracts import LIST_FIELDS, texts as _texts
+                        if (isinstance(value, Mapping) and isinstance(value.get("evidence_ids"), list)
+                                and len(value["evidence_ids"]) > configured.bounds.max_id_items):
+                            raise ValueError("evidence_ids requires a bounded nonempty list")
+                        widened = _replace(configured.bounds,
+                                           max_list_items=max(configured.bounds.max_list_items,
+                                                              configured.bounds.max_id_items))
+                        parsed_ans = PlanAnswer.from_mapping(value, widened, evidence_ids=evidence_ids)
+                        for list_key in LIST_FIELDS:
+                            _texts(parsed_ans.document[list_key], configured.bounds, list_key)
+                        for reg_key in ("fixtures", "assertions", "positive_cases", "negative_cases"):
+                            _texts(parsed_ans.document["regression_spec"][reg_key], configured.bounds,
+                                   f"regression_spec.{reg_key}", nonempty=True)
+                        return parsed_ans
+
                     answer, receipt = run_model(
                         infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
                         cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
                         guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
-                        validate=lambda value: PlanAnswer.from_mapping(
-                            value, configured.bounds, evidence_ids=evidence_ids).document)
+                        bounds=configured.bounds,
+                        validate=lambda value: _parse_writer_answer(value).document)
                     receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt)
                     emit_model_event(unit.job.events, receipt)
                     if answer is None:
                         row["reason"] = receipt["reason"]
                     else:
-                        parsed = PlanAnswer.from_mapping(answer, configured.bounds, evidence_ids=evidence_ids)
+                        parsed = _parse_writer_answer(answer)
                         patch_ref = None
                         try:
                             if parsed.patch is not None:

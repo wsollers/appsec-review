@@ -19,9 +19,14 @@ _SHA = re.compile(r"^[0-9a-f]{64}$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,255}$")
 _PROTECTED = {"AGENTS.md", "CLAUDE.md"}
 _LIMITS = ("max_queries", "max_turns", "page_size", "max_depth", "max_result_bytes",
-           "max_input_tokens", "max_output_tokens", "max_requests_per_turn", "max_source_lines",
-           "max_calls", "max_documents", "max_request_bytes", "max_response_bytes")
-_REMAINING = ("remaining_queries", "remaining_turns", "final_required")
+           "max_input_tokens", "max_output_tokens", "min_requests_per_turn", "max_requests_per_turn",
+           "max_source_lines", "max_window_lines", "max_calls", "min_documents", "max_documents",
+           "max_request_bytes", "max_response_bytes", "max_text_chars", "max_list_items",
+           "max_citations", "max_hypotheses", "max_observations", "max_claim_chars", "max_claims",
+           "min_citations_per_claim", "max_citations_per_claim", "max_edits", "max_patch_files",
+           "max_patch_bytes", "max_mission_chars", "max_proposals")
+_REMAINING = ("remaining_queries", "remaining_turns", "final_required",
+              "min_requests_this_turn", "max_requests_this_turn")
 CITATIONS = {
     "review": "Use cell-local labels such as S1/K1, or already admitted asr:<kind>:<sha256> identities. "
               "Never invent a label, path citation, or another cell's reference.",
@@ -467,7 +472,13 @@ def request_card(request: Any) -> dict[str, Any]:
             scope_files(body.get("declarations", ()))
             rows = [dataset("accepted_declarations", available=bool(body.get("declarations")), authority="direct"),
                     dataset("build_facts", available=bool(body.get("build_facts")))]
-            expected = {item["name"]: item for item in tool_catalog()}
+            poc_limits = task.get("capability_limits", {})
+            poc_kwargs: dict[str, int] = {}
+            for _poc_key in ("max_window_lines", "max_declaration_name_chars"):
+                _val = poc_limits.get(_poc_key, protocol.get(_poc_key))
+                if type(_val) is int and _val >= 1:
+                    poc_kwargs[_poc_key] = _val
+            expected = {item["name"]: item for item in (tool_catalog(**poc_kwargs) if poc_kwargs else tool_catalog())}
             for operation in protocol.get("tool_catalog", ()):
                 if operation["name"] not in expected or operation["parameters"] != expected[
                         operation["name"]]["parameters"]:
@@ -484,10 +495,15 @@ def request_card(request: Any) -> dict[str, Any]:
             rows = [dataset("accepted_evidence_relations", available=bool(refs)),
                     dataset("accepted_source", available=bool(body.get("source_files")), authority="direct")]
             if "retrieve" in task.get("protocol", {}).get("actions", ()):
+                rem_window = task.get("capability_limits", {}).get(
+                    "max_window_lines", task.get("protocol", {}).get("max_window_lines", 120))
                 operations = [_operation("retrieve", {
                     "path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1},
                     "end_line": {"type": "integer", "minimum": 1}}, ("path", "start_line", "end_line"))]
-                operations[0]["constraints"] = {"max_window_lines": 120, "path_must_be_admitted": True}
+                operations[0]["constraints"] = {
+                    "max_window_lines": rem_window if type(rem_window) is int and rem_window >= 1 else 120,
+                    "path_must_be_admitted": True,
+                }
             gaps = len(body.get("source_gaps", ()))
     else:
         from .workers import SPECIALIZED_WORKERS

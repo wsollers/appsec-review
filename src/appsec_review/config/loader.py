@@ -20,6 +20,7 @@ from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisit
 from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
+from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -101,12 +102,27 @@ class TargetDocumentSettings:
 class DocumentIssueSettings:
     max_source_files: int
     max_source_file_bytes: int
+    max_comments_per_file: int = 2000
+    max_comment_bytes: int = 16_384
+    max_prose_records: int = 20_000
+    max_prose_bytes: int = 16_384
+    max_issue_records: int = 10_000
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_source_files <= 100_000:
             raise ValueError("document issue max_source_files is invalid")
         if not 1 <= self.max_source_file_bytes <= 16 * 1024 * 1024:
             raise ValueError("document issue max_source_file_bytes is invalid")
+        for name, upper in (
+            ("max_comments_per_file", 100_000),
+            ("max_comment_bytes", 1_048_576),
+            ("max_prose_records", 500_000),
+            ("max_prose_bytes", 1_048_576),
+            ("max_issue_records", 500_000),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or not 1 <= value <= upper:
+                raise ValueError(f"document issue {name} is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,12 +533,49 @@ class PlanningFeedbackSettings:
     units_per_scope: int = 16
     max_calls: int = 4
     max_evidence_rounds: int = 3
+    min_documents: int = 1
     max_documents: int = 8
     max_document_bytes: int = 65536
     max_evidence_bytes: int = 262144
     max_request_bytes: int = 131072
     max_response_bytes: int = 65536
     deadline_seconds: int = 300
+
+
+@dataclass(frozen=True, slots=True)
+class ProposalBoundsSettings:
+    max_proposals: int = 256
+    max_scope_files: int = 10_000
+    max_dependencies: int = 128
+    max_reason_bytes: int = 2048
+    max_artifact_bytes: int = 33_554_432
+
+
+_PROPOSAL_BOUNDS_LIMITS: dict[str, tuple[int, int]] = {
+    "max_proposals": (1, 10_000),
+    "max_scope_files": (1, 1_000_000),
+    "max_dependencies": (1, 4096),
+    "max_reason_bytes": (64, 65_536),
+    "max_artifact_bytes": (1024, 268_435_456),
+}
+
+
+def parse_proposal_bounds(value: Any) -> ProposalBoundsSettings:
+    if value is None:
+        return ProposalBoundsSettings()
+    if not isinstance(value, Mapping):
+        raise ValueError("ProposalBoundsSettings must be a mapping")
+    unknown = sorted(set(value) - set(_PROPOSAL_BOUNDS_LIMITS))
+    if unknown:
+        raise ValueError(f"ProposalBoundsSettings has unsupported settings: {', '.join(unknown)}")
+    defaults = ProposalBoundsSettings()
+    parsed: dict[str, int] = {}
+    for key, (low, high) in _PROPOSAL_BOUNDS_LIMITS.items():
+        actual = value.get(key, getattr(defaults, key))
+        if type(actual) is not int or not low <= actual <= high:
+            raise ValueError(f"ProposalBoundsSettings.{key} must be between {low} and {high}")
+        parsed[key] = actual
+    return ProposalBoundsSettings(**parsed)
 
 
 def parse_bounded_settings(value, kind):
@@ -536,11 +589,14 @@ def parse_bounded_settings(value, kind):
     defaults = kind()
     values = {}
     for item in fields(kind):
-        bound = getattr(defaults, item.name)
-        actual = value.get(item.name, bound)
+        default_value = getattr(defaults, item.name)
+        bound = getattr(defaults, "max_documents") if (kind is PlanningFeedbackSettings and item.name == "min_documents") else default_value
+        actual = value.get(item.name, default_value)
         if type(actual) is not int or not 1 <= actual <= bound:
             raise ValueError(f"{kind.__name__}.{item.name} must be between 1 and {bound}")
         values[item.name] = actual
+    if kind is PlanningFeedbackSettings and values["min_documents"] > values["max_documents"]:
+        raise ValueError("PlanningFeedbackSettings.min_documents cannot exceed max_documents")
     return kind(**values)
 
 
@@ -719,6 +775,7 @@ class AppConfig:
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
     signing: SigningConfig = SigningConfig()
     build_workspaces: BuildWorkspacePolicy = BuildWorkspacePolicy()
+    turn_limits: TurnLimitSettings = TurnLimitSettings()
     host_pins: HostPins | None = None
 
     def job(self, job_id: str) -> JobConfig:
@@ -1178,6 +1235,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     if "reporting" in document:
         resolved_document["reporting"]["telemetry_report"] = telemetry_report.view()
         resolved_document["reporting"]["efficacy_report"] = efficacy_report.view()
+    turn_limits = parse_turn_limits(document.get("turn_limits"))
+    if "turn_limits" in document:
+        resolved_document["turn_limits"] = dict(turn_limits.view())
     signing = parse_signing(document.get("signing"), repository_root)
     resolved_document["signing"] = signing.view()
     resolved_document["build_capture"]["mode"] = build_capture.mode.value
@@ -1233,12 +1293,40 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         if not isinstance(settings, dict):
             raise ValueError(f"jobs.{job_id}.settings must be a table")
         settings = copy.deepcopy(settings)
+        if "turn_limits" in document:
+            turn_limit_defaults = turn_limits.view()
+            if job_id == "job_owasp_control_assessment":
+                resolved_settings = resolved_document["jobs"][job_id].setdefault("settings", {})
+                for tl_key in ("min_requests_per_turn", "max_requests_per_turn"):
+                    if tl_key not in settings:
+                        settings[tl_key] = turn_limit_defaults[tl_key]
+                        resolved_settings[tl_key] = turn_limit_defaults[tl_key]
+            elif job_id == "job_inference_security_review" and isinstance(settings.get("budgets"), dict):
+                resolved_budgets = (
+                    resolved_document["jobs"][job_id].setdefault("settings", {}).setdefault("budgets", {})
+                )
+                for tl_key in ("min_requests_per_turn", "max_requests_per_turn", "max_window_lines"):
+                    if tl_key not in settings["budgets"]:
+                        settings["budgets"][tl_key] = turn_limit_defaults[tl_key]
+                        resolved_budgets[tl_key] = turn_limit_defaults[tl_key]
+            elif job_id in {
+                "job_poc_generation", "job_remediation_planning", "job_remediation_validation"
+            } and isinstance(settings.get("bounds"), dict):
+                resolved_bounds = (
+                    resolved_document["jobs"][job_id].setdefault("settings", {}).setdefault("bounds", {})
+                )
+                for tl_key in ("min_requests_per_turn", "max_requests_per_turn", "max_window_lines"):
+                    if tl_key not in settings["bounds"]:
+                        settings["bounds"][tl_key] = turn_limit_defaults[tl_key]
+                        resolved_bounds[tl_key] = turn_limit_defaults[tl_key]
         if job_id == "job_project_build":
             from .build_selection import parse_build_selection
             typed_settings = parse_build_selection(settings.get("build_selection"))
             settings["build_selection"] = typed_settings.view()
             from .unity import parse_unity_build_settings
             parse_unity_build_settings(settings.get("unity"))
+            from appsec_review.jobs.job_project_build.repair import parse_build_repair_bounds
+            parse_build_repair_bounds(settings.get("repair_bounds"))
         capture_override = settings.get("build_capture")
         if capture_override is not None and job_id not in {"job_project_build", "job_language_build"}:
             raise ValueError(f"jobs.{job_id}.settings.build_capture is not a supported override target")
@@ -1294,6 +1382,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             typed_settings = parse_bounded_settings(settings, BuildEnvironmentSettings)
         if job_id == "job_target_analysis_plan":
             parse_bounded_settings(settings.get("feedback", {}), PlanningFeedbackSettings)
+            parse_proposal_bounds(settings.get("proposal_bounds"))
         if job_id == "job_project_build":
             if settings.get("force_buildability_probe") is not False and "force_buildability_probe" in settings:
                 raise ValueError("force_buildability_probe is retired; use a selected build iteration "
@@ -1470,11 +1559,17 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                    for key in optional if key in settings},
             )
         elif job_id == "job_document_issue_analysis":
-            if set(settings) != {"max_source_files", "max_source_file_bytes"}:
+            required = {"max_source_files", "max_source_file_bytes"}
+            optional = {
+                "max_comments_per_file", "max_comment_bytes",
+                "max_prose_records", "max_prose_bytes", "max_issue_records",
+            }
+            if not required <= set(settings) or set(settings) - required - optional:
                 raise ValueError("jobs.job_document_issue_analysis.settings must define source bounds")
             typed_settings = DocumentIssueSettings(
                 max_source_files=settings["max_source_files"],
                 max_source_file_bytes=settings["max_source_file_bytes"],
+                **{key: settings[key] for key in optional if key in settings},
             )
         elif job_id == "job_cpp_compiled_analysis":
             typed_settings = CppCompiledAnalysisSettings(lane=str(settings.get("lane", "")))
@@ -1511,7 +1606,19 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             typed_settings = RemediationValidationSettings.from_mapping(settings)
         elif job_id == "job_owasp_control_assessment":
             from .owasp import parse_settings as parse_owasp_settings
-            typed_settings = parse_owasp_settings(settings)
+            typed_settings = parse_owasp_settings(settings, turn_limits=turn_limits)
+        elif job_id == "job_post_build_security_assessment":
+            from appsec_review.jobs.job_post_build_security_assessment.assessment import parse_post_build_bounds
+            parse_post_build_bounds(settings.get("bounds"))
+        elif job_id == "job_review_package_assembly":
+            from appsec_review.review_packages import parse_review_package_bounds
+            parse_review_package_bounds(settings)
+        elif job_id == "job_artifact_indexing":
+            from appsec_review.jobs.job_artifact_indexing.job import parse_artifact_indexing_bounds
+            parse_artifact_indexing_bounds(settings)
+        elif job_id == "job_poc_generation" and settings:
+            from appsec_review.jobs.job_poc_generation.settings import PocGenerationSettings
+            PocGenerationSettings.from_mapping(settings)
         elif job_id == "job_image_pin_verification":
             from .image_pin_verification import parse_image_pin_verification_settings
             typed_settings = parse_image_pin_verification_settings(settings)
@@ -1660,5 +1767,6 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,
         signing=signing,
+        turn_limits=turn_limits,
         host_pins=pins,
     )

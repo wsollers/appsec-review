@@ -43,6 +43,10 @@ RELATION_NORMALIZER = "appsec-review/produced-artifact-relations/2"
 MAPPING_IDENTITY = "appsec-review/receipt-workspace-mapping/1"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _MAX_LINK_OBSERVATIONS = 500  # Retrieval payload sanitization keeps at most 500 list items.
+MAX_ARTIFACTS = 5000
+MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
+MAX_STRINGS_PER_ARTIFACT = 4000
+MAX_SYMBOLS_PER_ARTIFACT = 10_000
 # Relations and member shards are persisted per build unit in deterministic bounded batches:
 # artifacts sorted by (workspace_path, sha256, kind) are packed greedily until either limit would be
 # exceeded. A single artifact over the row limit gets its own shard. Both limits are bound into
@@ -50,6 +54,51 @@ _MAX_LINK_OBSERVATIONS = 500  # Retrieval payload sanitization keeps at most 500
 SHARD_LAYOUT = "build-unit-batch/1"
 MAX_ARTIFACTS_PER_SHARD = 5_000
 MAX_ROWS_PER_SHARD = 100_000  # Relations plus entities.
+
+_ARTIFACT_INDEXING_BOUND_RANGES: dict[str, tuple[int, int]] = {
+    "max_artifacts": (1, 100_000),
+    "max_artifact_bytes": (1024, 4_294_967_296),
+    "max_strings_per_artifact": (1, 100_000),
+    "max_symbols_per_artifact": (1, 250_000),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactIndexingBounds:
+    max_artifacts: int = MAX_ARTIFACTS
+    max_artifact_bytes: int = MAX_ARTIFACT_BYTES
+    max_strings_per_artifact: int = MAX_STRINGS_PER_ARTIFACT
+    max_symbols_per_artifact: int = MAX_SYMBOLS_PER_ARTIFACT
+
+    def __post_init__(self) -> None:
+        for name, (minimum, maximum) in _ARTIFACT_INDEXING_BOUND_RANGES.items():
+            value = getattr(self, name)
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(f"artifact-indexing {name} must be an integer in {minimum}..{maximum}")
+
+
+def parse_artifact_indexing_bounds(settings: Mapping[str, Any] | None) -> ArtifactIndexingBounds:
+    if settings is None:
+        return ArtifactIndexingBounds()
+    if not isinstance(settings, Mapping):
+        raise ValueError("artifact-indexing settings must be a mapping")
+    known_identities = {
+        "catalog_parser_identity",
+        "member_extractor_identity",
+        "member_parser_identity",
+        "relationship_parser_identity",
+        "normalizer_identity",
+        "mapping_identity",
+    }
+    unknown = sorted(set(settings) - known_identities - set(_ARTIFACT_INDEXING_BOUND_RANGES))
+    if unknown:
+        raise ValueError(f"unknown artifact-indexing settings: {unknown}")
+    extracted = {
+        key: settings[key]
+        for key in _ARTIFACT_INDEXING_BOUND_RANGES
+        if key in settings
+    }
+    return ArtifactIndexingBounds(**extracted)
 _SHARD_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 _LINKER_KINDS = frozenset({"linker", "linker-driver", "archiver", "compiler-driver-link"})
 # The product kinds checked by captured_enforcement; generated sources/packages are not native products.
@@ -123,7 +172,13 @@ def canonical_target_artifact_identity(target_snapshot: str, artifact: Mapping[s
     })
 
 
-def _target_artifacts(unit: UnitContext) -> tuple[list[dict[str, Any]], list[str], str | None]:
+def _target_artifacts(
+    unit: UnitContext,
+    *,
+    max_artifacts: int = MAX_ARTIFACTS,
+    max_artifact_bytes: int = MAX_ARTIFACT_BYTES,
+    existing_count: int = 0,
+) -> tuple[list[dict[str, Any]], list[str], str | None]:
     from appsec_review.config.assurance import SCOPE_VERSION, ScopeRole
     from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
     from appsec_review.storage.shared import verify_reference
@@ -159,6 +214,12 @@ def _target_artifacts(unit: UnitContext) -> tuple[list[dict[str, Any]], list[str
             raise ArtifactIndexIntegrityError("target artifact intake repeats a target path")
         paths.add(path)
         verify_reference(unit.job.run_root, artifact)
+        if artifact["size_bytes"] > max_artifact_bytes:
+            gaps.append(f"{path}: target artifact exceeds max_artifact_bytes ({max_artifact_bytes})")
+            continue
+        if existing_count + len(artifacts) >= max_artifacts:
+            gaps.append(f"{path}: target artifact count exceeds max_artifacts ({max_artifacts})")
+            continue
         artifact["canonical_identity"] = canonical_target_artifact_identity(
             catalog.source_fingerprint, artifact).value
         artifact["producer"] = {"job_id": "job_target_catalog", "handoff_sha256": catalog.handoff_sha256,
@@ -433,8 +494,15 @@ def _load_workspace_manifest(run_root: Path, receipt: Mapping[str, Any]) -> Mapp
     return files
 
 
-def _validate_receipts(run_root: Path, source_fingerprint: str,
-                       receipts: Iterable[Any]) -> tuple[list[dict[str, Any]], list[str]]:
+def _validate_receipts(
+    run_root: Path,
+    source_fingerprint: str,
+    receipts: Iterable[Any],
+    *,
+    max_artifacts: int = MAX_ARTIFACTS,
+    max_artifact_bytes: int = MAX_ARTIFACT_BYTES,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    ArtifactIndexingBounds(max_artifacts=max_artifacts, max_artifact_bytes=max_artifact_bytes)
     from appsec_review.jobs.job_project_build.enforcement import gap_text
     validated: list[dict[str, Any]] = []
     gaps: list[str] = []
@@ -563,6 +631,12 @@ def _validate_receipts(run_root: Path, source_fingerprint: str,
             identity = canonical_artifact_identity(source_fingerprint, unit_id, artifact)
             if identity.value in seen_artifacts:
                 raise ArtifactIndexIntegrityError("duplicate canonical produced-artifact identity")
+            if artifact["size_bytes"] > max_artifact_bytes:
+                gaps.append(f"{unit_id}: {workspace_path}: produced artifact exceeds max_artifact_bytes ({max_artifact_bytes})")
+                continue
+            if len(seen_artifacts) >= max_artifacts:
+                gaps.append(f"{unit_id}: {workspace_path}: produced artifact count exceeds max_artifacts ({max_artifacts})")
+                continue
             seen_artifacts.add(identity.value)
             artifact["canonical_identity"] = identity.value
             verified.append(artifact)
@@ -667,9 +741,26 @@ def _shard_path(unit: UnitContext, fingerprint: str, shard_id: str) -> Path:
     return unit.job.run_root / "data" / "indices" / "artifacts" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
 
 
-def _catalogs(unit: UnitContext) -> Mapping[str, Any]:
+def _catalogs(
+    unit: UnitContext,
+    *,
+    max_strings_per_artifact: int = MAX_STRINGS_PER_ARTIFACT,
+    max_symbols_per_artifact: int = MAX_SYMBOLS_PER_ARTIFACT,
+) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_builds")
+    bounds = parse_artifact_indexing_bounds(getattr(unit.job.config, "settings", None))
+    eff_strings = (
+        max_strings_per_artifact
+        if max_strings_per_artifact != MAX_STRINGS_PER_ARTIFACT
+        else bounds.max_strings_per_artifact
+    )
+    eff_symbols = (
+        max_symbols_per_artifact
+        if max_symbols_per_artifact != MAX_SYMBOLS_PER_ARTIFACT
+        else bounds.max_symbols_per_artifact
+    )
     identities: list[dict[str, Any]] = []
+    catalog_gaps: list[str] = []
     reused = 0
     expect_work("artifacts_processed", sum(len(receipt["validated_artifacts"]) for receipt in loaded["receipts"])
                 + len(loaded.get("target_artifacts", [])))
@@ -693,6 +784,7 @@ def _catalogs(unit: UnitContext) -> Mapping[str, Any]:
             path = _shard_path(unit, fingerprint, shard_id)
             builder = IndexBuilder(path, name="artifacts", fingerprint=fingerprint,
                                    target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
+            shard_gaps: list[str] = []
             for artifact in artifacts:
                 logical = LogicalIdentity.parse(str(artifact["canonical_identity"]))
                 payload = {key: artifact.get(key) for key in
@@ -703,15 +795,31 @@ def _catalogs(unit: UnitContext) -> Mapping[str, Any]:
                             "analysis_reason", "analysis_lane", "delivery_evidence",
                             "source_map", "package_metadata", "dependency_metadata",
                             "package_archive", "native_addon", "package_integrity")}
+                if isinstance(payload.get("loader_dependencies"), list) and len(payload["loader_dependencies"]) > eff_strings:
+                    payload["loader_dependencies"] = payload["loader_dependencies"][:eff_strings]
+                    shard_gaps.append(f"{artifact['workspace_path']}: loader dependencies truncated to {eff_strings}")
+                if isinstance(artifact.get("strings"), list):
+                    if len(artifact["strings"]) > eff_strings:
+                        shard_gaps.append(f"{artifact['workspace_path']}: extracted strings truncated to {eff_strings}")
+                    payload["strings"] = artifact["strings"][:eff_strings]
+                if isinstance(artifact.get("symbols"), list):
+                    if len(artifact["symbols"]) > eff_symbols:
+                        shard_gaps.append(f"{artifact['workspace_path']}: extracted symbols truncated to {eff_symbols}")
+                    payload["symbols"] = artifact["symbols"][:eff_symbols]
                 payload.update({"artifact_family": family.value,
                                 "producer_family": receipt.get("family", receipt.get("source_family"))})
                 builder.add_entity(EntityRecord(logical, str(artifact["sha256"]),
                     PurePosixPath(str(artifact["workspace_path"])).name,
                     f"{artifact['kind']} {artifact['workspace_path']}", payload))
                 count_work("artifacts_processed")
-            builder.add_coverage(f"{receipt['build_unit_id']}:{family.value}", "complete")
-            identity, was_reused = _index_identity(unit, builder, (), family.value)
+            builder.add_coverage(
+                f"{receipt['build_unit_id']}:{family.value}",
+                "partial" if shard_gaps else "complete",
+                shard_gaps[0] if shard_gaps else None,
+            )
+            identity, was_reused = _index_identity(unit, builder, shard_gaps, family.value)
             identities.append(identity)
+            catalog_gaps.extend(shard_gaps)
             reused += int(was_reused)
     target_artifacts = loaded.get("target_artifacts", [])
     if target_artifacts:
@@ -739,9 +847,10 @@ def _catalogs(unit: UnitContext) -> Mapping[str, Any]:
         identity, was_reused = _index_identity(unit, builder, gaps, "target-intake")
         identities.append(identity)
         reused += int(was_reused)
+    all_gaps = [*loaded["producer_gaps"], *catalog_gaps]
     return {"indexes": identities, "shard_count": len(identities), "reused_count": reused,
-            "gaps": loaded["producer_gaps"],
-            "terminal_status": "COMPLETED_WITH_GAPS" if loaded["producer_gaps"] else
+            "gaps": all_gaps,
+            "terminal_status": "COMPLETED_WITH_GAPS" if all_gaps else
                                "SUCCEEDED" if identities else "NOT_APPLICABLE"}
 
 
@@ -838,25 +947,43 @@ def _write_batches(unit: UnitContext, context: _ReceiptContext, *, prefix: str, 
     return identities, reused
 
 
-def _member_rows(unit: UnitContext, artifact: Mapping[str, Any],
-                 rows: list[Mapping[str, Any]]) -> _ArtifactRows:
+def _member_rows(
+    unit: UnitContext,
+    artifact: Mapping[str, Any],
+    rows: list[Mapping[str, Any]],
+    *,
+    max_symbols_per_artifact: int = MAX_SYMBOLS_PER_ARTIFACT,
+) -> _ArtifactRows:
+    bounds = parse_artifact_indexing_bounds(getattr(unit.job.config, "settings", None))
+    member_limit = (
+        max_symbols_per_artifact
+        if max_symbols_per_artifact != MAX_SYMBOLS_PER_ARTIFACT
+        else bounds.max_symbols_per_artifact
+    )
     gaps = [] if rows else [f"{artifact['workspace_path']}: archive member manifest unavailable"]
     parent = LogicalIdentity.parse(str(artifact["canonical_identity"]))
     extractor = unit.job.config.settings["member_extractor_identity"]
     entities: list[EntityRecord] = []
     relations: list[RelationRecord] = []
     seen: set[str] = set()
-    for row in sorted(rows, key=lambda item: str(item.get("member", ""))):
+    ordered_rows = sorted(rows, key=lambda item: str(item.get("member", "")))
+    for row in ordered_rows:
         member = canonical_archive_member_identity(unit.job.source_fingerprint, parent, row)
         if member.value in seen:
             raise ArtifactIndexIntegrityError("archive member manifest contains a duplicate identity")
         seen.add(member.value)
+        if len(entities) >= member_limit:
+            continue
         member_path = _member_path(str(row["member"]))
         entities.append(EntityRecord(member, member_path, PurePosixPath(member_path).name,
             member_path, {"member_path": member_path, "size_bytes": row["size_bytes"],
                           "sha256": row.get("sha256"), "parent_artifact": parent.value,
                           "extractor_identity": extractor}))
         relations.append(RelationRecord(RelationKind.CONTAINS, parent.value, member.value, True, 1.0))
+    if len(ordered_rows) > member_limit:
+        gaps.append(
+            f"{artifact['workspace_path']}: archive member manifest exceeds {member_limit} entries"
+        )
     return _ArtifactRows(artifact, entities, relations, gaps)
 
 
@@ -901,7 +1028,13 @@ def _members(unit: UnitContext) -> Mapping[str, Any]:
                                "SUCCEEDED" if identities else "NOT_APPLICABLE"}
 
 
-def _artifact_relations(context: _ReceiptContext, artifact: Mapping[str, Any]) -> _ArtifactRows:
+def _artifact_relations(
+    context: _ReceiptContext,
+    artifact: Mapping[str, Any],
+    *,
+    max_strings_per_artifact: int = MAX_STRINGS_PER_ARTIFACT,
+    max_symbols_per_artifact: int = MAX_SYMBOLS_PER_ARTIFACT,
+) -> _ArtifactRows:
     """One artifact's producer and link relations; O(own invocations + own relationship rows)."""
     receipt = context.receipt
     actions = context.actions
@@ -911,6 +1044,7 @@ def _artifact_relations(context: _ReceiptContext, artifact: Mapping[str, Any]) -
     mapped_actions: set[str] = set()
     link_relations: dict[str, RelationRecord] = {}
     link_observations: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    obs_limit = min(_MAX_LINK_OBSERVATIONS, max_strings_per_artifact)
     for row in context.relationship_rows_by_sha.get(str(artifact["sha256"]), ()):
         if str(row.get("command_id", "")) not in actions:
             continue
@@ -959,16 +1093,16 @@ def _artifact_relations(context: _ReceiptContext, artifact: Mapping[str, Any]) -
     for relation_id in sorted(link_relations):
         relation = link_relations[relation_id]
         observations = link_observations[relation_id]
-        if len(observations) > _MAX_LINK_OBSERVATIONS:
+        if len(observations) > obs_limit:
             artifact_gaps.append(
                 f"{artifact['workspace_path']}: link provenance exceeds "
-                f"{_MAX_LINK_OBSERVATIONS} observations for {relation_id}")
+                f"{obs_limit} observations for {relation_id}")
         relations.append(RelationRecord(
             relation.kind, relation.source_id, relation.target_id, relation.exact,
             relation.confidence, relation.ambiguity,
             {"build_unit_id": receipt["build_unit_id"],
              "observation_count": len(observations),
-             "observations": observations[:_MAX_LINK_OBSERVATIONS]},
+             "observations": observations[:obs_limit]},
         ))
     if not mapped_actions and actions:
         # Unattributed outputs fan out to every command of the unit (O(outputs x commands));
@@ -981,12 +1115,18 @@ def _artifact_relations(context: _ReceiptContext, artifact: Mapping[str, Any]) -
         artifact_gaps.append(f"{artifact['workspace_path']}: producing action mapping is ambiguous")
     elif not actions:
         artifact_gaps.append(f"{artifact['workspace_path']}: producing action receipt unavailable")
+    if len(relations) > max_symbols_per_artifact:
+        artifact_gaps.append(
+            f"{artifact['workspace_path']}: artifact relations truncated to {max_symbols_per_artifact}"
+        )
+        relations = relations[:max_symbols_per_artifact]
     return _ArtifactRows(artifact, [], relations, artifact_gaps)
 
 
 def _relationships(unit: UnitContext) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_builds")
     settings = unit.job.config.settings
+    bounds = parse_artifact_indexing_bounds(settings)
     identities: list[dict[str, Any]] = []
     gaps: list[str] = []
     reused = 0
@@ -1002,7 +1142,18 @@ def _relationships(unit: UnitContext) -> Mapping[str, Any]:
         def rows(context=context) -> Iterator[_ArtifactRows]:
             for artifact in _sorted_artifacts(context.receipt["validated_artifacts"]):
                 count_work("artifacts_processed")
-                item = _artifact_relations(context, artifact)
+                if (bounds.max_strings_per_artifact, bounds.max_symbols_per_artifact) == (
+                    MAX_STRINGS_PER_ARTIFACT,
+                    MAX_SYMBOLS_PER_ARTIFACT,
+                ):
+                    item = _artifact_relations(context, artifact)
+                else:
+                    item = _artifact_relations(
+                        context,
+                        artifact,
+                        max_strings_per_artifact=bounds.max_strings_per_artifact,
+                        max_symbols_per_artifact=bounds.max_symbols_per_artifact,
+                    )
                 gaps.extend(item.gaps)
                 yield item
 
@@ -1030,10 +1181,13 @@ def _validate_config(context, _result) -> None:
             raise ValueError(f"artifact-indexing task order mismatch: {step}")
     required = {"catalog_parser_identity", "member_extractor_identity", "member_parser_identity",
                 "relationship_parser_identity", "normalizer_identity", "mapping_identity"}
-    if set(context.config.settings) != required or any(
-            not isinstance(context.config.settings[key], str) or not context.config.settings[key]
-            for key in required):
+    optional = set(_ARTIFACT_INDEXING_BOUND_RANGES)
+    if (not required <= set(context.config.settings)
+            or set(context.config.settings) - (required | optional)
+            or any(not isinstance(context.config.settings[key], str) or not context.config.settings[key]
+                   for key in required)):
         raise ValueError("artifact-indexing identities are invalid")
+    parse_artifact_indexing_bounds(context.config.settings)
 
 
 def load_accepted_artifact_index(run_root: Path) -> Mapping[str, Any]:
@@ -1065,9 +1219,26 @@ def build_job() -> Job:
         upstream = _accepted_language_manifest(unit.job.run_root)
         upstream_path = unit.job.run_root / upstream["path"]
         upstream_sha = upstream["sha256"]
-        receipts, producer_gaps = _validate_receipts(
-            unit.job.run_root, unit.job.source_fingerprint, accepted.get("receipts", ()))
-        target_artifacts, intake_gaps, catalog_handoff = _target_artifacts(unit)
+        bounds = parse_artifact_indexing_bounds(unit.job.config.settings)
+        if (bounds.max_artifacts, bounds.max_artifact_bytes) == (MAX_ARTIFACTS, MAX_ARTIFACT_BYTES):
+            receipts, producer_gaps = _validate_receipts(
+                unit.job.run_root, unit.job.source_fingerprint, accepted.get("receipts", ()))
+            target_artifacts, intake_gaps, catalog_handoff = _target_artifacts(unit)
+        else:
+            receipts, producer_gaps = _validate_receipts(
+                unit.job.run_root,
+                unit.job.source_fingerprint,
+                accepted.get("receipts", ()),
+                max_artifacts=bounds.max_artifacts,
+                max_artifact_bytes=bounds.max_artifact_bytes,
+            )
+            produced_count = sum(len(receipt["validated_artifacts"]) for receipt in receipts)
+            target_artifacts, intake_gaps, catalog_handoff = _target_artifacts(
+                unit,
+                max_artifacts=bounds.max_artifacts,
+                max_artifact_bytes=bounds.max_artifact_bytes,
+                existing_count=produced_count,
+            )
         if not receipts:
             producer_gaps.append("accepted language-build handoff contained no receipts")
         from appsec_review.jobs.job_project_build.enforcement import gap_text

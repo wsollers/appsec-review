@@ -262,7 +262,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                                           max_lines=settings.brief.declaration_lines))
             brief = Brief(brief_document, {}, (), ())
             outcome = run_writer(brief, guidance=guidance, settings=settings, infer=infer_callable, reader=reader,
-                                 schemas=schemas, claim_id=claim)
+                                 schemas=schemas, claim_id=claim, package_id=str(entry.get("package_id") or ""))
             receipt = outcome.receipt(claim, entry["brief"]["sha256"], guidance.sha256, settings.writer)
             reference = _write_json(unit, f"receipts/{claim}.json", receipt)
             unit.job.events.write("POC_WRITER_COMPLETED", claim_id=claim, outcome=outcome.status,
@@ -489,6 +489,7 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
     entry["brief_facts"] = brief.document["build_facts"]
     entry["expectation"] = {"sink_names": list(brief.sink_names), **dict(brief.expectation_inputs)}
     entry["synthesized_header"] = brief.synthesized_header
+    entry["package_id"] = candidate.package_id
     entry["package_sha256"] = record["sha256"]
     return entry
 

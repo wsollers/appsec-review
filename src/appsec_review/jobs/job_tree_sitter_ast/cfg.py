@@ -8,7 +8,9 @@ Python (``python``), Ruby (``ruby``), Go (``go``), C# (``csharp``), Rust (``rust
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -174,13 +176,49 @@ STATEMENT_IGNORE_TYPES: frozenset[str] = frozenset({
 MAX_STATEMENT_TEXT_CHARS = 240
 MAX_GUARD_EXPR_CHARS = 240
 MAX_CFG_NODES_PER_FUNCTION = 2048
+MAX_CFG_FUNCTIONS_PER_FILE = 512
+MAX_CFG_BLOCKS_PER_FUNCTION = 1024
+MAX_CFG_EDGES_PER_FUNCTION = 4096
+
+_ACTIVE_CFG_LIMITS: ContextVar[tuple[int | None, int | None, int | None]] = ContextVar(
+    "_ACTIVE_CFG_LIMITS", default=(None, None, None)
+)
+
+
+@contextmanager
+def cfg_limits_context(
+    *,
+    max_functions_per_file: int | None = None,
+    max_blocks_per_function: int | None = None,
+    max_edges_per_function: int | None = None,
+) -> Iterator[None]:
+    token = _ACTIVE_CFG_LIMITS.set(
+        (max_functions_per_file, max_blocks_per_function, max_edges_per_function)
+    )
+    try:
+        yield
+    finally:
+        _ACTIVE_CFG_LIMITS.reset(token)
 
 
 def cfg_builder_identity() -> dict[str, str | int]:
-    return {"algorithm": CFG_BUILDER_IDENTITY, "max_nodes_per_function": MAX_CFG_NODES_PER_FUNCTION}
+    ctx_fns, ctx_blocks, ctx_edges = _ACTIVE_CFG_LIMITS.get()
+    identity: dict[str, str | int] = {
+        "algorithm": CFG_BUILDER_IDENTITY,
+        "max_nodes_per_function": ctx_blocks if ctx_blocks is not None else MAX_CFG_NODES_PER_FUNCTION,
+    }
+    if ctx_fns is not None and ctx_fns != MAX_CFG_FUNCTIONS_PER_FILE:
+        identity["max_functions_per_file"] = ctx_fns
+    if ctx_edges is not None and ctx_edges != MAX_CFG_EDGES_PER_FUNCTION:
+        identity["max_edges_per_function"] = ctx_edges
+    return identity
 
 
 class _CfgLimitReached(Exception):
+    pass
+
+
+class _CfgEdgeLimitReached(Exception):
     pass
 
 
@@ -778,8 +816,27 @@ def synthesize_file_cfg(
     file_sha256: str = "0" * 64,
     source_identity: str = "asr:source_file:memory",
     ast_identities: Mapping[tuple[int, ...], str] | None = None,
+    max_functions_per_file: int | None = None,
+    max_blocks_per_function: int | None = None,
+    max_edges_per_function: int | None = None,
 ) -> FileCfgResult:
     """Build deterministic intra-procedural CFGs and guard polarities for all functions in one file."""
+    ctx_fns, ctx_blocks, ctx_edges = _ACTIVE_CFG_LIMITS.get()
+    effective_max_functions = (
+        max_functions_per_file
+        if max_functions_per_file is not None
+        else (ctx_fns if ctx_fns is not None else MAX_CFG_FUNCTIONS_PER_FILE)
+    )
+    effective_max_blocks = (
+        max_blocks_per_function
+        if max_blocks_per_function is not None
+        else (ctx_blocks if ctx_blocks is not None else MAX_CFG_NODES_PER_FUNCTION)
+    )
+    effective_max_edges = (
+        max_edges_per_function
+        if max_edges_per_function is not None
+        else (ctx_edges if ctx_edges is not None else MAX_CFG_EDGES_PER_FUNCTION)
+    )
     grammar = normalize_grammar_name(language)
     canonical_lang = CANONICAL_CFG_LANGUAGE.get(grammar, grammar)
     flat_nodes, raw_bytes = flatten_syntax_tree(nodes_or_tree, source_bytes)
@@ -825,6 +882,8 @@ def synthesize_file_cfg(
         if str(item["type"]) in fn_types
     )
     fn_ordinal_set = set(fn_ordinals)
+    if len(fn_ordinals) > effective_max_functions:
+        fn_ordinals = fn_ordinals[:effective_max_functions]
 
     def extract_function_name_and_meta(
         fn_ord: tuple[int, ...],
@@ -1009,7 +1068,7 @@ def synthesize_file_cfg(
             suffix: str = "",
         ) -> CfgNode:
             idx = len(nodes_acc)
-            if idx >= MAX_CFG_NODES_PER_FUNCTION:
+            if idx >= effective_max_blocks:
                 raise _CfgLimitReached
             ord_t = tuple(int(v) for v in ast_node["ordinal_path"])
             nid = f"{fn_id}:n{idx}{suffix}"
@@ -1058,6 +1117,8 @@ def synthesize_file_cfg(
             key = (src_id, dst_id, edge_kind)
             if key in seen_edges:
                 return
+            if len(edges_acc) >= effective_max_edges:
+                raise _CfgEdgeLimitReached
             seen_edges.add(key)
             eid = f"{fn_id}:e{len(edges_acc)}"
             edges_acc.append(
@@ -1615,6 +1676,9 @@ def synthesize_file_cfg(
         except _CfgLimitReached:
             truncated = True
             cfg_gaps.add("cfg_node_limit_reached")
+        except _CfgEdgeLimitReached:
+            truncated = True
+            cfg_gaps.add("cfg_edge_limit_reached")
 
         dom_map = compute_dominators(
             entry_node.node_id, [n.node_id for n in nodes_acc], edges_acc

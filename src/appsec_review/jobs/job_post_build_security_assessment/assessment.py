@@ -7,6 +7,7 @@ target artifact and never returns unredacted command or environment text for log
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -28,22 +29,148 @@ PARSER_VERSION = "build-security-binary-parser/2"
 NORMALIZER_VERSION = "build-security-command-normalizer/2"
 GUIDANCE_IDENTITY = "build-security-inference-guidance/2"
 INFERENCE_PROPOSAL_SCHEMA = "appsec-review/build-security-inference-proposal/1"
-INFERENCE_RESPONSE_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["schema", "observations"],
-    "properties": {
-        "schema": {"const": INFERENCE_PROPOSAL_SCHEMA},
-        "observations": {"type": "array", "maxItems": 100, "items": {
-            "type": "object", "additionalProperties": False,
-            "required": ["claim", "check_id", "evidence_ids"],
-            "properties": {
-                "claim": {"type": "string", "minLength": 1, "maxLength": 8192},
-                "check_id": {"type": "string", "minLength": 1},
-                "scope": {"type": "string", "minLength": 1},
-                "evidence_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-            },
-        }},
-    },
+
+_POST_BUILD_BOUNDS_PREFIX = "jobs.job_post_build_security_assessment.settings.bounds"
+_POST_BUILD_BOUND_RANGES: dict[str, tuple[int, int]] = {
+    "max_observations": (1, 512),
+    "max_evidence_ids": (1, 128),
+    "max_controls": (1, 128),
+    "max_summary_chars": (64, 32_768),
+    "max_rationale_chars": (64, 32_768),
+    "max_limitation_items": (1, 256),
+    "max_limitation_chars": (32, 8192),
+    "max_prompt_actions": (1, 5000),
+    "max_prompt_artifacts": (1, 5000),
+    "max_prompt_checks": (1, 10_000),
+    "max_prompt_gaps": (1, 2000),
+    "max_prompt_notes": (1, 2000),
 }
+
+
+@dataclass(frozen=True, slots=True)
+class PostBuildBounds:
+    max_observations: int = 64
+    max_evidence_ids: int = 16
+    max_controls: int = 16
+    max_summary_chars: int = 2000
+    max_rationale_chars: int = 2000
+    max_limitation_items: int = 32
+    max_limitation_chars: int = 512
+    max_prompt_actions: int = 200
+    max_prompt_artifacts: int = 200
+    max_prompt_checks: int = 500
+    max_prompt_gaps: int = 100
+    max_prompt_notes: int = 100
+
+    def __post_init__(self) -> None:
+        for name, (low, high) in _POST_BUILD_BOUND_RANGES.items():
+            value = getattr(self, name)
+            if type(value) is not int or not (low <= value <= high):
+                raise ValueError(
+                    f"{_POST_BUILD_BOUNDS_PREFIX}.{name} must be an integer between {low} and {high}"
+                )
+
+    def view(self) -> dict[str, int]:
+        return {name: getattr(self, name) for name in _POST_BUILD_BOUND_RANGES}
+
+
+def parse_post_build_bounds(raw: object) -> PostBuildBounds:
+    if raw is None:
+        return PostBuildBounds()
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{_POST_BUILD_BOUNDS_PREFIX} must be a table")
+    unknown = sorted(str(key) for key in set(raw) - set(_POST_BUILD_BOUND_RANGES))
+    if unknown:
+        raise ValueError(
+            f"{_POST_BUILD_BOUNDS_PREFIX} has unknown settings: {', '.join(unknown)}"
+        )
+    return PostBuildBounds(**{str(key): raw[key] for key in raw})
+
+
+def inference_response_schema(bounds: PostBuildBounds = PostBuildBounds()) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["schema", "observations"],
+        "properties": {
+            "schema": {"const": INFERENCE_PROPOSAL_SCHEMA},
+            "observations": {
+                "type": "array",
+                "maxItems": bounds.max_observations,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["claim", "check_id", "evidence_ids"],
+                    "properties": {
+                        "claim": {"type": "string", "minLength": 1, "maxLength": bounds.max_summary_chars},
+                        "check_id": {"type": "string", "minLength": 1},
+                        "scope": {"type": "string", "minLength": 1},
+                        "evidence_ids": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": bounds.max_evidence_ids,
+                            "items": {"type": "string"},
+                        },
+                    },
+                },
+            },
+        },
+    }
+
+
+def bound_inference_prompt(
+    request: Mapping[str, Any], bounds: PostBuildBounds = PostBuildBounds()
+) -> dict[str, Any]:
+    bounded_actions = list(request.get("actions", ()))[: bounds.max_prompt_actions]
+    bounded_artifacts: list[dict[str, Any]] = []
+    for item in list(request.get("artifacts", ()))[: bounds.max_prompt_artifacts]:
+        entry = dict(item) if isinstance(item, Mapping) else item
+        if isinstance(entry, dict):
+            if isinstance(entry.get("notes"), list) and len(entry["notes"]) > bounds.max_prompt_notes:
+                entry = {**entry, "notes": entry["notes"][: bounds.max_prompt_notes]}
+            if isinstance(entry.get("gaps"), list) and len(entry["gaps"]) > bounds.max_prompt_notes:
+                entry = {**entry, "gaps": entry["gaps"][: bounds.max_prompt_notes]}
+        bounded_artifacts.append(entry)
+    bounded_checks: list[dict[str, Any]] = []
+    for chk in list(request.get("deterministic_results", ()))[: bounds.max_prompt_checks]:
+        if (
+            isinstance(chk, Mapping)
+            and isinstance(chk.get("rationale"), str)
+            and len(chk["rationale"]) > bounds.max_rationale_chars
+        ):
+            bounded_checks.append({**chk, "rationale": chk["rationale"][: bounds.max_rationale_chars]})
+        else:
+            bounded_checks.append(dict(chk) if isinstance(chk, Mapping) else chk)
+    bounded_gaps = list(request.get("coverage_gaps", ()))[: bounds.max_prompt_gaps]
+    topology = {
+        **dict(request.get("topology") or {}),
+        "actions": len(bounded_actions),
+        "artifacts": len(bounded_artifacts),
+    }
+    result: dict[str, Any] = {
+        **request,
+        "response_schema": inference_response_schema(bounds),
+        "topology": topology,
+        "actions": bounded_actions,
+        "artifacts": bounded_artifacts,
+        "deterministic_results": bounded_checks,
+        "coverage_gaps": bounded_gaps,
+        "capability_limits": {
+            "max_observations": bounds.max_observations,
+            "max_text_chars": bounds.max_summary_chars,
+            "max_rationale_chars": bounds.max_rationale_chars,
+            "max_list_items": bounds.max_limitation_items,
+            "max_limitation_chars": bounds.max_limitation_chars,
+            "max_citations": bounds.max_evidence_ids,
+            "max_controls": bounds.max_controls,
+        },
+    }
+    if isinstance(request.get("notes"), list):
+        result["notes"] = list(request["notes"])[: bounds.max_prompt_notes]
+    return result
+
+
+INFERENCE_RESPONSE_SCHEMA = inference_response_schema()
 MAX_ARGV = 4096
 MAX_ARG_BYTES = 1024 * 1024
 MAX_BINARY_BYTES = 512 * 1024 * 1024
@@ -1041,34 +1168,60 @@ def deterministic_checks(actions: Iterable[Mapping[str, Any]], artifacts: Iterab
 
 def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[str, Any]],
                        evidence_ids: Iterable[str],
-                       evidence_aliases: Mapping[str, str] | None = None) -> dict[str, Any]:
-    if (not isinstance(proposal, Mapping) or set(proposal) != {"schema", "observations"} or
-            proposal.get("schema") != INFERENCE_PROPOSAL_SCHEMA):
+                       evidence_aliases: Mapping[str, str] | None = None,
+                       bounds: PostBuildBounds = PostBuildBounds()) -> dict[str, Any]:
+    allowed_proposal_keys = {"schema", "observations", "summary", "limitations"}
+    if (not isinstance(proposal, Mapping)
+            or not {"schema", "observations"} <= set(proposal)
+            or set(proposal) - allowed_proposal_keys
+            or proposal.get("schema") != INFERENCE_PROPOSAL_SCHEMA):
         raise ValueError("inference proposal must match the closed response schema")
+    if "summary" in proposal:
+        summary = proposal["summary"]
+        if not isinstance(summary, str) or not summary.strip() or len(summary) > bounds.max_summary_chars:
+            raise ValueError("inference proposal summary exceeds bound")
+    if "limitations" in proposal:
+        limitations = proposal["limitations"]
+        if (not isinstance(limitations, list)
+                or len(limitations) > bounds.max_limitation_items
+                or any(not isinstance(item, str) or not item.strip() or len(item) > bounds.max_limitation_chars
+                       for item in limitations)):
+            raise ValueError("inference proposal limitations exceed bound")
     allowed = set(evidence_ids)
     aliases = evidence_aliases or {}
     by_check: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for item in checks:
         by_check[str(item["check_id"])].append(item)
     observations = proposal["observations"]
-    if not isinstance(observations, list) or len(observations) > 100:
+    if not isinstance(observations, list) or len(observations) > bounds.max_observations:
         raise ValueError("inference observations exceed bound")
     accepted, rejected = [], []
+    allowed_obs_keys = {"claim", "check_id", "evidence_ids", "scope", "rationale", "controls"}
     for index, raw in enumerate(observations):
         if not isinstance(raw, Mapping):
             rejected.append({"index": index, "reason": "observation is not an object"})
             continue
-        if (set(raw) - {"claim", "check_id", "evidence_ids", "scope"} or
+        if (set(raw) - allowed_obs_keys or
                 not {"claim", "check_id", "evidence_ids"} <= set(raw) or
-                not isinstance(raw["claim"], str) or len(raw["claim"]) > 8192 or
+                not isinstance(raw["claim"], str) or len(raw["claim"]) > bounds.max_summary_chars or
                 not isinstance(raw["check_id"], str) or
-                ("scope" in raw and (not isinstance(raw["scope"], str) or not raw["scope"]))):
+                ("scope" in raw and (not isinstance(raw["scope"], str) or not raw["scope"])) or
+                ("rationale" in raw and (not isinstance(raw["rationale"], str)
+                                         or not raw["rationale"].strip()
+                                         or len(raw["rationale"]) > bounds.max_rationale_chars)) or
+                ("controls" in raw and (not isinstance(raw["controls"], list)
+                                        or len(raw["controls"]) > bounds.max_controls
+                                        or any(not isinstance(ctrl, str) or not ctrl.strip()
+                                               for ctrl in raw["controls"])))):
             rejected.append({"index": index, "reason": "observation does not match the closed response schema"})
             continue
         evidence = raw.get("evidence_ids", [])
         if not isinstance(evidence, list) or not evidence or any(
                 not isinstance(item, str) or item not in allowed for item in evidence):
             rejected.append({"index": index, "reason": "observation has unresolved evidence"})
+            continue
+        if len(evidence) > bounds.max_evidence_ids:
+            rejected.append({"index": index, "reason": "observation evidence_ids exceed bound"})
             continue
         claim = raw["claim"]
         check_id = raw["check_id"]
@@ -1084,15 +1237,29 @@ def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[
             rejected.append({"index": index, "reason": "observation lacks a known deterministic check"})
             continue
         disposition = "CONFIRMED" if related["status"] == "FAIL" else "REFUTED" if related["status"] == "PASS" else "UNVALIDATED"
-        accepted.append({"observation_id": _sha({"index": index, "claim": claim, "evidence": evidence,
-                                               "check_id": check_id, "scope": related["scope"]}),
-                         "claim": claim, "check_id": check_id, "scope": related["scope"],
-                         "evidence_ids": sorted(set(evidence)),
-                         "model_status": "OBSERVATION", "validation": disposition})
-    return {"observations": accepted, "rejections": rejected,
-            "confirmed_count": sum(item["validation"] == "CONFIRMED" for item in accepted),
-            "refuted_count": sum(item["validation"] == "REFUTED" for item in accepted),
-            "unvalidated_count": sum(item["validation"] == "UNVALIDATED" for item in accepted)}
+        entry: dict[str, Any] = {
+            "observation_id": _sha({"index": index, "claim": claim, "evidence": evidence,
+                                    "check_id": check_id, "scope": related["scope"]}),
+            "claim": claim, "check_id": check_id, "scope": related["scope"],
+            "evidence_ids": sorted(set(evidence)),
+            "model_status": "OBSERVATION", "validation": disposition,
+        }
+        if "rationale" in raw:
+            entry["rationale"] = raw["rationale"]
+        if "controls" in raw:
+            entry["controls"] = list(dict.fromkeys(raw["controls"]))
+        accepted.append(entry)
+    result: dict[str, Any] = {
+        "observations": accepted, "rejections": rejected,
+        "confirmed_count": sum(item["validation"] == "CONFIRMED" for item in accepted),
+        "refuted_count": sum(item["validation"] == "REFUTED" for item in accepted),
+        "unvalidated_count": sum(item["validation"] == "UNVALIDATED" for item in accepted),
+    }
+    if "summary" in proposal:
+        result["summary"] = proposal["summary"]
+    if "limitations" in proposal:
+        result["limitations"] = list(proposal["limitations"])
+    return result
 
 
 def shard_fingerprint(*, command_artifacts: Iterable[Mapping[str, Any]], binary_hashes: Iterable[str],

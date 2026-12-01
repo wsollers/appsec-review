@@ -47,7 +47,7 @@
             },
             "includes": {
               "type": "array",
-              "maxItems": 24,
+              "maxItems": 256,
               "items": {
                 "type": "string",
                 "minLength": 1,
@@ -57,7 +57,7 @@
             "source": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 12000
+              "maxLength": 262144
             }
           }
         },
@@ -77,26 +77,26 @@
             "source": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 12000
+              "maxLength": 262144
             }
           }
         },
         "setup": {
           "type": "array",
-          "maxItems": 16,
+          "maxItems": 256,
           "items": {
             "type": "string",
-            "maxLength": 1200
+            "maxLength": 32768
           }
         },
         "expected_observation": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1200
+          "maxLength": 32768
         },
         "breakpoints": {
           "type": "array",
-          "maxItems": 16,
+          "maxItems": 256,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -118,14 +118,14 @@
               },
               "why": {
                 "type": "string",
-                "maxLength": 1200
+                "maxLength": 32768
               }
             }
           }
         },
         "notes": {
           "type": "string",
-          "maxLength": 1200
+          "maxLength": 32768
         }
       }
     },
@@ -158,7 +158,7 @@
             "why": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 1200
+              "maxLength": 32768
             }
           }
         }

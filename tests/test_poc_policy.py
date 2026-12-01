@@ -199,7 +199,7 @@ def test_include_names_are_resolved_through_the_projects_headers_only() -> None:
 
 
 def test_long_prose_and_oversized_files_are_refused() -> None:
-    assert "size" in text_rules(dataclasses.replace(answer(), expected_observation="x" * 700))
+    assert "size" in text_rules(dataclasses.replace(answer(), expected_observation="x" * (SETTINGS.bounds.max_text_chars + 1)))
     big = file_violations("x" * (SETTINGS.bounds.max_file_bytes + 1), SETTINGS)
     assert [item.rule for item in big] == ["size"]
 

@@ -144,22 +144,28 @@ load.verify_inputs -> plan.briefs -> write.poc_writer -> validate.policy -> comp
 The role `poc_writer` and its runtime skill `poc-writer` (`pipeline/skills/poc-writer/SKILL.md`, loadable only by this
 job through `guidance.skills.load_runtime_skill`; worked examples and non-examples are in the skill) are sent with the
 shared governing rules, hash-pinned under `runs/<run-id>/data/guidance/<bundle-sha256>/`. The model is granted no
-tools. The transport, turn schema (`worker-turn/1`) and recording are the review cells'. The application answers two
-retrieval requests in process from the hash-verified accepted workspace: `read_source` (a window of at most 120 lines of
-a file the build compiled, under the sink's include path) and `find_declaration` (prototype and type lines in the
-project's headers). A denied request returns its code and the corrected shape and costs one query; the second
-identical denial ends the attempt.
+tools. The transport, turn schema (`worker-turn/1`) and recording are the review cells'. Turn-1 `task_input` explicitly
+discloses both `capability_limits` (`min_requests_per_turn`, `max_requests_per_turn`, `max_window_lines`,
+`max_declaration_rows`, `max_declaration_name_chars`, `max_harness_bytes`) and `bounds` (`max_text_chars`,
+`max_list_items`, `max_includes`, `max_functions`, `max_function_lines`, `max_file_bytes`). The application answers two
+retrieval requests in process from the hash-verified accepted workspace: `read_source` (a window of at most
+`bounds.max_window_lines` lines, default `120`, of a file the build compiled, under the sink's include path) and
+`find_declaration` (up to `bounds.max_declaration_rows` prototype and type rows in the project's headers). A denied
+request returns its code and the corrected shape and costs one query; the second identical denial ends the attempt.
 Both retrieval paths read bounded bytes from manifest-listed files and verify their accepted SHA-256
 before decoding text. Symlinked files or path components, missing files and changed bytes fail integrity;
 they never fall back to a mutable target or another run. Headers remain limited to the selected
 translation unit's include/source directories.
 
 The answer is the compact shape of design section 5.2 or a **decline** with a status the writer may choose
-(`insufficient_evidence`, `not_applicable`, `unsafe_to_attempt`). A schema error is repaired (up to `retry.max_attempts`
-attempts). A deterministic validator verdict is never repaired: the schema bounds names and sizes loosely so that a
-function named `main` reaches the validators instead of being "fixed" by the writer. A writer that produces no usable
-answer leaves the candidate `insufficient_evidence` (`writer_*` reason). Per-candidate receipts under the attempt's
-`write` step hold hashes, counts and the validated answer, never prompts.
+(`insufficient_evidence`, `not_applicable`, `unsafe_to_attempt`). Schema errors and non-security output size/count
+overflows (`prebuild_answer_errors`: `max_text_chars`, `max_list_items`, `max_includes`, `max_function_lines`,
+`max_file_bytes`, `max_harness_bytes`) are repaired up to `retry.max_attempts` attempts when
+`retry.retry_on_invalid_output` is enabled. Security and structural validator verdicts are never repaired: the schema
+bounds names loosely so that a function named `main`, preprocessor tokens, non-ASCII bytes or disallowed AST constructs
+reach `validate.policy` instead of being "fixed" by the writer. A writer that produces no usable answer leaves the
+candidate `insufficient_evidence` (`writer_*` reason). Per-candidate receipts under the attempt's `write` step hold
+hashes, counts and the validated answer, never prompts.
 
 ### The validators
 
@@ -303,7 +309,7 @@ bound by an earlier accepted attempt.
 | `accepted_judge_verdicts` | verdicts a candidate may carry; `["red_correct", "not_convened"]` |
 | `models.<profile>`, `roles.poc_writer.model_profile` | provider, model, reasoning, token, query, turn and timeout limits of the writer |
 | `retry` | `max_attempts` and which failures are retried |
-| `bounds` | lines, bytes, includes, list items, text, string literals, loop iterations, array elements, violations |
+| `bounds` | lines, bytes, includes, function count (`max_functions`), list items, text characters, string literals, loop iterations, array elements, violations, per-turn retrieval request bounds, source window lines, declaration rows/name length and harness byte budget |
 | `policy` | `allowed_std_headers`, `project_header_suffixes`, `project_calls`, `call_allowlist`, `type_allowlist`, `call_denylist.<category>` |
 | `build` | `compile_check` (shipped `false`), command timeout and output bytes, workspace file and byte bounds, `ast_compilers`, `debug_flags`, `sanitizer_flags`, `runtime_libraries`, `runtime_symbol_prefixes`, `object_limit`, `scratch_directory` |
 | `brief` | the package view and brief byte bounds, source lines, type declarations and declaration lines |
@@ -340,6 +346,25 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.max_window_lines` | `120` | coverage | 10..2000 |
+| `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
+| `settings.bounds.max_array_elements` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_declaration_name_chars` | `128` | coverage | 16..512; exact parser/cross-field bounds† |
+| `settings.bounds.max_declaration_rows` | `8` | coverage | 1..2000; exact parser/cross-field bounds† |
+| `settings.bounds.max_file_bytes` | `16384` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_function_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_functions` | `2` | coverage | 1..16; exact parser/cross-field bounds† |
+| `settings.bounds.max_harness_bytes` | `24576` | coverage | 4096..4194304; exact parser/cross-field bounds† |
+| `settings.bounds.max_includes` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_list_items` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_loop_iterations` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
+| `settings.bounds.max_string_literal_bytes` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_violations` | `50` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_window_lines` | `120` | coverage | 10..2000; exact parser/cross-field bounds† |
+| `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.brief.declaration_lines` | `30` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.brief.max_brief_bytes` | `131072` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.brief.max_source_files` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -376,15 +401,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.models.default.provider` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.models.default.model` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.models.default.reasoning` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
-| `settings.bounds.max_function_lines` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_file_bytes` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_includes` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_list_items` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_text_chars` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_string_literal_bytes` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_loop_iterations` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_array_elements` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
-| `settings.bounds.max_violations` | Defines permitted generated code/loop/array forms and compiler safety limits; not an unrestricted code-generation budget. |
 | `settings.build.compile_check` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `steps.load.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `steps.plan.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |

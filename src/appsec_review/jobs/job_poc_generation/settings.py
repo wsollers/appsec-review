@@ -25,6 +25,16 @@ _RETRY = frozenset({"max_attempts", "retry_on_timeout", "retry_on_provider_error
 _BOUNDS = frozenset({"max_function_lines", "max_file_bytes", "max_includes", "max_list_items", "max_text_chars",
                      "max_string_literal_bytes", "max_loop_iterations", "max_array_elements",
                      "max_violations"})
+_OPTIONAL_BOUNDS: Mapping[str, tuple[int, int, int]] = {
+    "min_requests_per_turn": (1, 1, 100),
+    "max_requests_per_turn": (8, 1, 100),
+    "max_window_lines": (120, 1, 2000),
+    "max_declaration_rows": (8, 1, 128),
+    "max_declaration_name_chars": (128, 1, 1024),
+    "max_harness_bytes": (24_576, 256, 1_048_576),
+    "max_functions": (2, 1, 16),
+}
+_ALL_BOUNDS = _BOUNDS | frozenset(_OPTIONAL_BOUNDS)
 _POLICY = frozenset({"allowed_std_headers", "project_header_suffixes", "call_allowlist", "type_allowlist",
                      "call_denylist", "project_calls"})
 _BUILD = frozenset({"compile_check", "command_timeout_seconds", "output_bytes", "workspace_file_limit",
@@ -98,6 +108,24 @@ class Bounds:
     max_loop_iterations: int
     max_array_elements: int
     max_violations: int
+    min_requests_per_turn: int = 1
+    max_requests_per_turn: int = 8
+    max_window_lines: int = 120
+    max_declaration_rows: int = 8
+    max_declaration_name_chars: int = 128
+    max_harness_bytes: int = 24_576
+    max_functions: int = 2
+
+    def __post_init__(self) -> None:
+        for key in sorted(_BOUNDS):
+            _int(getattr(self, key), f"bounds.{key}", high=2**28)
+        for key, (_default, low, high) in _OPTIONAL_BOUNDS.items():
+            _int(getattr(self, key), f"bounds.{key}", low=low, high=high)
+        if self.min_requests_per_turn > self.max_requests_per_turn:
+            raise _fail("bounds.min_requests_per_turn cannot exceed bounds.max_requests_per_turn")
+
+
+BoundsSettings = Bounds
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,7 +211,12 @@ class PocGenerationSettings:
         verdicts = _names(top["accepted_judge_verdicts"], "accepted_judge_verdicts", _NAME, limit=8)
         if not set(verdicts) <= set(JUDGE_VERDICTS):
             raise _fail(f"accepted_judge_verdicts must be drawn from {list(JUDGE_VERDICTS)}")
-        bounds = _exact(top["bounds"], _BOUNDS, "bounds")
+        raw_bounds = top["bounds"]
+        if not isinstance(raw_bounds, Mapping) or not (_BOUNDS <= set(raw_bounds) <= _ALL_BOUNDS):
+            unknown = sorted(set(raw_bounds) - _ALL_BOUNDS) if isinstance(raw_bounds, Mapping) else []
+            missing = sorted(_BOUNDS - set(raw_bounds)) if isinstance(raw_bounds, Mapping) else sorted(_BOUNDS)
+            raise _fail(f"bounds must define exactly its documented keys (unknown: {unknown}, missing: {missing})")
+        bounds = raw_bounds
         policy = _exact(top["policy"], _POLICY, "policy")
         denylist = _exact(policy["call_denylist"], frozenset(_DENY_CATEGORIES), "policy.call_denylist")
         build = _exact(top["build"], _BUILD, "build")
@@ -196,6 +229,10 @@ class PocGenerationSettings:
             raise _fail("build.ast_compilers must name a compiler for c and cxx")
         for key in ("debug_flags", "sanitizer_flags"):
             _names(build[key], f"build.{key}", _FLAG, limit=16)
+        parsed_bounds = {key: _int(bounds[key], f"bounds.{key}", high=2**28) for key in sorted(_BOUNDS)}
+        for key, (default, low, high) in _OPTIONAL_BOUNDS.items():
+            parsed_bounds[key] = (_int(bounds[key], f"bounds.{key}", low=low, high=high)
+                                  if key in bounds else default)
         return cls(
             _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=16),
             _int(top["max_candidates"], "max_candidates", high=1000), verdicts, models, str(role["model_profile"]),
@@ -203,7 +240,7 @@ class PocGenerationSettings:
             _bool(retry["retry_on_timeout"], "retry.retry_on_timeout"),
             _bool(retry["retry_on_provider_error"], "retry.retry_on_provider_error"),
             _bool(retry["retry_on_invalid_output"], "retry.retry_on_invalid_output"),
-            Bounds(**{key: _int(bounds[key], f"bounds.{key}", high=2**28) for key in sorted(_BOUNDS)}),
+            Bounds(**parsed_bounds),
             Policy(_names(policy["allowed_std_headers"], "policy.allowed_std_headers", _HEADER),
                    _names(policy["project_header_suffixes"], "policy.project_header_suffixes",
                           re.compile(r"\.[A-Za-z0-9]{1,6}"), limit=16),
@@ -232,7 +269,8 @@ class PocGenerationSettings:
 
     def policy_identity(self) -> dict[str, Any]:
         """Everything that can change a validator's verdict; hashed into each candidate's provenance."""
-        return {"bounds": {key: getattr(self.bounds, key) for key in sorted(_BOUNDS)},
+        validator_bounds = _BOUNDS | frozenset({"max_harness_bytes", "max_functions"})
+        return {"bounds": {key: getattr(self.bounds, key) for key in sorted(validator_bounds)},
                 "policy": {"allowed_std_headers": sorted(self.policy.allowed_std_headers),
                            "project_header_suffixes": sorted(self.policy.project_header_suffixes),
                            "call_allowlist": sorted(self.policy.call_allowlist),

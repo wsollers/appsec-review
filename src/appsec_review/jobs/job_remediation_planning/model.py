@@ -8,7 +8,7 @@ import subprocess
 import time
 from typing import Any, Callable, Mapping
 
-from appsec_review.config.remediation import RemediationModel
+from appsec_review.config.remediation import RemediationBounds, RemediationModel
 from appsec_review.inference import Infer, ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import ExecutionLimit, ModelTokenCapExceeded, ProviderError
 from appsec_review.inference.execution import Execution
@@ -67,11 +67,49 @@ def guidance(repository_root: Path, run_root: Path, role: str, *, job_id: str) -
     return publish_worker_guidance(repository_root, run_root, role)
 
 
+def _enforce_answer_bounds(answer: Mapping[str, Any], bounds: RemediationBounds) -> None:
+    for key, item in answer.items():
+        if key == "patch":
+            continue
+        if key == "evidence_ids":
+            if isinstance(item, list):
+                if len(item) > bounds.max_id_items:
+                    raise ValueError(f"evidence_ids exceeds {bounds.max_id_items} items")
+                for entry in item:
+                    if isinstance(entry, str) and len(entry) > bounds.max_text_chars:
+                        raise ValueError(f"evidence_ids item exceeds {bounds.max_text_chars} characters")
+        elif isinstance(item, str):
+            if len(item) > bounds.max_text_chars:
+                raise ValueError(f"{key} exceeds {bounds.max_text_chars} characters")
+        elif isinstance(item, list):
+            if len(item) > bounds.max_list_items:
+                raise ValueError(f"{key} exceeds {bounds.max_list_items} items")
+            for entry in item:
+                if isinstance(entry, str) and len(entry) > bounds.max_text_chars:
+                    raise ValueError(f"{key} item exceeds {bounds.max_text_chars} characters")
+        elif isinstance(item, Mapping):
+            _enforce_answer_bounds(item, bounds)
+
+
 def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: str,
               guidance_text: str, guidance_sha256: str, task: Mapping[str, Any],
               validate: Callable[[Any], Mapping[str, Any]],
-              retrieve: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
+              retrieve: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+              bounds: RemediationBounds | None = None,
               ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
+    effective_bounds = bounds if bounds is not None else RemediationBounds()
+    writer_patch_limits = (
+        {"max_edits": effective_bounds.max_edits,
+         "max_patch_files": effective_bounds.max_patch_files,
+         "max_patch_bytes": effective_bounds.max_patch_bytes}
+        if role == "remediation_writer" else {}
+    )
+    turn_limits = {
+        "min_requests_per_turn": effective_bounds.min_requests_per_turn,
+        "max_requests_per_turn": effective_bounds.max_requests_per_turn,
+        "max_window_lines": effective_bounds.max_window_lines,
+        **writer_patch_limits,
+    }
     transcript: list[Mapping[str, Any]] = []
     turns: list[dict[str, Any]] = []
     receipt: dict[str, Any] = {"role": role, "cell_id": cell_id, "model": asdict(profile),
@@ -82,15 +120,24 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
     engine = Execution(timeout_seconds=max(1, profile.max_turns) * profile.timeout_seconds,
                        max_calls=profile.max_turns)
     for number in range(1, profile.max_turns + 1):
+        remaining_queries = max(0, profile.max_queries - queries)
         request = ReviewModelRequest(
             TURN_SCHEMA, role, "", "", guidance_sha256, guidance_text,
             {"task": dict(task), "protocol": {"actions": ["retrieve", "final"] if retrieve else ["final"],
+              **turn_limits,
               "retrieve_shape": {"action": "retrieve", "request": {"path": "<admitted path>",
                                  "start_line": 1, "end_line": 40}},
               "final_shape": {"action": "final", "result": "<task output object>"},
-              "queries_remaining": max(0, profile.max_queries - queries)},
-             "capability_limits": {"max_queries": profile.max_queries, "max_turns": profile.max_turns},
-             "remaining_budget": {"remaining_queries": max(0, profile.max_queries - queries),
+              "queries_remaining": remaining_queries},
+             "capability_limits": {
+                 "max_queries": profile.max_queries,
+                 "max_turns": profile.max_turns,
+                 "max_list_items": effective_bounds.max_list_items,
+                 "max_text_chars": effective_bounds.max_text_chars,
+                 "max_id_items": effective_bounds.max_id_items,
+                 **turn_limits,
+             },
+             "remaining_budget": {"remaining_queries": remaining_queries,
                                   "remaining_turns": profile.max_turns - number + 1,
                                   "final_required": number == profile.max_turns or queries >= profile.max_queries}},
             tuple(transcript), profile.provider, profile.model, profile.reasoning,
@@ -121,20 +168,34 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                               "usage_unavailable_reason": call.usage.unavailable_reason,
                               "duration_ms": call.elapsed_ms})
         value = result.proposal
+        singular_request = False
+        batch: list[Mapping[str, Any]] = []
         try:
             if not isinstance(value, Mapping) or value.get("schema", TURN_SCHEMA) != TURN_SCHEMA:
                 raise ValueError("reply must be a worker-turn object")
             body = {key: item for key, item in value.items() if key != "schema"}
             if body.get("action") == "final" and set(body) == {"action", "result"}:
                 answer = validate(body["result"])
+                _enforce_answer_bounds(answer, effective_bounds)
                 receipt.update(status="answered", reason="", queries=queries,
                                duration_ms=max(0, int((time.monotonic() - started) * 1000)),
                                result_sha256=hashlib.sha256(
                     canonical_json(answer)).hexdigest())
                 return answer, receipt
-            if (body.get("action") != "retrieve" or set(body) != {"action", "request"}
-                    or not isinstance(body.get("request"), Mapping)
-                    or retrieve is None or queries >= profile.max_queries):
+            if body.get("action") != "retrieve" or retrieve is None or queries >= profile.max_queries:
+                raise ValueError("invalid action or retrieval budget exhausted")
+            effective_min = min(effective_bounds.min_requests_per_turn, max(1, remaining_queries))
+            if set(body) == {"action", "request"} and isinstance(body.get("request"), Mapping):
+                singular_request = True
+                batch = [body["request"]]
+            elif set(body) == {"action", "requests"} and isinstance(body.get("requests"), list):
+                if any(not isinstance(req, Mapping) for req in body["requests"]):
+                    raise ValueError("invalid action or retrieval budget exhausted")
+                batch = list(body["requests"])
+            else:
+                raise ValueError("invalid action or retrieval budget exhausted")
+            if (not (effective_min <= len(batch) <= effective_bounds.max_requests_per_turn)
+                    or queries + len(batch) > profile.max_queries):
                 raise ValueError("invalid action or retrieval budget exhausted")
         except IntegrityError:
             raise
@@ -142,22 +203,34 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             receipt["reason"] = f"invalid_output:{str(exc)[:180]}"
             # Invalid final output is a terminal outcome, not a policy-bypass repair opportunity.
             break
-        queries += 1
+        queries += len(batch)
+        responses: list[dict[str, Any]] = []
+        failed_retrieve = False
         try:
             engine.deadline.remaining()
-            try:
-                response = retrieve(body["request"])
-            except IntegrityError:
-                raise
-            except ValueError as exc:
-                receipt["reason"] = f"invalid_output:{str(exc)[:180]}"
-                break
+            for req in batch:
+                try:
+                    start_line, end_line = req.get("start_line"), req.get("end_line")
+                    if (type(start_line) is int and type(end_line) is int
+                            and end_line - start_line >= effective_bounds.max_window_lines):
+                        raise ValueError(
+                            f"retrieve must name an admitted source file and at most {effective_bounds.max_window_lines} lines")
+                    responses.append(dict(retrieve(req)))
+                except IntegrityError:
+                    raise
+                except ValueError as exc:
+                    receipt["reason"] = f"invalid_output:{str(exc)[:180]}"
+                    failed_retrieve = True
+                    break
             engine.deadline.remaining()
         except ExecutionLimit as exc:
             receipt["reason"] = exc.code
             break
-        transcript.extend(({"speaker": "worker", "turn": dict(body)},
-                           {"speaker": "application", "response": dict(response)}))
+        if failed_retrieve:
+            break
+        app_turn = ({"speaker": "application", "response": responses[0]}
+                    if singular_request else {"speaker": "application", "responses": responses})
+        transcript.extend(({"speaker": "worker", "turn": dict(body)}, app_turn))
     receipt["queries"] = queries
     receipt["duration_ms"] = max(0, int((time.monotonic() - started) * 1000))
     return None, receipt

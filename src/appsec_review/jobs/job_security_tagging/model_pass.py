@@ -35,7 +35,10 @@ PROPOSAL_SCHEMA = "appsec-review/unit-purpose-proposal/1"
 PURPOSES_SCHEMA = "appsec-review/unit-purposes/1"
 WORKER_ID = "unit_purpose"
 PRODUCER = "collation-model-pass"
-PURPOSE_MAX_CHARS = 600
+PURPOSE_MAX_CHARS = 512
+MAX_CLAIMS_PER_COMPONENT = 32
+MIN_CITATIONS_PER_CLAIM = 1
+MAX_CITATIONS_PER_CLAIM = 8
 EXCERPT_LINE_CHARS = 200
 HEAD_LINES = 20
 _PROPOSAL_KEYS = frozenset({"schema", "component_id", "role", "asset", "purpose", "claims", "unknown"})
@@ -105,7 +108,11 @@ def _excerpts(paths: Iterable[str], cited: Mapping[str, set[int]], sources: Mapp
 
 
 def _validate(proposal: Any, *, component_id: str, vocabulary: Vocabulary, excerpt_keys: set[tuple[str, int]],
-              assignment_ids: set[str]) -> dict[str, Any]:
+              assignment_ids: set[str],
+              max_claims_per_component: int = MAX_CLAIMS_PER_COMPONENT,
+              min_citations_per_claim: int = MIN_CITATIONS_PER_CLAIM,
+              max_citations_per_claim: int = MAX_CITATIONS_PER_CLAIM,
+              max_claim_chars: int = PURPOSE_MAX_CHARS) -> dict[str, Any]:
     if not isinstance(proposal, Mapping) or set(proposal) != _PROPOSAL_KEYS:
         raise ProposalRejected("proposal keys are not the closed unit-purpose-proposal/1 set")
     if proposal["schema"] != PROPOSAL_SCHEMA or proposal["component_id"] != component_id:
@@ -121,15 +128,15 @@ def _validate(proposal: Any, *, component_id: str, vocabulary: Vocabulary, excer
             raise ProposalRejected(f"{facet} values outside the vocabulary: {unknown}")
         values[facet] = sorted(set(items))
     purpose = proposal["purpose"]
-    if not isinstance(purpose, str) or len(purpose) > PURPOSE_MAX_CHARS or purpose != purpose.strip():
-        raise ProposalRejected(f"purpose must be a trimmed string of at most {PURPOSE_MAX_CHARS} characters")
+    if not isinstance(purpose, str) or len(purpose) > max_claim_chars or purpose != purpose.strip():
+        raise ProposalRejected(f"purpose must be a trimmed string of at most {max_claim_chars} characters")
     unknown_facets = proposal["unknown"]
     if (not isinstance(unknown_facets, list)
             or any(not isinstance(item, str) for item in unknown_facets)
             or not set(unknown_facets) <= _UNKNOWN):
         raise ProposalRejected("unknown must name only role, asset or purpose")
     claims = proposal["claims"]
-    if not isinstance(claims, list) or len(claims) > 32:
+    if not isinstance(claims, list) or len(claims) > max_claims_per_component:
         raise ProposalRejected("claims must be a bounded list")
     claimed: dict[str, list[dict[str, Any]]] = {}
     for claim in claims:
@@ -139,7 +146,8 @@ def _validate(proposal: Any, *, component_id: str, vocabulary: Vocabulary, excer
         if not isinstance(tag, str) or tag not in {*values["role"], *values["asset"]}:
             raise ProposalRejected(f"claim names a tag the proposal does not assert: {tag!r}")
         citations = claim["citations"]
-        if not isinstance(citations, list) or not citations or len(citations) > 8:
+        if (not isinstance(citations, list)
+                or not (min_citations_per_claim <= len(citations) <= max_citations_per_claim)):
             raise ProposalRejected(f"claim has no bounded citation list: {tag}")
         checked = []
         for citation in citations:
@@ -235,9 +243,15 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
             "deterministic_facets": sorted({(record["tag"], record["assignment_id"]) for record in own}),
             "allowed_values": {"role": sorted(vocabulary.namespaces["role"].terms),
                                "asset": sorted(vocabulary.namespaces["asset"].terms)},
-            "excerpts": excerpts, "purpose_max_chars": PURPOSE_MAX_CHARS,
+            "excerpts": excerpts, "purpose_max_chars": model_pass.max_claim_chars,
             "cited_line": "every claim cites a supplied path:line or a deterministic assignment_id",
             "guidance_bundle_sha256": guidance_sha256,
+            "capability_limits": {
+                "max_claims": model_pass.max_claims_per_component,
+                "min_citations_per_claim": model_pass.min_citations_per_claim,
+                "max_citations_per_claim": model_pass.max_citations_per_claim,
+                "max_claim_chars": model_pass.max_claim_chars,
+            },
         }
         summary["deterministic_facets"] = [{"tag": tag, "assignment_id": aid} for tag, aid in summary["deterministic_facets"]]
         request = ModelRequest(
@@ -251,9 +265,15 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
                                  "guidance_bundle_sha256": guidance_sha256}
         try:
             result = infer(request, timeout_seconds=int(model["timeout_seconds"]))
-            accepted = _validate(result.proposal, component_id=cid, vocabulary=vocabulary,
-                                 excerpt_keys={(row["path"], row["line"]) for row in excerpts},
-                                 assignment_ids=assignment_ids)
+            accepted = _validate(
+                result.proposal, component_id=cid, vocabulary=vocabulary,
+                excerpt_keys={(row["path"], row["line"]) for row in excerpts},
+                assignment_ids=assignment_ids,
+                max_claims_per_component=model_pass.max_claims_per_component,
+                min_citations_per_claim=model_pass.min_citations_per_claim,
+                max_citations_per_claim=model_pass.max_citations_per_claim,
+                max_claim_chars=model_pass.max_claim_chars,
+            )
         except ProposalRejected as exc:
             gaps.append(f"collation:model_pass_rejected:{cid}: {exc}")
             entry.update(status="rejected", reason=str(exc))

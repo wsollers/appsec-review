@@ -754,3 +754,95 @@ def test_job_units_happy_capped_empty_and_publish_integrity(tmp_path: Path, monk
     pub_ctx.unit_root.mkdir(parents=True, exist_ok=True)
     with pytest.raises(IntegrityError, match="do not exactly account for confirmed intake"):
         pub_unit.handler(pub_ctx)
+
+
+def test_writer_task_bounds_accepted_evidence_and_discloses_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_planning(tmp_path, monkeypatch, candidate_count=1)
+    relations = [
+        {"relation_id": f"evrel-{idx}", "entity_id": f"entity-{idx}"}
+        for idx in range(1, 34)
+    ]
+    env.review_doc["packages"][0]["direct_evidence"] = [row["relation_id"] for row in relations]
+    env.review_doc["inputs"]["projection"] = _write(env.root, "projection.json", {"relations": {"claim-1": relations}})
+    monkeypatch.setattr(
+        accepted_review,
+        "load_accepted_review",
+        lambda *_a, **_k: SimpleNamespace(document=copy.deepcopy(env.review_doc)),
+    )
+
+    bounds = replace(support.bounds(), max_list_items=32, max_text_chars=4000)
+    finding = env.review_doc["packages"][0]
+    reader = inputs.SourceReader(env.builds, env.core, relations, bounds)
+    reader.resolve()
+    assert "evidence_relation_bound_reached" in reader.gaps
+
+    task = inputs.writer_task(finding, relations, reader)
+    assert len(task["accepted_evidence"]) == 32
+    assert [row["relation_id"] for row in task["accepted_evidence"]] == [f"evrel-{idx}" for idx in range(1, 33)]
+    assert "evidence_relation_bound_reached" in task["source_gaps"]
+    assert task["bounds"] == {
+        "max_list_items": 32,
+        "max_text_chars": 4000,
+        "max_patch_files": bounds.max_patch_files,
+        "max_patch_bytes": bounds.max_patch_bytes,
+        "max_edits": bounds.max_edits,
+        "max_file_bytes": bounds.max_file_bytes,
+    }
+
+    supplied_ids = [row["relation_id"] for row in task["accepted_evidence"]]
+    id_capped_reader = inputs.SourceReader(env.builds, env.core, relations, replace(bounds, max_id_items=5))
+    id_capped_reader.resolve()
+    id_capped_task = inputs.writer_task(finding, relations, id_capped_reader)
+    assert [row["relation_id"] for row in id_capped_task["accepted_evidence"]] == [f"evrel-{idx}" for idx in range(1, 6)]
+    assert "evidence_relation_bound_reached" in id_capped_task["source_gaps"]
+
+    src_entry = task["source_files"][0]
+    patch_doc = support.patch(src_entry["path"], src_entry["sha256"], start=src_entry["text"].index("strcpy"))
+    parsed = contracts.PlanAnswer.from_mapping(
+        support.answer(supplied_ids, patch_doc),
+        bounds,
+        evidence_ids=set(supplied_ids),
+    )
+    assert parsed.document["evidence_ids"] == supplied_ids
+    with pytest.raises(ValueError, match="cites evidence outside"):
+        contracts.PlanAnswer.from_mapping(
+            support.answer(["evrel-33"], patch_doc),
+            bounds,
+            evidence_ids=set(supplied_ids),
+        )
+
+    captured_tasks: list[dict] = []
+    captured_cap_limits: list[dict] = []
+
+    def cite_all_supplied_writer(request, *, timeout_seconds):
+        w_task = request.task_input["task"]
+        captured_tasks.append(w_task)
+        captured_cap_limits.append(dict(request.task_input["capability_limits"]))
+        cites = [row["relation_id"] for row in w_task["accepted_evidence"]]
+        source = w_task["source_files"][0]
+        patch = support.patch(source["path"], source["sha256"], start=source["text"].index("strcpy"))
+        return ModelResult({"action": "final", "result": support.answer(cites, patch)}, input_tokens=11, output_tokens=9)
+
+    job = build_job(
+        infer=cite_all_supplied_writer,
+        builds_factory=lambda _r: env.builds,
+        core_factory=lambda _r, _rev: env.core,
+        repository_root=support.ROOT,
+    )
+    res = job.execute(_ctx(env.root, support.planning_settings(max_list_items=32, max_text_chars=4000), "att-33-rels"))
+    assert not res["failed_units"], res
+    assert len(captured_tasks) == 1 and len(captured_tasks[0]["accepted_evidence"]) == 32
+    assert captured_cap_limits[0]["max_list_items"] == 32
+    assert captured_cap_limits[0]["max_text_chars"] == 4000
+    assert captured_cap_limits[0]["max_id_items"] == bounds.max_id_items
+    pub = res["outputs"]["acceptance.publish_handoff"]
+    summary = read_bound_json(env.root, pub["artifact"])
+    item = summary["items"][0]
+    assert item["status"] == "proposal_generated"
+    assert "evidence_relation_bound_reached" in item["gap_ids"]
+    plan = read_bound_json(env.root, item["plan"])
+    assert len(plan["evidence_ids"]) == 32
+    source_ctx = read_bound_json(env.root, plan["provenance"]["source_context"])
+    assert len(source_ctx["relations"]) == 33

@@ -31,6 +31,10 @@ class ModelPassSettings:
     enabled: bool = False
     max_components: int = 64
     max_excerpt_lines: int = 400
+    max_claims_per_component: int = 32
+    min_citations_per_claim: int = 1
+    max_citations_per_claim: int = 8
+    max_claim_chars: int = 512
     model: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
@@ -38,6 +42,14 @@ class ModelPassSettings:
             raise ValueError(f"{_PREFIX}.model_pass.enabled must be Boolean")
         _bounded_int(self.max_components, "model_pass.max_components", 1, 4096)
         _bounded_int(self.max_excerpt_lines, "model_pass.max_excerpt_lines", 1, 10_000)
+        _bounded_int(self.max_claims_per_component, "model_pass.max_claims_per_component", 1, 512)
+        _bounded_int(self.min_citations_per_claim, "model_pass.min_citations_per_claim", 1, 16)
+        _bounded_int(self.max_citations_per_claim, "model_pass.max_citations_per_claim", 1, 16)
+        if self.min_citations_per_claim > self.max_citations_per_claim:
+            raise ValueError(
+                f"{_PREFIX}.model_pass.min_citations_per_claim must not exceed max_citations_per_claim"
+            )
+        _bounded_int(self.max_claim_chars, "model_pass.max_claim_chars", 32, 8192)
         if self.model is not None:
             if not isinstance(self.model, Mapping) or set(self.model) != _MODEL_FIELDS:
                 raise ValueError(f"{_PREFIX}.model_pass.model must be a complete model profile")
@@ -58,16 +70,35 @@ class ModelPassSettings:
             return cls()
         if not isinstance(value, Mapping):
             raise ValueError(f"{_PREFIX}.model_pass must be a table")
-        known = {"enabled", "max_components", "max_excerpt_lines", "model"}
+        known = {
+            "enabled",
+            "max_components",
+            "max_excerpt_lines",
+            "max_claims_per_component",
+            "min_citations_per_claim",
+            "max_citations_per_claim",
+            "max_claim_chars",
+            "model",
+        }
         unknown = sorted(str(key) for key in set(value) - known)
         if unknown:
             raise ValueError(f"{_PREFIX}.model_pass has unknown settings: {', '.join(unknown)}")
         return cls(**{key: value[key] for key in value})
 
     def record(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "max_components": self.max_components,
-                "max_excerpt_lines": self.max_excerpt_lines,
-                "model": dict(self.model) if self.model is not None else None}
+        return {
+            "enabled": self.enabled,
+            "max_components": self.max_components,
+            "max_excerpt_lines": self.max_excerpt_lines,
+            "max_claims_per_component": self.max_claims_per_component,
+            "min_citations_per_claim": self.min_citations_per_claim,
+            "max_citations_per_claim": self.max_citations_per_claim,
+            "max_claim_chars": self.max_claim_chars,
+            "model": dict(self.model) if self.model is not None else None,
+        }
+
+
+CollationModelSettings = ModelPassSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,4 +156,4 @@ def parse_collation_settings(value: object, *, inherited_dispositions: object = 
         model_pass=ModelPassSettings.from_mapping(value.get("model_pass")))
 
 
-__all__ = ["CollationSettings", "ModelPassSettings", "parse_collation_settings"]
+__all__ = ["CollationModelSettings", "CollationSettings", "ModelPassSettings", "parse_collation_settings"]

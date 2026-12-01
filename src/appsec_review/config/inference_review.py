@@ -206,6 +206,21 @@ class BudgetSettings:
     max_output_tokens: int
     max_retrieval_queries: int
     timeout_seconds: int
+    min_requests_per_turn: int = 1
+    max_requests_per_turn: int = 16
+    max_window_lines: int = 120
+
+    def __post_init__(self) -> None:
+        for name, low, high in (
+            ("min_requests_per_turn", 1, 128),
+            ("max_requests_per_turn", 1, 128),
+            ("max_window_lines", 1, 2000),
+        ):
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"budgets.{name} must be an integer between {low} and {high}")
+        if self.min_requests_per_turn > self.max_requests_per_turn:
+            raise ValueError("budgets.min_requests_per_turn must not exceed max_requests_per_turn")
 
 
 @dataclass(frozen=True, slots=True)
@@ -893,14 +908,35 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     if isinstance(settings["budgets"], Mapping) and "max_cost_usd" in settings["budgets"]:
         raise ValueError(f"{field}.max_cost_usd is not supported: model results report tokens, not cost; "
                          "bound spend with max_input_tokens and max_output_tokens")
-    budgets_value = _table(settings["budgets"], field, {
-        "budget_team_packages", "max_model_turns", "max_input_tokens", "max_output_tokens",
-        "max_retrieval_queries", "timeout_seconds"})
+    budgets_value = _table(
+        settings["budgets"],
+        field,
+        {
+            "budget_team_packages", "max_model_turns", "max_input_tokens", "max_output_tokens",
+            "max_retrieval_queries", "timeout_seconds",
+        },
+        {"min_requests_per_turn", "max_requests_per_turn", "max_window_lines"},
+    )
+    min_requests_per_turn = _int(
+        budgets_value.get("min_requests_per_turn", 1), f"{field}.min_requests_per_turn", 1, 128)
+    max_requests_per_turn = _int(
+        budgets_value.get("max_requests_per_turn", 16), f"{field}.max_requests_per_turn", 1, 128)
+    if min_requests_per_turn > max_requests_per_turn:
+        raise ValueError(f"{field}.min_requests_per_turn must not exceed max_requests_per_turn")
+    max_window_lines = _int(
+        budgets_value.get("max_window_lines", 120), f"{field}.max_window_lines", 1, 2000)
     budgets = BudgetSettings(
         budget_team_packages=parse_team_package_budget(budgets_value["budget_team_packages"],
                                                        f"{field}.budget_team_packages"),
-        **{name: _int(budgets_value[name], f"{field}.{name}") for name in budgets_value
-           if name != "budget_team_packages"})
+        max_model_turns=_int(budgets_value["max_model_turns"], f"{field}.max_model_turns"),
+        max_input_tokens=_int(budgets_value["max_input_tokens"], f"{field}.max_input_tokens"),
+        max_output_tokens=_int(budgets_value["max_output_tokens"], f"{field}.max_output_tokens"),
+        max_retrieval_queries=_int(budgets_value["max_retrieval_queries"], f"{field}.max_retrieval_queries"),
+        timeout_seconds=_int(budgets_value["timeout_seconds"], f"{field}.timeout_seconds"),
+        min_requests_per_turn=min_requests_per_turn,
+        max_requests_per_turn=max_requests_per_turn,
+        max_window_lines=max_window_lines,
+    )
 
     field = f"{_PREFIX}.retry"
     retry_value = _table(settings["retry"], field, {"max_attempts", "retry_on_timeout", "retry_on_provider_error",

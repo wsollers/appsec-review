@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Mapping
 
+from appsec_review.config.turn_limits import TurnLimitSettings
 from appsec_review.review.dispositions import SourceDispositions
 
 
@@ -24,6 +25,15 @@ class OwaspSettings:
     max_batches: int
     max_turns: int
     max_queries: int
+    min_requests_per_turn: int = 1
+    max_requests_per_turn: int = 12
+    max_text_chars: int = 4000
+    max_list_items: int = 20
+    max_citations: int = 12
+    max_hypotheses: int = 4
+    max_obligations_per_batch: int = 48
+    high_reasoning_tokens_per_subject: int = 1_250
+    standard_tokens_per_subject: int = 250
     max_discovery_files: int = 512
     max_discovery_bytes: int = 8_388_608
     # D1: the tags-index scan bound for classification; separate from the priority/graph context cap.
@@ -33,15 +43,29 @@ class OwaspSettings:
     source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
 
 
-def parse_settings(value: Mapping[str, Any]) -> OwaspSettings:
+def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
+    defaults = turn_limits or TurnLimitSettings()
     required = {
         "enabled", "mode", "reviewer_profile", "max_evidence_per_component", "max_source_lines",
         "max_subjects_per_control", "max_batches", "max_turns", "max_queries", "asvs_level",
         "masvs_profile", "max_batch_size", "max_components_per_batch", "max_components",
         "dynamic_authorized", "model", "models", "standards", "parser_versions",
     }
-    optional = {"max_discovery_files": 512, "max_discovery_bytes": 8_388_608, "max_tag_records": 20_000,
-                "source_dispositions": None}
+    optional = {
+        "min_requests_per_turn": defaults.min_requests_per_turn,
+        "max_requests_per_turn": defaults.max_requests_per_turn,
+        "max_text_chars": 4000,
+        "max_list_items": 20,
+        "max_citations": 12,
+        "max_hypotheses": 4,
+        "max_obligations_per_batch": 48,
+        "high_reasoning_tokens_per_subject": 1_250,
+        "standard_tokens_per_subject": 250,
+        "max_discovery_files": 512,
+        "max_discovery_bytes": 8_388_608,
+        "max_tag_records": 20_000,
+        "source_dispositions": None,
+    }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
                          f"unknown={sorted(set(value) - required - optional.keys())}")
@@ -76,17 +100,25 @@ def parse_settings(value: Mapping[str, Any]) -> OwaspSettings:
     bounds = {
         "max_evidence_per_component": 200, "max_source_lines": 500,
         "max_subjects_per_control": 32, "max_batches": 10000, "max_turns": 16, "max_queries": 100,
+        "min_requests_per_turn": 100, "max_requests_per_turn": 100,
+        "max_text_chars": 65_536, "max_list_items": 256, "max_citations": 128, "max_hypotheses": 64,
+        "max_obligations_per_batch": 512,
+        "high_reasoning_tokens_per_subject": 32_000, "standard_tokens_per_subject": 32_000,
         "max_batch_size": 64, "max_components_per_batch": 16, "max_components": 128,
         "max_discovery_files": 4096, "max_discovery_bytes": 16_777_216, "max_tag_records": 200_000,
     }
     for key, maximum in bounds.items():
         if type(value[key]) is not int or not 1 <= value[key] <= maximum:
             raise ValueError(f"OWASP {key} must be between 1 and {maximum}")
+    if value["min_requests_per_turn"] > value["max_requests_per_turn"]:
+        raise ValueError("OWASP min_requests_per_turn cannot exceed max_requests_per_turn")
     if type(value["asvs_level"]) is not int or value["asvs_level"] not in {1, 2, 3}:
         raise ValueError("OWASP asvs_level must be 1, 2 or 3")
     if value["masvs_profile"] not in {"L1", "L2"}:
         raise ValueError("OWASP masvs_profile must be L1 or L2")
     return OwaspSettings(value["enabled"], mode, profile, **{key: value[key] for key in (
         "max_evidence_per_component", "max_source_lines", "max_subjects_per_control",
-        "max_batches", "max_turns", "max_queries", "max_discovery_files", "max_discovery_bytes",
-        "max_tag_records")}, source_dispositions=dispositions)
+        "max_batches", "max_turns", "max_queries", "min_requests_per_turn", "max_requests_per_turn",
+        "max_text_chars", "max_list_items", "max_citations", "max_hypotheses",
+        "max_obligations_per_batch", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
+        "max_discovery_files", "max_discovery_bytes", "max_tag_records")}, source_dispositions=dispositions)
