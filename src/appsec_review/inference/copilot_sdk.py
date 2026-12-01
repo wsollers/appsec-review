@@ -133,6 +133,19 @@ _CONTENT_FILTER_MARKERS = (
 )
 _RATE_LIMIT_CODES = frozenset({"rate_limit", "rate_limit_exceeded", "too_many_requests"})
 _TRANSIENT_STATUS_CODES = frozenset({408, 500, 502, 503, 504, 529})
+_RETRYABLE_CLIENT_STATUS_CODES = frozenset({408, 425, 429, 499})
+_PERMANENT_SESSION_ERROR_CODES = frozenset({
+    "invalid_request_error",
+    "invalid_request",
+    "authentication_error",
+    "permission_error",
+    "not_found_error",
+    "invalid_model",
+    "model_not_found",
+    "unauthorized",
+    "forbidden",
+    "bad_request",
+})
 _TRANSIENT_ERROR_CODES = frozenset({
     "server_error",
     "overloaded",
@@ -213,6 +226,17 @@ def _classify_session_error(error_data: Any | None, raw_message: str | None = No
     )
     combined_msg = raw_combined.lower()
 
+    policy_detail = build_policy_detail(
+        provider="copilot-sdk",
+        status_code=status_code,
+        error_code=error_code or None,
+        error_type=error_type or None,
+        provider_error_type=provider_error_type or None,
+        request_id=str(getattr(error_data, "request_id", None) or "") or None,
+        raw_message=raw_combined,
+    )
+    provider_detail = {**policy_detail, "error_type": error_type[:128] or None}
+
     if is_cyber_policy_rejection(
         status_code=status_code,
         error_code=error_code,
@@ -223,15 +247,8 @@ def _classify_session_error(error_data: Any | None, raw_message: str | None = No
             "Copilot provider blocked the request under content policy",
             retryable=False,
             code="content_filter",
-            policy_detail=build_policy_detail(
-                provider="copilot-sdk",
-                status_code=status_code,
-                error_code=error_code or None,
-                error_type=error_type or None,
-                provider_error_type=provider_error_type or None,
-                request_id=str(getattr(error_data, "request_id", None) or "") or None,
-                raw_message=raw_combined,
-            ),
+            policy_detail=policy_detail,
+            provider_detail=provider_detail,
         )
     if (status_code == 413
             or error_code in _CONTEXT_LENGTH_CODES
@@ -247,6 +264,7 @@ def _classify_session_error(error_data: Any | None, raw_message: str | None = No
             "Copilot provider rate limit exceeded",
             retryable=True,
             code="rate_limit",
+            provider_detail=provider_detail,
         )
     if (status_code in _TRANSIENT_STATUS_CODES
             or error_code in _TRANSIENT_ERROR_CODES
@@ -257,11 +275,24 @@ def _classify_session_error(error_data: Any | None, raw_message: str | None = No
             "Copilot upstream provider failed transiently",
             retryable=True,
             code="upstream_error",
+            provider_detail=provider_detail,
+        )
+    if (
+        (status_code is not None and 400 <= status_code < 500 and status_code not in _RETRYABLE_CLIENT_STATUS_CODES)
+        or error_code in _PERMANENT_SESSION_ERROR_CODES
+        or provider_error_type in _PERMANENT_SESSION_ERROR_CODES
+    ):
+        return ProviderError(
+            "Copilot session failed with a non-retryable provider error",
+            retryable=False,
+            code="session_error",
+            provider_detail=provider_detail,
         )
     return ProviderError(
-        "Copilot session failed with a non-retryable provider error",
-        retryable=False,
+        "Copilot session failed with a transient session error",
+        retryable=True,
         code="session_error",
+        provider_detail=provider_detail,
     )
 
 
@@ -311,13 +342,15 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
             elif (observation.policy_refusal is None and session_warning_cls is not None
                   and isinstance(data, session_warning_cls)
                   and getattr(data, "warning_type", None) == "policy_blocked"):
+                warning_detail = build_policy_detail(
+                    provider="copilot-sdk", error_code="policy_blocked", error_type="warning",
+                    raw_message=str(getattr(data, "message", "") or "policy_blocked"),
+                )
                 observation.policy_refusal = ProviderError(
                     "Copilot provider blocked the request under content policy",
                     retryable=False, code="content_filter",
-                    policy_detail=build_policy_detail(
-                        provider="copilot-sdk", error_code="policy_blocked", error_type="warning",
-                        raw_message=str(getattr(data, "message", "") or "policy_blocked"),
-                    ),
+                    policy_detail=warning_detail,
+                    provider_detail={**warning_detail, "error_type": "warning"},
                 )
 
         session_kwargs: dict[str, Any] = {}
@@ -394,14 +427,6 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 served.add(data.model)
             if served != {request.model}:
                 raise ModelOutputError("Copilot did not confirm the exact requested model")
-            raw = data.content
-            try:
-                proposal = parse_model_payload(raw, request.schema)
-            except ModelOutputError as exc:
-                bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
-                raise ModelOutputError(str(exc), raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
-                                       rejected_output=bounded[:131072].decode("utf-8", "ignore")) from exc
-
             def counts(item):
                 return {"input_tokens": getattr(item, "input_tokens", None),
                         "output_tokens": getattr(item, "output_tokens", None),
@@ -413,6 +438,19 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                       for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
             invalid_usage = any(value is not None and token_count(value) is None
                                 for row in reports for value in row.values())
+            raw = data.content
+            try:
+                proposal = parse_model_payload(raw, request.schema)
+            except ModelOutputError as exc:
+                bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
+                raise ModelOutputError(
+                    str(exc),
+                    raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
+                    rejected_output=bounded[:131072].decode("utf-8", "ignore"),
+                    failure_class=exc.failure_class,
+                    usage=totals if usage else None,
+                    raw_response_truncated=len(bounded) > 2 * 1024 * 1024,
+                ) from exc
             result = ModelResult(proposal=proposal, **totals, raw_response=raw, served_model=request.model,
                                  served_provider="copilot-sdk",
                                  usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None)

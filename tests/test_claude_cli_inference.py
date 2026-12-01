@@ -208,3 +208,17 @@ def test_retained_failed_reply_is_bounded_by_the_typed_output_budget_and_says_so
     with pytest.raises(ModelOutputError) as whole:
         _send_with_stdout(monkeypatch, stdout, max_output_tokens=4000)
     assert whole.value.raw_response_truncated is False and whole.value.raw_response == stdout
+
+
+def test_an_owasp_turn_without_its_schema_field_is_accepted_and_invalid_actions_or_schemas_are_not() -> None:
+    turn = "appsec-review/owasp-assessment-turn/1"
+    retrieve = {"action": "retrieve", "requests": [{"source_identity": "asr:source_file:1", "locator": None}]}
+    final = {"action": "final", "results": [{"row_id": "row-01", "obligations": []}]}
+    assert parse_model_payload("```json\n" + json.dumps(retrieve) + "\n```", turn) == {"schema": turn, **retrieve}
+    assert parse_model_payload(json.dumps(final), turn) == {"schema": turn, **final}
+    with pytest.raises(ModelOutputError) as bad_action:
+        parse_model_payload(json.dumps({"action": "inspect", "requests": []}), turn)
+    assert bad_action.value.failure_class == "schema_mismatch"
+    with pytest.raises(ModelOutputError) as bad_schema:
+        parse_model_payload(json.dumps({"schema": "appsec-review/other/1", "action": "retrieve"}), turn)
+    assert bad_schema.value.failure_class == "schema_mismatch"
