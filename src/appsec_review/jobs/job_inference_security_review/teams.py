@@ -52,6 +52,7 @@ from appsec_review.inference.usage import Usage
 from appsec_review.retrieval.core import RetrievalIntegrityError, retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import EntityKind
+from appsec_review.retrieval.observations import SEVERITY_ORDER
 
 BINARY_INDEX = "binary"
 BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
@@ -1994,25 +1995,97 @@ def lead_seeds(lane_document: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...
     return tuple(seeds[key] for key in sorted(seeds))
 
 
+_LEAD_PACKAGE_KEYS = frozenset(("kind", "schema", "package_id"))
+
+
+def _lead_menu(work: PackageWork) -> Sequence[Mapping[str, Any]]:
+    if not isinstance(work.document, Mapping):
+        raise IntegrityError(f"package document is not a mapping: {work.package_id}")
+    if "lead_menu" not in work.document:
+        if work.lane is Lane.LEAD and (_LEAD_PACKAGE_KEYS & work.document.keys()):
+            raise IntegrityError(f"lead package has missing lead_menu: {work.package_id}")
+        return ()
+    menu = work.document["lead_menu"]
+    if not isinstance(menu, (list, tuple)):
+        raise IntegrityError(f"package has invalid lead_menu: {work.package_id}")
+    if work.lane is Lane.LEAD and not menu and (_LEAD_PACKAGE_KEYS & work.document.keys()):
+        raise IntegrityError(f"lead package has empty lead_menu: {work.package_id}")
+    for entry in menu:
+        if not isinstance(entry, Mapping):
+            raise IntegrityError(f"package has invalid lead_menu entry: {work.package_id}")
+    return menu
+
+
+def _entry_exploratory(entry: Mapping[str, Any], package_id: str) -> bool:
+    reasons = entry.get("admission_reasons")
+    if reasons is None:
+        return False
+    if not isinstance(reasons, (list, tuple)) or not reasons or any(
+            not isinstance(reason, str) or not reason for reason in reasons):
+        raise IntegrityError(f"lead package has invalid admission_reasons: {package_id}")
+    return list(reasons) == ["exploration_reserve"]
+
+
+def validated_lead_severity(entry: Mapping[str, Any], package_id: str, *, label: str = "lead") -> str:
+    if not isinstance(entry, Mapping):
+        raise IntegrityError(f"{label} package has invalid lead_menu entry: {package_id}")
+    record = entry.get("severity_record")
+    if record is not None:
+        if not isinstance(record, Mapping) or not isinstance(record.get("effective"), Mapping):
+            raise IntegrityError(f"{label} package has invalid severity: {package_id}")
+        raw = record["effective"].get("value")
+    else:
+        raw = entry.get("reported_severity")
+    if not isinstance(raw, str):
+        raise IntegrityError(f"{label} package has invalid severity: {package_id}")
+    severity = menu_effective_severity(entry)
+    if severity not in SEVERITY_ORDER:
+        raise IntegrityError(f"{label} package has invalid severity: {package_id}")
+    return severity
+
+
 def _exploratory(work: PackageWork) -> bool:
-    return work.lane is Lane.LEAD and any(lead.get("admission_reasons") == ["exploration_reserve"]
-                                         for lead in work.document.get("lead_menu", ()))
+    if work.lane is not Lane.LEAD:
+        return False
+    menu = _lead_menu(work)
+    if not menu:
+        return False
+    flags = [_entry_exploratory(entry, work.package_id) for entry in menu]
+    return all(flags)
 
 
 def _ordered_packages(packages: Sequence[PackageWork]) -> list[PackageWork]:
-    """Reserve discovery capacity for both severities before the ordinary ranked queue."""
+    """Reserve discovery capacity for exploration-only packages before the ordinary ranked queue.
+
+    Mixed clusters containing both urgent and exploration-reserve leads remain in the ordinary
+    ranked queue at their urgent anchor rank. Pure exploration-reserve packages interleave
+    medium/low severities while ordering triage-reclassified severities deterministically
+    (critical/high ahead of medium/low, info/unknown after medium/low).
+    """
+    elevated: list[PackageWork] = []
     populations: dict[str, list[PackageWork]] = {"medium": [], "low": []}
-    ordinary = []
+    lower: list[PackageWork] = []
+    ordinary: list[PackageWork] = []
     for work in sorted(packages, key=lambda item: (item.rank, item.package_id)):
         if not _exploratory(work):
+            menu = _lead_menu(work)
+            if work.lane is Lane.LEAD and menu:
+                for entry in menu:
+                    validated_lead_severity(entry, work.package_id)
             ordinary.append(work)
             continue
-        severity = menu_effective_severity(work.document["lead_menu"][0])
-        if severity not in populations:
-            raise IntegrityError(f"exploratory package has invalid severity: {work.package_id}")
-        populations[severity].append(work)
-    return [work for pair in zip_longest(populations["medium"], populations["low"])
-            for work in pair if work is not None] + ordinary
+        menu = _lead_menu(work)
+        severities = [validated_lead_severity(entry, work.package_id, label="exploratory") for entry in menu]
+        severity = min(severities, key=SEVERITY_ORDER.__getitem__)
+        if severity in populations:
+            populations[severity].append(work)
+        elif SEVERITY_ORDER[severity] < SEVERITY_ORDER["medium"]:
+            elevated.append(work)
+        else:
+            lower.append(work)
+    interleaved = [work for pair in zip_longest(populations["medium"], populations["low"])
+                   for work in pair if work is not None]
+    return elevated + interleaved + lower + ordinary
 
 
 def lane_failure(lane: Lane, packages: Sequence[PackageWork], reason: str, ledger_path: Path, stream: str, *,

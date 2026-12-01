@@ -10,7 +10,7 @@ from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.job import lead_package_rank
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.models import CellStatus, Lane, Role
+from appsec_review.review.models import CellStatus, IntegrityError, Lane, Role
 from appsec_review.review.package_view import PackageView
 from appsec_review.review.teams import ReviewTeamSemaphore
 from tests.downstream_contract_fixture import fixture as accepted_fixture
@@ -44,6 +44,140 @@ def test_equal_lead_severities_keep_identity_tiebreak():
                  for identity in ("package-b", "package-a")]
     assert [row["package_id"] for row in sorted(documents, key=lead_package_rank)] == [
         "package-a", "package-b"]
+
+
+def _lead_work(package_id: str, lead_menu: list[dict]) -> teams.PackageWork:
+    document = {"kind": "finding_lead", "package_id": package_id, "lead_menu": lead_menu}
+    return teams.PackageWork(package_id, Lane.LEAD, "a" * 64, document,
+                             lead_package_rank(document), "basis", (), None)
+
+
+def test_mixed_urgent_and_exploratory_cluster_orders_as_ordinary_urgent():
+    mixed_critical = _lead_work("finding_lead-48c9", [
+        {"reported_severity": "critical", "admission_reasons": ["reported_severity"],
+         "severity_record": {"effective": {"value": "critical"}}},
+        {"reported_severity": "medium", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "medium"}}},
+    ])
+    mixed_multi_urgent = _lead_work("finding_lead-7fa8", [
+        {"reported_severity": "critical", "admission_reasons": ["reported_severity", "assessed_severity"],
+         "severity_record": {"effective": {"value": "critical"}}},
+        {"reported_severity": "high", "admission_reasons": ["reported_severity", "assessed_severity"],
+         "severity_record": {"effective": {"value": "high"}}},
+        {"reported_severity": "medium", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "medium"}}},
+    ])
+    pure_exp_cluster = _lead_work("finding_lead-exp-med", [
+        {"reported_severity": "medium", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "medium"}}},
+        {"reported_severity": "low", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "low"}}},
+    ])
+    pure_exp_low = _lead_work("finding_lead-exp-low", [
+        {"reported_severity": "low", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "low"}}},
+    ])
+    ordinary_high = _lead_work("finding_lead-ord-high", [
+        {"reported_severity": "high", "admission_reasons": ["reported_severity"],
+         "severity_record": {"effective": {"value": "high"}}},
+    ])
+
+    assert not teams._exploratory(mixed_critical)
+    assert not teams._exploratory(mixed_multi_urgent)
+    assert teams._exploratory(pure_exp_cluster)
+    assert teams._exploratory(pure_exp_low)
+
+    ordered = teams._ordered_packages([
+        ordinary_high, mixed_multi_urgent, pure_exp_low, mixed_critical, pure_exp_cluster,
+    ])
+    assert [work.package_id for work in ordered] == [
+        "finding_lead-exp-med",
+        "finding_lead-exp-low",
+        "finding_lead-48c9",
+        "finding_lead-7fa8",
+        "finding_lead-ord-high",
+    ]
+
+
+def test_reclassified_exploratory_severities_order_deterministically():
+    def reclassified(package_id: str, reported: str, effective: str) -> teams.PackageWork:
+        return _lead_work(package_id, [{
+            "reported_severity": reported,
+            "admission_reasons": ["exploration_reserve"],
+            "severity_record": {"effective": {"value": effective}},
+        }])
+
+    exp_crit = reclassified("exp-1-crit", "medium", "critical")
+    exp_high = _lead_work("exp-2-high-cluster", [
+        {"reported_severity": "low", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "low"}}},
+        {"reported_severity": "medium", "admission_reasons": ["exploration_reserve"],
+         "severity_record": {"effective": {"value": "high"}}},
+    ])
+    exp_med_a = reclassified("exp-3-med-a", "medium", "medium")
+    exp_med_b = reclassified("exp-4-med-b", "low", "medium")
+    exp_low_a = reclassified("exp-5-low-a", "low", "low")
+    exp_low_b = reclassified("exp-6-low-b", "medium", "low")
+    exp_info = reclassified("exp-7-info", "low", "info")
+    exp_unknown = reclassified("exp-8-unknown", "low", "unknown")
+    ord_crit = _lead_work("ord-0-crit", [{
+        "reported_severity": "critical",
+        "admission_reasons": ["reported_severity"],
+        "severity_record": {"effective": {"value": "critical"}},
+    }])
+
+    assert exp_high.rank == (1, "exp-2-high-cluster")
+    all_exp = [exp_crit, exp_high, exp_med_a, exp_med_b, exp_low_a, exp_low_b, exp_info, exp_unknown]
+    assert all(teams._exploratory(work) for work in all_exp)
+
+    ordered = teams._ordered_packages(list(reversed([*all_exp, ord_crit])))
+    assert [work.package_id for work in ordered] == [
+        "exp-1-crit",
+        "exp-2-high-cluster",
+        "exp-3-med-a",
+        "exp-5-low-a",
+        "exp-4-med-b",
+        "exp-6-low-b",
+        "exp-7-info",
+        "exp-8-unknown",
+        "ord-0-crit",
+    ]
+
+
+@pytest.mark.parametrize("document", [
+    {"kind": "finding_lead", "package_id": "pkg-missing"},
+    {"kind": "finding_lead", "package_id": "pkg-empty", "lead_menu": []},
+    {"kind": "finding_lead", "package_id": "pkg-bad-menu", "lead_menu": "not-a-list"},
+    {"kind": "finding_lead", "package_id": "pkg-bad-entry", "lead_menu": ["not-a-dict"]},
+    {"kind": "finding_lead", "package_id": "pkg-empty-reasons",
+     "lead_menu": [{"reported_severity": "medium", "admission_reasons": []}]},
+    {"kind": "finding_lead", "package_id": "pkg-bad-reasons",
+     "lead_menu": [{"reported_severity": "medium", "admission_reasons": [123]}]},
+    {"kind": "finding_lead", "package_id": "pkg-bad-exp-sev",
+     "lead_menu": [{"reported_severity": "bogus", "admission_reasons": ["exploration_reserve"]}]},
+    {"kind": "finding_lead", "package_id": "pkg-bad-ord-sev",
+     "lead_menu": [{"reported_severity": "bogus", "admission_reasons": ["reported_severity"]}]},
+    {"kind": "finding_lead", "package_id": "pkg-bad-record",
+     "lead_menu": [{"reported_severity": "medium", "severity_record": {"effective": "high"},
+                    "admission_reasons": ["exploration_reserve"]}]},
+])
+def test_lead_ordering_fails_closed_on_corrupt_lead_menu(document):
+    work = teams.PackageWork(document["package_id"], Lane.LEAD, "a" * 64, document,
+                             (2, document["package_id"]), "basis", (), None)
+    with pytest.raises(IntegrityError):
+        teams._ordered_packages([work])
+
+
+@pytest.mark.parametrize("document", [
+    {"package_id": "pkg-missing"},
+    {"package_id": "pkg-empty", "lead_menu": []},
+    {"package_id": "", "lead_menu": [{"reported_severity": "high"}]},
+    {"package_id": "pkg-bad-sev", "lead_menu": [{"reported_severity": "bogus"}]},
+    {"package_id": "pkg-bad-rec", "lead_menu": [{"reported_severity": "high", "severity_record": "bad"}]},
+])
+def test_lead_package_rank_fails_closed_on_corrupt_document(document):
+    with pytest.raises(IntegrityError):
+        lead_package_rank(document)
 
 
 @pytest.mark.parametrize("red,blue,verifier,role_workers,judges", [
