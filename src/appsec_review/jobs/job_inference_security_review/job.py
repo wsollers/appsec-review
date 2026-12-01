@@ -47,7 +47,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.storage.shared import SharedArtifacts
 from appsec_review.review.lead_triage import (
-    assessments_from_document, disabled_document, handoff_summary, load_triage_guidance, menu_effective_severity,
+    assessments_from_document, disabled_document, handoff_summary, load_triage_guidance,
     run_triage,
 )
 from appsec_review.review.ledger import LedgerWriter, project
@@ -72,7 +72,9 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from . import audit, chains, stages
 from .datasets import CONTRACT, DATASETS
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
-from .teams import WARRANTS_SCHEMA, PackageWork, ReviewContext, lane_failure, run_lane
+from .teams import (
+    WARRANTS_SCHEMA, PackageWork, ReviewContext, lane_failure, run_lane, validated_lead_severity,
+)
 
 SCHEMA = "appsec-review/inference-security-review/1"
 TOPOLOGY = {"scope": ("accept_manifest", "assemble_scope"), "triage": ("lead_severity",),
@@ -216,8 +218,16 @@ EVIDENCE_RULES = {"rule_predicates": RULE_PREDICATES_VERSION,
 
 def lead_package_rank(document: Mapping[str, Any]) -> tuple[int, str]:
     """Order lead attention by effective severity, then immutable package identity."""
-    return (SEVERITY_ORDER[menu_effective_severity(document["lead_menu"][0])],
-            document["package_id"])
+    if not isinstance(document, Mapping):
+        raise IntegrityError("lead package document is not a mapping")
+    package_id = document.get("package_id")
+    if not isinstance(package_id, str) or not package_id:
+        raise IntegrityError("lead package missing package_id")
+    menu = document.get("lead_menu")
+    if not isinstance(menu, (list, tuple)) or not menu:
+        raise IntegrityError(f"lead package has empty or invalid lead_menu: {package_id}")
+    severities = [validated_lead_severity(entry, package_id) for entry in menu]
+    return (min(SEVERITY_ORDER[item] for item in severities), package_id)
 
 
 def package_works(run_root: Path, packages_doc: Mapping[str, Any]) -> list[PackageWork]:
