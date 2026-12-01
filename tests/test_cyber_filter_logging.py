@@ -391,3 +391,59 @@ def test_copilot_policy_blocked_warning_logs_exact_prompt_and_preserves_provider
     assert len(rows) == 1
     assert rows[0]["provider_error_code"] == "policy_blocked"
     assert (log_dir / rows[0]["prompt_path"]).read_text(encoding="utf-8") == sent["wire_prompt"]
+
+
+def test_copilot_non_policy_session_errors_retain_provider_detail_without_cyber_filter_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth_dir = tmp_path / "copilot-home"
+    auth_dir.mkdir(mode=0o700)
+    monkeypatch.setenv("APPSEC_COPILOT_HOME", str(auth_dir))
+
+    run_root = tmp_path / "runs" / "2026-12-01-0001"
+    ctx = CallContext(
+        run_root=run_root,
+        run_id="2026-12-01-0001",
+        job_id="job_inference_security_review",
+        attempt_id="attempt_0001",
+        step_id="lead_review",
+        task_id="teams",
+        package_id="finding_lead-cve-2021-3520",
+        lane="lead_red_stack",
+    )
+    events_box: list[object] = []
+    events_mod, _ = _install_fake_copilot(
+        monkeypatch,
+        session_events=events_box,
+        failure=Exception("Session error: Execution failed: upstream reset Bearer ghu_secretTokenValue123456"),
+    )
+    events_box.append(
+        events_mod.SessionErrorData(
+            status_code=None,
+            error_type="execution",
+            message=(
+                "Execution failed: upstream reset Bearer ghu_secretTokenValue123456 "
+                "(Request ID: A1B2:C3D4)"
+            ),
+        )
+    )
+
+    execution = Execution(timeout_seconds=30, max_calls=2, context=ctx)
+    req = _review_request("copilot-sdk")
+    with worker_scope():
+        with pytest.raises(ProviderError) as raised:
+            execution.call(infer, req, timeout_seconds=10)
+
+    assert raised.value.code == "session_error"
+    assert raised.value.retryable is True
+    assert raised.value.policy_detail is None
+    assert raised.value.provider_detail is not None
+    assert raised.value.provider_detail["provider_request_id"] == "A1B2:C3D4"
+    assert not (run_root / "data" / "logs" / "cyber-filter-rejections").exists()
+
+    events, _ = PipelineLog(run_root).read()
+    assert not [ev for ev in events if ev["event_type"] == "MODEL_CYBER_FILTER_REJECTED"]
+    completed = [ev for ev in events if ev["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert len(completed) == 1
+    assert completed[0]["details"]["provider_detail"]["provider_request_id"] == "A1B2:C3D4"
+    assert "ghu_secret" not in json.dumps(events)

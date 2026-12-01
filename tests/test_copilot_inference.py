@@ -1370,3 +1370,123 @@ def test_invalid_output_preserves_reported_usage_and_failure_class(sdk):
         execution.call(copilot_sdk.send, request(), timeout_seconds=5)
     assert missing_usage.value.usage is None
     assert execution.receipts[-1].usage.unavailable_reason == "no_provider_response"
+
+
+def test_unclassified_session_error_retries_while_400_stays_permanent_and_receipts_keep_provider_detail(
+    sdk, tmp_path
+):
+    from copilot.session_events import SessionErrorData
+    from appsec_review.inference.cyber_filter import record_cyber_filter_rejection
+    from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
+    from appsec_review.observability.events import PipelineLog
+
+    policy = RetryPolicy(2, on_provider_error=True, backoff_seconds=(0,))
+
+    # (a) 400 invalid_request_error stays non-retryable while retaining sanitized provider_detail
+    sdk.session_events = [
+        SessionErrorData(
+            status_code=400,
+            error_type="execution",
+            error_code="invalid_request_error",
+            request_id="req-400-perm",
+            message="Execution failed: 400 invalid parameter Bearer ghu_permSecretToken123456",
+        )
+    ]
+    sdk.failure = Exception("Session error: Execution failed: 400 invalid parameter Bearer ghu_permSecretToken123456")
+    with pytest.raises(ProviderError) as perm_exc:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert perm_exc.value.code == "session_error"
+    assert perm_exc.value.retryable is False
+    assert perm_exc.value.policy_detail is None
+    assert policy.allows(1, perm_exc.value) is False
+    assert "invalid parameter" not in str(perm_exc.value)
+    assert "ghu_permSecretToken123456" not in str(perm_exc.value)
+    assert perm_exc.value.provider_detail is not None
+    assert perm_exc.value.provider_detail["status_code"] == 400
+    assert perm_exc.value.provider_detail["provider_error_code"] == "invalid_request_error"
+    assert perm_exc.value.provider_detail["provider_request_id"] == "req-400-perm"
+    assert "ghu_permSecretToken123456" not in (perm_exc.value.provider_detail["provider_message"] or "")
+
+    # (b) Unclassified SessionErrorData(status_code=None) is retryable, does not trigger cyber_filter,
+    #     retries once under RetryPolicy(2, on_provider_error=True), and persists sanitized provider_detail.
+    ctx = CallContext(
+        run_root=tmp_path,
+        run_id="2026-12-01-0001",
+        job_id="job_inference_security_review",
+        attempt_id="attempt_0001",
+        step_id="lead_review",
+        task_id="teams",
+    )
+    execution = Execution(timeout_seconds=10, max_calls=2, context=ctx)
+
+    raw_transient = (
+        "Execution failed: upstream stream closed unexpectedly "
+        "Bearer ghu_transientSecretToken987654 (Request ID: req-opus-cell-36)"
+    )
+    sdk.session_events = [
+        SessionErrorData(
+            status_code=None,
+            error_type="execution",
+            error_code="stream_interrupted",
+            provider_error_type="internal_failure",
+            message=raw_transient,
+        )
+    ]
+    sdk.failure = Exception(f"Session error: {raw_transient}")
+
+    with pytest.raises(ProviderError) as transient_exc:
+        execution.call(copilot_sdk.send, request(), timeout_seconds=5)
+
+    err = transient_exc.value
+    assert err.code == "session_error"
+    assert err.retryable is True
+    assert err.policy_detail is None
+    assert policy.allows(1, err) is True
+    assert policy.allows(2, err) is False
+    assert "upstream stream closed" not in str(err)
+    assert "ghu_transientSecretToken987654" not in str(err)
+    assert record_cyber_filter_rejection(request(), err) is None
+    assert execution.retry(1, err, policy) is True
+
+    # Retry succeeds
+    sdk.session_events = []
+    sdk.failure = None
+    recovered = execution.call(
+        copilot_sdk.send, request(), timeout_seconds=5, retry_count=1, retry_reason="provider"
+    )
+    assert recovered.proposal == VALUE
+
+    receipt_paths = sorted((tmp_path / "data" / "inference-executions").rglob("*.json"))
+    assert len(receipt_paths) == 2
+    failed_receipt = json.loads(receipt_paths[0].read_text(encoding="utf-8"))
+    succeeded_receipt = json.loads(receipt_paths[1].read_text(encoding="utf-8"))
+    assert failed_receipt["status"] == "FAILED"
+    assert failed_receipt["failure_code"] == "session_error"
+    detail = failed_receipt["provider_detail"]
+    assert detail["provider"] == "copilot-sdk"
+    assert detail["status_code"] is None
+    assert detail["error_type"] == "execution"
+    assert detail["provider_error_code"] == "stream_interrupted"
+    assert detail["provider_error_type"] == "internal_failure"
+    assert detail["provider_request_id"] == "req-opus-cell-36"
+    assert "<redacted>" in detail["provider_message"]
+    assert "upstream stream closed unexpectedly" in detail["provider_message"]
+    assert "ghu_transientSecretToken987654" not in json.dumps(failed_receipt)
+    assert succeeded_receipt["status"] == "SUCCEEDED"
+    assert succeeded_receipt["provider_detail"] is None
+
+    events, incomplete = PipelineLog(tmp_path).read()
+    assert not incomplete
+    completed = [row for row in events if row["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert len(completed) == 2
+    logged_detail = completed[0]["details"]["provider_detail"]
+    assert logged_detail["provider"] == "copilot-sdk"
+    assert logged_detail["status_code"] is None
+    assert logged_detail["error_type"] == "execution"
+    assert logged_detail["provider_error_code"] == "stream_interrupted"
+    assert logged_detail["provider_error_type"] == "internal_failure"
+    assert logged_detail["provider_request_id"] == "req-opus-cell-36"
+    assert "<redacted>" in logged_detail["provider_message"]
+    assert "upstream stream closed unexpectedly" in logged_detail["provider_message"]
+    assert "ghu_transientSecretToken987654" not in json.dumps(events)
+    assert completed[1]["details"]["provider_detail"] is None
