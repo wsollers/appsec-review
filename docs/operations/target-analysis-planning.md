@@ -302,13 +302,19 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `settings.feedback.deadline_seconds` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.feedback.max_calls` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_command_tokens` | `64` | coverage | 1..512; exact parser/cross-field bounds† |
+| `settings.feedback.max_commands_per_scope` | `8` | coverage | 1..64; exact parser/cross-field bounds† |
 | `settings.feedback.max_document_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.feedback.max_documents` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.feedback.max_evidence_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_evidence_requests` | `4` | coverage | 1..32; exact parser/cross-field bounds† |
 | `settings.feedback.max_evidence_rounds` | `3` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_list_items` | `16` | coverage | 1..256; exact parser/cross-field bounds† |
+| `settings.feedback.max_rationale_chars` | `600` | coverage | 64..8192; exact parser/cross-field bounds† |
 | `settings.feedback.max_request_bytes` | `131072` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.feedback.max_response_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.feedback.max_scopes` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_summary_chars` | `1200` | coverage | 64..16384; exact parser/cross-field bounds† |
 | `settings.feedback.units_per_scope` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |

@@ -37,6 +37,50 @@ REPAIR_FIELDS = frozenset({"schema", "system_packages", "environment", "package_
 MAX_SYSTEM_PACKAGES = 64
 MAX_REPAIR_ENVIRONMENT = 16
 MAX_DEPENDENCY_RESTORES = 8
+MAX_REASON_BYTES = 4096
+MAX_CHANGE_CHARS = 128
+
+_REPAIR_BOUNDS_PREFIX = "jobs.job_project_build.settings.repair_bounds"
+_REPAIR_BOUND_RANGES: dict[str, tuple[int, int]] = {
+    "max_system_packages": (1, 512),
+    "max_environment_vars": (1, 128),
+    "max_dependency_restores": (1, 64),
+    "max_reason_bytes": (64, 32_768),
+    "max_change_chars": (16, 512),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class BuildRepairBounds:
+    max_system_packages: int = MAX_SYSTEM_PACKAGES
+    max_environment_vars: int = MAX_REPAIR_ENVIRONMENT
+    max_dependency_restores: int = MAX_DEPENDENCY_RESTORES
+    max_reason_bytes: int = MAX_REASON_BYTES
+    max_change_chars: int = MAX_CHANGE_CHARS
+
+    def __post_init__(self) -> None:
+        for name, (low, high) in _REPAIR_BOUND_RANGES.items():
+            value = getattr(self, name)
+            if type(value) is not int or not (low <= value <= high):
+                raise ValueError(
+                    f"{_REPAIR_BOUNDS_PREFIX}.{name} must be an integer between {low} and {high}"
+                )
+
+    def view(self) -> dict[str, int]:
+        return {name: getattr(self, name) for name in _REPAIR_BOUND_RANGES}
+
+
+def parse_build_repair_bounds(raw: object) -> BuildRepairBounds:
+    if raw is None:
+        return BuildRepairBounds()
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{_REPAIR_BOUNDS_PREFIX} must be a table")
+    unknown = sorted(str(key) for key in set(raw) - set(_REPAIR_BOUND_RANGES))
+    if unknown:
+        raise ValueError(
+            f"{_REPAIR_BOUNDS_PREFIX} has unknown settings: {', '.join(unknown)}"
+        )
+    return BuildRepairBounds(**{str(key): raw[key] for key in raw})
 _PACKAGE = re.compile(
     r"^[a-z0-9][a-z0-9+.-]*(?::[a-z0-9][a-z0-9-]*)?(?:=[A-Za-z0-9.+:~_-]+)?$")
 
@@ -198,7 +242,8 @@ REPAIR_ENVIRONMENT["native"] = {}
 REPAIR_ENVIRONMENT["wasm"] = {}
 
 
-def repair_options(recipe: Mapping[str, Any], build_system: str) -> dict[str, Any]:
+def repair_options(recipe: Mapping[str, Any], build_system: str, *,
+                   bounds: BuildRepairBounds = BuildRepairBounds()) -> dict[str, Any]:
     """The closed repair vocabulary for this recipe, sent to the model with the failure."""
     profile = str(recipe.get("image_profile", ""))
     manifests = [path for path in recipe.get("dependency_files", ())
@@ -206,13 +251,14 @@ def repair_options(recipe: Mapping[str, Any], build_system: str) -> dict[str, An
     return {"environment_names": sorted(REPAIR_ENVIRONMENT.get(profile, {})),
             "package_managers": dict(PINNED_PACKAGE_MANAGERS.get(build_system, {})),
             "restorable_manifests": sorted(str(path) for path in manifests),
-            "limits": {"system_packages": MAX_SYSTEM_PACKAGES,
-                       "environment": MAX_REPAIR_ENVIRONMENT,
-                       "dependency_restores": MAX_DEPENDENCY_RESTORES}}
+            "limits": {"system_packages": bounds.max_system_packages,
+                       "environment": bounds.max_environment_vars,
+                       "dependency_restores": bounds.max_dependency_restores}}
 
 
 def validate_repair_proposal(proposal: Mapping[str, Any], *, recipe: Mapping[str, Any],
-                             build_system: str) -> tuple[str, ...]:
+                             build_system: str,
+                             bounds: BuildRepairBounds = BuildRepairBounds()) -> tuple[str, ...]:
     """Return every reason the proposal is outside the typed repair vocabulary for this recipe."""
     errors: list[str] = []
     if not isinstance(proposal, Mapping):
@@ -226,16 +272,16 @@ def validate_repair_proposal(proposal: Mapping[str, Any], *, recipe: Mapping[str
     if proposal.get("schema") != REPAIR_SCHEMA:
         errors.append("repair proposal schema is unsupported")
     reason = proposal.get("reason")
-    if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
-        errors.append("repair reason must be non-empty and at most 4096 bytes")
+    if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > bounds.max_reason_bytes:
+        errors.append(f"repair reason must be non-empty and at most {bounds.max_reason_bytes} bytes")
     if refusal:
         return tuple(errors)
     if proposal.get("outcome", "IMAGE_REPAIR") != "IMAGE_REPAIR":
         errors.append("repair outcome is unsupported")
     packages = proposal.get("system_packages")
-    if not isinstance(packages, list) or len(packages) > MAX_SYSTEM_PACKAGES:
-        errors.append(f"system_packages must contain at most {MAX_SYSTEM_PACKAGES} packages")
-    elif any(not isinstance(value, str) or len(value) > 128 or not _PACKAGE.fullmatch(value)
+    if not isinstance(packages, list) or len(packages) > bounds.max_system_packages:
+        errors.append(f"system_packages must contain at most {bounds.max_system_packages} packages")
+    elif any(not isinstance(value, str) or len(value) > bounds.max_change_chars or not _PACKAGE.fullmatch(value)
              for value in packages):
         errors.append("system_packages contains an invalid apt package specifier")
     elif len(set(packages)) != len(packages):
@@ -243,8 +289,8 @@ def validate_repair_proposal(proposal: Mapping[str, Any], *, recipe: Mapping[str
     profile = str(recipe.get("image_profile", ""))
     allowed = REPAIR_ENVIRONMENT.get(profile, {})
     environment = proposal.get("environment")
-    if not isinstance(environment, Mapping) or len(environment) > MAX_REPAIR_ENVIRONMENT:
-        errors.append(f"environment must be an object of at most {MAX_REPAIR_ENVIRONMENT} entries")
+    if not isinstance(environment, Mapping) or len(environment) > bounds.max_environment_vars:
+        errors.append(f"environment must be an object of at most {bounds.max_environment_vars} entries")
     else:
         for key, value in environment.items():
             pattern = allowed.get(key) if isinstance(key, str) else None
@@ -269,8 +315,8 @@ def validate_repair_proposal(proposal: Mapping[str, Any], *, recipe: Mapping[str
             if used - {manager}:
                 errors.append("package_manager conflicts with the package manager the recipe runs")
     restores = proposal.get("dependency_restores")
-    if not isinstance(restores, list) or len(restores) > MAX_DEPENDENCY_RESTORES:
-        errors.append(f"dependency_restores must list at most {MAX_DEPENDENCY_RESTORES} manifests")
+    if not isinstance(restores, list) or len(restores) > bounds.max_dependency_restores:
+        errors.append(f"dependency_restores must list at most {bounds.max_dependency_restores} manifests")
     else:
         accepted = {str(path) for path in recipe.get("dependency_files", ())}
         seen: set[str] = set()
@@ -291,7 +337,8 @@ def validate_repair_proposal(proposal: Mapping[str, Any], *, recipe: Mapping[str
     return tuple(errors)
 
 
-def image_repair_errors(recipe: Mapping[str, Any], build_system: str) -> list[str]:
+def image_repair_errors(recipe: Mapping[str, Any], build_system: str, *,
+                        bounds: BuildRepairBounds = BuildRepairBounds()) -> list[str]:
     """Validate an applied ``image_repairs`` record on a recipe (accepted, cached, or replayed)."""
     value = recipe.get("image_repairs")
     if not isinstance(value, Mapping) or set(value) != {
@@ -304,7 +351,7 @@ def image_repair_errors(recipe: Mapping[str, Any], build_system: str) -> list[st
                 if isinstance(value["dependency_restores"], list) else value["dependency_restores"],
                 "reason": "recorded image repair"}
     errors = [f"image_repairs: {error}" for error in
-              validate_repair_proposal(proposal, recipe=recipe, build_system=build_system)]
+              validate_repair_proposal(proposal, recipe=recipe, build_system=build_system, bounds=bounds)]
     environment = recipe.get("environment")
     if isinstance(value["environment"], Mapping) and isinstance(environment, Mapping) and any(
             environment.get(key) != item for key, item in value["environment"].items()):
@@ -334,9 +381,10 @@ def _restore_records(recipe: Mapping[str, Any], build_system: str,
 
 
 def apply_repair(recipe: Mapping[str, Any], proposal: Mapping[str, Any], *,
-                 build_system: str) -> dict[str, Any]:
+                 build_system: str,
+                 bounds: BuildRepairBounds = BuildRepairBounds()) -> dict[str, Any]:
     """Return the recipe with the proposal's complete repair set in place of the previous one."""
-    errors = validate_repair_proposal(proposal, recipe=recipe, build_system=build_system)
+    errors = validate_repair_proposal(proposal, recipe=recipe, build_system=build_system, bounds=bounds)
     if errors:
         raise ValueError("; ".join(errors))
     if proposal.get("outcome") == "NOT_IMAGE_REPAIRABLE":

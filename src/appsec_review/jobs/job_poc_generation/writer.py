@@ -15,7 +15,7 @@ never raw prompts or retrieved text.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -32,7 +32,7 @@ from appsec_review.storage import atomic_bytes, canonical_json
 
 from .brief import ANSWER_SCHEMA, Brief, BriefTooLarge, check_brief_size
 from .buildctx import workspace_bytes
-from .settings import ModelProfile, PocGenerationSettings
+from .settings import Bounds, ModelProfile, PocGenerationSettings
 from .source import (
     answer_errors,
     default_writer_settings,
@@ -47,8 +47,12 @@ PROTOCOL = "poc-writer/1"
 RECEIPT_SCHEMA = "appsec-review/poc-writer-receipt/1"
 GOVERNING = Path("pipeline") / "prompt-fragments" / "governing-rules.md"
 ROLE_FILE = Path("pipeline") / "prompt-fragments" / "roles" / "poc_writer.md"
-MAX_REQUESTS_PER_TURN = 3
+MIN_REQUESTS_PER_TURN = 1
+MAX_REQUESTS_PER_TURN = 8
 MAX_WINDOW_LINES = 120
+MAX_DECLARATION_ROWS = 8
+MAX_DECLARATION_NAME_CHARS = 128
+MAX_HARNESS_BYTES = 24_576
 ANSWER_NAME = "writer-answer"
 
 
@@ -131,20 +135,24 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(canonical_json(json.loads(json.dumps(value, default=str)))).hexdigest()
 
 
-def tool_catalog() -> list[dict[str, Any]]:
-    return [
+def tool_catalog(max_window_lines: int = MAX_WINDOW_LINES,
+                 max_declaration_name_chars: int = MAX_DECLARATION_NAME_CHARS) -> tuple[dict[str, Any], ...]:
+    return (
         {"name": "read_source", "description": "Read a window of a source or header file of the accepted build. "
-         "path is a workspace-relative path shown in the brief; at most 120 lines.",
+         f"path is a workspace-relative path shown in the brief; at most {max_window_lines} lines.",
          "parameters": {"type": "object", "required": ["path", "start_line", "end_line"],
                         "properties": {"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1},
                                        "end_line": {"type": "integer", "minimum": 1}}}},
         {"name": "find_declaration", "description": "Prototype or type declaration lines of a name in the project "
          "headers on the translation unit's include path.",
-         "parameters": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}},
-    ]
+         "parameters": {"type": "object", "required": ["name"],
+                        "properties": {"name": {"type": "string", "maxLength": max_declaration_name_chars}}}},
+    )
 
 
-def _parse_turn(value: Any) -> tuple[dict[str, Any], str | None]:
+def _parse_turn(value: Any, *, min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
+                max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
+                remaining_queries: int | None = None) -> tuple[dict[str, Any], str | None]:
     if not isinstance(value, Mapping):
         return {}, "the turn must be a JSON object"
     turn = {key: item for key, item in value.items() if key != "schema"}
@@ -153,16 +161,23 @@ def _parse_turn(value: Any) -> tuple[dict[str, Any], str | None]:
     action = turn.get("action")
     if action == "retrieve" and set(turn) == {"action", "requests"}:
         requests = turn["requests"]
-        if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_REQUESTS_PER_TURN:
-            return {}, f"requests must be a list of 1 to {MAX_REQUESTS_PER_TURN} requests"
+        effective_min = (min(min_requests_per_turn, max(1, remaining_queries))
+                         if remaining_queries is not None else min_requests_per_turn)
+        if not isinstance(requests, list) or not effective_min <= len(requests) <= max_requests_per_turn:
+            return {}, f"requests must be a list of {effective_min} to {max_requests_per_turn} requests"
         return {"action": "retrieve", "requests": json.loads(json.dumps(requests))}, None
     if action == "final" and set(turn) == {"action", "result"} and isinstance(turn["result"], Mapping):
         return {"action": "final", "result": json.loads(json.dumps(turn["result"]))}, None
     return {}, 'a turn is exactly {"action": "retrieve", "requests": [...]} or {"action": "final", "result": {...}}'
 
 
-def _answer_request(attempt: Attempt, request: Any, reader: Reader) -> tuple[dict[str, Any], str | None]:
+def _answer_request(attempt: Attempt, request: Any, reader: Reader, *,
+                    bounds: Bounds | None = None) -> tuple[dict[str, Any], str | None]:
     """One retrieval request answered in process; the second element is a denial code, if any."""
+    max_window_lines = bounds.max_window_lines if bounds is not None else MAX_WINDOW_LINES
+    max_declaration_rows = bounds.max_declaration_rows if bounds is not None else MAX_DECLARATION_ROWS
+    max_declaration_name_chars = (bounds.max_declaration_name_chars
+                                  if bounds is not None else MAX_DECLARATION_NAME_CHARS)
     tool = request.get("tool") if isinstance(request, Mapping) else None
     parameters = request.get("parameters") if isinstance(request, Mapping) else None
     if tool not in TOOLS or not isinstance(parameters, Mapping):
@@ -172,9 +187,9 @@ def _answer_request(attempt: Attempt, request: Any, reader: Reader) -> tuple[dic
     if tool == "read_source":
         path, start, end = parameters.get("path"), parameters.get("start_line"), parameters.get("end_line")
         if (not isinstance(path, str) or type(start) is not int or type(end) is not int or start < 1 or end < start
-                or end - start + 1 > MAX_WINDOW_LINES):
+                or end - start + 1 > max_window_lines):
             return {"status": "denied", "code": "malformed_request",
-                    "reason": f"give path, start_line and end_line with at most {MAX_WINDOW_LINES} lines",
+                    "reason": f"give path, start_line and end_line with at most {max_window_lines} lines",
                     "corrected": {"tool": "read_source",
                                   "parameters": {"path": "<path from the brief>", "start_line": 1, "end_line": 40}}}, \
                 "malformed_request"
@@ -187,10 +202,10 @@ def _answer_request(attempt: Attempt, request: Any, reader: Reader) -> tuple[dic
                 "path_not_available"
         return {"status": "ok", "tool": tool, **window}, None
     name = parameters.get("name")
-    if not isinstance(name, str) or not name.strip() or len(name) > 128:
+    if not isinstance(name, str) or not name.strip() or len(name) > max_declaration_name_chars:
         return {"status": "denied", "code": "malformed_request", "reason": "give a name",
                 "corrected": {"tool": "find_declaration", "parameters": {"name": "<name>"}}}, "malformed_request"
-    return {"status": "ok", "tool": tool, "name": name, "rows": reader.find_declaration(name)[:8]}, None
+    return {"status": "ok", "tool": tool, "name": name, "rows": reader.find_declaration(name)[:max_declaration_rows]}, None
 
 
 def _task_bounds(settings: PocGenerationSettings) -> dict[str, Any]:
@@ -202,6 +217,10 @@ def _task_bounds(settings: PocGenerationSettings) -> dict[str, Any]:
         "max_functions": int(getattr(bounds, "max_functions", 2)),
         "max_function_lines": bounds.max_function_lines,
         "max_file_bytes": bounds.max_file_bytes,
+        "max_harness_bytes": bounds.max_harness_bytes,
+        "max_string_literal_bytes": bounds.max_string_literal_bytes,
+        "max_loop_iterations": bounds.max_loop_iterations,
+        "max_array_elements": bounds.max_array_elements,
         "prose_fields": [
             "setup[*]",
             "expected_observation",
@@ -215,11 +234,42 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
              reader: Reader, schemas: Any, repair: tuple[str, ...], claim_id: str,
              engine: Execution, retry_reason: str | None, *,
              settings: PocGenerationSettings | None = None,
+             bounds: Bounds | None = None,
              package_id: str = "",
+             min_requests_per_turn: int | None = None,
+             max_requests_per_turn: int | None = None,
+             max_window_lines: int | None = None,
+             max_declaration_rows: int | None = None,
+             max_declaration_name_chars: int | None = None,
+             max_harness_bytes: int | None = None,
              can_repair_decline: bool = False,
              call_denylist: Any = frozenset()) -> Attempt:
     active_settings = settings if settings is not None else default_writer_settings()
+    active_bounds = bounds if bounds is not None else active_settings.bounds
+    eff_min_requests = (min_requests_per_turn if min_requests_per_turn is not None
+                        else active_bounds.min_requests_per_turn)
+    eff_max_requests = (max_requests_per_turn if max_requests_per_turn is not None
+                        else active_bounds.max_requests_per_turn)
+    eff_window_lines = max_window_lines if max_window_lines is not None else active_bounds.max_window_lines
+    eff_declaration_rows = (max_declaration_rows if max_declaration_rows is not None
+                            else active_bounds.max_declaration_rows)
+    eff_declaration_name_chars = (max_declaration_name_chars if max_declaration_name_chars is not None
+                                  else active_bounds.max_declaration_name_chars)
+    eff_harness_bytes = max_harness_bytes if max_harness_bytes is not None else active_bounds.max_harness_bytes
+    effective_bounds = replace(
+        active_bounds,
+        min_requests_per_turn=eff_min_requests,
+        max_requests_per_turn=eff_max_requests,
+        max_window_lines=eff_window_lines,
+        max_declaration_rows=eff_declaration_rows,
+        max_declaration_name_chars=eff_declaration_name_chars,
+        max_harness_bytes=eff_harness_bytes,
+    )
+    if effective_bounds != active_settings.bounds:
+        active_settings = replace(active_settings, bounds=effective_bounds)
     task_bounds = _task_bounds(active_settings)
+    catalog = list(tool_catalog(max_window_lines=eff_window_lines,
+                                max_declaration_name_chars=eff_declaration_name_chars))
     attempt = Attempt(number)
     transcript: list[dict[str, Any]] = []
     task_input = {
@@ -235,11 +285,31 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             f"Keep each prose field (setup[*], expected_observation, notes, and each breakpoint's "
             f"function + ' ' + why) at or below {task_bounds['max_text_chars']} characters."
         ),
+        "capability_limits": {
+            "max_queries": profile.max_queries,
+            "max_turns": profile.max_turns,
+            "min_requests_per_turn": eff_min_requests,
+            "max_requests_per_turn": eff_max_requests,
+            "max_window_lines": eff_window_lines,
+            "max_declaration_rows": eff_declaration_rows,
+            "max_declaration_name_chars": eff_declaration_name_chars,
+            "max_harness_bytes": eff_harness_bytes,
+            "max_text_chars": task_bounds["max_text_chars"],
+            "max_list_items": task_bounds["max_list_items"],
+            "max_includes": task_bounds["max_includes"],
+            "max_functions": task_bounds["max_functions"],
+            "max_function_lines": task_bounds["max_function_lines"],
+            "max_file_bytes": task_bounds["max_file_bytes"],
+        },
         "turn_protocol": {"schema": TURN_SCHEMA, "actions": ["retrieve", "final"],
-                          "max_requests_per_turn": MAX_REQUESTS_PER_TURN,
+                          "min_requests_per_turn": eff_min_requests,
+                          "max_requests_per_turn": eff_max_requests,
+                          "max_window_lines": eff_window_lines,
+                          "max_declaration_rows": eff_declaration_rows,
+                          "max_declaration_name_chars": eff_declaration_name_chars,
                           "retrieve_shape": {"action": "retrieve", "requests": [
                               {"tool": "find_declaration", "parameters": {"name": "<name>"}}]},
-                          "tool_catalog": tool_catalog(), "max_queries": profile.max_queries,
+                          "tool_catalog": catalog, "max_queries": profile.max_queries,
                           "max_turns": profile.max_turns}}
     for turn_number in range(1, profile.max_turns + 1):
         final_required = (
@@ -288,7 +358,11 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                 attempt.output_tokens = total_reported([item["output_tokens"] for item in attempt.turns])
         entry["response_sha256"] = _sha(response.raw_response if response.raw_response is not None
                                         else response.proposal)
-        turn, error = _parse_turn(response.proposal)
+        remaining_queries = max(0, profile.max_queries - attempt.queries)
+        turn, error = _parse_turn(response.proposal,
+                                  min_requests_per_turn=eff_min_requests,
+                                  max_requests_per_turn=eff_max_requests,
+                                  remaining_queries=remaining_queries)
         if over_cap is not None:
             entry["over_cap"] = {
                 "dimension": over_cap.dimension,
@@ -306,6 +380,8 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
         if turn["action"] == "final":
             result = turn["result"]
             errors = [*schemas.errors(ANSWER_NAME, result), *answer_errors(result)]
+            if not isinstance(result.get("decline"), Mapping) and len(canonical_json(result)) > eff_harness_bytes:
+                errors.append(f"harness answer exceeds {eff_harness_bytes} bytes")
             if not errors:
                 errors = prebuild_answer_errors(
                     result,
@@ -343,7 +419,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             attempt.queries += 1
             try:
                 engine.deadline.remaining()
-                outcome, denial = _answer_request(attempt, item, reader)
+                outcome, denial = _answer_request(attempt, item, reader, bounds=effective_bounds)
                 engine.deadline.remaining()
             except ExecutionLimit as exc:
                 attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
@@ -383,7 +459,13 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
 
 def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSettings | None = None,
                infer: Callable[..., Any], reader: Reader, schemas: Any, claim_id: str,
-               package_id: str = "") -> WriterOutcome:
+               package_id: str = "",
+               min_requests_per_turn: int | None = None,
+               max_requests_per_turn: int | None = None,
+               max_window_lines: int | None = None,
+               max_declaration_rows: int | None = None,
+               max_declaration_name_chars: int | None = None,
+               max_harness_bytes: int | None = None) -> WriterOutcome:
     """Run the writer to one terminal outcome, repairing per the retry policy without widening it."""
     active_settings = settings if settings is not None else default_writer_settings()
     if getattr(reader, "capabilities", None) != READER_CAPABILITIES:
@@ -405,7 +487,14 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
         attempt = _attempt(number, brief, guidance, profile, infer, reader, schemas, repair, claim_id,
                            engine, retry_reason,
                            settings=active_settings,
+                           bounds=active_settings.bounds,
                            package_id=package_id,
+                           min_requests_per_turn=min_requests_per_turn,
+                           max_requests_per_turn=max_requests_per_turn,
+                           max_window_lines=max_window_lines,
+                           max_declaration_rows=max_declaration_rows,
+                           max_declaration_name_chars=max_declaration_name_chars,
+                           max_harness_bytes=max_harness_bytes,
                            can_repair_decline=(number < policy.attempts and active_settings.retry_on_invalid_output),
                            call_denylist=active_settings.policy.call_denylist)
         attempts.append(attempt)
@@ -458,5 +547,6 @@ class WorkspaceReader:
         return self.finder(name)
 
 
-__all__ = ["ANSWER_NAME", "Guidance", "Reader", "ReaderCapabilities", "READER_CAPABILITIES",
-           "WorkspaceReader", "WriterOutcome", "load_guidance", "run_writer"]
+__all__ = ["ANSWER_NAME", "Guidance", "MAX_HARNESS_BYTES", "Reader", "ReaderCapabilities",
+           "READER_CAPABILITIES", "WorkspaceReader", "WriterOutcome", "load_guidance",
+           "run_writer", "tool_catalog"]

@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from typing import Any
 
 from scripts.docs_support import BLOCK, KINDS, frontmatter, slug, with_frontmatter
 
@@ -52,11 +53,59 @@ INDEX_PATHS = {
 WORKER_TURN_SCHEMA = "docs/schemas/inference-security-review/worker-turn.schema.json"
 
 
-def worker_turn_schema() -> dict:
+def _extract_review_budgets(config: Any) -> Mapping[str, Any]:
+    if config is None:
+        return {}
+    jobs = getattr(config, "jobs", None)
+    if isinstance(jobs, Mapping):
+        job = jobs.get("job_inference_security_review")
+        settings = getattr(job, "settings", None)
+        if isinstance(settings, Mapping) and isinstance(settings.get("budgets"), Mapping):
+            return settings["budgets"]
+    if isinstance(config, Mapping):
+        jobs_map = config.get("jobs")
+        if isinstance(jobs_map, Mapping):
+            job_map = jobs_map.get("job_inference_security_review")
+            if isinstance(job_map, Mapping):
+                settings_map = job_map.get("settings")
+                if isinstance(settings_map, Mapping) and isinstance(settings_map.get("budgets"), Mapping):
+                    return settings_map["budgets"]
+        settings_map = config.get("settings")
+        if isinstance(settings_map, Mapping) and isinstance(settings_map.get("budgets"), Mapping):
+            return settings_map["budgets"]
+        if isinstance(config.get("budgets"), Mapping):
+            return config["budgets"]
+    return {}
+
+
+def worker_turn_schema(
+    config: Any = None,
+    *,
+    min_requests_per_turn: int | None = None,
+    max_requests_per_turn: int | None = None,
+) -> dict:
     from appsec_review.review.capability import (
         EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, TOOL_SCHEMAS,
     )
-    from appsec_review.review.cells import MAX_REQUESTS_PER_TURN, TURN_SCHEMA
+    from appsec_review.review.cells import MAX_REQUESTS_PER_TURN, MIN_REQUESTS_PER_TURN, TURN_SCHEMA
+
+    budgets = _extract_review_budgets(config)
+    min_items = (
+        min_requests_per_turn
+        if min_requests_per_turn is not None
+        else budgets.get("min_requests_per_turn", MIN_REQUESTS_PER_TURN)
+    )
+    max_items = (
+        max_requests_per_turn
+        if max_requests_per_turn is not None
+        else budgets.get("max_requests_per_turn", MAX_REQUESTS_PER_TURN)
+    )
+    if type(min_items) is not int or not 1 <= min_items <= 128:
+        raise ValueError("min_requests_per_turn must be an integer between 1 and 128")
+    if type(max_items) is not int or not 1 <= max_items <= 128:
+        raise ValueError("max_requests_per_turn must be an integer between 1 and 128")
+    if min_items > max_items:
+        raise ValueError("min_requests_per_turn must not exceed max_requests_per_turn")
 
     def bounded(node):
         if isinstance(node, dict):
@@ -97,7 +146,7 @@ def worker_turn_schema() -> dict:
             {"type": "object", "additionalProperties": False, "required": ["action", "requests"],
              "properties": {"schema": {"const": TURN_SCHEMA}, "action": {"const": "retrieve"},
                             "requests": {"type": "array", "items": {"$ref": "#/$defs/request"},
-                                         "minItems": 1, "maxItems": MAX_REQUESTS_PER_TURN}}},
+                                         "minItems": min_items, "maxItems": max_items}}},
             {"type": "object", "additionalProperties": False, "required": ["action", "result"],
              "properties": {"schema": {"const": TURN_SCHEMA}, "action": {"const": "final"},
                             "result": {"type": "object"}}},
@@ -563,8 +612,13 @@ def render(root: Path, inventory: dict) -> dict[str, str]:
     import posixpath
 
     commit = json.loads((root / "docs/docs-sync.json").read_text(encoding="utf-8"))["synced_commit"]
+    raw_config = (
+        tomllib.loads((root / "appsec-review.toml").read_text(encoding="utf-8"))
+        if (root / "appsec-review.toml").is_file()
+        else None
+    )
     files = {INVENTORY: json_view(inventory, inventory["generated_from"]),
-             WORKER_TURN_SCHEMA: json.dumps(worker_turn_schema(), indent=2) + "\n"}
+             WORKER_TURN_SCHEMA: json.dumps(worker_turn_schema(raw_config), indent=2) + "\n"}
     documents = authored_documents(root)
     assignments = inventory["guidance_assignments"]
     lines = [f"<!-- {notice()} -->", "# Model guidance registry", "",

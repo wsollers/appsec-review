@@ -792,6 +792,12 @@ def test_writer_task_bounds_accepted_evidence_and_discloses_bounds(
     }
 
     supplied_ids = [row["relation_id"] for row in task["accepted_evidence"]]
+    id_capped_reader = inputs.SourceReader(env.builds, env.core, relations, replace(bounds, max_id_items=5))
+    id_capped_reader.resolve()
+    id_capped_task = inputs.writer_task(finding, relations, id_capped_reader)
+    assert [row["relation_id"] for row in id_capped_task["accepted_evidence"]] == [f"evrel-{idx}" for idx in range(1, 6)]
+    assert "evidence_relation_bound_reached" in id_capped_task["source_gaps"]
+
     src_entry = task["source_files"][0]
     patch_doc = support.patch(src_entry["path"], src_entry["sha256"], start=src_entry["text"].index("strcpy"))
     parsed = contracts.PlanAnswer.from_mapping(
@@ -808,10 +814,12 @@ def test_writer_task_bounds_accepted_evidence_and_discloses_bounds(
         )
 
     captured_tasks: list[dict] = []
+    captured_cap_limits: list[dict] = []
 
     def cite_all_supplied_writer(request, *, timeout_seconds):
         w_task = request.task_input["task"]
         captured_tasks.append(w_task)
+        captured_cap_limits.append(dict(request.task_input["capability_limits"]))
         cites = [row["relation_id"] for row in w_task["accepted_evidence"]]
         source = w_task["source_files"][0]
         patch = support.patch(source["path"], source["sha256"], start=source["text"].index("strcpy"))
@@ -826,6 +834,9 @@ def test_writer_task_bounds_accepted_evidence_and_discloses_bounds(
     res = job.execute(_ctx(env.root, support.planning_settings(max_list_items=32, max_text_chars=4000), "att-33-rels"))
     assert not res["failed_units"], res
     assert len(captured_tasks) == 1 and len(captured_tasks[0]["accepted_evidence"]) == 32
+    assert captured_cap_limits[0]["max_list_items"] == 32
+    assert captured_cap_limits[0]["max_text_chars"] == 4000
+    assert captured_cap_limits[0]["max_id_items"] == bounds.max_id_items
     pub = res["outputs"]["acceptance.publish_handoff"]
     summary = read_bound_json(env.root, pub["artifact"])
     item = summary["items"][0]

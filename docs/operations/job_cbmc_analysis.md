@@ -201,9 +201,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L486) |
-| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L475) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L468) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L503) |
+| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L492) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L485) |
 
 ### Accepted input declarations
 
@@ -345,6 +345,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.command_timeout_seconds` | `45` | coverage | 4..600 seconds; <=total_timeout_seconds |
+| `settings.max_c_functions` | `512` | coverage | 1..10000; cross-field checks apply |
 | `settings.max_functions` | `16` | coverage | 1..256; cross-field checks apply |
 | `settings.max_goto_bytes` | `67108864` | coverage | 1..268435456; cross-field checks apply |
 | `settings.max_instructions` | `100000` | coverage | 1..1000000; cross-field checks apply |

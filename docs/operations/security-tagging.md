@@ -111,8 +111,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `settings.collation.max_files_per_component` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.collation.max_source_bytes_per_file` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_classes_per_component` | `4` | coverage | 1..32; exact parser/cross-field bounds† |
 | `settings.collation.model_pass.max_components` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.collation.model_pass.max_excerpt_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_facets_per_component` | `8` | coverage | 0..64; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_reason_chars` | `400` | coverage | 64..4096; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_sample_paths` | `24` | coverage | 1..256; exact parser/cross-field bounds† |
 | `settings.max_assignments` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_entities_per_shard` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
 

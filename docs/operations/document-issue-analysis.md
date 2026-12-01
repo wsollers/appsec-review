@@ -101,6 +101,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `settings.max_documents` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_excerpt_chars` | `280` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_findings_per_document` | `40` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_links_per_document` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_paragraph_chars` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_source_file_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_source_files` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 

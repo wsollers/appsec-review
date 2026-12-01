@@ -169,6 +169,18 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `settings.max_artifacts` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_binary_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_commands` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_compile_commands_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_findings` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_items_per_field` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_model_findings` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_prompt_commands` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_raw_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_readelf_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_symbol_names` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_text_chars` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.retries` | `1` | coverage | integer >=0; exact parser/cross-field bounds† |

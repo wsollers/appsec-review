@@ -51,30 +51,70 @@ class RemediationModel:
                    integer(body["timeout_seconds"], "timeout_seconds", 7200))
 
 
+_REMEDIATION_REQUIRED_BOUNDS = {
+    "max_candidates", "max_packages", "max_source_bytes", "max_patch_files",
+    "max_patch_bytes", "max_file_bytes", "max_edits", "max_workspace_files",
+    "max_workspace_bytes",
+}
+_REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
+    "max_candidates": (16, 1, 1000),
+    "max_packages": (10_000, 1, 100_000),
+    "max_source_files": (32, 1, 512),
+    "max_source_bytes": (64_000, 1, 2**20),
+    "max_patch_files": (4, 1, 32),
+    "max_patch_bytes": (64_000, 1, 2**20),
+    "max_file_bytes": (262_144, 1, 2**24),
+    "max_edits": (32, 1, 256),
+    "max_list_items": (32, 1, 256),
+    "max_text_chars": (16_000, 64, 16_000),
+    "max_workspace_files": (100_000, 1, 1_000_000),
+    "max_workspace_bytes": (2**30, 1, 2**40),
+    "min_requests_per_turn": (1, 1, 100),
+    "max_requests_per_turn": (4, 1, 100),
+    "max_window_lines": (120, 1, 2000),
+    "max_id_items": (64, 1, 1000),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class RemediationBounds:
-    max_candidates: int
-    max_packages: int
-    max_source_files: int
-    max_source_bytes: int
-    max_patch_files: int
-    max_patch_bytes: int
-    max_file_bytes: int
-    max_edits: int
-    max_list_items: int
-    max_text_chars: int
-    max_workspace_files: int
-    max_workspace_bytes: int
+    max_candidates: int = 16
+    max_packages: int = 10_000
+    max_source_files: int = 32
+    max_source_bytes: int = 64_000
+    max_patch_files: int = 4
+    max_patch_bytes: int = 64_000
+    max_file_bytes: int = 262_144
+    max_edits: int = 32
+    max_list_items: int = 32
+    max_text_chars: int = 16_000
+    max_workspace_files: int = 100_000
+    max_workspace_bytes: int = 2**30
+    min_requests_per_turn: int = 1
+    max_requests_per_turn: int = 4
+    max_window_lines: int = 120
+    max_id_items: int = 64
+
+    def __post_init__(self) -> None:
+        for key in ("min_requests_per_turn", "max_requests_per_turn", "max_window_lines",
+                    "max_source_files", "max_text_chars", "max_list_items", "max_id_items"):
+            _default, low, high = _REMEDIATION_BOUND_LIMITS[key]
+            integer(getattr(self, key), key, high, low=low)
+        if self.min_requests_per_turn > self.max_requests_per_turn:
+            raise ValueError("min_requests_per_turn cannot exceed max_requests_per_turn")
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RemediationBounds:
-        body = exact(value, set(cls.__dataclass_fields__), "remediation bounds")
-        ceilings = (1000, 100000, 32, 2**20, 32, 2**20, 2**24, 256, 100, 16000, 1_000_000, 2**40)
-        result = cls(*(integer(body[key], key, ceiling)
-                       for key, ceiling in zip(cls.__dataclass_fields__, ceilings, strict=True)))
-        if result.max_candidates > result.max_packages:
+        allowed = set(_REMEDIATION_BOUND_LIMITS)
+        if not isinstance(value, Mapping) or not (_REMEDIATION_REQUIRED_BOUNDS <= set(value) <= allowed):
+            raise ValueError(f"remediation bounds must contain {sorted(_REMEDIATION_REQUIRED_BOUNDS)} "
+                             f"and only {sorted(allowed)}")
+        parsed: dict[str, int] = {}
+        for key, (default, low, high) in _REMEDIATION_BOUND_LIMITS.items():
+            parsed[key] = integer(value[key], key, high, low=low) if key in value else default
+        if parsed["max_candidates"] > parsed["max_packages"]:
             raise ValueError("max_candidates cannot exceed max_packages")
-        return result
+        return cls(**parsed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +133,17 @@ class RemediationPlanningSettings:
         return hashlib.sha256(canonical_json(asdict(self))).hexdigest()
 
 
+_VALIDATION_REQUIRED_KEYS = {
+    "enabled", "bounds", "reviewer", "adapters", "command_timeout_seconds", "output_bytes",
+}
+_VALIDATION_OPTIONAL_LIMITS: dict[str, tuple[int, int]] = {
+    "min_requests_per_turn": (1, 100),
+    "max_requests_per_turn": (1, 100),
+    "max_window_lines": (1, 2000),
+    "max_source_files": (1, 512),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class RemediationValidationSettings:
     enabled: bool
@@ -101,18 +152,36 @@ class RemediationValidationSettings:
     adapters: tuple[str, ...]
     command_timeout_seconds: int
     output_bytes: int
+    min_requests_per_turn: int = 1
+    max_requests_per_turn: int = 4
+    max_window_lines: int = 120
+    max_source_files: int = 32
+
+    def __post_init__(self) -> None:
+        for key, (low, high) in _VALIDATION_OPTIONAL_LIMITS.items():
+            integer(getattr(self, key), key, high, low=low)
+        if self.min_requests_per_turn > self.max_requests_per_turn:
+            raise ValueError("min_requests_per_turn cannot exceed max_requests_per_turn")
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RemediationValidationSettings:
-        body = exact(value, {"enabled", "bounds", "reviewer", "adapters", "command_timeout_seconds",
-                             "output_bytes"}, "remediation validation settings")
-        adapters = body["adapters"]
+        allowed = _VALIDATION_REQUIRED_KEYS | set(_VALIDATION_OPTIONAL_LIMITS)
+        if not isinstance(value, Mapping) or not (_VALIDATION_REQUIRED_KEYS <= set(value) <= allowed):
+            raise ValueError(f"remediation validation settings must contain {sorted(_VALIDATION_REQUIRED_KEYS)} "
+                             f"and only {sorted(allowed)}")
+        adapters = value["adapters"]
         if not isinstance(adapters, list) or adapters not in ([], ["native_syntax"]):
             raise ValueError("remediation adapters must be [] or ['native_syntax']")
-        return cls(boolean(body["enabled"], "enabled"), RemediationBounds.from_mapping(body["bounds"]),
-                   RemediationModel.from_mapping(body["reviewer"]), tuple(adapters),
-                   integer(body["command_timeout_seconds"], "command_timeout_seconds", 7200),
-                   integer(body["output_bytes"], "output_bytes", 2**20))
+        bounds = RemediationBounds.from_mapping(value["bounds"])
+        optional: dict[str, int] = {}
+        for key, (low, high) in _VALIDATION_OPTIONAL_LIMITS.items():
+            optional[key] = (integer(value[key], key, high, low=low)
+                             if key in value else getattr(bounds, key))
+        return cls(boolean(value["enabled"], "enabled"), bounds,
+                   RemediationModel.from_mapping(value["reviewer"]), tuple(adapters),
+                   integer(value["command_timeout_seconds"], "command_timeout_seconds", 7200),
+                   integer(value["output_bytes"], "output_bytes", 2**20),
+                   **optional)
 
     def settings_sha256(self) -> str:
         return hashlib.sha256(canonical_json(asdict(self))).hexdigest()

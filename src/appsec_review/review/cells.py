@@ -53,7 +53,9 @@ from appsec_review.storage import atomic_json, file_sha256
 TURN_SCHEMA = "appsec-review/worker-turn/1"
 RECEIPT_SCHEMA = "appsec-review/cell-attempt-receipt/1"
 EXECUTOR_VERSION = "review-cell-executor/3"
+MIN_REQUESTS_PER_TURN = 1
 MAX_REQUESTS_PER_TURN = 16
+DEFAULT_MAX_WINDOW_LINES = 120
 MAX_REPAIR_ERRORS = 20
 MAX_IDENTICAL_DENIALS = 2        # the second identical denial in a cell ends it (review-protocol-v2.md section 5.5)
 _LOGICAL_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
@@ -201,17 +203,33 @@ class _Attempt:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
 
 
+def _validate_turn_limits(min_requests_per_turn: int, max_requests_per_turn: int,
+                          max_window_lines: int) -> None:
+    if type(min_requests_per_turn) is not int or not 1 <= min_requests_per_turn <= 128:
+        raise ValueError("min_requests_per_turn must be an integer between 1 and 128")
+    if type(max_requests_per_turn) is not int or not 1 <= max_requests_per_turn <= 128:
+        raise ValueError("max_requests_per_turn must be an integer between 1 and 128")
+    if min_requests_per_turn > max_requests_per_turn:
+        raise ValueError("min_requests_per_turn must not exceed max_requests_per_turn")
+    if type(max_window_lines) is not int or not 1 <= max_window_lines <= 2000:
+        raise ValueError("max_window_lines must be an integer between 1 and 2000")
+
+
 @worker_scope()
 def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapability,
              receipts_root: Path, validate_final: ValidateFinal, max_attempts: int = 1,
              retry_on_timeout: bool = True, retry_on_provider_error: bool = True,
              retry_on_invalid_output: bool = False, backoff_seconds: tuple[int, ...] = (),
+             min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
+             max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
+             max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
              execution_context: CallContext | None = None,
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
     """Run one cell to exactly one terminal status, retrying per policy without widening it."""
     from appsec_review.runtime import execution_safety as safety
+    _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines)
     safety.check_running()
     cell_id = _bind(spec, capability, core)
     if launch_allowed is not None and not launch_allowed():
@@ -237,7 +255,10 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    execution=execution, retry_index=retry_index,
                                    retry_reason=(failure_category(attempts[-1].retry_error).value
                                                  if attempts and isinstance(attempts[-1].retry_error, BaseException)
-                                                 else attempts[-1].retry_error.value if attempts else None))
+                                                 else attempts[-1].retry_error.value if attempts else None),
+                                   min_requests_per_turn=min_requests_per_turn,
+                                   max_requests_per_turn=max_requests_per_turn,
+                                   max_window_lines=max_window_lines)
         except BaseException as exc:
             attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP,
                         "run_stopped" if failure_category(exc) is FailureCategory.CANCELLED
@@ -289,7 +310,10 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
 
 
 def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapability,
-                 receipts_root: Path, validate_final: ValidateFinal, memo: Any = None, **retry: Any) -> CellOutcome:
+                 receipts_root: Path, validate_final: ValidateFinal, memo: Any = None,
+                 min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
+                 max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
+                 max_window_lines: int = DEFAULT_MAX_WINDOW_LINES, **retry: Any) -> CellOutcome:
     """Reuse a succeeded, revalidated receipt with this fingerprint; otherwise run the cell.
 
     With ``memo`` (``review.result_cache.Memo``) and a claim-bound cell, a cell with no reusable receipt
@@ -298,6 +322,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
     receipt of this cell's own (``reused_from``). Any memo failure is a miss; the cell then runs and a
     succeeded fresh result is offered to the memo.
     """
+    _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines)
     cell_id = _bind(spec, capability, core)
     cell_root = Path(receipts_root) / cell_id
     for number in sorted(_attempt_numbers(cell_root), reverse=True):
@@ -325,7 +350,10 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
             reuse_source="receipt")
     if memo is None or not spec.claim_id:
         return run_cell(spec, infer=infer, core=core, capability=capability, receipts_root=receipts_root,
-                        validate_final=validate_final, **retry)
+                        validate_final=validate_final,
+                        min_requests_per_turn=min_requests_per_turn,
+                        max_requests_per_turn=max_requests_per_turn,
+                        max_window_lines=max_window_lines, **retry)
     from appsec_review.review.result_cache import MemoPointer, memo_key
     key = memo_key(spec, capability, memo.run_id)
     pointer = memo.cache.get(key)
@@ -334,7 +362,10 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
         if reused is not None:
             return reused
     outcome = run_cell(spec, infer=infer, core=core, capability=capability, receipts_root=receipts_root,
-                       validate_final=validate_final, **retry)
+                       validate_final=validate_final,
+                       min_requests_per_turn=min_requests_per_turn,
+                       max_requests_per_turn=max_requests_per_turn,
+                       max_window_lines=max_window_lines, **retry)
     if outcome.record.status is CellStatus.SUCCEEDED and outcome.record.receipt_sha256:
         memo.cache.put_if_absent(key, MemoPointer(cell_id, outcome.record.attempts, outcome.record.receipt_sha256))
     return replace(outcome, memo_status="miss" if memo.cache.available else "unavailable")
@@ -426,7 +457,10 @@ def _bind(spec: CellSpec, capability: CellCapability, core: Any) -> str:
 def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, core: Any,
                  capability: CellCapability, validate_final: ValidateFinal,
                  repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
-                 retry_reason: str | None = None, attempt: _Attempt | None = None) -> _Attempt:
+                 retry_reason: str | None = None, attempt: _Attempt | None = None,
+                 min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
+                 max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
+                 max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> _Attempt:
     attempt = attempt if attempt is not None else _Attempt(number)
     transcript: list[dict[str, Any]] = []
     citable_package = set(spec.evidence_set)
@@ -436,8 +470,15 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         "protocol": PROTOCOL, "task": spec.task, "round": spec.round, "input": _plain(spec.task_input),
         "output_schema": spec.output_schema,
         "capability": capability.public_view(),
+        "capability_limits": {
+            "min_requests_per_turn": min_requests_per_turn,
+            "max_requests_per_turn": max_requests_per_turn,
+            "max_window_lines": max_window_lines,
+        },
         "turn_protocol": {"schema": TURN_SCHEMA, "actions": ["retrieve", "final"],
-                          "max_requests_per_turn": MAX_REQUESTS_PER_TURN,
+                          "min_requests_per_turn": min_requests_per_turn,
+                          "max_requests_per_turn": max_requests_per_turn,
+                          "max_window_lines": max_window_lines,
                           "retrieve_shape": {"action": "retrieve", "requests": [_request_example(capability)]},
                           "request_rule": "each request is exactly {tool, parameters}; use only the parameter names "
                                           "listed for that tool in tool_catalog",
@@ -514,7 +555,14 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                       "retry_count": receipt.retry_count, "retry_reason": receipt.retry_reason}
         entry["response_sha256"] = sha256_hex(response.raw_response if response.raw_response is not None
                                               else _plain(response.proposal))
-        turn, error = _parse_turn(response.proposal)
+        remaining_queries_before = max(0, capability.max_queries - attempt.queries)
+        effective_max = min(max_requests_per_turn, remaining_queries_before)
+        effective_min = min(min_requests_per_turn, max(1, effective_max))
+        turn, error = _parse_turn(
+            response.proposal,
+            min_requests=effective_min,
+            max_requests=max_requests_per_turn,
+        )
         if over_cap is not None:
             kept = not error and turn["action"] == "final"
             attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
@@ -562,7 +610,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             return attempt
         with retrieval_caller(job_id="job_inference_security_review", cell_id=cell_id,
                               role=spec.role.value, turn=turn_number, caller_kind="review_cell"):
-            responses = [_retrieve(spec, cell_id, attempt, capability, core, turn_number, index, item, entry)
+            responses = [_retrieve(spec, cell_id, attempt, capability, core, turn_number, index, item, entry,
+                                   max_window_lines=max_window_lines)
                          for index, item in enumerate(turn["requests"])]
         if attempt.repeated is not None:
             attempt.end(CellStatus.INVALID, GapClass.AUTHORITY_ERROR, attempt.repeated)
@@ -588,18 +637,52 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             (type(reported_input_tokens) is int or added_tokens >= int(spec.max_input_tokens * 0.85))
             and projected_input_tokens >= int(spec.max_input_tokens * 0.85)
         )
+        rem_queries = max(0, capability.max_queries - attempt.queries)
+        next_final_required = (
+            turn_number + 1 == capability.max_turns
+            or attempt.queries >= capability.max_queries
+            or input_near_cap
+        )
+        next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
+        next_effective_min = 0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
         transcript.append({
             "turn": turn_number, "from": "application", "responses": responses,
-            "remaining_queries": max(0, capability.max_queries - attempt.queries),
+            "remaining_queries": rem_queries,
             "remaining_turns": capability.max_turns - turn_number,
-            "final_required": (turn_number + 1 == capability.max_turns
-                               or attempt.queries >= capability.max_queries
-                               or input_near_cap)})
+            "min_requests_this_turn": next_effective_min,
+            "max_requests_this_turn": next_effective_max,
+            "final_required": next_final_required})
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 
+def _read_excerpt(core: Any, parameters: Mapping[str, Any], *,
+                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> dict[str, Any]:
+    response = core.read_excerpt(**dict(parameters))
+    rows = response.get("results")
+    if not isinstance(rows, list) or not rows:
+        return response
+    capped: list[Any] = []
+    changed = False
+    for row in rows:
+        if isinstance(row, Mapping) and isinstance(row.get("excerpt"), str):
+            lines = row["excerpt"].splitlines()
+            if len(lines) > max_window_lines:
+                start = row.get("excerpt_start_line")
+                end = (start + max_window_lines - 1) if type(start) is int else row.get("excerpt_end_line")
+                row = {
+                    **row,
+                    "excerpt": "\n".join(lines[:max_window_lines]),
+                    "excerpt_end_line": end,
+                    "excerpt_truncated": True,
+                }
+                changed = True
+        capped.append(row)
+    return {**response, "results": capped} if changed else response
+
+
 def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellCapability, core: Any,
-              turn: int, index: int, request: Any, entry: dict[str, Any]) -> dict[str, Any]:
+              turn: int, index: int, request: Any, entry: dict[str, Any], *,
+              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> dict[str, Any]:
     """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself."""
     view = spec.view
     request, notes = adapt_graph_request(core, request)
@@ -659,6 +742,8 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                             "gaps_truncated": True, "coverage_gaps": ["CFG result cannot fit the cell byte cap"]}
                 if not fits(response):
                     raise RetrievalGap("CFG result envelope cannot fit the cell byte cap")
+        elif decision.tool == "read_excerpt":
+            response = _read_excerpt(core, decision.parameters, max_window_lines=max_window_lines)
         else:
             response = getattr(core, decision.tool)(**dict(decision.parameters))
     except IntegrityError:
@@ -1053,7 +1138,8 @@ def _endpoints_in_scope(row: Mapping[str, Any], capability: CellCapability,
                if isinstance(row.get(key), str) and _LOGICAL_ID.fullmatch(row[key]))
 
 
-def _parse_turn(value: Any) -> tuple[dict[str, Any], str | None]:
+def _parse_turn(value: Any, *, min_requests: int = MIN_REQUESTS_PER_TURN,
+                max_requests: int = MAX_REQUESTS_PER_TURN) -> tuple[dict[str, Any], str | None]:
     if not isinstance(value, Mapping):
         return {}, "the turn must be a JSON object"
     turn = {key: item for key, item in value.items() if key != "schema"}
@@ -1062,8 +1148,8 @@ def _parse_turn(value: Any) -> tuple[dict[str, Any], str | None]:
     action = turn.get("action")
     if action == "retrieve" and set(turn) == {"action", "requests"}:
         requests = turn["requests"]
-        if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_REQUESTS_PER_TURN:
-            return {}, f"requests must be a list of 1 to {MAX_REQUESTS_PER_TURN} retrieval requests"
+        if not isinstance(requests, list) or not min_requests <= len(requests) <= max_requests:
+            return {}, f"requests must be a list of {min_requests} to {max_requests} retrieval requests"
         return {"action": "retrieve", "requests": _plain(requests)}, None
     if action == "final" and set(turn) == {"action", "result"}:
         if not isinstance(turn["result"], Mapping):
@@ -1240,5 +1326,6 @@ def _valid_reused_from(value: Any, cell_id: str) -> bool:
         re.fullmatch(r"[0-9a-f]{64}", value["memo_key"]) is not None
 
 
-__all__ = ["CellBudgetExceeded", "CellNotLaunched", "CellOutcome", "CellSpec", "EXECUTOR_VERSION", "RECEIPT_SCHEMA", "TURN_SCHEMA",
+__all__ = ["CellBudgetExceeded", "CellNotLaunched", "CellOutcome", "CellSpec", "DEFAULT_MAX_WINDOW_LINES",
+           "EXECUTOR_VERSION", "MAX_REQUESTS_PER_TURN", "MIN_REQUESTS_PER_TURN", "RECEIPT_SCHEMA", "TURN_SCHEMA",
            "cell_fingerprint", "reuse_or_run", "run_cell"]

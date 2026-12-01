@@ -66,12 +66,12 @@ def _effective_max_batch_size(settings: Mapping[str, Any]) -> int:
         or str(reviewer_model.get("reasoning", "")).lower() in HIGH_REASONING_EFFORTS
     )
     tokens_per_subject = (
-        ASSESSMENT_HIGH_REASONING_TOKENS_PER_SUBJECT
+        typed.high_reasoning_tokens_per_subject
         if high_reasoning
-        else ASSESSMENT_STANDARD_TOKENS_PER_SUBJECT
+        else typed.standard_tokens_per_subject
     )
     tokens_per_control = max(1, typed.max_subjects_per_control * tokens_per_subject)
-    obligation_cap = max(1, MAX_ASSESSMENT_OBLIGATIONS_PER_BATCH // typed.max_subjects_per_control)
+    obligation_cap = max(1, typed.max_obligations_per_batch // typed.max_subjects_per_control)
     budget_cap = max(1, output_budget // tokens_per_control)
     return min(configured, obligation_cap, budget_cap)
 TOPOLOGY = {

@@ -27,6 +27,7 @@ class CbmcSettings:
     command_timeout_seconds: int = 45
     total_timeout_seconds: int = 300
     unwind_limits: tuple[int, ...] = (8, 32)
+    max_proof_runs: int = 64
 
     def __post_init__(self) -> None:
         if type(self.enabled) is not bool:
@@ -43,6 +44,7 @@ class CbmcSettings:
             "max_property_summaries": 64,
             "max_trace_steps": 128, "max_trace_value_chars": 1024,
             "command_timeout_seconds": 600, "total_timeout_seconds": 3600,
+            "max_proof_runs": 4096,
         }
         for name, maximum in upper.items():
             value = getattr(self, name)

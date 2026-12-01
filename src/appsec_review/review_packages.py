@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import asdict, dataclass, fields
 import hashlib
 import json
 from pathlib import Path
@@ -24,6 +25,51 @@ SCHEMA = "appsec-review/review-package/3"
 ASSEMBLY_RULE = "appsec-review/assemble-review-packages/3"
 MANIFEST_SCHEMA = "appsec-review/review-package-manifest/2"
 _MENU_SEVERITIES = {"high_critical": {"critical", "high"}, "unknown": {"unknown"}}
+
+MAX_SCOPES = 500
+MAX_UNITS_PER_SCOPE = 24
+MAX_ENTRY_POINTS_PER_PACKAGE = 64
+MAX_SINKS_PER_PACKAGE = 96
+MAX_GUARDS_PER_PACKAGE = 64
+MAX_FINDINGS_PER_PACKAGE = 96
+MAX_DEPENDENCIES_PER_PACKAGE = 64
+
+_REVIEW_PACKAGE_BOUND_CEILINGS = {
+    "max_scopes": 100_000,
+    "max_units_per_scope": 10_000,
+    "max_entry_points_per_package": 10_000,
+    "max_sinks_per_package": 10_000,
+    "max_guards_per_package": 10_000,
+    "max_findings_per_package": 10_000,
+    "max_dependencies_per_package": 10_000,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewPackageBounds:
+    max_scopes: int = MAX_SCOPES
+    max_units_per_scope: int = MAX_UNITS_PER_SCOPE
+    max_entry_points_per_package: int = MAX_ENTRY_POINTS_PER_PACKAGE
+    max_sinks_per_package: int = MAX_SINKS_PER_PACKAGE
+    max_guards_per_package: int = MAX_GUARDS_PER_PACKAGE
+    max_findings_per_package: int = MAX_FINDINGS_PER_PACKAGE
+    max_dependencies_per_package: int = MAX_DEPENDENCIES_PER_PACKAGE
+
+    def __post_init__(self) -> None:
+        for name, ceiling in _REVIEW_PACKAGE_BOUND_CEILINGS.items():
+            value = getattr(self, name)
+            if type(value) is not int or not 1 <= value <= ceiling:
+                raise ValueError(f"review package {name} must be an integer from 1 through {ceiling}")
+
+
+def parse_review_package_bounds(settings: Mapping[str, Any]) -> ReviewPackageBounds:
+    if not isinstance(settings, Mapping):
+        raise ValueError("review package settings must be a mapping")
+    bound_names = {item.name for item in fields(ReviewPackageBounds)}
+    unknown = set(settings) - ({"max_page_size"} | bound_names)
+    if unknown:
+        raise ValueError(f"unknown review package settings: {sorted(unknown)}")
+    return ReviewPackageBounds(**{key: settings[key] for key in bound_names if key in settings})
 
 def _schema_path() -> Path:
     installed = (Path(sysconfig.get_path("data")) / "share" / "appsec-review" / "schemas" /
@@ -255,12 +301,19 @@ def validate_packages(core: RetrievalCore, packages: list[Mapping[str, Any]],
             raise ValueError("scanner-correlation audit mismatch")
 
 
-def _membership(core: RetrievalCore, max_page_size: int):
+def _membership(core: RetrievalCore, max_page_size: int, *, bounds: ReviewPackageBounds | None = None):
     if not 1 <= max_page_size <= 100:
         raise ValueError("invalid package page bound")
+    resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
+    default_bounds = ReviewPackageBounds()
     from appsec_review.storage.validation import current_validation
     validation = current_validation(core.run_root)
-    cache_key = ("package-membership", core.manifest_sha256, str(max_page_size))
+    cache_key: tuple[Any, ...] = (
+        ("package-membership", core.manifest_sha256, str(max_page_size))
+        if resolved_bounds == default_bounds
+        else ("package-membership", core.manifest_sha256, str(max_page_size),
+              canonical_json(asdict(resolved_bounds)).decode("ascii"))
+    )
     if validation is not None and cache_key in validation.records:
         return validation.records[cache_key]
     view = AcceptedShards(core.run_root, core.manifest["indexes"], core.manifest["target_snapshot"])
@@ -285,17 +338,25 @@ def _membership(core: RetrievalCore, max_page_size: int):
             audits.append(result)
     if facts and len(audits) != 1:
         raise ValueError("scanner-correlation membership audit missing or duplicated")
+    if len({lead["component_id"] for lead, _ in leads.values()}) > resolved_bounds.max_scopes:
+        raise ValueError("scanner component scopes exceed the package bound")
     expected = {"all": set(leads), **{menu: {identity for identity, (lead, _) in leads.items()
                                               if lead["reported_severity"] in severities}
                                      for menu, severities in _MENU_SEVERITIES.items()}}
-    if len(document_facts) > 2_000:
+    doc_bound = 2_000 if resolved_bounds.max_scopes == MAX_SCOPES else resolved_bounds.max_scopes
+    if len(document_facts) > doc_bound:
         raise ValueError("document review subjects exceed the package bound")
     expected["documents"] = {row.identity for _payload, row in document_facts}
     listed: dict[str, list[str]] = {menu: [] for menu in _MENU_SEVERITIES}
+    units_by_scope: Counter[tuple[str, str]] = Counter()
+    member_limit = min(max_page_size, resolved_bounds.max_findings_per_package)
     for menu in menus:
         kind = menu["menu"]
-        if kind not in listed or len(menu["members"]) > max_page_size:
+        if kind not in listed or len(menu["members"]) > member_limit:
             raise ValueError("unsupported or oversized scanner menu")
+        units_by_scope[(kind, str(menu["component_id"]))] += 1
+        if units_by_scope[(kind, str(menu["component_id"]))] > resolved_bounds.max_units_per_scope:
+            raise ValueError("scanner menu units per scope exceed the package bound")
         members = [item["observation_id"] for item in menu["members"]]
         if any(identity not in leads or leads[identity][0]["component_id"] != menu["component_id"]
                for identity in members):
@@ -310,9 +371,17 @@ def _membership(core: RetrievalCore, max_page_size: int):
     return result
 
 
-def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def assemble_review_packages(
+    core: RetrievalCore,
+    *,
+    max_page_size: int = 20,
+    bounds: ReviewPackageBounds | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     count_work("assembly_count")
-    view, facts, document_facts, leads, menus, audits, expected = _membership(core, max_page_size)
+    resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
+    view, facts, document_facts, leads, menus, audits, expected = _membership(
+        core, max_page_size, bounds=resolved_bounds
+    )
     inputs = sorted({(item["name"], item.get("shard_id", "default"), item["sha256"])
                      for item in core.manifest["indexes"]})
     document_rows = {row.identity: row for row in view.entities(view.select("documents"), ("document_record",))}
@@ -354,6 +423,8 @@ def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) ->
     def context_for(selected: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any],
                                                                 list[str], list[str], list[dict[str, Any]], list[dict[str, str]],
                                                                 dict[str, Any], list[dict[str, Any]]]:
+        if len(selected) > resolved_bounds.max_findings_per_package:
+            raise ValueError("review package findings exceed their bound")
         paths = sorted({item["location"].get("source_path") for item in selected if item["location"].get("source_path")})
         sources = sorted({identity for path in paths for identity in source_by_path.get(path, ())})
         local_gaps = []
@@ -393,11 +464,16 @@ def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) ->
                            for token in command.get("ordered_tokens", ()))]
         environments = {item["name"]: item for payload, _ in sorted(build_rows.values(), key=lambda pair: pair[1].identity)
                         for item in payload["result"].get("environment_facts", ())}
-        if len(metrics) > 200 or len(commands) > 100 or len(environments) > 100:
+        dep_limit = resolved_bounds.max_dependencies_per_package
+        metric_limit = (200 if resolved_bounds.max_findings_per_package == MAX_FINDINGS_PER_PACKAGE
+                        else max(1, resolved_bounds.max_findings_per_package * 2))
+        if len(metrics) > metric_limit or len(commands) > dep_limit or len(environments) > dep_limit:
             raise ValueError("review package context exceeds its bound; partition the source scope")
         actions = sorted({payload["result"]["build_action_id"] for payload, _ in build_rows.values()})
         artifacts = sorted({item for payload, _ in build_rows.values()
                             for item in payload["result"].get("produced_artifact_ids", ())})
+        if len(artifacts) > dep_limit:
+            raise ValueError("review package dependencies exceed their bound; partition the source scope")
         context = {"action_ids": actions, "artifact_ids": artifacts,
                    "command_facts": commands, "environment_facts": [environments[key] for key in sorted(environments)],
                    "bindings": []}
@@ -417,7 +493,7 @@ def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) ->
                      *(item for item in tag_by_path.get(lead["location"].get("source_path"), ())
                        if item.location is None or
                        item.location["file_sha256"] == lead["location"].get("file_sha256"))]}
-        if len(tag_rows) > 200:
+        if len(tag_rows) > resolved_bounds.max_guards_per_package:
             raise ValueError("review package tags exceed their bound; partition the source scope")
         assignments = [{"entity_id": row.identity, "tag": row.payload["tag"],
                         "basis": row.payload["basis"], "family": row.payload["family"],
@@ -435,7 +511,7 @@ def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) ->
                 if (row.location["file_sha256"] == scope.location["file_sha256"] and
                     scope.location["start_line"] <= row.location["start_line"] <= scope.location["end_line"]):
                     compiled_rows[row.identity] = row
-        if len(compiled_rows) > 100:
+        if len(compiled_rows) > resolved_bounds.max_sinks_per_package:
             raise ValueError("review package compiled references exceed their bound")
         compiled_context = [{"entity_id": row.identity, "kind": row.payload["kind"],
                              "name": row.name, "compile_unit_id": row.payload.get("compile_unit_id"),
@@ -508,7 +584,8 @@ def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) ->
         anchor = payload.get("subject_identity")
         if anchor not in document_rows or anchor not in member_ids:
             raise ValueError("document context source anchor is unresolved")
-        selected_ids = sorted({anchor, *[identity for identity in member_ids if identity != anchor][:63]})
+        extra_entry_limit = max(0, resolved_bounds.max_entry_points_per_package - 1)
+        selected_ids = sorted({anchor, *[identity for identity in member_ids if identity != anchor][:extra_entry_limit]})
         selected = [document_rows[identity] for identity in selected_ids]
         omitted = len(member_ids) - len(selected)
         local_gaps = [_gap("document_context", row.identity, "partial", str(reason))
@@ -530,19 +607,37 @@ def assemble_review_packages(core: RetrievalCore, *, max_page_size: int = 20) ->
                 "coverage_gaps": sorted({gap["gap_id"]: gap for gap in
                                          [*gaps, *(gap for item in packages for gap in item["coverage_gaps"])]}.values(),
                                         key=lambda item: item["gap_id"])}
+    if resolved_bounds != ReviewPackageBounds():
+        manifest["bounds"] = asdict(resolved_bounds)
     manifest["content_sha256"] = _digest(manifest)
     return packages, manifest
 
 
-def _projection_path(core: RetrievalCore, max_page_size: int) -> str:
-    identity = _digest([core.run_id, core.manifest_sha256, ASSEMBLY_RULE, max_page_size])
+def _projection_path(
+    core: RetrievalCore,
+    max_page_size: int,
+    bounds: ReviewPackageBounds | None = None,
+) -> str:
+    resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
+    payload: list[Any] = [core.run_id, core.manifest_sha256, ASSEMBLY_RULE, max_page_size]
+    if resolved_bounds != ReviewPackageBounds():
+        payload.append(asdict(resolved_bounds))
+    identity = _digest(payload)
     return f"review-package-admission/{core.run_id}/{identity}.json"
 
 
-def publish_review_packages(core: RetrievalCore, *, max_page_size: int = 20) -> Path:
-    packages, manifest = assemble_review_packages(core, max_page_size=max_page_size)
+def publish_review_packages(
+    core: RetrievalCore,
+    *,
+    max_page_size: int = 20,
+    bounds: ReviewPackageBounds | None = None,
+) -> Path:
+    resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
+    packages, manifest = assemble_review_packages(
+        core, max_page_size=max_page_size, bounds=resolved_bounds
+    )
     from appsec_review.storage.admission import publish_projection
-    publish_projection(core.run_root, _projection_path(core, max_page_size), {
+    publish_projection(core.run_root, _projection_path(core, max_page_size, resolved_bounds), {
         "schema": "appsec-review/package-projection/1", "run_id": core.run_id,
         "target_snapshot": core.manifest["target_snapshot"], "manifest": manifest})
     destination = core.run_root / "data" / "review-packages" / manifest["content_sha256"]
@@ -558,7 +653,12 @@ def publish_review_packages(core: RetrievalCore, *, max_page_size: int = 20) -> 
     return destination
 
 
-def verify_review_packages(core: RetrievalCore, directory: Path) -> dict[str, Any]:
+def verify_review_packages(
+    core: RetrievalCore,
+    directory: Path,
+    *,
+    bounds: ReviewPackageBounds | None = None,
+) -> dict[str, Any]:
     directory = safe_path(core.run_root, Path(directory).relative_to(core.run_root).as_posix())
     if directory.parent != (core.run_root / "data" / "review-packages").resolve():
         raise ValueError("review package directory escapes its run")
@@ -574,8 +674,18 @@ def verify_review_packages(core: RetrievalCore, directory: Path) -> dict[str, An
     manifest["content_sha256"] = digest
     if directory.name != digest or manifest.get("assembly_rule") != ASSEMBLY_RULE:
         raise ValueError("review package directory or assembly rule mismatch")
+    manifest_bounds = (
+        parse_review_package_bounds(manifest["bounds"])
+        if "bounds" in manifest
+        else ReviewPackageBounds()
+    )
+    if bounds is not None and bounds != manifest_bounds:
+        raise ValueError("review package bounds mismatch")
+    resolved_bounds = bounds if bounds is not None else manifest_bounds
     from appsec_review.storage.admission import read_projection
-    projection = read_projection(core.run_root, _projection_path(core, manifest["max_page_size"]))
+    projection = read_projection(
+        core.run_root, _projection_path(core, manifest["max_page_size"], resolved_bounds)
+    )
     if projection != {"schema": "appsec-review/package-projection/1", "run_id": core.run_id,
                        "target_snapshot": core.manifest["target_snapshot"], "manifest": manifest}:
         raise ValueError("review packages differ from their validated assembly projection")
@@ -597,7 +707,9 @@ def verify_review_packages(core: RetrievalCore, directory: Path) -> dict[str, An
         if package.get("kind") != entry.get("kind"):
             raise ValueError("review package kind mismatch")
         packages.append(package)
-    view, facts, documents, leads, menus, audits, expected = _membership(core, manifest["max_page_size"])
+    view, facts, documents, leads, menus, audits, expected = _membership(
+        core, manifest["max_page_size"], bounds=resolved_bounds
+    )
     validate_packages(core, packages, expected, audits[0] if audits else None)
     counts = {"finding_lead": len(leads), "hunt": len(menus), "document_hunt": len(documents),
               "high_critical": len(expected["high_critical"]), "unknown": len(expected["unknown"])}

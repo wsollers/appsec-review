@@ -21,10 +21,20 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language
 
+from .cfg import (
+    MAX_CFG_BLOCKS_PER_FUNCTION,
+    MAX_CFG_EDGES_PER_FUNCTION,
+    MAX_CFG_FUNCTIONS_PER_FILE,
+    cfg_limits_context,
+)
 from .model import GrammarLock, partition_scopes, plan_scopes
 from .normalize import NORMALIZER_SCHEMA
 from .scope_execution import parse_scope
-from .generated_sources import load_generated_sources
+from .generated_sources import (
+    MAX_GENERATED_FILES,
+    MAX_GENERATED_TOTAL_BYTES,
+    load_generated_sources,
+)
 from appsec_review.jobs.job_tree_sitter_ast.datasets import CONTRACT, DATASETS
 
 
@@ -71,12 +81,14 @@ def _load_inputs(run_root: Path, *, settings: Mapping[str, Any] | None = None) -
     if catalog_root.get("source_fingerprint") != intake.get("fingerprint", {}).get("sha256"):
         raise ValueError("target snapshot and catalog identities disagree")
     limits = settings or {}
-    workers = int(limits.get("workers", 1))
     generated, generated_gaps, build_sha = load_generated_sources(
-        run_root, target_snapshot=catalog_root["source_fingerprint"], relevant=bool(builds.get("targets")),
-        max_files=int(limits.get("max_files_per_scope", 128)) * workers,
+        run_root,
+        target_snapshot=catalog_root["source_fingerprint"],
+        relevant=bool(builds.get("targets")),
+        max_files=int(limits.get("max_generated_files", MAX_GENERATED_FILES)),
         max_file_bytes=int(limits.get("max_file_bytes", 2 * 1024 * 1024)),
-        max_total_bytes=int(limits.get("max_source_bytes_per_scope", 16 * 1024 * 1024)) * workers)
+        max_total_bytes=int(limits.get("max_generated_total_bytes", MAX_GENERATED_TOTAL_BYTES)),
+    )
     target_paths = {item["path"] for item in partition.get("files", ())}
     if len({item["path"] for item in generated}) != len(generated) or any(
             item["path"] in target_paths for item in generated):
@@ -117,6 +129,21 @@ def _validate(context, _result) -> None:
         settings["max_source_bytes_per_scope"] > 128 * 1024 * 1024 or
         settings["max_nodes_per_file"] > 500_000 or settings["max_nodes_per_scope"] > 500_000):
         raise ValueError("Tree-sitter bounds exceed the production ceiling")
+    optional_bounds: dict[str, tuple[int, int]] = {
+        "max_generated_files": (1, 100_000),
+        "max_generated_total_bytes": (1024, 2_147_483_648),
+        "max_cfg_functions_per_file": (1, 50_000),
+        "max_cfg_blocks_per_function": (1, 100_000),
+        "max_cfg_edges_per_function": (1, 500_000),
+    }
+    for key, (minimum, ceiling) in optional_bounds.items():
+        if key not in settings:
+            continue
+        value = settings[key]
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"Tree-sitter setting is invalid: {key}")
+        if value > ceiling:
+            raise ValueError("Tree-sitter bounds exceed the production ceiling")
 
 
 def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
@@ -178,29 +205,42 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         if dynamic and all(path.is_file() for path in dynamic):
             results = [json.loads(path.read_text(encoding="utf-8")) for path in dynamic]
         else:
-            workers = min(int(unit.job.config.settings["workers"]), max(1, len(planned["scopes"])))
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tree-sitter-scope") as pool:
-                starts = {}
-                futures = []
-                for scope in planned["scopes"]:
-                    future = pool.submit(parse_scope, unit, scope, executor_factory)
-                    starts[future] = time.monotonic_ns()
-                    futures.append(future)
-                for future in as_completed(futures):
-                    result = future.result()
-                    results.append(result)
-                    counts = result.get("counts", {})
-                    unit.job.events.write("TREE_SITTER_SCOPE_COMPLETED", scope_id=result["scope_id"],
-                        language=result["language"], disposition=result["terminal_status"],
-                        duration_ms=(time.monotonic_ns() - starts[future]) // 1_000_000,
-                        files_parsed=counts.get("files_parsed", 0),
-                        bytes_parsed=counts.get("bytes_parsed", 0), nodes_parsed=counts.get("nodes_parsed", 0),
-                        cfg_functions_built=counts.get("cfg_functions_built", 0),
-                        cfg_nodes_emitted=counts.get("cfg_nodes_emitted", 0),
-                        cfg_edges_emitted=counts.get("cfg_edges_emitted", 0),
-                        cfg_guards_classified=counts.get("cfg_guards_classified", 0),
-                        errors=counts.get("diagnostic_count", 0), gaps=len(result.get("gaps", ())),
-                        reused=bool(result.get("index_reused")))
+            settings = unit.job.config.settings
+            cfg_fns = int(settings.get("max_cfg_functions_per_file", MAX_CFG_FUNCTIONS_PER_FILE))
+            cfg_blocks = (
+                int(settings["max_cfg_blocks_per_function"])
+                if "max_cfg_blocks_per_function" in settings
+                else None
+            )
+            cfg_edges = int(settings.get("max_cfg_edges_per_function", MAX_CFG_EDGES_PER_FUNCTION))
+            workers = min(int(settings["workers"]), max(1, len(planned["scopes"])))
+            with cfg_limits_context(
+                max_functions_per_file=cfg_fns,
+                max_blocks_per_function=cfg_blocks,
+                max_edges_per_function=cfg_edges,
+            ):
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tree-sitter-scope") as pool:
+                    starts = {}
+                    futures = []
+                    for scope in planned["scopes"]:
+                        future = pool.submit(parse_scope, unit, scope, executor_factory)
+                        starts[future] = time.monotonic_ns()
+                        futures.append(future)
+                    for future in as_completed(futures):
+                        result = future.result()
+                        results.append(result)
+                        counts = result.get("counts", {})
+                        unit.job.events.write("TREE_SITTER_SCOPE_COMPLETED", scope_id=result["scope_id"],
+                            language=result["language"], disposition=result["terminal_status"],
+                            duration_ms=(time.monotonic_ns() - starts[future]) // 1_000_000,
+                            files_parsed=counts.get("files_parsed", 0),
+                            bytes_parsed=counts.get("bytes_parsed", 0), nodes_parsed=counts.get("nodes_parsed", 0),
+                            cfg_functions_built=counts.get("cfg_functions_built", 0),
+                            cfg_nodes_emitted=counts.get("cfg_nodes_emitted", 0),
+                            cfg_edges_emitted=counts.get("cfg_edges_emitted", 0),
+                            cfg_guards_classified=counts.get("cfg_guards_classified", 0),
+                            errors=counts.get("diagnostic_count", 0), gaps=len(result.get("gaps", ())),
+                            reused=bool(result.get("index_reused")))
         results.sort(key=lambda value: str(value["scope_id"]))
         dispositions = [*planned["gaps"], *results]
         gaps = [gap for value in dispositions for gap in value.get("gaps", ())]

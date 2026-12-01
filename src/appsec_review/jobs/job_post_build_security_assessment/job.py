@@ -3,7 +3,7 @@ from __future__ import annotations
 from appsec_review.interchange import GapCode, bounded_gap_messages, producer_gap
 
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -31,9 +31,10 @@ from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, fil
 
 from .assessment import (
     GUIDANCE_IDENTITY, NORMALIZER_VERSION, PARSER_VERSION, PROVENANCE_SCHEMA, RULE_VERSION,
-    INFERENCE_PROPOSAL_SCHEMA, INFERENCE_RESPONSE_SCHEMA, SCHEMA, command_fingerprint,
-    deterministic_checks, discover_io, has_unexpanded_response_file, inspect_binary,
-    normalize_action, shard_fingerprint, validate_inference,
+    INFERENCE_PROPOSAL_SCHEMA, INFERENCE_RESPONSE_SCHEMA, SCHEMA, PostBuildBounds,
+    bound_inference_prompt, command_fingerprint, deterministic_checks, discover_io,
+    has_unexpanded_response_file, inspect_binary, normalize_action, parse_post_build_bounds,
+    shard_fingerprint, validate_inference,
 )
 from appsec_review.jobs.job_post_build_security_assessment.datasets import CONTRACT, DATASETS
 
@@ -502,6 +503,7 @@ def _validate_config(context, _result) -> None:
             raise ValueError(f"post-build model bound is invalid: {key}")
     if type(model["retries"]) is not int or not 0 <= model["retries"] <= 5:
         raise ValueError("post-build model retries must be between zero and five")
+    parse_post_build_bounds(settings.get("bounds"))
 
 
 def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) -> tuple[dict[str, Any], bytes]:
@@ -1254,19 +1256,21 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         "headers", "sections", "imports", "exports", "relocations", "interpreter", "rpath", "runpath",
                         "dependencies", "archive_members", "build_id", "debug", "symbols", "hardening", "gaps")}
                        for value in inspection_value.get("records", ())]
-            request = {"schema": "appsec-review/build-security-inference-request/1", "guidance": GUIDANCE_IDENTITY,
-                       "response_schema": INFERENCE_RESPONSE_SCHEMA,
-                       "case_id": _display(case_id), "topology": {"actions": len(actions), "artifacts": len(records)},
-                       "actions": actions, "artifacts": records, "deterministic_results": deterministic_value["checks"],
-                       "guidance_bundle_sha256": guidance_sha,
-                       "artifact_admission": {"datasets": [
-                           {"name": name, "producer": "job_post_build_security_assessment",
-                            "accepted_sha256": value["artifact"]["sha256"]}
-                           for name, value in (("actions", provenance_value), ("artifacts", inspection_value),
-                                               ("deterministic_results", deterministic_value))]},
-                       "coverage_gaps": list(dict.fromkeys([
-                           *provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
-                           *deterministic_value.get("gaps", ())]))}
+            bounds: PostBuildBounds = parse_post_build_bounds(unit.job.config.settings.get("bounds"))
+            raw_request = {"schema": "appsec-review/build-security-inference-request/1", "guidance": GUIDANCE_IDENTITY,
+                           "response_schema": INFERENCE_RESPONSE_SCHEMA,
+                           "case_id": _display(case_id), "topology": {"actions": len(actions), "artifacts": len(records)},
+                           "actions": actions, "artifacts": records, "deterministic_results": deterministic_value["checks"],
+                           "guidance_bundle_sha256": guidance_sha,
+                           "artifact_admission": {"datasets": [
+                               {"name": name, "producer": "job_post_build_security_assessment",
+                                "accepted_sha256": value["artifact"]["sha256"]}
+                               for name, value in (("actions", provenance_value), ("artifacts", inspection_value),
+                                                   ("deterministic_results", deterministic_value))]},
+                           "coverage_gaps": list(dict.fromkeys([
+                               *provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
+                               *deterministic_value.get("gaps", ())]))}
+            request = bound_inference_prompt(raw_request, bounds)
             encoded = canonical_json(request)
             budget_bytes = int(settings["max_input_tokens"]) * 4
             safe_json_bytes = budget_bytes if budget_bytes < 12_288 else min(budget_bytes // 3, 40_000)
@@ -1307,13 +1311,14 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 )
                 from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
                 import subprocess
-                model_request = ModelRequest(
+                base_model_request = ModelRequest(
                     schema=INFERENCE_PROPOSAL_SCHEMA, persona="build_supply_chain",
                     role="build_security_assessor", guidance=guidance, summary=request,
                     allowed_scanners=(), allowed_build_systems=(), allowed_components=(), allowed_paths=(),
                     allowed_build_units=(), provider=str(settings["provider"]), model=str(settings["model"]),
                     reasoning=str(settings["reasoning"]), max_input_tokens=int(settings["max_input_tokens"]),
                     max_output_tokens=int(settings["max_output_tokens"]))
+                model_request = base_model_request
                 known = {str(item.get("build_action_id")) for item in actions} | {
                     str(item.get("compile_unit_id")) for item in actions if item.get("compile_unit_id")} | {
                     str(item.get("artifact_id")) for item in records} | {str(item.get("sha256")) for item in records}
@@ -1338,7 +1343,8 @@ def build_job(*, infer: Infer | None = None) -> Job:
                                                retry_count=attempt - 1, retry_reason=retry_reason)
                         try:
                             result = validate_inference(proposal.proposal, checks=deterministic_value["checks"],
-                                                        evidence_ids=known, evidence_aliases=aliases)
+                                                        evidence_ids=known, evidence_aliases=aliases,
+                                                        bounds=bounds)
                         except ValueError as exc:
                             raise ModelOutputError(str(exc)) from exc
                         accepted = True
@@ -1352,6 +1358,10 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         if not retry:
                             break
                         retry_reason = failure_category(exc).value
+                        if isinstance(exc, ModelOutputError):
+                            model_request = replace(base_model_request, repair_errors=(str(exc)[:240],))
+                        else:
+                            model_request = base_model_request
                     finally:
                         calls = engine.calls
                 if not accepted:

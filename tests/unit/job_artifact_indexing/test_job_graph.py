@@ -56,7 +56,15 @@ def _job_config(steps: dict[str, tuple[str, ...]], settings: dict[str, object]) 
 def test_shipped_configuration_passes_validation_and_names_the_six_identities() -> None:
     job = load_config(ROOT / "appsec-review.toml").job("job_artifact_indexing")
     _validate_config(SimpleNamespace(config=job), None)
-    assert set(job.settings) == set(SETTINGS)
+    assert set(job.settings) == (
+        set(SETTINGS)
+        | {
+            "max_artifacts",
+            "max_artifact_bytes",
+            "max_strings_per_artifact",
+            "max_symbols_per_artifact",
+        }
+    )
     assert tuple(job.steps) == ("load", "index", "acceptance")
 
 

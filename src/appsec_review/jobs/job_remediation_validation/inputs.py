@@ -52,9 +52,10 @@ def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
 def reviewer_task(finding: Mapping[str, Any], plan: Mapping[str, Any],
                   relations: list[dict[str, Any]], context: Mapping[str, Any],
                   patch_document: Mapping[str, Any], bounds: RemediationBounds) -> dict[str, Any]:
-    bounded_relations = relations[:bounds.max_list_items]
+    relation_cap = min(bounds.max_list_items, bounds.max_id_items)
+    bounded_relations = relations[:relation_cap]
     gaps = list(context.get("gaps", ()))
-    if len(relations) > bounds.max_list_items and "evidence_relation_bound_reached" not in gaps:
+    if len(relations) > len(bounded_relations) and "evidence_relation_bound_reached" not in gaps:
         gaps.append("evidence_relation_bound_reached")
     return {
         "kind": "independent_semantic_assessment",

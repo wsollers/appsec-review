@@ -27,9 +27,11 @@ from .cppcheck import CppcheckProfile, parse_cppcheck_profile
 
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .signing import SigningConfig, parse_signing
+from .turn_limits import TurnLimitSettings, parse_turn_limits
 
 from .loader import (
-    BuildEnvironmentSettings, PlanningFeedbackSettings, parse_bounded_settings,
+    BuildEnvironmentSettings, PlanningFeedbackSettings, ProposalBoundsSettings,
+    parse_bounded_settings, parse_proposal_bounds,
     AppConfig, BuildCaptureConfig, CppCompiledAnalysisSettings, DagsterConfig, DotnetBuildSettings, GoBuildSettings, JobConfig, JvmBuildSettings, LanguageBuildSettings, NodeBuildSettings, PhpBuildSettings, ProcessingMode, PythonBuildSettings, RuntimeConfig, RustBuildSettings,
     OVERLAY_ENVIRONMENT, PENDING_JOBS, PROFILE_ENVIRONMENT, PROFILES,
     DocumentIssueSettings, ScheduleConfig, StepConfig, TargetDocumentSettings, TaskConfig, ToolCapabilityConfig, WasmBuildSettings, WasmProducerSettings, load_config,
@@ -37,7 +39,9 @@ from .loader import (
 )
 
 __all__ = [
-    "BuildEnvironmentSettings", "PlanningFeedbackSettings", "parse_bounded_settings",
+    "BuildEnvironmentSettings", "PlanningFeedbackSettings", "ProposalBoundsSettings",
+    "parse_bounded_settings", "parse_proposal_bounds",
+    "TurnLimitSettings", "parse_turn_limits",
     "BuildSelectionPolicy", "parse_build_selection",
     "BuildWorkspacePolicy", "parse_build_workspaces",
     "CompilerTarget", "COMPILER_TARGET_TAG",

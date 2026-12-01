@@ -67,8 +67,9 @@ class SourceReader:
     """Only indexed, evidence-related paths are readable; never reads a user target checkout."""
 
     def __init__(self, builds: AcceptedBuilds, core: Any, relations: list[dict[str, Any]],
-                 bounds: RemediationBounds) -> None:
-        self.builds, self.core, self.relations, self.bounds = builds, core, relations, bounds
+                 bounds: RemediationBounds | None = None) -> None:
+        self.builds, self.core, self.relations = builds, core, relations
+        self.bounds = bounds if bounds is not None else RemediationBounds()
         self.files: dict[str, dict[str, Any]] = {}
         self.gaps: list[str] = []
         self.total_bytes = 0
@@ -123,8 +124,10 @@ class SourceReader:
             raise ValueError("retrieve requires exactly path, start_line and end_line")
         name, start, end = request["path"], request["start_line"], request["end_line"]
         if (not isinstance(name, str) or name not in self.files or type(start) is not int
-                or type(end) is not int or start < 1 or end < start or end - start >= 120):
-            raise ValueError("retrieve must name an admitted source file and at most 120 lines")
+                or type(end) is not int or start < 1 or end < start
+                or end - start >= self.bounds.max_window_lines):
+            raise ValueError(
+                f"retrieve must name an admitted source file and at most {self.bounds.max_window_lines} lines")
         row = self.files[name]
         return {"path": name, "sha256": row["sha256"], "start_line": start,
                 "lines": row["text"].splitlines()[start - 1:end]}
@@ -138,9 +141,10 @@ def writer_task(finding: Mapping[str, Any], relations: list[dict[str, Any]],
     """The production writer input, shared with bounded offline competence experiments."""
     from .contracts import ANSWER_FIELDS
 
-    bounded_relations = relations[:reader.bounds.max_list_items]
+    relation_cap = min(reader.bounds.max_list_items, reader.bounds.max_id_items)
+    bounded_relations = relations[:relation_cap]
     gaps = list(reader.gaps)
-    if len(relations) > reader.bounds.max_list_items and "evidence_relation_bound_reached" not in gaps:
+    if len(relations) > len(bounded_relations) and "evidence_relation_bound_reached" not in gaps:
         gaps.append("evidence_relation_bound_reached")
     return {"kind": "remediation_proposal", "finding": binding(finding), "title": finding["title"],
             "accepted_evidence": bounded_relations, "source_files": list(reader.files.values()),

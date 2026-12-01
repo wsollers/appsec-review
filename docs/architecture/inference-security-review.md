@@ -2701,6 +2701,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.max_window_lines` | `120` | coverage | 10..2000 |
+| `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.attack_chains.max_candidates_per_composition` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_evidence_per_obligation` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_expansions` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -2710,7 +2713,10 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.budgets.max_input_tokens` | `480000000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.budgets.max_model_turns` | `12000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_output_tokens` | `48000000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.budgets.max_requests_per_turn` | `16` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.budgets.max_retrieval_queries` | `40000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_window_lines` | `120` | coverage | 10..2000; cross-field checks apply |
+| `settings.budgets.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.budgets.timeout_seconds` | `28800` | coverage | 1..86400; cross-field checks apply |
 | `settings.decision_audit.max_input_bytes` | `67108864` | coverage | 4096..67108864; cross-field checks apply |
 | `settings.decision_audit.max_page_size` | `200` | coverage | 1..100; cross-field checks apply |
@@ -2723,6 +2729,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.hunting.brief_bounds.max_functions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_leads` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.max_areas` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.hunting.max_mission_chars` | `1000` | coverage | 64..16000; cross-field checks apply |
+| `settings.hunting.max_text_chars` | `2400` | coverage | 64..16000; cross-field checks apply |
 | `settings.lanes.hunt_max_claims_per_package` | `5` | coverage | 1..100; cross-field checks apply |
 | `settings.lanes.hunt_max_units` | `10` | coverage | 0..100000; cross-field checks apply |
 | `settings.lanes.lead_max_claims_per_package` | `3` | coverage | 1..100; cross-field checks apply |

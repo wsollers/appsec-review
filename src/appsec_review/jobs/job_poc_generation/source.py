@@ -159,12 +159,19 @@ def default_writer_settings() -> PocGenerationSettings:
             max_function_lines=80,
             max_file_bytes=16384,
             max_includes=12,
-            max_list_items=8,
-            max_text_chars=600,
+            max_list_items=24,
+            max_text_chars=4000,
             max_string_literal_bytes=256,
             max_loop_iterations=4096,
             max_array_elements=65536,
             max_violations=50,
+            min_requests_per_turn=1,
+            max_requests_per_turn=4,
+            max_window_lines=80,
+            max_declaration_rows=8,
+            max_declaration_name_chars=128,
+            max_harness_bytes=16384,
+            max_functions=2,
         ),
         policy=Policy(
             allowed_std_headers=_DEFAULT_STD_HEADERS,
@@ -231,6 +238,12 @@ def check_answer(answer: WriterAnswer, settings: PocGenerationSettings, resolver
         found.append(Violation(rule, message, None, function))
 
     names = answer.functions
+    if len(names) > bounds.max_functions:
+        add(
+            "size",
+            f"answer defines {len(names)} functions; the bound is {bounds.max_functions} "
+            f"(bounds.max_functions is {bounds.max_functions})",
+        )
     for name in names:
         if name in ENTRY_NAMES:
             add("entry_point", f"{name} is a program entry point", name)
@@ -308,8 +321,8 @@ def prebuild_answer_errors(
     answer = WriterAnswer.from_result(result)
     errors: list[str] = []
 
-    max_functions = getattr(bounds, "max_functions", 2)
-    if isinstance(max_functions, int) and len(answer.functions) > max_functions:
+    max_functions = int(getattr(bounds, "max_functions", 2))
+    if len(answer.functions) > max_functions:
         errors.append(f"answer defines {len(answer.functions)} functions; bounds.max_functions is {max_functions}")
 
     for field_name, name in (("test_function.name", answer.test_name), ("negative_control.name", answer.control_name)):

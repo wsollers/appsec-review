@@ -2,8 +2,7 @@
 
 from collections import Counter
 from collections.abc import Mapping
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -311,6 +310,7 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
     source_artifacts = []
     refused: dict[str, str] = {}
     results = []
+    proof_runs = 0
     for item in document["work"]:
         scope = by_id[item["scope_id"]]
         if dict(scope.compile_database) != item["compile_database"]:
@@ -318,6 +318,16 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
         if engine.clock() >= engine.deadline:
             results.append(engine.record(scope, item["seeds"], "not_attempted", "analysis budget exhausted",
                                          gaps=["analysis_budget"]))
+            continue
+        remaining_proofs = settings.max_proof_runs - proof_runs
+        if remaining_proofs <= 0:
+            results.append(engine.record(
+                scope,
+                item["seeds"],
+                "not_attempted",
+                f"proof run budget exhausted ({settings.max_proof_runs})",
+                gaps=["proof_run_budget"],
+            ))
             continue
         if scope.scope_id not in staged and scope.scope_id not in refused:
             target = engine.root / "source" / scope.scope_id
@@ -332,7 +342,14 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
             results.append(engine.record(scope, item["seeds"], "not_attempted", refused[scope.scope_id],
                                          gaps=["source_staging_bound"]))
             continue
-        results.extend(engine.translation_unit(scope, item["row"], item["seeds"], staged[scope.scope_id]))
+        if remaining_proofs < settings.max_functions:
+            engine.settings = replace(settings, max_functions=remaining_proofs)
+        try:
+            tu_results = engine.translation_unit(scope, item["row"], item["seeds"], staged[scope.scope_id])
+        finally:
+            engine.settings = settings
+        proof_runs += sum(1 for entry in tu_results if entry["judgment"] != "not_attempted" or entry.get("executions"))
+        results.extend(tu_results)
     gaps = list(document["gaps"])
     for result in results:
         if result["gaps"]:

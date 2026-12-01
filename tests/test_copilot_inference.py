@@ -209,6 +209,8 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
         "budget_team_packages": "all", "timeout_seconds": 86400,
+        "min_requests_per_turn": 1, "max_requests_per_turn": 16,
+        "max_window_lines": 120,
     }
     assert copilot.profile_sha256 and copilot.profile_sha256 != dev.profile_sha256
     assert PROVIDERS["copilot-sdk"] is copilot_sdk.send
@@ -264,6 +266,8 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
         "budget_team_packages": "all", "timeout_seconds": 86400,
+        "min_requests_per_turn": 1, "max_requests_per_turn": 16,
+        "max_window_lines": 120,
     }
     for role in ("independent_verifier", "adjudication_judge"):
         assert review.roles[role].model_profile == "strong"

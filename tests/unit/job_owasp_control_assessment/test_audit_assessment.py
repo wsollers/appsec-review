@@ -910,3 +910,127 @@ def test_malformed_turn_propagates_repair_errors_across_retries_and_resets_next_
     assert "trimmed" not in tight_calls[0].task_input
     assert tight_calls[1].repair_errors
     assert tight_calls[1].task_input.get("trimmed") is not None
+
+
+def test_tunable_min_and_max_requests_per_turn_and_deadlock_safe_clamping(
+    accepted, settings, tmp_path,
+):
+    from dataclasses import replace
+
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = assessment_package(evidence)
+    tuned = replace(
+        settings,
+        min_requests_per_turn=3,
+        max_requests_per_turn=25,
+        max_queries=4,
+        max_turns=4,
+        max_text_chars=512,
+        max_list_items=6,
+        max_citations=5,
+        max_hypotheses=2,
+    )
+    assert assessment._min_requests_per_turn(tuned) == 3
+    assert assessment._max_requests_per_turn(tuned) == 25
+
+    calls = []
+
+    def infer(request, *, timeout_seconds):
+        calls.append(request)
+        req_item = {"source_identity": evidence["reference"]["source_identity"], "locator": None}
+        if len(calls) == 1:
+            return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [req_item] * 2})
+        if len(calls) == 2:
+            return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [req_item] * 3})
+        if len(calls) == 3:
+            # Only 1 query remains (< min_requests_per_turn=3); effective_min must clamp to 1.
+            return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [req_item]})
+        return ModelResult(unknown_turn(request))
+
+    result = assessment.investigate(
+        repository_root=ROOT,
+        run_root=tmp_path / "tunable-turn-bounds",
+        batch=BATCH,
+        packages=[package],
+        role="control_assessor",
+        profile={**PROFILE, "retries": 2},
+        settings=tuned,
+        resolver=boundary.resolver,
+        infer=infer,
+    )
+    assert result["status"] == "succeeded" and len(calls) == 4
+    assert result["retrieval_requests"] == 4
+    assert "3..25 items, got 2" in calls[1].repair_errors[0]
+    limits = calls[0].task_input["capability_limits"]
+    assert limits["min_requests_per_turn"] == 3
+    assert limits["max_requests_per_turn"] == 25
+    assert limits["max_text_chars"] == 512
+    assert limits["max_list_items"] == 6
+    assert limits["max_citations"] == 5
+    assert limits["max_hypotheses"] == 2
+    card = calls[0].capability_artifact_card
+    assert card["limits"]["min_requests_per_turn"] == 3
+    assert card["limits"]["max_requests_per_turn"] == 25
+    assert card["limits"]["max_text_chars"] == 512
+    assert calls[2].capability_artifact_card["remaining"]["min_requests_this_turn"] == 1
+    assert calls[2].capability_artifact_card["remaining"]["max_requests_this_turn"] == 1
+
+
+def test_tunable_final_turn_bounds_and_batch_split_tunables(accepted, settings):
+    from dataclasses import replace
+    from appsec_review.config import load_config
+    from appsec_review.jobs.job_owasp_control_assessment.job import _effective_max_batch_size
+
+    boundary = accepted({"app.py": SQL})
+    evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
+    package = assessment_package(evidence)
+    tight = replace(
+        settings,
+        max_text_chars=128,
+        max_list_items=2,
+        max_citations=1,
+        max_hypotheses=1,
+    )
+    valid_row = {"row_id": package["row_id"], **proposal_for(package, evidence["reference"], "not_satisfied")}
+
+    over_text = deepcopy(valid_row)
+    over_text["obligations"][0]["rationale"] = "x" * 129
+    with pytest.raises(ValueError, match="bounded nonempty string"):
+        assessment.validate_final({"schema": assessment.TURN_SCHEMA, "action": "final", "results": [over_text]}, [package], settings=tight)
+
+    over_list = deepcopy(valid_row)
+    over_list["obligations"][0]["limitations"] = ["a", "b", "c"]
+    with pytest.raises(ValueError, match="bounded string array"):
+        assessment.validate_final({"schema": assessment.TURN_SCHEMA, "action": "final", "results": [over_list]}, [package], settings=tight)
+
+    over_cite = deepcopy(valid_row)
+    over_cite["obligations"][0]["contradictory"] = [evidence["reference"], evidence["reference"]]
+    with pytest.raises(ValueError, match="bounded typed reference arrays"):
+        assessment.validate_final({"schema": assessment.TURN_SCHEMA, "action": "final", "results": [over_cite]}, [package], settings=tight)
+
+    raw_base = deepcopy(dict(load_config(ROOT / "appsec-review.toml").job("job_owasp_control_assessment").settings))
+    raw_base["max_batch_size"] = 12
+    raw_base["max_subjects_per_control"] = 8
+    raw_base["max_obligations_per_batch"] = 96
+    raw_base["high_reasoning_tokens_per_subject"] = 2000
+    raw_base["standard_tokens_per_subject"] = 500
+    raw_base["model"] = {**raw_base["model"], "reasoning": "high", "max_output_tokens": 16000}
+    raw_base["models"] = {
+        **raw_base["models"],
+        raw_base["reviewer_profile"]: {
+            **raw_base["models"][raw_base["reviewer_profile"]],
+            "reasoning": "high",
+            "max_output_tokens": 16000,
+        },
+    }
+    assert _effective_max_batch_size(raw_base) == 1  # 16000 // (8 * 2000) == 1
+
+    std_raw = deepcopy(raw_base)
+    std_raw["model"]["reasoning"] = "medium"
+    std_raw["models"][std_raw["reviewer_profile"]]["reasoning"] = "medium"
+    assert _effective_max_batch_size(std_raw) == 4   # 16000 // (8 * 500) == 4
+
+    obl_capped = deepcopy(std_raw)
+    obl_capped["max_obligations_per_batch"] = 16
+    assert _effective_max_batch_size(obl_capped) == 2  # 16 // 8 == 2

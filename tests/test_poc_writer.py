@@ -298,13 +298,36 @@ def test_task_input_discloses_poc_bounds_on_turn_one(reader, guidance) -> None:
     assert outcome.status == "answered"
     (request, _timeout), = script.requests
     bounds = request.task_input["bounds"]
-    assert bounds["max_text_chars"] == SETTINGS.bounds.max_text_chars == 600
-    assert bounds["max_list_items"] == SETTINGS.bounds.max_list_items == 8
-    assert bounds["max_includes"] == SETTINGS.bounds.max_includes == 12
-    assert bounds["max_functions"] == 2
-    assert bounds["max_function_lines"] == SETTINGS.bounds.max_function_lines == 80
-    assert bounds["max_file_bytes"] == SETTINGS.bounds.max_file_bytes == 16384
-    assert "600 characters" in request.task_input["fixture_contract"]
+    assert bounds["max_text_chars"] == SETTINGS.bounds.max_text_chars
+    assert bounds["max_list_items"] == SETTINGS.bounds.max_list_items
+    assert bounds["max_includes"] == SETTINGS.bounds.max_includes
+    assert bounds["max_functions"] == SETTINGS.bounds.max_functions == 2
+    assert bounds["max_function_lines"] == SETTINGS.bounds.max_function_lines
+    assert bounds["max_file_bytes"] == SETTINGS.bounds.max_file_bytes
+    assert bounds["max_harness_bytes"] == SETTINGS.bounds.max_harness_bytes
+    assert bounds["max_string_literal_bytes"] == SETTINGS.bounds.max_string_literal_bytes
+    assert bounds["max_loop_iterations"] == SETTINGS.bounds.max_loop_iterations
+    assert bounds["max_array_elements"] == SETTINGS.bounds.max_array_elements
+    assert bounds["prose_fields"] == [
+        "setup[*]",
+        "expected_observation",
+        "notes",
+        "breakpoints[*] (function + ' ' + why)",
+    ]
+    assert f"{SETTINGS.bounds.max_text_chars} characters" in request.task_input["fixture_contract"]
+    cap = request.task_input["capability_limits"]
+    assert cap["min_requests_per_turn"] == SETTINGS.bounds.min_requests_per_turn
+    assert cap["max_requests_per_turn"] == SETTINGS.bounds.max_requests_per_turn
+    assert cap["max_window_lines"] == SETTINGS.bounds.max_window_lines
+    assert cap["max_declaration_rows"] == SETTINGS.bounds.max_declaration_rows
+    assert cap["max_declaration_name_chars"] == SETTINGS.bounds.max_declaration_name_chars
+    assert cap["max_harness_bytes"] == SETTINGS.bounds.max_harness_bytes
+    assert cap["max_text_chars"] == SETTINGS.bounds.max_text_chars
+    assert cap["max_list_items"] == SETTINGS.bounds.max_list_items
+    assert cap["max_includes"] == SETTINGS.bounds.max_includes
+    assert cap["max_functions"] == SETTINGS.bounds.max_functions
+    assert cap["max_function_lines"] == SETTINGS.bounds.max_function_lines
+    assert cap["max_file_bytes"] == SETTINGS.bounds.max_file_bytes
 
 
 @pytest.mark.parametrize(
@@ -319,6 +342,7 @@ def test_task_input_discloses_poc_bounds_on_turn_one(reader, guidance) -> None:
 def test_overlong_prose_on_attempt_one_triggers_attempt_two_repair_with_field_specific_feedback(
     reader, guidance, mutate_field: str, expected_label: str, expected_len: int
 ) -> None:
+    prose_settings = with_bounds(max_text_chars=600)
     overlong = deepcopy(relay.answer())
     if mutate_field == "expected_observation":
         overlong["result"]["expected_observation"] = "x" * expected_len
@@ -329,13 +353,13 @@ def test_overlong_prose_on_attempt_one_triggers_attempt_two_repair_with_field_sp
     elif mutate_field == "breakpoints":
         overlong["result"]["breakpoints"] = [{"function": relay.SINK, "line": 9, "why": "w" * 610}]
 
-    # Mirror run 2026-12-01-0001: attempt 1 retrieves once then emits a final answer whose prose > 600 chars.
+    # Mirror run 2026-12-01-0001: attempt 1 retrieves once then emits a final answer whose prose > max_text_chars.
     script = Script(
         retrieve({"tool": "find_declaration", "parameters": {"name": "Header"}}),
         overlong,
         relay.answer(),
     )
-    outcome = run(script, reader, guidance)
+    outcome = run(script, reader, guidance, prose_settings)
     assert outcome.status == "answered"
     assert [attempt.status for attempt in outcome.attempts] == ["invalid", "answered"]
     assert outcome.attempts[0].reason == "final_result_rejected"
@@ -352,10 +376,11 @@ def test_list_include_line_and_assembled_file_bounds_repair_cleanly_before_valid
     reader, guidance
 ) -> None:
     # 1. max_list_items on setup/breakpoints
+    list_settings = with_bounds(max_list_items=8)
     too_many_steps = deepcopy(relay.answer())
     too_many_steps["result"]["setup"] = [f"step {idx}" for idx in range(9)]
     script = Script(too_many_steps, relay.answer())
-    outcome = run(script, reader, guidance)
+    outcome = run(script, reader, guidance, list_settings)
     assert outcome.status == "answered" and outcome.attempts[0].reason == "final_result_rejected"
     assert any("setup has 9 items; bounds.max_list_items is 8" in item for item in outcome.attempts[0].repair_errors)
 
@@ -387,17 +412,53 @@ def test_list_include_line_and_assembled_file_bounds_repair_cleanly_before_valid
     assert any("bounds.max_file_bytes is 520" in item for item in outcome.attempts[0].repair_errors)
 
 
+def test_max_functions_bound_rejects_excess_functions_in_prebuild_and_check_answer(
+    reader, guidance, tmp_path
+) -> None:
+    from appsec_review.jobs.job_poc_generation.source import (
+        WriterAnswer,
+        check_answer,
+        prebuild_answer_errors,
+    )
+
+    one_fn = with_bounds(max_functions=1)
+    assert one_fn.bounds.max_functions == 1
+    assert one_fn.policy_identity()["bounds"]["max_functions"] == 1
+    assert with_bounds(max_functions=16, max_text_chars=16384, max_list_items=128).bounds.max_functions == 16
+    legacy_table = deepcopy(poc_support.settings_table())
+    legacy_table["bounds"].pop("max_functions", None)
+    assert PocGenerationSettings.from_mapping(legacy_table).bounds.max_functions == 2
+    for invalid_count in (0, 17):
+        with pytest.raises(ValueError, match=r"bounds\.max_functions"):
+            with_bounds(max_functions=invalid_count)
+    errors = prebuild_answer_errors(relay.answer()["result"], one_fn)
+    assert any("answer defines 2 functions; bounds.max_functions is 1" in err for err in errors), errors
+
+    workspace, manifest = poc_support.relay_workspace(tmp_path / "w")
+    headers = Headers(poc_support.relay_unit(workspace, manifest))
+    violations = check_answer(WriterAnswer.from_result(relay.answer()["result"]), one_fn, headers)
+    assert any(v.rule == "size" and "bounds.max_functions is 1" in v.message for v in violations), violations
+
+    decline_turn = {"action": "final", "result": {"decline": {"status": "not_applicable", "why": "single-fn cap"}}}
+    script = Script(relay.answer(), decline_turn)
+    outcome = run(script, reader, guidance, one_fn)
+    assert [a.status for a in outcome.attempts] == ["invalid", "declined"]
+    assert outcome.attempts[0].reason == "final_result_rejected"
+    assert any("bounds.max_functions is 1" in err for err in outcome.attempts[0].repair_errors)
+
+
 def test_check_answer_and_file_violations_stay_intact_as_validate_policy_defense_in_depth(tmp_path) -> None:
     from appsec_review.jobs.job_poc_generation.source import WriterAnswer, assemble, check_answer, file_violations
 
     workspace, manifest = poc_support.relay_workspace(tmp_path / "w")
     headers = Headers(poc_support.relay_unit(workspace, manifest))
     overlong = deepcopy(relay.answer()["result"])
-    overlong["expected_observation"] = "z" * 601
+    overlong_len = SETTINGS.bounds.max_text_chars + 1
+    overlong["expected_observation"] = "z" * overlong_len
     parsed = WriterAnswer.from_result(overlong)
     violations = check_answer(parsed, SETTINGS, headers)
     assert [v.rule for v in violations] == ["size"]
-    assert "expected_observation has 601 characters" in violations[0].message
+    assert f"expected_observation has {overlong_len} characters" in violations[0].message
 
     tiny_file_settings = with_bounds(max_file_bytes=400)
     assembled = assemble(WriterAnswer.from_result(relay.answer()["result"]), tiny_file_settings,
@@ -406,6 +467,7 @@ def test_check_answer_and_file_violations_stay_intact_as_validate_policy_defense
 
 
 def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(tmp_path) -> None:
+    from dataclasses import replace
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -424,7 +486,18 @@ def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(
     workspace, manifest = _fast_workspace(tmp_path / "ws")
     unit = poc_support.relay_unit(workspace, manifest)
     fake_exec = poc_support.FakeExecutor(ast=poc_support.ast_document("good"))
-    ctx = _job_context(tmp_path / "job_run", config=_compiling_config())
+    cfg = _compiling_config()
+    schema_doc = json.loads(
+        (ROOT / "docs" / "schemas" / "poc-generation" / "writer-answer.schema.json").read_text(encoding="utf-8")
+    )
+    schema_obs_max = int(schema_doc["$defs"]["functions"]["properties"]["expected_observation"]["maxLength"])
+    active_max_text = int(cfg.settings["bounds"]["max_text_chars"])
+    if active_max_text + 50 > schema_obs_max:
+        active_max_text = schema_obs_max - 100
+        patched_settings = deepcopy(dict(cfg.settings))
+        patched_settings["bounds"]["max_text_chars"] = active_max_text
+        cfg = replace(cfg, settings=patched_settings)
+    ctx = _job_context(tmp_path / "job_run", config=cfg)
     candidate = _candidate_dict(1)
     pkg = {
         "package_id": candidate["package_id"],
@@ -437,10 +510,11 @@ def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(
     )
     fake_builds.locate = lambda _p: SimpleNamespace(unit=unit, reason="", code="found")  # type: ignore[method-assign]
 
+    overlong_len = active_max_text + 50
     good_attempt_two = deepcopy(relay.answer())
     good_attempt_two["result"]["claim"] = candidate["claim_id"]
     overlong_attempt_one = deepcopy(good_attempt_two)
-    overlong_attempt_one["result"]["expected_observation"] = "e" * 650
+    overlong_attempt_one["result"]["expected_observation"] = "e" * overlong_len
     script = Script(
         retrieve({"tool": "find_declaration", "parameters": {"name": "Header"}}),
         overlong_attempt_one,
@@ -473,6 +547,6 @@ def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(
     assert [a["status"] for a in receipt["attempts"]] == ["invalid", "answered"]
     assert receipt["attempts"][0]["reason"] == "final_result_rejected"
     assert any(
-        "expected_observation is 650 characters; bounds.max_text_chars is 600" in err
+        f"expected_observation is {overlong_len} characters; bounds.max_text_chars is {active_max_text}" in err
         for err in receipt["attempts"][0]["repair_errors"]
     )

@@ -10,7 +10,11 @@ from typing import Any, Mapping
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.indexing.store import accepted_handoff
-from appsec_review.review_packages import publish_review_packages, verify_review_packages
+from appsec_review.review_packages import (
+    parse_review_package_bounds,
+    publish_review_packages,
+    verify_review_packages,
+)
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import file_sha256
 
@@ -30,6 +34,7 @@ def _validate_config(context, _result) -> None:
     page_size = context.config.settings.get("max_page_size")
     if type(page_size) is not int or not 1 <= page_size <= 100:
         raise ValueError("review package max_page_size must be an integer from 1 through 100")
+    parse_review_package_bounds(context.config.settings)
 
 
 def _core(unit: UnitContext) -> tuple[RetrievalCore, Path, str]:
@@ -53,7 +58,8 @@ def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> Non
     if manifest_sha != str(result["accepted_manifest_sha256"]):
         raise ValueError("review package publication used a different input manifest")
     directory = (unit.job.run_root / str(result["package_directory"])).resolve()
-    manifest = verify_review_packages(core, directory)
+    bounds = parse_review_package_bounds(unit.job.config.settings)
+    manifest = verify_review_packages(core, directory, bounds=bounds)
     manifest_path = directory / "manifest.json"
     if (manifest["content_sha256"] != result["content_sha256"] or
             file_sha256(manifest_path) != result["manifest_sha256"] or
@@ -77,8 +83,11 @@ def build_job() -> Job:
         if handoff is None or not (bound & (lineage | {
                 (accepted_path.relative_to(run_root).as_posix(), accepted_sha)})):
             raise ValueError("review packages require the accepted review-data-indexing manifest")
-        directory = publish_review_packages(core, max_page_size=unit.job.config.settings["max_page_size"])
-        manifest = verify_review_packages(core, directory)
+        bounds = parse_review_package_bounds(unit.job.config.settings)
+        directory = publish_review_packages(
+            core, max_page_size=unit.job.config.settings["max_page_size"], bounds=bounds
+        )
+        manifest = verify_review_packages(core, directory, bounds=bounds)
         gaps = manifest["coverage_gaps"]
         artifacts = [{"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path),
                       "size_bytes": path.stat().st_size}

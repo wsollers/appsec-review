@@ -370,11 +370,17 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.artifact_count_limit` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.command_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.image_build_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.max_repair_history` | `16` | coverage | 1..256; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.timeout_seconds` | `180` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.repair_attempts` | `3` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_command_tokens` | `32` | coverage | 1..512; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_commands` | `12` | coverage | 1..128; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_diagnostic_lines` | `8` | coverage | 1..64; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_output_tail_chars` | `4000` | coverage | 256..32768; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_summary_chars` | `64` | coverage | 16..512; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_project_build/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

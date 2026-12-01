@@ -22,10 +22,19 @@ _SOURCE_KINDS = frozenset({"generated-source", "generated-code", "generated-java
 _LANGUAGES = {**LANGUAGES, ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
               ".mts": "TypeScript", ".cts": "TypeScript", ".kts": "Kotlin"}
 
+MAX_GENERATED_FILES = 2048
+MAX_GENERATED_TOTAL_BYTES = 67_108_864
 
-def load_generated_sources(run_root: Path, *, target_snapshot: str, relevant: bool,
-                           max_files: int, max_file_bytes: int,
-                           max_total_bytes: int) -> tuple[list[dict[str, Any]], list[dict[str, str]], str | None]:
+
+def load_generated_sources(
+    run_root: Path,
+    *,
+    target_snapshot: str,
+    relevant: bool,
+    max_files: int = MAX_GENERATED_FILES,
+    max_file_bytes: int = 2 * 1024 * 1024,
+    max_total_bytes: int = MAX_GENERATED_TOTAL_BYTES,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], str | None]:
     if min(max_files, max_file_bytes, max_total_bytes) < 1:
         raise ValueError("generated source bounds must be positive")
     max_file_bytes = min(max_file_bytes, 16 * 1024 * 1024)
@@ -41,10 +50,11 @@ def load_generated_sources(run_root: Path, *, target_snapshot: str, relevant: bo
         {"path": "@generated", "reason": f"generated_source_producer_gap: {gap_text(gap)}"}
         for gap in list(accepted.get("gaps", ()))[:1000]]
     selected_count = total = examined = 0
-    max_files, max_total_bytes = min(max_files, 10000), min(max_total_bytes, 128 * 1024 * 1024)
+    max_files, max_total_bytes = min(max_files, 100_000), min(max_total_bytes, 2_147_483_648)
+    metadata_bound = max(100_000, max_files * 4)
     for receipt in accepted.get("receipts", ()):
         examined += 1
-        if examined > 100000:
+        if examined > metadata_bound:
             gaps.append({"path": "@generated", "reason": "generated_source_metadata_bound"})
             break
         if not isinstance(receipt, Mapping):
@@ -56,7 +66,7 @@ def load_generated_sources(run_root: Path, *, target_snapshot: str, relevant: bo
         exhausted = False
         for raw in receipt.get("artifacts", ()):
             examined += 1
-            if examined > 100000:
+            if examined > metadata_bound:
                 gaps.append({"path": "@generated", "reason": "generated_source_metadata_bound"})
                 exhausted = True
                 break

@@ -60,7 +60,17 @@ BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.capability import EXPAND_TOOL, IN_PROCESS_TOOLS, CellCapability
-from appsec_review.review.cells import CellBudgetExceeded, CellNotLaunched, CellOutcome, CellSpec, cell_fingerprint, reuse_or_run
+from appsec_review.review.cells import (
+    DEFAULT_MAX_WINDOW_LINES,
+    MAX_REQUESTS_PER_TURN,
+    MIN_REQUESTS_PER_TURN,
+    CellBudgetExceeded,
+    CellNotLaunched,
+    CellOutcome,
+    CellSpec,
+    cell_fingerprint,
+    reuse_or_run,
+)
 from appsec_review.review.result_cache import Memo
 from appsec_review.review.claims import merge_preconditions, normalize_claim
 from appsec_review.review.compact import Expander, expand_blue, expand_judge, expand_red, expand_verifier
@@ -103,7 +113,6 @@ from appsec_review.storage import atomic_json, file_sha256
 
 from .schemas import SchemaSet
 from .evidence_fulfillment import (
-    DEFAULT_MAX_EVIDENCE_REQUESTS,
     attach_querying_skill_to_bundle,
     fulfill_evidence_requests,
 )
@@ -746,6 +755,7 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
         completed(cell.outcome, 0)
         return
     retry = ctx.settings.retry
+    budgets = getattr(ctx.settings, "budgets", None)
     guard = _Guard(ctx, cell, profile, capture=capture)
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
@@ -754,6 +764,9 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
                                retry_on_provider_error=retry.retry_on_provider_error,
                                retry_on_invalid_output=retry.retry_on_invalid_output,
                                backoff_seconds=retry.backoff_seconds,
+                               min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
+                               max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
+                               max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
                                accounting=guard,
                                launch_allowed=lambda: getattr(ctx, "allow_new_calls", True)
                                    and ctx.budget.cell_launch_allowed(),
@@ -1311,7 +1324,7 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
             work.entities,
             pending,
             unfulfilled_prior=new_cutoffs + outside_unfulfilled,
-            max_requests=min(ctx.settings.red_output.max_evidence_requests, DEFAULT_MAX_EVIDENCE_REQUESTS),
+            max_requests=ctx.settings.red_output.max_evidence_requests,
         )
         result.counts["evidence_requests_fulfilled"] += fulfillment.fulfilled_count
         result.counts["evidence_requests_unfulfilled"] += fulfillment.unfulfilled_count

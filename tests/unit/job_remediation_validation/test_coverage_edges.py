@@ -846,12 +846,14 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
             return {"results": [{"entity_id": identity, "location": {"path": primary_path, "file_sha256": sha}}]}
 
     reviewer_tasks: list[dict] = []
+    reviewer_cap_limits: list[dict] = []
 
     def cite_all_supplied(request, *, timeout_seconds):
         task = request.task_input["task"]
         cites = [row["relation_id"] for row in task["accepted_evidence"]]
         if request.role == "remediation_reviewer":
             reviewer_tasks.append(task)
+            reviewer_cap_limits.append(dict(request.task_input["capability_limits"]))
             return ModelResult(
                 {
                     "action": "final",
@@ -895,6 +897,20 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
     assert r_task["accepted_finding"]["direct_evidence"] == [f"evrel-{idx}" for idx in range(1, 33)]
     assert r_task["bounds"] == {"max_list_items": 32, "max_text_chars": 4000}
     assert "evidence_relation_bound_reached" in r_task["source_gaps"]
+    assert reviewer_cap_limits[0]["max_list_items"] == 32
+    assert reviewer_cap_limits[0]["max_text_chars"] == 4000
+    assert reviewer_cap_limits[0]["max_id_items"] == 64
+
+    id_capped = validation_inputs.reviewer_task(
+        review_doc["packages"][0],
+        {"violated_invariant": "v", "corrected_invariant": "c", "regression_spec": {}},
+        relations,
+        {"files": [], "gaps": []},
+        {},
+        replace(support.bounds(), max_list_items=32, max_id_items=5),
+    )
+    assert [row["relation_id"] for row in id_capped["accepted_evidence"]] == [f"evrel-{idx}" for idx in range(1, 6)]
+    assert "evidence_relation_bound_reached" in id_capped["source_gaps"]
 
     v_pub = v_res["outputs"]["acceptance.publish_handoff"]
     v_summary = read_bound_json(root, v_pub["artifact"])

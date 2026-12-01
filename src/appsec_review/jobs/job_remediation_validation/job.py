@@ -58,11 +58,13 @@ def _initial_checks() -> dict[str, Any]:
 
 
 def semantic_answer(value: Any, settings: RemediationValidationSettings, evidence_ids: set[str]) -> Mapping[str, Any]:
+    from dataclasses import replace as _replace
     body = exact(value, {"decision", "reason", "evidence_ids", "residual_concerns"}, "semantic assessment")
     if body["decision"] not in {"supported", "contradicted", "unresolved"}:
         raise ValueError("semantic assessment decision must be supported, contradicted or unresolved")
     text(body["reason"], settings.bounds, "semantic reason")
-    cited = texts(body["evidence_ids"], settings.bounds, "semantic evidence", nonempty=True)
+    id_bounds = _replace(settings.bounds, max_list_items=settings.bounds.max_id_items)
+    cited = texts(body["evidence_ids"], id_bounds, "semantic evidence", nonempty=True)
     if not set(cited) <= evidence_ids:
         raise ValueError("semantic assessment cites evidence outside the accepted finding")
     texts(body["residual_concerns"], settings.bounds, "semantic residual concerns")
@@ -150,12 +152,20 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         if (context.get("finding") != result["finding"] or context.get("relations") != relations
                 or context.get("adjudication_id") != finding["adjudication_id"]):
             raise IntegrityError("proposal source context disagrees with accepted evidence")
-        source_builds = admit_source_context(context["files"], builds, configured.bounds, run_root=root)
+        from dataclasses import replace as _replace
+        validation_bounds = _replace(
+            configured.bounds,
+            min_requests_per_turn=configured.min_requests_per_turn,
+            max_requests_per_turn=configured.max_requests_per_turn,
+            max_window_lines=configured.max_window_lines,
+            max_source_files=configured.max_source_files,
+        )
+        source_builds = admit_source_context(context["files"], builds, validation_bounds, run_root=root)
         source_files = {item["path"]: item for item in context["files"]}
         if not source_files:
             result["reason"] = "run_owned_source_unavailable"
             return
-        verify_patch_scope(patch, source_files, builds, configured.bounds)
+        verify_patch_scope(patch, source_files, builds, validation_bounds)
         unsafe = unsafe_build_changes(patch)
         if unsafe:
             checks["policy"] = _check("unsafe", "build configuration or tool-loading mutation requires manual validation")
@@ -231,14 +241,30 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             return
         role_text, guidance_sha = guidance(repo(unit), root, "remediation_reviewer", job_id=unit.job.config.job_id)
         from appsec_review.inference import infer as default_infer
-        if len(relations) > configured.bounds.max_list_items and "evidence_relation_bound_reached" not in result["gaps"]:
+
+        def _retrieve_source(request: Mapping[str, Any]) -> dict[str, Any]:
+            if set(request) != {"path", "start_line", "end_line"}:
+                raise ValueError("retrieve requires exactly path, start_line and end_line")
+            name, start, end = request["path"], request["start_line"], request["end_line"]
+            if (not isinstance(name, str) or name not in source_files or type(start) is not int
+                    or type(end) is not int or start < 1 or end < start
+                    or end - start >= configured.max_window_lines):
+                raise ValueError(
+                    f"retrieve must name an admitted source file and at most {configured.max_window_lines} lines")
+            row = source_files[name]
+            return {"path": name, "sha256": row["sha256"], "start_line": start,
+                    "lines": row["text"].splitlines()[start - 1:end]}
+
+        task = reviewer_task(finding, plan, relations, context, patch.document, validation_bounds)
+        if len(relations) > len(task["accepted_evidence"]) and "evidence_relation_bound_reached" not in result["gaps"]:
             result["gaps"].append("evidence_relation_bound_reached")
-        task = reviewer_task(finding, plan, relations, context, patch.document, configured.bounds)
         evidence_ids = {row["relation_id"] for row in task["accepted_evidence"]}
         answer, receipt = run_model(
             infer=infer or default_infer, profile=configured.reviewer, role="remediation_reviewer",
             cell_id=f"remediation-reviewer:{finding['claim_id']}", guidance_text=role_text,
             guidance_sha256=guidance_sha, task=task,
+            retrieve=_retrieve_source if configured.reviewer.max_queries > 0 else None,
+            bounds=validation_bounds,
             validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
         semantic_ref = write_json(unit, f"{index}/semantic-review.json",
                                   {"receipt": receipt, "assessment": answer, "basis": "analyst_assessed"})
