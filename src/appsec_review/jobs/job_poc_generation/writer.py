@@ -33,7 +33,12 @@ from appsec_review.storage import atomic_bytes, canonical_json
 from .brief import ANSWER_SCHEMA, Brief, BriefTooLarge, check_brief_size
 from .buildctx import workspace_bytes
 from .settings import ModelProfile, PocGenerationSettings
-from .source import answer_errors, ungrounded_unsafe_decline_error
+from .source import (
+    answer_errors,
+    default_writer_settings,
+    prebuild_answer_errors,
+    ungrounded_unsafe_decline_error,
+)
 
 ROLE = "poc_writer"
 SKILL = "poc-writer"
@@ -188,22 +193,47 @@ def _answer_request(attempt: Attempt, request: Any, reader: Reader) -> tuple[dic
     return {"status": "ok", "tool": tool, "name": name, "rows": reader.find_declaration(name)[:8]}, None
 
 
+def _task_bounds(settings: PocGenerationSettings) -> dict[str, Any]:
+    bounds = settings.bounds
+    return {
+        "max_text_chars": bounds.max_text_chars,
+        "max_list_items": bounds.max_list_items,
+        "max_includes": bounds.max_includes,
+        "max_functions": int(getattr(bounds, "max_functions", 2)),
+        "max_function_lines": bounds.max_function_lines,
+        "max_file_bytes": bounds.max_file_bytes,
+        "prose_fields": [
+            "setup[*]",
+            "expected_observation",
+            "notes",
+            "breakpoints[*] (function + ' ' + why)",
+        ],
+    }
+
+
 def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfile, infer: Callable[..., Any],
              reader: Reader, schemas: Any, repair: tuple[str, ...], claim_id: str,
              engine: Execution, retry_reason: str | None, *,
+             settings: PocGenerationSettings | None = None,
+             package_id: str = "",
              can_repair_decline: bool = False,
-             call_denylist: frozenset[str] = frozenset()) -> Attempt:
+             call_denylist: Any = frozenset()) -> Attempt:
+    active_settings = settings if settings is not None else default_writer_settings()
+    task_bounds = _task_bounds(active_settings)
     attempt = Attempt(number)
     transcript: list[dict[str, Any]] = []
     task_input = {
         "protocol": PROTOCOL, "task": "write_poc_function", "input": brief.document, "output_schema": ANSWER_SCHEMA,
+        "bounds": task_bounds,
         "fixture_contract": (
             "Emit two authorized static AST-and-typecheck unit-test fixtures (void poc_<case>(void) and "
             "void poc_<control>(void)) calling the declared function with deterministic local inputs. "
             "When poc_basis.trigger has no numeric integer bound constraint, pass ordinary benign plain-ASCII "
             "inputs (no %n/%x format specifiers, shellcode, or undefined-behavior payloads). Reserve "
             "decline.status=unsafe_to_attempt strictly for signatures impossible to call without invoking a "
-            "call-denylisted external primitive directly in the poc_* body."
+            "call-denylisted external primitive directly in the poc_* body. "
+            f"Keep each prose field (setup[*], expected_observation, notes, and each breakpoint's "
+            f"function + ' ' + why) at or below {task_bounds['max_text_chars']} characters."
         ),
         "turn_protocol": {"schema": TURN_SCHEMA, "actions": ["retrieve", "final"],
                           "max_requests_per_turn": MAX_REQUESTS_PER_TURN,
@@ -276,6 +306,13 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
         if turn["action"] == "final":
             result = turn["result"]
             errors = [*schemas.errors(ANSWER_NAME, result), *answer_errors(result)]
+            if not errors:
+                errors = prebuild_answer_errors(
+                    result,
+                    active_settings,
+                    claim_id=claim_id,
+                    package_id=package_id,
+                )
             if errors:
                 attempt.status, attempt.reason = "invalid", "final_result_rejected"
                 attempt.repair_errors = tuple(str(item)[:240] for item in errors[:20])
@@ -344,18 +381,20 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 
-def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSettings, infer: Callable[..., Any],
-               reader: Reader, schemas: Any, claim_id: str) -> WriterOutcome:
+def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSettings | None = None,
+               infer: Callable[..., Any], reader: Reader, schemas: Any, claim_id: str,
+               package_id: str = "") -> WriterOutcome:
     """Run the writer to one terminal outcome, repairing per the retry policy without widening it."""
+    active_settings = settings if settings is not None else default_writer_settings()
     if getattr(reader, "capabilities", None) != READER_CAPABILITIES:
         raise ExecutionContractError("PoC reader must declare the private accepted-workspace capability contract")
     try:
-        check_brief_size(brief.document, settings.brief.max_brief_bytes)
+        check_brief_size(brief.document, active_settings.brief.max_brief_bytes)
     except BriefTooLarge as exc:
         return WriterOutcome("failed", None, str(exc), ())
-    profile = settings.writer
-    policy = RetryPolicy(settings.max_attempts, settings.retry_on_timeout,
-                         settings.retry_on_provider_error, settings.retry_on_invalid_output)
+    profile = active_settings.writer
+    policy = RetryPolicy(active_settings.max_attempts, active_settings.retry_on_timeout,
+                         active_settings.retry_on_provider_error, active_settings.retry_on_invalid_output)
     max_calls = max(1, policy.attempts * profile.max_turns)
     engine = Execution(timeout_seconds=max_calls * profile.timeout_seconds,
                        max_calls=policy.attempts * profile.max_turns)
@@ -365,8 +404,10 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
     for number in range(1, policy.attempts + 1):
         attempt = _attempt(number, brief, guidance, profile, infer, reader, schemas, repair, claim_id,
                            engine, retry_reason,
-                           can_repair_decline=(number < policy.attempts and settings.retry_on_invalid_output),
-                           call_denylist=settings.policy.call_denylist)
+                           settings=active_settings,
+                           package_id=package_id,
+                           can_repair_decline=(number < policy.attempts and active_settings.retry_on_invalid_output),
+                           call_denylist=active_settings.policy.call_denylist)
         attempts.append(attempt)
         if attempt.status in {"answered", "declined"}:
             return WriterOutcome("answered" if attempt.status == "answered" else "declined", attempt.result, "",
