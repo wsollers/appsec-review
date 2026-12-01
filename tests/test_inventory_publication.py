@@ -312,6 +312,10 @@ def test_runtime_claims_do_not_expand_to_unknown_paths(path):
     "data/recovery/reexecutions/074d1b25cdb286728237122db3b255e72db033c19548252b1f96b267a02ef60b.json",
     "data/jobs/job_fixture/attempts/attempt_0001/published.json",
     "data/jobs/job_fixture/attempts/attempt_0001/steps/work/tasks/only/checkpoint.json",
+    "data/efficacy/model-comparison-report.pdf",
+    "data/efficacy/scorecard.json",
+    "data/verification/smoke-effectiveness.json",
+    "data/verification/smoke-score.json",
 ))
 def test_runtime_lifecycle_records_have_protected_ownership(path):
     claims = FileClaims(runtime_claims({"job_fixture": ("work",)}))
