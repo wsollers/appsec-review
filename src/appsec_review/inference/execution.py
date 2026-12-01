@@ -182,6 +182,36 @@ class CallReceipt:
     prompt_metrics: dict[str, int | bool] = field(default_factory=dict)
     client_reused: bool | None = None
     client_cold_start_ms: int | None = None
+    provider_detail: dict[str, Any] | None = None
+
+
+def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | None:
+    if error is None:
+        return None
+    raw = getattr(error, "provider_detail", None)
+    if not isinstance(raw, Mapping):
+        raw = getattr(error, "policy_detail", None)
+    if not isinstance(raw, Mapping):
+        return None
+    from .cyber_filter import scrub_provider_text
+
+    cleaned: dict[str, Any] = {}
+    for key, value in list(raw.items())[:16]:
+        name = str(key).strip()[:64]
+        if not name:
+            continue
+        if value is None or isinstance(value, bool):
+            cleaned[name] = value
+        elif isinstance(value, int):
+            cleaned[name] = value
+        elif isinstance(value, str):
+            limit = 4096 if name == "provider_message" else 256
+            scrubbed = scrub_provider_text(value, max_chars=limit).strip()
+            cleaned[name] = scrubbed or None
+        else:
+            scrubbed = scrub_provider_text(str(value), max_chars=256).strip()
+            cleaned[name] = scrubbed or None
+    return cleaned or None
 
 
 class Execution:
@@ -376,6 +406,7 @@ class Execution:
                 and isinstance(result.served_model, str) else None
             connection = (result if isinstance(result, ModelResult) else error) if usage.source == "provider" else None
             reused = getattr(connection, "client_reused", None)
+            provider_detail = _sanitize_provider_detail(error)
             receipt = CallReceipt(
                 RECEIPT_SCHEMA, EXECUTION_VERSION, self.execution_id, invocation, len(self.receipts) + 1,
                 dispatched, request_hash, guidance_hash, response_hash,
@@ -385,7 +416,8 @@ class Execution:
                 _identity(request.provider), _identity(request.model), served_provider, served_model, failure_code,
                 type(accounting_error).__name__ if accounting_error is not None else None,
                 queue_delay_ms, call_latency_ms, prompt_metrics, reused if type(reused) is bool else None,
-                token_count(getattr(connection, "client_cold_start_ms", None)))
+                token_count(getattr(connection, "client_cold_start_ms", None)),
+                provider_detail)
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
@@ -404,6 +436,7 @@ class Execution:
                     queue_scope="accounting_reserve", latency_scope="infer_dispatch",
                     failure_category=receipt.category, served_provider=served_provider, served_model=served_model,
                     failure_code=receipt.failure_code,
+                    provider_detail=receipt.provider_detail,
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)

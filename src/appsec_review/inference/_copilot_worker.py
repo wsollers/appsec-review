@@ -238,6 +238,14 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLi
     raw_combined = f"{message}\n{data_text}".strip() if data_text else message
     lower_msg = raw_combined.lower()
 
+    detail = build_policy_detail(
+        provider="copilot-sdk",
+        status_code=status_code,
+        error_code="jsonrpc_error",
+        error_type=kind or None,
+        raw_message=raw_combined or "jsonrpc_error",
+    )
+
     if is_cyber_policy_rejection(
         status_code=status_code,
         error_code=kind or None,
@@ -247,13 +255,8 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLi
             "Copilot provider blocked the request under content policy",
             retryable=False,
             code="content_filter",
-            policy_detail=build_policy_detail(
-                provider="copilot-sdk",
-                status_code=status_code,
-                error_code="jsonrpc_error",
-                error_type=kind or None,
-                raw_message=raw_combined or "jsonrpc_error",
-            ),
+            policy_detail=detail,
+            provider_detail=detail,
         )
     if (
         status_code == 413
@@ -266,6 +269,7 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLi
             "Copilot RPC request was rejected",
             retryable=False,
             code="rpc_invalid_request",
+            provider_detail=detail,
         )
     if (
         status_code in (401, 403)
@@ -276,6 +280,7 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLi
             "Copilot worker authentication failed",
             retryable=False,
             code="authentication_missing",
+            provider_detail=detail,
         )
     if (
         status_code == 429
@@ -287,11 +292,13 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLi
             "Copilot provider rate limit exceeded",
             retryable=True,
             code="rate_limit",
+            provider_detail=detail,
         )
     return ProviderError(
         "Copilot RPC request failed",
         retryable=True,
         code="network",
+        provider_detail=detail,
     )
 
 

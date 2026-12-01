@@ -58,11 +58,13 @@ class ProviderError(RuntimeError):
         retryable: bool = False,
         code: str = "provider_failure",
         policy_detail: Mapping[str, Any] | None = None,
+        provider_detail: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.code = code
         self.policy_detail = dict(policy_detail) if policy_detail is not None else None
+        self.provider_detail = dict(provider_detail) if provider_detail is not None else None
 
 
 class ModelTimeout(TimeoutError):
