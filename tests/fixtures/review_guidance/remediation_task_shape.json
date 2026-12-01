@@ -1,5 +1,13 @@
 {
   "kind": "remediation_proposal",
+  "bounds": {
+    "max_list_items": 32,
+    "max_text_chars": 4000,
+    "max_patch_files": 4,
+    "max_patch_bytes": 64000,
+    "max_edits": 32,
+    "max_file_bytes": 262144
+  },
   "answer_fields": [
     "affected_interfaces", "compatibility_effects", "corrected_invariant",
     "deployment_prerequisites", "evidence_ids", "patch", "reason", "regression_spec",
@@ -7,25 +15,25 @@
   ],
   "answer_shape": {
     "status": "proposal_generated | manual_design_required | insufficient_evidence",
-    "reason": "<bounded explanation>",
-    "violated_invariant": "<current violated security requirement>",
-    "corrected_invariant": "<intended safety requirement>",
-    "evidence_ids": ["<supplied relation_id>"],
+    "reason": "<bounded explanation (<= bounds.max_text_chars)>",
+    "violated_invariant": "<current violated security requirement (<= bounds.max_text_chars)>",
+    "corrected_invariant": "<intended safety requirement (<= bounds.max_text_chars)>",
+    "evidence_ids": ["<1..bounds.max_list_items supplied relation_id values>"],
     "patch": "<exact patch object, or null for non-proposal outcomes>",
-    "compatibility_effects": ["<bounded assessment>"],
-    "affected_interfaces": ["<bounded assessment>"],
-    "residual_risks": ["<bounded assessment>"],
-    "deployment_prerequisites": ["<bounded assessment>"],
-    "validation_checks": ["<bounded assessment>"],
-    "scope_limitations": ["<bounded assessment>"],
+    "compatibility_effects": ["<0..bounds.max_list_items bounded assessments>"],
+    "affected_interfaces": ["<0..bounds.max_list_items bounded assessments>"],
+    "residual_risks": ["<0..bounds.max_list_items bounded assessments>"],
+    "deployment_prerequisites": ["<0..bounds.max_list_items bounded assessments>"],
+    "validation_checks": ["<0..bounds.max_list_items bounded assessments>"],
+    "scope_limitations": ["<0..bounds.max_list_items bounded assessments>"],
     "regression_spec": {
-      "fixtures": ["<synthetic fixture>"],
-      "assertions": ["<safety assertion>"],
-      "positive_cases": ["<valid input>"],
-      "negative_cases": ["<rejected input>"],
-      "before": "<baseline expected behavior>",
-      "after": "<corrected behavior>",
-      "safety_assertion": "<non-faulting, separately derived specification>"
+      "fixtures": ["<1..bounds.max_list_items synthetic fixtures>"],
+      "assertions": ["<1..bounds.max_list_items safety assertions>"],
+      "positive_cases": ["<1..bounds.max_list_items valid inputs>"],
+      "negative_cases": ["<1..bounds.max_list_items rejected inputs>"],
+      "before": "<baseline expected behavior (<= bounds.max_text_chars)>",
+      "after": "<corrected behavior (<= bounds.max_text_chars)>",
+      "safety_assertion": "<non-faulting, separately derived specification (<= bounds.max_text_chars)>"
     }
   },
   "patch_format": {

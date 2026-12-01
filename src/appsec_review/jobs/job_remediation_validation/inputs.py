@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping
 
+from appsec_review.config.remediation import RemediationBounds
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import REMEDIATION_PLANNING_HANDOFF_SCHEMA, REMEDIATION_PLANNING_JOB
@@ -46,3 +47,41 @@ def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
             if plan["status"] != row["status"] or plan["reason"] != row["reason"]:
                 raise IntegrityError("accepted planning outcome disagrees with its plan")
     return {"path": accepted.path, "sha256": accepted.sha256}, summary
+
+
+def reviewer_task(finding: Mapping[str, Any], plan: Mapping[str, Any],
+                  relations: list[dict[str, Any]], context: Mapping[str, Any],
+                  patch_document: Mapping[str, Any], bounds: RemediationBounds) -> dict[str, Any]:
+    bounded_relations = relations[:bounds.max_list_items]
+    gaps = list(context.get("gaps", ()))
+    if len(relations) > bounds.max_list_items and "evidence_relation_bound_reached" not in gaps:
+        gaps.append("evidence_relation_bound_reached")
+    return {
+        "kind": "independent_semantic_assessment",
+        "accepted_finding": {
+            "finding": binding(finding),
+            "title": finding["title"],
+            "adjudication_id": finding["adjudication_id"],
+            "direct_evidence": [row["relation_id"] for row in bounded_relations],
+        },
+        "requirement": {
+            "violated_invariant": plan["violated_invariant"],
+            "corrected_invariant": plan["corrected_invariant"],
+        },
+        "accepted_evidence": bounded_relations,
+        "source_files": context["files"],
+        "source_gaps": gaps,
+        "patch": patch_document,
+        "regression_spec": plan["regression_spec"],
+        "bounds": {
+            "max_list_items": bounds.max_list_items,
+            "max_text_chars": bounds.max_text_chars,
+        },
+        "answer_shape": {
+            "decision": "supported | contradicted | unresolved",
+            "reason": "<bounded explanation (<= bounds.max_text_chars)>",
+            "evidence_ids": ["<1..bounds.max_list_items supplied relation_id values>"],
+            "residual_concerns": ["<0..bounds.max_list_items bounded concerns>"],
+        },
+        "output_fields": ["decision", "reason", "evidence_ids", "residual_concerns"],
+    }

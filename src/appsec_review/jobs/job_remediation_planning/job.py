@@ -114,8 +114,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                     if not text:
                         text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
                                                       job_id=unit.job.config.job_id)
-                    evidence_ids = {item["relation_id"] for item in relations}
                     task = writer_task(finding, relations, reader)
+                    evidence_ids = {item["relation_id"] for item in task["accepted_evidence"]}
                     answer, receipt = run_model(
                         infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
                         cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
