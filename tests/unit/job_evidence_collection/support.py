@@ -240,6 +240,7 @@ def make_unit_context(
         tool_retries=int(settings["tool_retries"]),
         osv_memory=str(settings["osv_memory"]),
         osv_max_lockfiles_per_invocation=int(settings["osv_max_lockfiles_per_invocation"]),
+        cppcheck_max_files_per_invocation=int(settings.get("cppcheck_max_files_per_invocation", 160)),
         max_findings_per_scope=int(settings.get("max_findings_per_scope", 5000)),
     )
     releases = (

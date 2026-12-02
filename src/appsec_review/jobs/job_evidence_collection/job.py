@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import time
 from typing import Any
+import xml.etree.ElementTree as ET
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount, load_catalog
 from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff, feed_input_identity
@@ -37,7 +39,7 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, canonical_json, file_sha256, tool_input_json
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, tool_input_json
 from appsec_review.jobs.job_third_party_data_sync.steps.osv_sync import feed as osv_feed
 from appsec_review.jobs.job_third_party_data_sync.steps.grype_db_sync import feed as grype_feed
 from appsec_review.rulepacks.sei_cert.pack import PackError, PackIdentity, verify_pack
@@ -521,13 +523,18 @@ def _settings(unit: UnitContext) -> EvidenceCollectionSettings:
 
 @dataclass(frozen=True, slots=True)
 class _Invocation:
-    """One container launch: a tool's whole selection, or one bounded chunk of one OSV project."""
+    """One container launch: a tool's whole selection, an OSV project chunk, or a Cppcheck source chunk."""
 
     selection: Applicability
     mounts: tuple[Mount, ...]
     project_root: str | None = None
+    chunk_index: int | None = None
     # Names the launch in gaps, e.g. "project web (2 lockfile(s))"; empty for whole-selection runs.
     subject: str = ""
+
+    @property
+    def partitioned(self) -> bool:
+        return self.project_root is not None or self.chunk_index is not None
 
 
 @dataclass(slots=True)
@@ -564,12 +571,30 @@ def osv_project_groups(paths: Iterable[str],
 
 
 def _plan_invocations(adapter: ToolAdapter, catalog: ScanCatalog, selection: Applicability,
-                      mounts: tuple[Mount, ...], max_lockfiles: int) -> list[_Invocation]:
-    """One launch for most tools; for osv-scanner one per project, in chunks of ``max_lockfiles``.
+                      mounts: tuple[Mount, ...], max_lockfiles: int,
+                      max_cppcheck_files: int = 160) -> list[_Invocation]:
+    """One launch for most tools; bounded chunks for osv-scanner projects and large Cppcheck source trees.
 
     osv-scanner's offline mode loads each mounted ecosystem database whole, so each launch mounts
     only the databases its own lockfiles need, and one project's failure loses only that project.
+    Cppcheck source-mode invocations without a compile database split large C/C++ file sets into
+    bounded chunks so each container finishes well within the uniform 600s scanner timeout.
     """
+    if (adapter.tool_id == "tool-cppcheck"
+            and not selection.families.get("compile_database")
+            and len(selection.files) > max_cppcheck_files):
+        chunks = [selection.files[index:index + max_cppcheck_files]
+                  for index in range(0, len(selection.files), max_cppcheck_files)]
+        return [
+            _Invocation(
+                Applicability(True, selection.reason, chunk, selection.coverage_kind,
+                              selection.gaps, selection.families),
+                mounts,
+                chunk_index=number,
+                subject=f" for source chunk {number}/{len(chunks)} ({len(chunk)} file(s))",
+            )
+            for number, chunk in enumerate(chunks, start=1)
+        ]
     if adapter.tool_id != "tool-osv-scanner":
         return [_Invocation(selection, mounts)]
     database_targets = {mount.target for mount in mounts
@@ -598,9 +623,14 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
     """Launch one invocation with bounded retries; failures become gaps naming the invocation."""
     selection, mounts, subject = invocation.selection, invocation.mounts, invocation.subject
     outcome = _InvocationOutcome()
-    project_fields: dict[str, Any] = ({} if invocation.project_root is None else
-                                      {"project_root": invocation.project_root,
-                                       "lockfile_count": len(selection.files)})
+    if invocation.project_root is not None:
+        project_fields: dict[str, Any] = {"project_root": invocation.project_root,
+                                          "lockfile_count": len(selection.files)}
+    elif invocation.chunk_index is not None:
+        project_fields = {"chunk_index": invocation.chunk_index,
+                          "file_count": len(selection.files)}
+    else:
+        project_fields = {}
     tool_identity = {"name": tool.name, "version": tool.version, "image_id": image_id}
     from appsec_review.runtime import execution_safety as safety
     for attempt in range(1 if safety.active() else retries + 1):
@@ -608,7 +638,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
         outcome.attempt = attempt
         outcome.observations = []
         outcome.observation_source = None
-        if invocation.project_root is None:
+        if not invocation.partitioned:
             scratch = unit.unit_root / "scratch" / f"attempt_{attempt + 1:02d}"
             invocation_key = f"{attempt + 1}"
         else:
@@ -891,6 +921,31 @@ def _merge_osv_outputs(unit: UnitContext, invocations: list[_Invocation],
     return destination
 
 
+def _merge_cppcheck_outputs(unit: UnitContext, outcomes: list[_InvocationOutcome]) -> Path:
+    """Assemble one valid XML v2 document holding every successful Cppcheck chunk's ``<error>`` entries."""
+    merged_root = ET.Element("results", {"version": "2"})
+    cppcheck_elem: ET.Element | None = None
+    errors_elem = ET.SubElement(merged_root, "errors")
+    for outcome in outcomes:
+        if outcome.output is None:
+            continue
+        chunk_root = ET.fromstring(outcome.output.read_bytes().decode("utf-8"))
+        if cppcheck_elem is None:
+            found_cpp = chunk_root.find("cppcheck")
+            if found_cpp is not None:
+                cppcheck_elem = copy.deepcopy(found_cpp)
+        found_errors = chunk_root.find("errors")
+        if found_errors is not None:
+            for err in found_errors:
+                errors_elem.append(copy.deepcopy(err))
+    if cppcheck_elem is not None:
+        merged_root.insert(0, cppcheck_elem)
+    destination = unit.unit_root / "cppcheck-merged.xml"
+    payload = b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(merged_root, encoding="utf-8") + b"\n"
+    atomic_bytes(destination, payload)
+    return destination
+
+
 def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
                   executor_factory: ExecutorFactory, fail_tool: str | None,
                   planned: Applicability | None = None, *, swift_present: bool = False) -> Mapping[str, Any]:
@@ -982,8 +1037,11 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
     checkpoint_path = checkpoint_root / "checkpoint.json"
     settings = _settings(unit)
     configured_retries = settings.tool_retries
-    invocations = _plan_invocations(adapter, catalog, selection, mounts,
-                                    settings.osv_max_lockfiles_per_invocation)
+    invocations = _plan_invocations(
+        adapter, catalog, selection, mounts,
+        settings.osv_max_lockfiles_per_invocation,
+        settings.cppcheck_max_files_per_invocation,
+    )
     input_identities = _extra_identity(mounts)
     memory = settings.osv_memory if adapter.tool_id == "tool-osv-scanner" else None
     outcomes = [
@@ -1007,9 +1065,13 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
     results = [outcome.result for outcome in outcomes if outcome.result is not None]
     result = results[-1] if results else None
     outputs = [outcome.output for outcome in outcomes if outcome.output is not None]
-    partitioned = any(invocation.project_root is not None for invocation in invocations)
-    if partitioned and outputs:
+    osv_partitioned = any(invocation.project_root is not None for invocation in invocations)
+    cppcheck_partitioned = any(invocation.chunk_index is not None for invocation in invocations)
+    partitioned = osv_partitioned or cppcheck_partitioned
+    if osv_partitioned and outputs:
         output = _merge_osv_outputs(unit, invocations, outcomes)
+    elif cppcheck_partitioned and outputs:
+        output = _merge_cppcheck_outputs(unit, outcomes)
     else:
         output = outputs[-1] if outputs else None
     tool_identity: dict[str, Any] = {
@@ -1018,8 +1080,9 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         "attempt_count": sum(outcome.attempt + 1 for outcome in outcomes),
         "error_class": error_class}
     if partitioned:
-        tool_identity.update({"invocation_count": len(outcomes), "failed_invocation_count": len(failed),
-                              "memory": memory})
+        tool_identity.update({"invocation_count": len(outcomes), "failed_invocation_count": len(failed)})
+        if osv_partitioned:
+            tool_identity["memory"] = memory
     envelope, evidence_path = _write_evidence(
         unit, adapter, catalog, selection, tool_identity=tool_identity,
         raw_artifacts=raw_paths, observations=observations, terminal_status=terminal, gaps=tuple(gaps),
@@ -1045,7 +1108,11 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
     }
     if partitioned:
         output_value["invocations"] = [
-            {"project_root": invocation.project_root, "lockfile_count": len(invocation.selection.files),
+            {**({"project_root": invocation.project_root,
+                 "lockfile_count": len(invocation.selection.files)}
+                if invocation.project_root is not None else
+                {"chunk_index": invocation.chunk_index,
+                 "file_count": len(invocation.selection.files)}),
              "terminal_status": "FAILED" if outcome.error_class else "SUCCEEDED",
              "retry_count": outcome.attempt,
              "scanner_output": (_rel(unit.job.run_root, outcome.output)

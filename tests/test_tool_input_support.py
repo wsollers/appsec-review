@@ -70,7 +70,7 @@ def test_planner_and_adapters_share_one_declaration() -> None:
     files = tuple({"path": path, "sha256": "a" * 64} for path in (
         "Dockerfile", "dockerfile_utils.py", "Dockerfile.md", "main.tf", "app.py", "notes.md"))
     assert _scanner_scope("tool-hadolint", files, ()) == ("Dockerfile",)
-    assert _scanner_scope("tool-checkov", files, ()) == tuple(item["path"] for item in files)
+    assert _scanner_scope("tool-checkov", files, ()) == ("Dockerfile", "main.tf")
     assert _scanner_scope("tool-semgrep", files, ()) == ("dockerfile_utils.py", "app.py")
     assert set(adapter_registry()) <= set(TOOL_INPUT_SUPPORT)
 
@@ -423,12 +423,17 @@ def test_clang_scope_without_supported_units_is_not_launched(tmp_path: Path, mon
     assert skipped["not_applicable_inputs"]["items"][0]["path"] == "native/start.S"
 
 
-def test_checkov_is_offered_every_planned_file_and_arbitrates_recognition_itself() -> None:
-    from appsec_review.jobs.job_evidence_collection.adapters import Applicability
+def test_checkov_filters_to_candidate_config_formats_and_arbitrates_recognition() -> None:
+    from appsec_review.jobs.job_evidence_collection.adapters import Applicability, CHECKOV_SKIPPED_FRAMEWORKS
     from appsec_review.jobs.job_evidence_collection.job import _filter_supported_inputs
 
-    files = ("CMakePresets.json", "Dockerfile", ".github/workflows/ci.yml", "app.py", "notes.md", "pkg/stack.json")
+    files = ("CMakePresets.json", "Dockerfile", ".github/workflows/ci.yml", "app.py", "notes.md", "pkg/stack.json", "src/server.c")
     selection = Applicability(True, "planned", files, "checkov_typed_configuration")
-    kept, skipped = _filter_supported_inputs(selection, adapter_registry()["tool-checkov"], None)
-    assert skipped == () and kept.files == files
-    assert partition_paths("tool-checkov", ["notes.md", "app.py"]).supported == ("notes.md", "app.py")
+    adapter = adapter_registry()["tool-checkov"]
+    kept, skipped = _filter_supported_inputs(selection, adapter, None)
+    assert kept.files == ("CMakePresets.json", "Dockerfile", ".github/workflows/ci.yml", "pkg/stack.json")
+    assert [item.path for item in skipped] == ["app.py", "notes.md", "src/server.c"]
+    argv = adapter.argv("/opt/checkov", kept)
+    skip_idx = argv.index("--skip-framework")
+    assert argv[skip_idx + 1:skip_idx + 1 + len(CHECKOV_SKIPPED_FRAMEWORKS)] == CHECKOV_SKIPPED_FRAMEWORKS
+    assert partition_paths("tool-checkov", ["notes.md", "app.py", "src/server.c"]).supported == ()
