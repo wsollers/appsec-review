@@ -1,0 +1,5 @@
+# Private, licensed build inputs. Keep the actual build context outside Git.
+/layout/
+/layout.manifest.json
+/*.exe
+/*.dll

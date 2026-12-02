@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!worker.ps1
+!toolchain.ps1
+!ProjectInput.cs
+!provision.ps1
+!layout.manifest.json
+!layout/
+!layout/**
