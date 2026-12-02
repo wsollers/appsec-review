@@ -99,7 +99,10 @@ def configured(tmp_path: Path, *, max_nodes: int | None = None, file_top_count: 
                extra: str = ""):
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
     if max_nodes is not None:
-        text = text.replace("max_nodes_per_file = 20000", f"max_nodes_per_file = {max_nodes}")
+        text = text.replace(
+            "[jobs.job_tree_sitter_ast.settings]\nworkers = 8\nmax_file_bytes = 2097152\nmax_nodes_per_file = 200000",
+            f"[jobs.job_tree_sitter_ast.settings]\nworkers = 8\nmax_file_bytes = 2097152\nmax_nodes_per_file = {max_nodes}",
+        )
     if file_top_count is not None:
         text = text.replace("file_top_count = 0", f"file_top_count = {file_top_count}")
     text += extra
