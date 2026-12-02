@@ -166,7 +166,7 @@ class FakeExecutor:
         assert tuple(argv) == graph_export_arguments(
             database="export/database", pack="export/pack", columns="export/columns.json",
             asset_lock="export/assets.lock.json", language="cpp", output_dir="exports",
-            row_limit=200000, max_bytes=268435456, threads=2, ram_mb=4096,
+            row_limit=200000, max_bytes=268435456, threads=8, ram_mb=8192,
             scope_file="export/scope.csv", seeds_file="export/seeds.csv")
         assert (scratch_root / values["--scope-file"]).read_text(encoding="utf-8") == "whole_program,0\n"
         assert (scratch_root / values["--seeds-file"]).read_text(encoding="utf-8") == ""

@@ -86,6 +86,9 @@ def action_resources(settings: RuntimeSettings, action: str) -> tuple[int, int]:
     if action == "compile":
         return (int(getattr(settings, "compile_threads", settings.threads)),
                 int(getattr(settings, "compile_ram_mb", settings.ram_mb)))
+    if action == "export":
+        return (max(settings.threads, int(getattr(settings, "compile_threads", settings.threads))),
+                max(settings.ram_mb, int(getattr(settings, "compile_ram_mb", settings.ram_mb))))
     return settings.threads, settings.ram_mb
 
 

@@ -372,7 +372,7 @@ def test_seeded_export_stages_the_seeds_and_publishes_the_ledger_from_the_report
     assert tuple(executor.calls[0]) == graph_export_arguments(
         database="export/database", pack="export/pack", columns="export/columns.json",
         asset_lock="export/assets.lock.json", language="cpp", output_dir="exports", scope_file="export/scope.csv",
-        seeds_file="export/seeds.csv", row_limit=200000, max_bytes=268435456, threads=2, ram_mb=4096)
+        seeds_file="export/seeds.csv", row_limit=200000, max_bytes=268435456, threads=8, ram_mb=8192)
 
     record = output["exports"][0]
     assert record["export_status"] == "SUCCEEDED"
