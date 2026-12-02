@@ -60,6 +60,7 @@ from appsec_review.swift_policy import reject_swift_derived, swift_enabled_from_
 from . import capture as captured_build, dotnet, elf, go, gradle_provenance, jvm, native, native_components, native_outputs, node, php, python, rust
 from .capture import CapturedBuildDescriptor, link_rows as captured_link_rows, reconcile_captured_build
 from .native_layout import write_cmake_file_api_query
+from . import windows
 from appsec_review.jobs.artifact_kinds import binary_role, require_artifact_kind
 from appsec_review.jobs.build_bookkeeping import BookkeepingExclusions
 from appsec_review.jobs.build_output_scope import BuildOutputDispositions
@@ -165,6 +166,8 @@ def load_accepted_language_build(run_root: Path, *, for_execution: bool = False,
         for receipt in receipts:
             # The cache action is guarded for every build that ran, clean receipt or not.
             if build_succeeded(receipt):
+                if windows.is_windows(receipt):
+                    raise ValueError("Windows compile-only evidence is not an execution receipt")
                 guard_cache_action(run_root, receipt)
     reject_swift_derived(
         document, enabled=swift_enabled_from_run(run_root),
@@ -230,6 +233,17 @@ def _dispatches(
                 raise ValueError("accepted build dispatch probe identity mismatch")
         if not isinstance(image, Mapping) or not isinstance(recipe, Mapping):
             raise ValueError("accepted build dispatch recipe or image is unavailable")
+        if windows.is_windows(raw):
+            if (not iterative or probe is not None or raw.get("execution_owner") != "job_language_build"
+                    or raw.get("execution_mode") != "iterative" or raw.get("build_dependencies") != []
+                    or raw.get("source_fingerprint") != unit.job.source_fingerprint
+                    or raw.get("windows_msvc") != preparation["action"].get("windows_msvc")
+                    or raw.get("root") != preparation["action"]["root"]):
+                raise ValueError("Windows build requires a single independent prepared language iteration")
+            windows.frozen_profile(unit, raw)
+            _safe_root(unit.job.target_root or Path(), str(raw["root"]))
+            values.append(dict(raw))
+            continue
         if not iterative and (raw.get("source_fingerprint") != unit.job.source_fingerprint or raw.get("family") != probe.get("family") or
                 raw.get("root") != probe.get("root") or raw.get("recipe_identity") != probe.get("recipe_identity") or
                 image.get("image_id") != probe.get("image_id")):
@@ -667,7 +681,9 @@ def _fingerprint(dispatch: Mapping[str, Any], accepted: Mapping[str, Any],
                                for key in ("platform", "build_toolchain", "validation")},
         "recipe": dispatch["recipe_identity"], "dependencies": image["dependency_hashes"],
         "image": image["image_id"], "executor": EXECUTOR_IDENTITY,
-        "capture": CAPTURE_IDENTITIES[str(dispatch["family"])],
+        "capture": windows.CAPTURE if windows.is_windows(dispatch) else CAPTURE_IDENTITIES[family],
+        **({"windows_msvc": dispatch["windows_msvc"], "windows_executor": windows.EXECUTOR}
+           if windows.is_windows(dispatch) else {}),
         "toolchain": {"family": dispatch["family"], "image_id": image["image_id"]},
         "preparation": dispatch.get("preparation_identity", dispatch.get("probe_identity")),
         "upstream_handoff": input_handoff_sha256 or accepted["project_build_handoff_sha256"],
@@ -1008,10 +1024,11 @@ def _recipe_command(workspace: Path, recipe: Mapping[str, Any], phase: str,
 def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster_run_id: str,
                           accepted: Mapping[str, Any], executor_factory=None) -> IterationOutcome:
     from appsec_review.jobs.build_topology_artifacts import guard_action
-    guard_action(unit.job.run_root, request["dispatch"],
-                 releases=unit.job.review_policy.releases.view())
+    bound = guard_action(unit.job.run_root, request["dispatch"],
+                         releases=unit.job.review_policy.releases.view())
+    msvc = windows.is_windows(request["dispatch"])
     workspace = BuildWorkspace(unit.job.run_root)
-    install_before = install_inventory(workspace.paths.install)
+    install_before = {} if msvc else install_inventory(workspace.paths.install)
     graph = read_reference(unit.job.run_root, request["graph"])
     node = next(item for item in graph["nodes"] if item["build_unit_id"] == request["node_id"])
     context = replace(unit.job, attempt_id=request["attempt_id"],
@@ -1055,8 +1072,17 @@ def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster
     dispatch = {**request["dispatch"], "validation_unit": next(
         action for action in accepted["execution_actions"] if action["build_unit_id"] == request["node_id"])}
     from . import wasm
-    wasm_producer = wasm._select_producer(dispatch, wasm._producer_rules(unit.job.config.settings["wasm"]))
-    if dispatch["family"] == "java":
+    wasm_producer = None if msvc else wasm._select_producer(
+        dispatch, wasm._producer_rules(unit.job.config.settings["wasm"]))
+    if msvc:
+        from appsec_review.runtime.resources import reserve_execution
+        fingerprint = _fingerprint(dispatch, accepted, unit.job.config.settings,
+            releases=unit.job.review_policy.releases, build_outputs=_build_output_policy(unit))
+        # Include Linux-side source materialization and product validation in the adapter's envelope.
+        with reserve_execution(cpu="2", memory="4g", action="build.windows_msvc_publication",
+                               timeout_seconds=int(unit.job.config.settings["command_timeout_seconds"])):
+            receipt = windows.execute(selected, dispatch, accepted, request, bound, fingerprint)
+    elif dispatch["family"] == "java":
         receipt = jvm.execute_jvm_one(selected, dispatch, accepted, factory,
                                       shared_paths=workspace.paths, interfaces=request["interfaces"])
     elif wasm_producer is not None:
@@ -1074,11 +1100,13 @@ def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster
                                         releases=unit.job.review_policy.releases.view()),
                          **({"enforcement": receipt["enforcement"]} if receipt.get("enforcement") else {})},
                   declarations=graph["declarations"]))
-             if receipt.get("terminal_status") == "SUCCEEDED" else ())
-    receipt = durable_artifacts(unit.job.run_root, receipt)
+             if not msvc and receipt.get("terminal_status") == "SUCCEEDED" else ())
+    if not msvc:
+        receipt = durable_artifacts(unit.job.run_root, receipt)
     decisions = [finalize_processing(
         decision_from_mapping(value), succeeded=build_succeeded(receipt),
-        evidence_complete=not bool(receipt.get("gaps")),
+        evidence_complete=((msvc and value["feature"] == ProcessingFeature.COMPILER_ARTIFACTS.value)
+                           or not receipt.get("gaps")),
         artifacts_valid=(_has_build_output(receipt) if value["feature"] ==
                          ProcessingFeature.COMPILER_ARTIFACTS.value else True),
         toolchain_available=receipt.get("terminal_status") != "BLOCKED",
@@ -1087,14 +1115,18 @@ def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster
     receipt["gaps"] = unique_gaps([*receipt.get("gaps", ()), *(
         f"{value['feature']}: {value['reason_code']}" for value in decisions
         if value.get("disposition") == "GAP")])
-    return IterationOutcome(receipt, specs, not attempted or bool(results) and all(
-        getattr(result, "cleanup_complete", False) is True for result in results))
+    # build_msvc returns its validated result only after confirming Windows container removal.
+    cleanup_complete = msvc or not attempted or bool(results) and all(
+        getattr(result, "cleanup_complete", False) is True for result in results)
+    return IterationOutcome(receipt, specs, cleanup_complete)
 
 
 def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mapping[str, Any], executor_factory=None,
                  *, shared_paths: WorkspacePaths | None = None,
                  interfaces: Sequence[Mapping[str, Any]] = (),
                  input_handoff_sha256: str | None = None) -> dict[str, Any]:
+    if windows.is_windows(dispatch):
+        raise ValueError("Windows compile-only builds require the admitted Windows iteration")
     if interfaces and shared_paths is None:
         raise ValueError("product-dependent execution requires an admitted shared workspace")
     from appsec_review.jobs.build_topology_artifacts import guard_cache_action
@@ -1935,12 +1967,16 @@ def iteration_controller(unit: UnitContext):
                     skipped.append(_platform_receipt(
                         unit, dispatch, accepted, [*topology_gaps, *platform_gaps], projects))
                     continue
-            selected.append({**dispatch, "processing_facts": facts.as_dict(), "processing_decisions": pair})
+            selected.append({**dispatch, "processing_facts": facts.as_dict(), "processing_decisions": pair,
+                **({"project_build_handoff_sha256": accepted["project_build_handoff_sha256"]}
+                   if windows.is_windows(dispatch) else {})})
         else:
             terminal = build.disposition.value if build.disposition else "GAP"
             skipped.append({
                 "schema": RECEIPT_SCHEMA, "build_unit_id": dispatch["build_unit_id"],
                 "family": dispatch["family"], "root": dispatch["root"], "artifacts": [],
+                **({"image": dispatch["image"], "windows_msvc": dispatch["windows_msvc"],
+                    "build_system": dispatch["build_system"]} if windows.is_windows(dispatch) else {}),
                 "commands": [], "processing_decisions": pair, "terminal_status": terminal,
                 "gaps": [] if terminal in {"SKIPPED_NA", "SKIPPED_POLICY"} else [build.reason_code.value],
             })
@@ -1984,7 +2020,8 @@ def build_job(*, executor_factory=None) -> Job:
                                        for value in rule["families"])
                              if family == "wasm" else frozenset({family}))
         dispatches, accepted = _dispatches(unit, families=consumed_families)
-        wasm_selected = [(item, wasm._select_producer(item, wasm_rules)) for item in dispatches]
+        wasm_selected = [(item, None if windows.is_windows(item) else wasm._select_producer(item, wasm_rules))
+                         for item in dispatches]
         if family == "wasm":
             selected = [{**item, "wasm_producer": producer} for item, producer in wasm_selected if producer]
         else:

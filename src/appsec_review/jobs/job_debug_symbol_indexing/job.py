@@ -170,7 +170,9 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
         for receipt in language.get("receipts", ()):
             if not isinstance(receipt, Mapping) or not build_succeeded(receipt):
                 continue
-            image = (build_image_identity(receipt.get("image")) if receipt.get("artifacts") else None)
+            if not receipt.get("artifacts"):
+                continue
+            image = _producer_image(receipt)
             for item in receipt.get("artifacts", ()):
                 logical = canonical_artifact_identity(
                     unit.job.source_fingerprint, str(receipt["build_unit_id"]), item)
@@ -219,6 +221,19 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
             "upstream_manifest": dict(upstream),
             "artifact_handoff_sha256": accepted["handoff_sha256"],
             "language_build_handoff_sha256": language_sha}
+
+
+def _producer_image(receipt):
+    from appsec_review.jobs.job_language_build import windows
+    if windows.is_windows(receipt):
+        windows.validate_image(receipt)
+        return {key: receipt["image"][key] for key in ("image_id", "user", "executor_kind")}
+    return build_image_identity(receipt.get("image"))
+
+
+def _reader_build_image(producer):
+    # ContainerExporter always runs a Linux reader. Windows bytes go to the pinned catalog reader.
+    return None if producer and producer.get("executor_kind") == "windows-container" else producer
 
 
 def _decision(unit: UnitContext, reader_identity: str, *, production: bool) -> Mapping[str, Any]:
@@ -518,9 +533,10 @@ class _Sources:
         return matched[0], None
 
 
-def _is_run_owned_build_artifact(artifact: Mapping[str, Any]) -> bool:
+def _allows_linux_workspace_mapping(artifact: Mapping[str, Any]) -> bool:
     ref = artifact.get("reference")
-    return isinstance(ref, Mapping) and ref.get("artifact_origin") in _RUN_OWNED_ARTIFACT_ORIGINS
+    return (isinstance(ref, Mapping) and ref.get("artifact_origin") in _RUN_OWNED_ARTIFACT_ORIGINS
+            and (artifact.get("build_image") or {}).get("executor_kind") != "windows-container")
 
 
 def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mapping[str, Any] | None,
@@ -528,8 +544,8 @@ def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mappin
                reader_executions=()) -> list[str]:
     ref = artifact["reference"]
     debug_ref = debug["reference"] if debug else ref
-    allow_workspace_path = _is_run_owned_build_artifact(artifact) and (
-        debug is None or _is_run_owned_build_artifact(debug)
+    allow_workspace_path = _allows_linux_workspace_mapping(artifact) and (
+        debug is None or _allows_linux_workspace_mapping(debug)
     )
     identities = {}
     source_bindings = {}
@@ -571,6 +587,8 @@ def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mappin
                    "reader_executions": [item["execution"] for item in reader_executions
                                          if "execution" in item],
                    "reader_identity": _private_text(extraction.producer or READER_IDENTITY)}
+        if (artifact.get("build_image") or {}).get("executor_kind") == "windows-container":
+            payload["producer_image"] = artifact["build_image"]
         binding = source_bindings[record.key]
         location = None
         source_mapping = binding.get("source_mapping", "checksum-verified") if binding else "unverified"
@@ -682,7 +700,7 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                     debug_path = (_verify(unit.job.run_root, candidate["reference"], "debug artifact",
                                           settings["reader"]["max_input_bytes"]) if candidate else None)
                     exporter = (ContainerExporter(
-                        unit, decision["execution"], artifact.get("build_image"),
+                        unit, decision["execution"], _reader_build_image(artifact.get("build_image")),
                         _digest([artifact["artifact_identity"],
                                  candidate["artifact_identity"] if candidate else None]),
                         executor_factory=executor_factory) if extractor is None else None)
@@ -758,6 +776,8 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
         all_gaps.extend(f"{artifact['artifact_identity']}: {gap}" for gap in gaps)
         raw_refs.append({"artifact_identity": artifact["artifact_identity"],
                          "binary": artifact.get("reference"),
+                         **({"producer_image": artifact["build_image"]} if
+                            (artifact.get("build_image") or {}).get("executor_kind") == "windows-container" else {}),
                          "debug": debug.get("reference") if debug else None,
                          "reader_executions": reader_executions,
                          "reader_records": [asdict(record) for record in extracted.records] if extracted else [],

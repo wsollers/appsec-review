@@ -150,7 +150,10 @@ class BuildIterations:
         if missing:
             raise ReconstructionMiss("missing release evidence: " + ", ".join(sorted(missing)))
         node = next(item for item in self.graph["nodes"] if item["build_unit_id"] == uid)
-        if node["variant"]["toolchain"] not in {None, self.releases["build_toolchain"]}:
+        toolchains = {None, self.releases["build_toolchain"]}
+        if "windows_msvc" in selected_proof:
+            toolchains.add("msvc")  # guard_action binds the operator's measured-image/tool hashes.
+        if node["variant"]["toolchain"] not in toolchains:
             raise ReconstructionMiss("variant toolchain does not resolve its declared release")
         image = dispatch.get("image")
         if (not isinstance(image, Mapping) or not isinstance(image.get("image_id"), str)
@@ -190,6 +193,8 @@ class BuildIterations:
             "products": self.product_overrides.get(uid),
             "producers": {key: value.view() for key, value in producers.items()},
         }
+        if self.dispatches[uid]["image"].get("executor_kind") == "windows-container":
+            value["language_build_attempt_id"] = self.attempt_id
         return {**retain(self.run_root, "requests", value), "run_id": self.run_root.name}
 
     def _execute(self, request_ref: Mapping[str, Any], dagster_run_id: str, worker: Worker) -> Mapping[str, Any]:
@@ -231,6 +236,23 @@ class BuildIterations:
                         edge["producer_build_unit_id"] for edge in self.graph["edges"]
                         if edge["consumer_build_unit_id"] == binding.node_id}]:
                 raise WorkspaceError("iteration product interfaces changed before writer acquisition")
+            if request["dispatch"]["image"].get("executor_kind") == "windows-container":
+                # This lane reads the original source generation, never writes the shared tree,
+                # and publishes evidence only. No product checkpoint, interfaces or replay trial.
+                if writer.state()["generation"] != request["generation"] or writer.state()["attempt"] is not None:
+                    raise WorkspaceError("Windows iteration source generation is no longer current")
+                outcome = worker(request, dagster_run_id)
+                if outcome.products or outcome.cleanup_complete is not True:
+                    raise WorkspaceError("Windows iteration cannot publish interfaces or unconfirmed cleanup")
+                receipt = {**outcome.receipt, "attempt_id": request["attempt_id"], "dagster_run_id": dagster_run_id}
+                if receipt["terminal_status"] not in {"COMPLETED_WITH_GAPS", "FAILED", "BLOCKED"}:
+                    raise WorkspaceError("Windows compile-only receipt cannot authorize a reusable build")
+                completed = retain(self.run_root, "completed", {
+                    "request": dict(request_ref), "receipt": retain(self.run_root, "receipts", receipt),
+                    "generation": request["generation"], "workspace_product": None})
+                atomic_json(self.run_root / "data/build/iterations/prepared" / f"{request['attempt_id']}.json",
+                            {"windows_completion": completed})
+                return {"completion": completed, "terminal_status": "SUCCEEDED"}
             writer.begin_attempt(binding, request["attempt_id"], request["generation"])
             try:
                 outcome = worker(request, dagster_run_id)
@@ -460,6 +482,17 @@ class BuildIterations:
             raise WorkspaceError("worker recovery has no matching accepted recipe refinement")
         attempt = request["attempt_id"]
         prepared_path = self.run_root / "data/build/iterations/prepared" / f"{attempt}.json"
+        if request["dispatch"]["image"].get("executor_kind") == "windows-container":
+            # A Linux lease sweep cannot establish absence on the remote Windows daemon.
+            if not prepared_path.is_file():
+                raise WorkspaceError("interrupted Windows iteration has no confirmed completion; reconcile remote cleanup")
+            completed = read_reference(self.run_root, json.loads(prepared_path.read_bytes())["windows_completion"])
+            if (completed["request"] != pending["request"] or completed["generation"] != pending["before_generation"]
+                    or completed["workspace_product"] is not None):
+                raise WorkspaceError("Windows completion differs from the pending iteration")
+            self.workspace.set_hold("worker-" + attempt, held=False)
+            pending_path.unlink()
+            return
         if not prepared_path.exists():
             with self.workspace.writer() as writer:
                 if writer.state()["attempt"] is not None:
@@ -544,6 +577,8 @@ class BuildIterations:
             prior = ledger["nodes"].get(uid)
             if prior is not None:
                 try:
+                    if self.dispatches[uid]["image"].get("executor_kind") == "windows-container":
+                        raise ReconstructionMiss("Windows evidence cannot reuse a native workspace product")
                     if self.attempt_id is not None and prior.get("producer_attempt_id") != self.attempt_id:
                         retain(self.run_root, "ledgers", ledger)
                         raise ReconstructionMiss("whole-job attempt requires recomputing every build node")
@@ -601,6 +636,19 @@ class BuildIterations:
             try:
                 result = invoke(request_ref, label, lambda ref, run_id: self._execute(ref, run_id, worker))
                 completed = read_reference(self.run_root, result["completion"])
+                if request["dispatch"]["image"].get("executor_kind") == "windows-container":
+                    if (completed["request"] != request_ref or completed["generation"] != before
+                            or completed["workspace_product"] is not None):
+                        raise WorkspaceError("Windows evidence completion differs from its isolated request")
+                    receipt = read_reference(self.run_root, completed["receipt"])
+                    if (receipt["attempt_id"] != request["attempt_id"] or receipt["build_unit_id"] != uid
+                            or receipt["request_binding"]["iteration_request_sha256"] != request_ref["sha256"]
+                            or receipt["terminal_status"] not in {"COMPLETED_WITH_GAPS", "FAILED", "BLOCKED"}):
+                        raise WorkspaceError("Windows evidence receipt differs from its isolated request")
+                    states[uid], receipts[uid] = receipt["terminal_status"], receipt
+                    self.workspace.set_hold(hold, held=False)
+                    (self.run_root / "data/build/iterations/pending.json").unlink()
+                    continue
                 with self.workspace.writer() as writer:
                     writer.verify_product(completed["workspace_product"], binding)
                     found = writer.product_interfaces(completed["workspace_product"], binding)
@@ -618,6 +666,9 @@ class BuildIterations:
                 states[uid], receipts[uid], bindings[uid] = "SUCCEEDED", receipt, binding
                 interfaces.extend(found)
             except (WorkspaceError, RuntimeError, ValueError, OSError) as error:
+                if request["dispatch"]["image"].get("executor_kind") == "windows-container":
+                    # The adapter owns resource quarantine. No Linux restore, retry or cleanup claim.
+                    raise
                 prepared_path = self.run_root / "data/build/iterations/prepared" / f"{request['attempt_id']}.json"
                 if not prepared_path.exists():
                     from appsec_review.container_runtime.build_executor import reconcile_build_leases
@@ -685,6 +736,8 @@ class BuildIterations:
             (node for node in self.graph["nodes"] if node["build_unit_id"] == uid), {}))
         return {"schema": LANGUAGE_RECEIPT_SCHEMA, "source_fingerprint": self.graph["source_fingerprint"],
                 "build_unit_id": uid, "family": dispatch.get("family"), "root": dispatch.get("root"),
+                **({k: dispatch[k] for k in ("image", "windows_msvc", "build_system")}
+                   if "windows_msvc" in dispatch and "image" in dispatch else {}),
                 "terminal_status": "FAILED" if failed else "BLOCKED",
                 "artifacts": [], "commands": [], "gaps": [reason]}
 
@@ -1084,6 +1137,8 @@ def selected_revisions(run_root: Path, accepted: Mapping[str, Any],
     for uid, selection in selections.items():
         if uid not in copied:
             raise ValueError("selected promotion has no accepted image/build dispatch")
+        if copied[uid]["image"].get("executor_kind") == "windows-container":
+            raise ValueError("Windows compile-only builds cannot consume a recipe promotion")
         context = decode_replay_context(read_reference(run_root, selection["context"]))
         if (context.binding.graph_identity != graph["topology_id"]
                 or context.binding.source_identity != graph["source_fingerprint"]):
