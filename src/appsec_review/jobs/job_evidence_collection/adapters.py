@@ -203,11 +203,18 @@ def _checkov(catalog: ScanCatalog) -> Applicability:
     return Applicability(bool(selected), reason, selected, "checkov_typed_configuration")
 
 
+CHECKOV_SKIPPED_FRAMEWORKS = ("secrets", "sca_package", "sca_image", "sast", "cdk")
+
+
 def _checkov_args(executable: str, selection: Applicability) -> tuple[str, ...]:
-    # No --framework restriction and no --quiet: Checkov arbitrates which inputs it recognizes, and
-    # only the non-quiet report lists passed checks, which is how a clean input is told from an
-    # input Checkov did not recognize (see checkov_unreported_inputs).
-    return (executable, "--compact", "--output", "json", "-f", *(_target(path) for path in selection.files))
+    # No --framework allowlist and no --quiet: Checkov arbitrates which IaC/CI configuration
+    # frameworks match while skipping non-config engines covered by dedicated scanners, and only
+    # the non-quiet report lists passed checks (see checkov_unreported_inputs).
+    return (
+        executable, "--compact", "--output", "json",
+        "--skip-framework", *CHECKOV_SKIPPED_FRAMEWORKS,
+        "-f", *(_target(path) for path in selection.files),
+    )
 
 
 def _safe_catalog_file(catalog: ScanCatalog, relative: str, *, limit: int) -> bytes | None:
@@ -259,7 +266,7 @@ def _cppcheck(catalog: ScanCatalog) -> Applicability:
 
 # Fixed after the configured profile: inline suppressions honoured, XML v2 report at the one path the
 # job reads. The profile (T-5018) never changes these.
-CPPCHECK_FIXED_ARGS = ("--inline-suppr", "--xml", "--xml-version=2", "--output-file=/scratch/output.xml")
+CPPCHECK_FIXED_ARGS = ("-j", "2", "--inline-suppr", "--xml", "--xml-version=2", "--output-file=/scratch/output.xml")
 
 
 def _cppcheck_args(executable: str, selection: Applicability, profile: CppcheckProfile) -> tuple[str, ...]:

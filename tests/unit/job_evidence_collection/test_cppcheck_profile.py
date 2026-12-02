@@ -126,7 +126,7 @@ def test_adapter_argv_follows_the_default_profile_and_keeps_the_fixed_tail() -> 
         "/target/src/main.cpp",
     )
     assert adapter.argv(EXECUTABLE, selection, {}) == adapter.argv(EXECUTABLE, selection)
-    assert CPPCHECK_FIXED_ARGS == ("--inline-suppr", "--xml", "--xml-version=2", "--output-file=/scratch/output.xml")
+    assert CPPCHECK_FIXED_ARGS == ("-j", "2", "--inline-suppr", "--xml", "--xml-version=2", "--output-file=/scratch/output.xml")
     assert not any(item.startswith("--enable=") and "style" in item for item in adapter.argv(EXECUTABLE, selection))
 
 

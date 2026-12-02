@@ -17,12 +17,13 @@ from typing import Any
 JOB_ID = "job_evidence_collection"
 _PREFIX = f"jobs.{JOB_ID}.settings"
 SETTING_KEYS = frozenset({"tool_retries", "osv_memory", "osv_max_lockfiles_per_invocation",
-                          "max_findings_per_scope"})
+                          "cppcheck_max_files_per_invocation", "max_findings_per_scope"})
 _MEMORY = re.compile(r"([1-9][0-9]*)([mg])")
 # Below 512m osv-scanner cannot hold even a small ecosystem database; above 64g is a typo.
 MEMORY_RANGE_BYTES = (512 * 1024 ** 2, 64 * 1024 ** 3)
 TOOL_RETRIES_RANGE = (0, 3)
 LOCKFILES_PER_INVOCATION_RANGE = (1, 500)
+CPPCHECK_FILES_PER_INVOCATION_RANGE = (1, 5000)
 
 
 def memory_limit(value: object, field: str) -> str:
@@ -50,6 +51,7 @@ class EvidenceCollectionSettings:
     tool_retries: int = 1
     osv_memory: str = "3g"
     osv_max_lockfiles_per_invocation: int = 50
+    cppcheck_max_files_per_invocation: int = 160
     max_findings_per_scope: int = 5000
 
     def __post_init__(self) -> None:
@@ -57,6 +59,9 @@ class EvidenceCollectionSettings:
         memory_limit(self.osv_memory, f"{_PREFIX}.osv_memory")
         _integer(self.osv_max_lockfiles_per_invocation, f"{_PREFIX}.osv_max_lockfiles_per_invocation",
                  LOCKFILES_PER_INVOCATION_RANGE)
+        _integer(self.cppcheck_max_files_per_invocation,
+                 f"{_PREFIX}.cppcheck_max_files_per_invocation",
+                 CPPCHECK_FILES_PER_INVOCATION_RANGE)
         _integer(self.max_findings_per_scope, f"{_PREFIX}.max_findings_per_scope", (1, 1_000_000))
 
 

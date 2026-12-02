@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+from appsec_review.jobs.job_evidence_collection.adapters import Applicability, ScanCatalog, adapter_registry
+from appsec_review.jobs.job_evidence_collection.job import (
+    _InvocationOutcome,
+    _merge_cppcheck_outputs,
+    _plan_invocations,
+)
+from tests.unit.job_evidence_collection.support import make_unit
+
+
+def test_plan_invocations_chunks_cppcheck_source_mode_only_without_compile_database() -> None:
+    adapter = adapter_registry()["tool-cppcheck"]
+    files = tuple(f"src/file_{idx:03d}.c" for idx in range(5))
+    catalog = ScanCatalog(
+        source_fingerprint="fp-1",
+        handoff_sha256="a" * 64,
+        files=tuple({"path": path, "sha256": "b" * 64} for path in files),
+        compile_commands=(),
+        projects=(),
+        target_root=None,
+    )
+    source_sel = Applicability(True, "source mode", files, "cpp_source_without_build_context")
+    chunks = _plan_invocations(adapter, catalog, source_sel, (), max_lockfiles=50, max_cppcheck_files=2)
+    assert [inv.chunk_index for inv in chunks] == [1, 2, 3]
+    assert [inv.selection.files for inv in chunks] == [
+        ("src/file_000.c", "src/file_001.c"),
+        ("src/file_002.c", "src/file_003.c"),
+        ("src/file_004.c",),
+    ]
+    assert chunks[0].subject == " for source chunk 1/3 (2 file(s))"
+
+    # Single-chunk source mode stays unpartitioned.
+    single = _plan_invocations(adapter, catalog, source_sel, (), max_lockfiles=50, max_cppcheck_files=10)
+    assert len(single) == 1 and single[0].chunk_index is None and not single[0].partitioned
+
+    # Compile-database mode stays a single --project invocation regardless of file count.
+    db_sel = Applicability(
+        True,
+        "compile db",
+        files,
+        "cpp_compile_database",
+        families={"compile_database": ("build/compile_commands.json",)},
+    )
+    db_inv = _plan_invocations(adapter, catalog, db_sel, (), max_lockfiles=50, max_cppcheck_files=2)
+    assert len(db_inv) == 1 and db_inv[0].chunk_index is None and not db_inv[0].partitioned
+
+
+def test_merge_cppcheck_outputs_combines_valid_xml_v2_chunks(tmp_path: Path) -> None:
+    unit, _events = make_unit(
+        tmp_path,
+        step_id="source_sast",
+        task_id="cppcheck_scan",
+        files={"src/a.c": b"int a(void) { return 0; }\n", "src/b.c": b"int b(void) { return 0; }\n"},
+    )
+    c1 = tmp_path / "c1.xml"
+    c2 = tmp_path / "c2.xml"
+    c1.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<results version="2"><cppcheck version="2.22.0"/><errors>'
+        '<error id="nullPointer" severity="error" msg="Null pointer" verbose="Null pointer" cwe="476">'
+        '<location file="/target/src/a.c" line="1" column="1"/></error>'
+        '</errors></results>\n',
+        encoding="utf-8",
+    )
+    c2.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<results version="2"><cppcheck version="2.22.0"/><errors>'
+        '<error id="arrayIndexOutOfBounds" severity="error" msg="OOB" verbose="OOB" cwe="787">'
+        '<location file="/target/src/b.c" line="1" column="1"/></error>'
+        '</errors></results>\n',
+        encoding="utf-8",
+    )
+    merged = _merge_cppcheck_outputs(
+        unit,
+        [_InvocationOutcome(output=c1), _InvocationOutcome(output=None), _InvocationOutcome(output=c2)],
+    )
+    root = ET.fromstring(merged.read_bytes().decode("utf-8"))
+    assert root.tag == "results" and root.get("version") == "2"
+    assert root.find("cppcheck") is not None
+    records = adapter_registry()["tool-cppcheck"].parse(merged.read_bytes())
+    assert [r["rule_id"] for r in records] == ["nullPointer", "arrayIndexOutOfBounds"]

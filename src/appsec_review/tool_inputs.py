@@ -41,6 +41,9 @@ SOURCE_SUFFIXES = frozenset({
 })
 SEI_CERT_SOURCE = C_CPP_SOURCE | {".java"}
 IAC_SUFFIXES = frozenset({".tf", ".tfvars", ".hcl"})
+CHECKOV_CONFIG_SUFFIXES = frozenset({
+    *IAC_SUFFIXES, ".json", ".yml", ".yaml", ".template", ".bicep", ".bicepparam",
+})
 JVM_BYTECODE = frozenset({".jar", ".war", ".ear", ".class"})
 NATIVE_BINARIES = frozenset({".dll", ".exe", ".so", ".dylib", ".a", ".o"})
 # Compile-database translation units a Clang frontend (clang-tidy, the Clang Static Analyzer,
@@ -243,9 +246,11 @@ _declare(
     InputSupport("tool-osv-scanner", "lockfiles and manifests osv-scanner extracts offline",
                  predicate=_is_osv_lockfile),
     InputSupport("tool-hadolint", "Dockerfiles and Containerfiles", predicate=_is_dockerfile),
-    # Checkov is the arbiter of what it recognizes: every cataloged file is offered, and inputs it
-    # reports nothing for are recorded as not applicable (job_evidence_collection).
-    InputSupport("tool-checkov", "any cataloged file", any_input=True),
+    # Candidate structured configuration and IaC formats Checkov frameworks can parse; within
+    # those candidates, Checkov arbitrates recognition via checkov_unreported_inputs.
+    InputSupport("tool-checkov",
+                 "Terraform/HCL, CloudFormation, Kubernetes, CI workflow, YAML, JSON, Bicep, and Dockerfile configurations",
+                 predicate=lambda path: path.suffix.lower() in CHECKOV_CONFIG_SUFFIXES or _is_dockerfile(path)),
     InputSupport("tool-trivy", "Terraform/HCL files and Dockerfiles",
                  predicate=lambda path: path.suffix.lower() in IAC_SUFFIXES or _is_dockerfile(path)),
     InputSupport("tool-zizmor", "GitHub Actions workflow files", predicate=_is_github_workflow),

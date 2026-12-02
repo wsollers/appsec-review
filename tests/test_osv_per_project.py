@@ -253,6 +253,8 @@ def test_evidence_collection_settings_are_typed_and_validated() -> None:
                               ({"osv_memory": "65g"}, "between 512m and 64g"),
                               ({"osv_max_lockfiles_per_invocation": 0}, "osv_max_lockfiles"),
                               ({"osv_max_lockfiles_per_invocation": True}, "osv_max_lockfiles"),
+                              ({"cppcheck_max_files_per_invocation": 0}, "cppcheck_max_files"),
+                              ({"cppcheck_max_files_per_invocation": True}, "cppcheck_max_files"),
                               ({"tool_retries": 4}, "tool_retries"),
                               ({"osv_mem": "3g"}, "unknown settings")):
         with pytest.raises(ValueError, match=message):

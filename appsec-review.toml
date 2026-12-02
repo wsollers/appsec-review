@@ -2687,6 +2687,7 @@ max_findings_per_scope = 5000
 # scanner limit. One invocation runs per target project, at most this many lockfiles each.
 osv_memory = "3g"
 osv_max_lockfiles_per_invocation = 50
+cppcheck_max_files_per_invocation = 160
 
 [jobs.job_evidence_collection.steps.secrets]
 workers = 1
