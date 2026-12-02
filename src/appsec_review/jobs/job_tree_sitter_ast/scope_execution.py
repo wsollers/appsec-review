@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+import ctypes
 from dataclasses import asdict
+import gc
 import hashlib
 import json
 from pathlib import Path
+import threading
 from typing import Any
 
 from appsec_review.config.first_party import job_dispositions
@@ -23,6 +26,33 @@ from .normalize import NORMALIZER_SCHEMA, attest_reused_shard, normalize_scope, 
 
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
 SCHEMA = "appsec-review/tree-sitter-ast/1"
+MAX_CONCURRENT_NORMALIZATIONS = 1
+_NORMALIZATION_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_NORMALIZATIONS)
+
+
+def _resolve_malloc_trim() -> Callable[[int], int] | None:
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        trim = getattr(libc, "malloc_trim", None)
+        if trim is not None:
+            trim.argtypes = [ctypes.c_size_t]
+            trim.restype = ctypes.c_int
+            return trim
+    except Exception:
+        return None
+    return None
+
+
+_MALLOC_TRIM = _resolve_malloc_trim()
+
+
+def _release_unused_heap() -> None:
+    gc.collect()
+    if _MALLOC_TRIM is not None:
+        try:
+            _MALLOC_TRIM(0)
+        except Exception:
+            pass
 
 
 def _write_container_request(scratch: Path, request: Mapping[str, Any]) -> Path:
@@ -156,28 +186,57 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
     output_path = scratch / "output.json"
     if not output_path.is_file():
         raise ValueError("Tree-sitter container omitted its declared output")
-    container_output = json.loads(output_path.read_text(encoding="utf-8"))
-    _validate_container_output(container_output, scope=scope, grammar=grammar,
-        asset_lock=loaded["asset_lock"], image_id=loaded["image_id"],
-        execution_image_id=execution.image_id)
-    parsed_files = [item for item in scope.files if any(
-        record.get("path") == item["path"] and record.get("status") != "TRUNCATED"
-        for record in container_output.get("records", ()))]
-    source_bytes = ({item["path"]: generated_bytes[item["path"]] for item in parsed_files} if generated else
-                    _read_scope_sources(unit, parsed_files, limits))
-    artifact, identity, counts = normalize_scope(run_root=unit.job.run_root,
-        target_snapshot=unit.job.source_fingerprint, scope=scope, grammar=grammar,
-        fingerprint=fingerprint, container_output=container_output,
-        producer={"job": "job_tree_sitter_ast", "scope_id": scope.scope_id,
-                  "language": scope.language, "image_id": execution.image_id, "grammar": asdict(grammar),
-                  "cfg_builder": cfg_builder},
-        artifact_path=artifact_path, index_path=index_path,
-        source_bytes=source_bytes,
-        dispositions=job_dispositions(settings),
-        cfg_dir=unit.job.run_root / "data" / "treesitter" / "cfg" / unit.job.attempt_id / fingerprint)
+    with _NORMALIZATION_SEMAPHORE:
+        container_output: Any = None
+        source_bytes: dict[str, bytes] | None = None
+        try:
+            with output_path.open("rb") as output_stream:
+                container_output = json.load(output_stream)
+            _validate_container_output(container_output, scope=scope, grammar=grammar,
+                asset_lock=loaded["asset_lock"], image_id=loaded["image_id"],
+                execution_image_id=execution.image_id)
+            parsed_paths = {
+                record.get("path")
+                for record in container_output.get("records", ())
+                if record.get("status") != "TRUNCATED"
+            }
+            parsed_files = [item for item in scope.files if item["path"] in parsed_paths]
+            source_bytes = (
+                {item["path"]: generated_bytes[item["path"]] for item in parsed_files}
+                if generated
+                else _read_scope_sources(unit, parsed_files, limits)
+            )
+            generated_bytes.clear()
+            measurement.record_output(unit.job.run_root, container_output)
+            artifact, identity, counts = normalize_scope(
+                run_root=unit.job.run_root,
+                target_snapshot=unit.job.source_fingerprint,
+                scope=scope,
+                grammar=grammar,
+                fingerprint=fingerprint,
+                container_output=container_output,
+                producer={
+                    "job": "job_tree_sitter_ast",
+                    "scope_id": scope.scope_id,
+                    "language": scope.language,
+                    "image_id": execution.image_id,
+                    "grammar": asdict(grammar),
+                    "cfg_builder": cfg_builder,
+                },
+                artifact_path=artifact_path,
+                index_path=index_path,
+                source_bytes=source_bytes,
+                dispositions=job_dispositions(settings),
+                cfg_dir=unit.job.run_root / "data" / "treesitter" / "cfg" / unit.job.attempt_id / fingerprint,
+                consume_input=True,
+            )
+        finally:
+            container_output = None
+            source_bytes = None
+            generated_bytes.clear()
+            _release_unused_heap()
     counts_dict = dict(counts)
     cfg_artifacts = counts_dict.pop("cfg_artifacts", None)
-    measurement.record_output(unit.job.run_root, container_output)
     result = {"schema": SCHEMA, "scope_id": scope.scope_id, "project_id": scope.project_id,
               "translation_scope_id": scope.translation_scope_id, "language": scope.language,
               "fingerprint": fingerprint, "grammar": asdict(grammar), "artifact": artifact,

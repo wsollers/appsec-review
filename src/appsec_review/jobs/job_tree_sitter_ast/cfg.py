@@ -14,11 +14,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
-from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
+from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.atomic import timed_fsync
 
 CFG_SCHEMA = "appsec-review/tree-sitter-cfg/1"
 CFG_BUILDER_IDENTITY = "appsec-review/tree-sitter-cfg-builder/1"
@@ -616,6 +619,12 @@ class FunctionCfg:
     @property
     def guard_count(self) -> int:
         return sum(1 for node in self.nodes if node.guard_polarity is not None)
+
+    def release_ast_maps(self) -> None:
+        """Drop transient AST-ordinal lookup tables once AST/CFG indexing finishes."""
+        self.dominators.clear()
+        self.ordinal_to_node_id.clear()
+        self.ordinal_guard_dominators.clear()
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -1764,6 +1773,29 @@ def synthesize_file_cfg(
     )
 
 
+def _atomic_stream_jsonl(path: Path, records: Iterator[Mapping[str, Any]]) -> int:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    count = 0
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            for record in records:
+                stream.write(json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+                stream.write(b"\n")
+                count += 1
+            stream.flush()
+            timed_fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return count
+
+
 def write_scope_cfg_artifacts(
     *,
     run_root: Path,
@@ -1773,6 +1805,7 @@ def write_scope_cfg_artifacts(
     grammar: str,
     target_snapshot: str,
     file_results: Sequence[FileCfgResult],
+    consume_results: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Write ``cfg-nodes.jsonl``, ``cfg-edges.jsonl``, and ``cfg-manifest.json`` under ``cfg_dir``."""
     cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -1780,8 +1813,6 @@ def write_scope_cfg_artifacts(
     edges_path = cfg_dir / "cfg-edges.jsonl"
     manifest_path = cfg_dir / "cfg-manifest.json"
 
-    node_lines: list[bytes] = []
-    edge_lines: list[bytes] = []
     fn_summaries: list[dict[str, Any]] = []
     langs: set[str] = set()
 
@@ -1791,17 +1822,25 @@ def write_scope_cfg_artifacts(
             langs.add(fres.language)
         for fn in fres.functions:
             fn_summaries.append(fn.to_summary())
-            for cnode in fn.nodes:
-                node_lines.append(
-                    json.dumps(cnode.to_jsonl_record(), sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
-                )
-            for cedge in fn.edges:
-                edge_lines.append(
-                    json.dumps(cedge.to_jsonl_record(), sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
-                )
 
-    atomic_bytes(nodes_path, b"".join(node_lines))
-    atomic_bytes(edges_path, b"".join(edge_lines))
+    def _iter_node_records() -> Iterator[Mapping[str, Any]]:
+        for fres in ordered_files:
+            for fn in fres.functions:
+                for cnode in fn.nodes:
+                    yield cnode.to_jsonl_record()
+                if consume_results:
+                    fn.nodes.clear()
+
+    def _iter_edge_records() -> Iterator[Mapping[str, Any]]:
+        for fres in ordered_files:
+            for fn in fres.functions:
+                for cedge in fn.edges:
+                    yield cedge.to_jsonl_record()
+                if consume_results:
+                    fn.edges.clear()
+
+    nodes_emitted = _atomic_stream_jsonl(nodes_path, _iter_node_records())
+    edges_emitted = _atomic_stream_jsonl(edges_path, _iter_edge_records())
 
     def _ref(p: Path) -> dict[str, Any]:
         return {
@@ -1815,8 +1854,8 @@ def write_scope_cfg_artifacts(
     guards_count = sum(int(item["guard_count"]) for item in fn_summaries)
     counts = {
         "cfg_functions_built": len(fn_summaries),
-        "cfg_nodes_emitted": len(node_lines),
-        "cfg_edges_emitted": len(edge_lines),
+        "cfg_nodes_emitted": nodes_emitted,
+        "cfg_edges_emitted": edges_emitted,
         "cfg_guards_classified": guards_count,
         "cfg_languages": sorted(langs),
         "cfg_partial_functions": sum(bool(item["gaps"]) for item in fn_summaries),
