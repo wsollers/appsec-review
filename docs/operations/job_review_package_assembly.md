@@ -970,7 +970,7 @@ The [handler](../../src/appsec_review/jobs/job_review_package_assembly/job.py) c
    original observations and source locations. Attach only matching metrics, build facts, safe
    commands, tags and compiled-function context.
 4. Emit one `document_hunt` package per accepted document-context fact. Keep its anchor and at
-   most 63 additional document records, with an explicit omission count and implementation-mapping
+   most 99 additional document records, with an explicit omission count and implementation-mapping
    obligation. Document statements remain hypotheses.
 5. Validate package membership and schema, write the validated admission projection, then publish
    canonical package files and manifest under the manifest's content hash.

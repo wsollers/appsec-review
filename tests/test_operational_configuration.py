@@ -314,6 +314,16 @@ def test_new_tunables_are_operationally_compatible_with_legacy_snapshots():
     before["jobs"]["job_owasp_control_assessment"]["settings"].pop("max_requests_per_turn", None)
     before["jobs"]["job_project_build"]["settings"].pop("repair_bounds", None)
     before["jobs"]["job_artifact_indexing"]["settings"].pop("max_artifacts", None)
+    for key in (
+        "max_scopes",
+        "max_units_per_scope",
+        "max_entry_points_per_package",
+        "max_sinks_per_package",
+        "max_guards_per_package",
+        "max_findings_per_package",
+        "max_dependencies_per_package",
+    ):
+        before["jobs"]["job_review_package_assembly"]["settings"].pop(key, None)
 
     # Identical defaults must yield zero operational changes against legacy snapshot.
     assert operational_changes(before, after) == []
@@ -386,7 +396,8 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
 
     assert loaded.job("job_target_analysis_plan").settings["feedback"]["min_documents"] == 1
     assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 256
-    assert loaded.job("job_review_package_assembly").settings["max_scopes"] == 500
+    assert loaded.job("job_review_package_assembly").settings["max_scopes"] == 5000
+    assert loaded.job("job_review_package_assembly").settings["max_guards_per_package"] == 500
     assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 10000
     assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 5000
     assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 16384

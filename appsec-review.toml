@@ -1238,13 +1238,13 @@ workers = 1
 
 [jobs.job_review_package_assembly.settings]
 max_page_size = 20
-max_scopes = 500
-max_units_per_scope = 24
-max_entry_points_per_package = 64
-max_sinks_per_package = 96
-max_guards_per_package = 64
-max_findings_per_package = 96
-max_dependencies_per_package = 64
+max_scopes = 5000
+max_units_per_scope = 500
+max_entry_points_per_package = 100
+max_sinks_per_package = 200
+max_guards_per_package = 500
+max_findings_per_package = 100
+max_dependencies_per_package = 500
 
 [jobs.job_review_package_assembly.steps.publication]
 workers = 1
