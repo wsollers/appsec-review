@@ -395,7 +395,7 @@ def builder_service_image_pins(path: Path) -> list[dict[str, Any]]:
 
 def _sign_all_pinned(openssl: OpenSSL, private_key: Path, signatures_dir: Path,
                      pins: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    resolved: dict[str, str | Exception] = {}
+    resolved: dict[tuple[str | None, str], str | Exception] = {}
     signed: dict[str, str] = {}
     results = []
     for pin in pins:
@@ -410,12 +410,17 @@ def _sign_all_pinned(openssl: OpenSSL, private_key: Path, signatures_dir: Path,
             row["error"] = "the catalog image has no image_id pin; sign it explicitly with sign-image REFERENCE"
             continue
         reference = tag if tag is not None else pinned
-        if reference not in resolved:
+        context = pin.get("docker_context")
+        if context:
+            row["docker_context"] = context
+        key = context, reference
+        if key not in resolved:
             try:
-                resolved[reference] = _inspect(reference)
+                resolved[key] = (inspect_image_id(reference, runner=_inspect_runner, docker_context=context)
+                                 if context else _inspect(reference))
             except SignatureVerificationError as error:
-                resolved[reference] = error
-        local = resolved[reference]
+                resolved[key] = error
+        local = resolved[key]
         if isinstance(local, Exception):
             if tag is None and _PREINSTALLED_SOURCE.search(pin["source"]) and _ABSENT_IMAGE.search(str(local)):
                 row["status"] = "skipped_absent"

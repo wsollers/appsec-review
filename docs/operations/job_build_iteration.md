@@ -17,6 +17,9 @@ retains immutable request, receipt and completion evidence. It refuses arbitrary
 commands, an unclaimed request, or a mutable ledger entry as proof of successful compilation;
 the language-build parent owns review-facing publication.
 
+The [Windows build lane](windows-msvc-build.md) is a native build dispatch, not a second
+Dagster graph or a general remote-shell operation.
+
 <!-- generated:begin job=job_build_iteration -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract

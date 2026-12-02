@@ -10,6 +10,7 @@ from appsec_review.applicability import (
     ApplicabilityAction, ApplicabilityDecision, FACTS_SCHEMA, ProcessingFeature,
     ProjectProcessingFacts, SourceArtifactIdentity, evaluate_applicability,
 )
+from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.storage import canonical_json
 from appsec_review.swift_policy import SWIFT_ENABLED_GAP, SWIFT_KNOWN_GAP
 
@@ -327,6 +328,9 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
             covered_paths.update(item["path"] for item in selected)
             continue
         covered_paths.update(item["path"] for item in selected)
+        if uses_windows_container(receipt):
+            gaps.append(f"{build_unit}/{language}: Windows MSVC CodeQL extraction is not commissioned")
+            continue
         if language not in inventory:
             gaps.append(f"{build_unit}/{language}: pinned runtime did not report the required extractor")
             continue

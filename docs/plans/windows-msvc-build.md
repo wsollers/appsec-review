@@ -1,15 +1,29 @@
 ---
 title: "Deliver native Windows/MSVC builds"
-kind: "design"
+kind: "architecture"
 subsystem: "target acquisition and build"
-status: "implementation plan"
-jobs: ["job_project_build", "job_language_build", "job_debug_symbol_indexing"]
+status: "current"
+jobs: ["job_debug_symbol_indexing", "job_image_pin_verification", "job_language_build", "job_project_build"]
+last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Deliver native Windows/MSVC builds
 
 T-041, T-042 and T-043 cover the executor, Windows tooling and capture. The first
 deliverable is a single admitted Visual C++ project producing a Windows x64 PE
 and native PDB. This is a build capability, not a change to the review host OS.
+
+```mermaid
+flowchart LR
+    settings["Operator's frozen MSVC profile"] --> pins["Verify image on Windows daemon"]
+    plan["Accepted graph and project descriptor"] --> project["job_project_build: select and bind"]
+    pins --> project
+    project --> language["job_language_build: dispatch once"]
+    language --> worker["Disposable Windows container: MSBuild + cl.exe"]
+    worker --> receipt["Validate result, PE and protected binlog"]
+    receipt --> artifacts["Accepted language-build artifacts"]
+    artifacts --> symbols["MSVC symbol lane: verify PE/PDB association"]
+    worker -. "failed build or incomplete evidence" .-> gaps["Named gaps"]
+```
 
 1. **Authority.** Linux retains planning, admission, publication and indexing.
    Keep the existing graph and native family. Start with one captured `.vcxproj`

@@ -6,6 +6,18 @@ import re
 from typing import Any
 
 
+def uses_windows_container(record: Mapping[str, Any]) -> bool:
+    image = record.get("image")
+    return isinstance(image, Mapping) and image.get("executor_kind") == "windows-container"
+
+
+def windows_context(value: object) -> str:
+    if (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", value)
+            or value in {"default", "desktop-linux"}):
+        raise ValueError("windows_msvc requires a dedicated Windows Docker context")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class WindowsMsvcProfile:
     docker_context: str
@@ -18,7 +30,6 @@ class WindowsMsvcProfile:
 
     def __post_init__(self) -> None:
         fields = {
-            "docker_context": r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}",
             "image_tag": r"[a-z0-9][a-z0-9./:_-]{0,254}",
             "image_id": r"sha256:[a-f0-9]{64}",
             "toolset_version": r"14\.[0-9]{1,3}\.[0-9]{1,6}",
@@ -30,8 +41,7 @@ class WindowsMsvcProfile:
             value = getattr(self, field)
             if not isinstance(value, str) or not re.fullmatch(pattern, value):
                 raise ValueError(f"invalid windows_msvc.{field}")
-        if self.docker_context in {"default", "desktop-linux"}:
-            raise ValueError("windows_msvc requires a dedicated Windows Docker context")
+        windows_context(self.docker_context)
 
 
 def parse_windows_msvc(value: Any) -> WindowsMsvcProfile | None:

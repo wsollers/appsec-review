@@ -8,7 +8,9 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Windows host build runner
 
-Status: scripts implemented and proven on a canary; pipeline integration not started.
+Status: developer diagnostic; not the pipeline executor. The
+[Windows build lane](../operations/windows-msvc-build.md) uses an isolated
+worker, not this script or its host-risk override.
 
 The Windows project builds and analyzes C/C++ natively on the Windows host that already runs the
 Dagster stack, with the Visual Studio toolchain installed on that host. This replaces the throwaway-VM
@@ -77,9 +79,9 @@ ASan, and `clang-cl`, each building and the two ASan builds referencing the runt
 
 ## Not done
 
-- **Pipeline integration.** The Dagster code location runs in a Linux container and cannot start a host
-  process. Integration needs a host-side service that accepts a run request, invokes the runner, and
-  returns the result and artifacts, and a Windows family in `job_language_build`.
+- **Direct host integration.** Deliberately excluded: Linux Dagster does not launch this script
+  under the Windows desktop user. The [isolated executor design](../plans/windows-msvc-build.md)
+  retains the native family and keeps host credentials outside target-controlled builds.
 - **Capture.** Linux builds record commands with `strace`. Here the build graph (`ninja -t commands`,
   MSBuild binary log) is the record; it does not capture commands a custom step runs outside the build
   tool.

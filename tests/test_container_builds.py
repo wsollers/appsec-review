@@ -599,11 +599,15 @@ def test_selected_ids_skips_manual_images_on_all_unless_include_manual() -> None
     manual_enabled = {
         item["id"]
         for item in catalog["images"]
-        if item.get("state") == "enabled" and item.get("manual")
+        if item.get("state") == "enabled" and item.get("manual") and item["architectures"] == ["linux/amd64"]
     }
     assert {"tool-report-latex", "tool-svf", "tool-joern"} <= manual_enabled
     assert default_all.isdisjoint(manual_enabled)
     assert with_manual - default_all == manual_enabled
+    assert "audit-buildenv-msvc" not in with_manual
+    with pytest.raises(ValueError, match="requires Windows provisioning"):
+        container_build.selected_ids(
+            container_build.parser().parse_args(["build", "audit-buildenv-msvc"]), catalog)
     explicit = container_build.selected_ids(
         container_build.parser().parse_args(["build", "tool-svf"]), catalog
     )

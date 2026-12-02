@@ -24,6 +24,8 @@ appsec-review start --target targets\customer --compiler-target clang
 `appsec/compiler_target=clang|msvc`. The default is `clang`; resume restores the
 frozen choice. The selector chooses the symbol reader, not the build-host OS or
 an MSVC installation.
+To build the input rather than only select its reader, configure the separate
+[Windows MSVC build profile](windows-msvc-build.md) before freezing the run.
 
 ## Managed reader environments
 

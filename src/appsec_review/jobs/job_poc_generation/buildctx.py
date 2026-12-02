@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from appsec_review.container_runtime.project_images import derived_base_image_id
+from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.indexing.build_facts import classify_command
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json, file_sha256
@@ -224,7 +225,7 @@ class AcceptedBuilds:
         except MissingBuild:
             return []
         receipts = sorted((item for item in accepted.get("receipts", ()) if isinstance(item, Mapping)
-                           and item.get("family") == "native"
+                           and item.get("family") == "native" and not uses_windows_container(item)
                            and item.get("terminal_status") in ACCEPTED_BUILD_STATUSES),
                           key=lambda item: str(item["build_unit_id"]))
         result = []
@@ -262,9 +263,13 @@ class AcceptedBuilds:
         # 2026-11-16-0003 lost every remediation plan and PoC to "no_native_build" because its only native
         # build carried 17 such gaps; the bound products are verified below and a missing one is still refused.
         receipts = sorted((item for item in accepted.get("receipts", ()) if isinstance(item, Mapping)
-                           and item.get("family") == "native" and _has_build_products(item)),
+                           and item.get("family") == "native" and not uses_windows_container(item)
+                           and _has_build_products(item)),
                           key=lambda item: str(item["build_unit_id"]))
         if not receipts:
+            if any(uses_windows_container(item) for item in accepted.get("receipts", ())
+                   if isinstance(item, Mapping)):
+                return Located(None, "MSVC build evidence does not authorize compile replay", "no_native_build")
             return Located(None, "the run has no successful accepted native build", "no_native_build")
         wanted = PurePosixPath(source_path).as_posix()
         contained = False

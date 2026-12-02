@@ -256,6 +256,10 @@ flowchart LR
 
 ## Process
 
+For an accepted [Windows MSVC dispatch](windows-msvc-build.md), this job owns the build
+and publishes the returned evidence. Consult the operator guide for supported project
+shapes, protected capture and the independent symbol-reader selection.
+
 Source: [handlers and generic executor](../../src/appsec_review/jobs/job_language_build/job.py),
 [capture reconciliation](../../src/appsec_review/jobs/job_language_build/capture.py),
 [JVM](../../src/appsec_review/jobs/job_language_build/jvm.py) and

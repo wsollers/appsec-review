@@ -43,7 +43,12 @@ be treated as one container lifecycle:
    `execute_captured` is used, surrounds that command with process capture and a post-command
    gitleaks scan.
 
-Independent native units now execute once in `job_project_build`, using the existing captured
+For an admitted standalone `Release|x64` Visual C++ project, the
+[Windows executor](../plans/windows-msvc-build.md) uses a separate Windows daemon and pinned
+MSVC toolchain. The MSBuild binary log is protected build evidence, not Linux `strace` or
+complete coverage of subprocesses. No Windows host process executes target source.
+
+Independent Linux native units now execute once in `job_project_build`, using the existing captured
 native adapter. Their accepted receipts bind the binary artifacts, workspace, compiler database
 and capture; `job_language_build` consumes them without rebuilding. Product-connected native
 units keep the shared-workspace iteration owner, as do the other non-Unity adapters. Standardized

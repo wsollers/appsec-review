@@ -1412,6 +1412,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             settings["build_selection"] = typed_settings.view()
             from .unity import parse_unity_build_settings
             parse_unity_build_settings(settings.get("unity"))
+            from .windows_msvc import parse_windows_msvc
+            parse_windows_msvc(settings.get("windows_msvc"))
             from appsec_review.jobs.job_project_build.repair import parse_build_repair_bounds
             parse_build_repair_bounds(settings.get("repair_bounds"))
         capture_override = settings.get("build_capture")

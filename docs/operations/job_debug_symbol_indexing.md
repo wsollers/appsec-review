@@ -206,6 +206,10 @@ owns the symbol/query contract. This job has no model dispatch.
 
 ### `extract`
 
+[Windows build receipts](windows-msvc-build.md) supply candidate bytes; the symbol lane
+still verifies the PE/PDB association. Neither a successful compile nor a shared basename
+establishes the match.
+
 1. `clang_dwarf` and `msvc_pdb`: each re-reads and verifies the frozen decision. The unselected
    lane returns domain status `SKIPPED` and terminal status `SKIPPED_NA`, with no index.
 2. The selected lane probes bounded accepted inputs, verifies their hashes and pairs binary/debug

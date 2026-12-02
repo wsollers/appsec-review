@@ -9,11 +9,9 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 48
-images: 34 tool images, four narrow shared runtime bases, and ten build environments (the shared
-native toolchain plus the C/C++, Go, Python, PHP, Rust/WebAssembly, Node/TypeScript, Android,
-Java/Kotlin and .NET
-buildenvs). An
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 49
+images: 34 tool images, four shared runtime bases, and eleven build environments including the
+[manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
 ## Moving forward, not reproducing
@@ -43,8 +41,10 @@ entry `deferred`.
 
 [`services/garnet/`](services/garnet/README.md) is also outside the catalog. It holds the Windows Nano
 Server build of the Garnet result-cache service, which an operator builds on a Windows-containers
-Docker host. The catalog lists only linux/amd64 images that `build.py` builds and the review
-launches, and this is neither. On Linux, Compose uses the upstream Garnet image pinned by digest.
+Docker host. This cache service is not a review build environment. On Linux, Compose uses the
+upstream Garnet image pinned by digest. The separately cataloged Windows MSVC image, unlike
+Garnet, is a review executor, but the Linux `build.py` never provisions it (even with
+`--include-manual`).
 
 ## Build and validation
 

@@ -8,7 +8,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Build environments
 
-Each enabled build environment is a language-only, non-root (`10001:10001`) image used by
+Each Linux build environment is a language-only, non-root (`10001:10001`) image used by
 `job_project_build` and `job_language_build`. None inherits the archived native-analysis omnibus or
 carries MCP/LSP payloads; analysis tooling lives in its own images.
 
@@ -21,6 +21,7 @@ change adds no image/profile asset pins, acquisition, provisioning or host probe
 | --- | --- | --- | --- |
 | `buildenv-native-toolchain` | `native-toolchain/` | gcc/g++ 13.3, clang/wasm-ld 18.1, make, pkg-config, python3, strace; build drivers CMake 3.28, Ninja 1.11, Meson 1.3, Autotools 2.71, libtool 2.4.7 (T-058) | base of the six native-toolchain families below |
 | `audit-buildenv-cpp` | `cpp/` | nothing more; clang is the default `CC`/`CXX` | `native` |
+| `audit-buildenv-msvc` | [`msvc/`](msvc/README.md) | private Windows Server Core, VS Build Tools and Windows SDK under `ContainerUser` | opt-in [Windows native lane](../../docs/operations/windows-msvc-build.md); separate daemon |
 | `audit-buildenv-go` | `go/` | + Go 1.23.1, `GOTOOLCHAIN=local` | `go` |
 | `audit-buildenv-python` | `python/` | + Python 3.12.3 headers, pip 24.0, venv | `python` |
 | `audit-buildenv-php` | `php/` | + PHP 8.3.6 CLI/dev (phpize, php-config), Composer 2.7.1 | `php` |

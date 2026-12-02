@@ -15,6 +15,8 @@ Turn accepted native build receipts, including captured native components of oth
 into compile/link provenance, Clang AST, LLVM IR, Infer diagnostics and binary-symbol indices.
 This job replays analysis over accepted materialized build inputs; it is not the original language
 build, a proof of complete compilation, or an adjudicator of scanner findings.
+A [Windows MSVC build](windows-msvc-build.md) can supply PE/PDB artifacts without supplying
+a Linux replay environment. This job keeps the affected project blocked with a coverage gap.
 
 <!-- generated:begin job=job_cpp_compiled_analysis -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

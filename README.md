@@ -9,6 +9,10 @@ result.
 For a one-page view of how a run works, from acquiring a pinned target to the final report, start
 with [`docs/overview.md`](docs/overview.md).
 
+For Windows C++ targets, see [building with native MSVC](docs/operations/windows-msvc-build.md).
+The opt-in build lane uses a separately provisioned Windows worker. Installing Visual Studio
+on the review host or selecting the PDB reader does not enable it.
+
 The repository is mid-rebuild. Repository-agent rules live only in [`AGENTS.md`](AGENTS.md), which
 governs. [`docs/agent-reader.md`](docs/agent-reader.md) is navigation for agents and adds no rules;
 the architecture index is [`docs/architecture/README.md`](docs/architecture/README.md).

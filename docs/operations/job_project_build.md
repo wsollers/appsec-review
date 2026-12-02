@@ -259,6 +259,10 @@ flowchart LR
 
 ## Process
 
+The [Windows native build profile](windows-msvc-build.md) selects an isolated MSVC executor for
+a supported Visual C++ project. Project preparation pins the descriptor and toolchain for
+`job_language_build`; it does not derive a Linux project image or build the project twice.
+
 Source: [handlers](../../src/appsec_review/jobs/job_project_build/job.py),
 [native enforcement](../../src/appsec_review/jobs/job_project_build/enforcement.py) and
 [project-image resolver](../../src/appsec_review/container_runtime/project_images.py).

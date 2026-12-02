@@ -16,6 +16,8 @@ configured query profiles, retain native SARIF observations and optionally expor
 facts. Scanner results are review inputs, not confirmed vulnerabilities. Zero observations,
 unavailable extractors and disabled or seed-limited exports do not establish clean or complete
 target coverage.
+An accepted [Windows MSVC build](windows-msvc-build.md) is not a commissioned Windows
+CodeQL extractor. The planner records the gap instead of attempting Linux replay.
 
 <!-- generated:begin job=job_codeql_analysis -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

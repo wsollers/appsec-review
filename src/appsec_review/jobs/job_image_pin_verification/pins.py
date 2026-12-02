@@ -14,6 +14,7 @@ from appsec_review.config.host_pins import (
     HostPins, IMAGE_ID, configuration_image_settings, host_pins_path, image_settings,
     parse_host_pins, serialize_host_pins,
 )
+from appsec_review.config.windows_msvc import windows_context
 from appsec_review.container_runtime.build_executor import Runner
 from appsec_review.runtime.selection import resolved_job_is_enabled
 
@@ -23,6 +24,13 @@ CATALOG_PREFIX = f"{CATALOG.as_posix()} images."
 INSPECT_TIMEOUT_SECONDS = 60
 _ABSENT = re.compile(r"no such (image|object)", re.IGNORECASE)
 PASSING = frozenset({"matched", "present"})
+_MSVC_PIN = "jobs.job_project_build.settings.windows_msvc.image_id"
+
+
+def _context_fields(source: str, settings: Mapping[str, Any]) -> dict[str, str]:
+    if source != _MSVC_PIN:
+        return {}
+    return {"docker_context": windows_context(settings.get("docker_context"))}
 
 
 class PinUpdateError(ValueError):
@@ -45,7 +53,8 @@ def configured_pins(catalog_images: Sequence[Mapping[str, Any]],
                     dict(job), f"jobs.{job_id}"):
                 image_id = settings.get(id_key)
                 if isinstance(image_id, str):
-                    pins.append({"source": source, "tag": tag, "image_id": image_id})
+                    pins.append({"source": source, "tag": tag, "image_id": image_id,
+                                 **_context_fields(source, settings)})
             if job_id == "job_codeql_analysis":
                 runtimes = _preinstalled_runtimes(job.get("settings", {}).get("preinstalled_runtimes"))
                 for index, runtime in enumerate(runtimes):
@@ -62,8 +71,10 @@ def configured_pins(catalog_images: Sequence[Mapping[str, Any]],
     return pins
 
 
-def inspect_image(runner: Runner, tag: str) -> dict[str, Any]:
-    argv = ("docker", "image", "inspect", tag, "--format", "{{.Id}}")
+def inspect_image(runner: Runner, tag: str, *, docker_context: str | None = None) -> dict[str, Any]:
+    context = ("--context", windows_context(docker_context)) if docker_context is not None else ()
+    argv = (("docker", *context, "image", "inspect", "--format", "{{.Id}}", "--", tag) if context
+            else ("docker", "image", "inspect", tag, "--format", "{{.Id}}"))
     try:
         code, stdout, stderr, timed_out = runner(argv, INSPECT_TIMEOUT_SECONDS)
     except OSError as exc:
@@ -82,14 +93,16 @@ def inspect_image(runner: Runner, tag: str) -> dict[str, Any]:
 
 
 def verify_pins(pins: Sequence[Mapping[str, Any]], runner: Runner) -> list[dict[str, Any]]:
-    resolved: dict[str, dict[str, Any]] = {}
+    resolved: dict[tuple[str | None, str], dict[str, Any]] = {}
     results = []
     for pin in pins:
         tag = str(pin["tag"]) if pin["tag"] is not None else None
         reference = tag if tag is not None else pin["image_id"]
-        if reference not in resolved:
-            resolved[reference] = inspect_image(runner, reference)
-        local = resolved[reference]
+        context = pin.get("docker_context")
+        key = (context, reference)
+        if key not in resolved:
+            resolved[key] = inspect_image(runner, reference, docker_context=context)
+        local = resolved[key]
         if local["state"] != "present":
             status = local["state"]
         elif pin.get("image_id") is None:
@@ -98,7 +111,7 @@ def verify_pins(pins: Sequence[Mapping[str, Any]], runner: Runner) -> list[dict[
             status = "matched" if local["resolved_image_id"] == pin["image_id"] else "mismatched"
         results.append({"source": pin["source"], "tag": tag, "image_id": pin.get("image_id"),
                         "resolved_image_id": local["resolved_image_id"], "status": status,
-                        "detail": local["detail"]})
+                        "detail": local["detail"], **({"docker_context": context} if context else {})})
     return results
 
 
@@ -110,6 +123,8 @@ def describe(result: Mapping[str, Any]) -> str:
     else:
         resolved = str(result["resolved_image_id"])
     reference = f"tag {result['tag']}" if result["tag"] is not None else f"image {result['image_id']}"
+    if result.get("docker_context"):
+        reference += f" on Docker context {result['docker_context']}"
     return (f"{result['source']}: {reference} pinned {result['image_id'] or '<unpinned>'} "
             f"resolved {resolved}")
 
@@ -131,11 +146,17 @@ def update_pins(*, config_path: Path, catalog_path: Path, write: bool, runner: R
             "images": {}, "preinstalled_runtimes": []}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise PinUpdateError(f"cannot read the pins: {type(exc).__name__}: {exc}") from exc
-    tags = {item["tag"] for item in images if item.get("state") == "enabled"
-            and (include_manual or item.get("manual") is not True)}
-    tags.update(tag for _, _, _, tag in configuration_image_settings(document))
-    pins = [{"source": f"host-pins.images[{json.dumps(tag)}]", "tag": tag,
-             "image_id": previous["images"].get(tag)} for tag in sorted(tags)]
+    # Host-pins/1 keys by tag, so a tag must not refer to two different daemons.
+    contexts: dict[str, dict[str, str]] = {
+        item["tag"]: {} for item in images if item.get("state") == "enabled"
+        and (include_manual or item.get("manual") is not True)
+        and item.get("architectures") != ["windows/amd64"]}
+    for source, settings, _, tag in configuration_image_settings(document):
+        context = _context_fields(source, settings)
+        if contexts.setdefault(tag, context) != context:
+            raise PinUpdateError(f"{tag} selects more than one Docker daemon; use unique image tags")
+    pins = [{"source": f"host-pins.images[{json.dumps(tag)}]", "tag": tag, **contexts[tag],
+             "image_id": previous["images"].get(tag)} for tag in sorted(contexts)]
     results = verify_pins(pins, runner)
     failures = [describe(row) for row in results if row["status"] in {"missing", "inspect_failed"}]
     bindings = {row["tag"]: row["resolved_image_id"] for row in results

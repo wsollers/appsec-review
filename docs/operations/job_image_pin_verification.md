@@ -11,10 +11,12 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 
 ## Purpose
 
-Do the images selected by the frozen review configuration resolve on this daemon to their
+Do the images selected by the frozen review configuration resolve on their selected daemon to their
 expected identities? This pre-intake gate publishes expected/observed image bindings and stops
 on missing, moved or uninspectable images. It does not build, pull or re-pin images, prove tool
 behavior, or substitute an image-ID comparison for signature verification.
+With the [optional Windows build profile](windows-msvc-build.md), the MSVC tag is inspected
+on its named Docker context, never by looking up a same-named image on the Linux daemon.
 
 <!-- generated:begin job=job_image_pin_verification -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -103,7 +105,7 @@ The operator-owned [host binding procedure](image-pin-verification.md) and
 
 ### `verification`
 
-1. Inspect each distinct tag or exact ID once through `inspect_image`, using its fixed command
+1. Inspect each distinct (Docker context, tag or exact ID) once through `inspect_image`, using its fixed command
    timeout. Preserve separate results for references sharing an inspection argument, including
    different declaration fields or tags expecting different IDs.
 2. Classify valid daemon output as `matched`, `mismatched`, or `present` when the selected
@@ -130,6 +132,7 @@ flowchart LR
   select --> plan["image-pin-plan.json"]
   plan --> inspect["verification.inspect_images"]
   daemon["docker image inspect"] --> inspect
+  windows["Selected MSVC tag: docker --context WINDOWS image inspect"] --> inspect
   inspect --> record["image-pin-verification.json"]
   inspect -. "producer_blocked; retryable=True" .-> failure["ImagePinVerificationFailed"]
   record --> publish["publication.publish_handoff"]

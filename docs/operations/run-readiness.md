@@ -185,6 +185,6 @@ why; steps 6–8 are run by hand.
 
 ## Out of scope
 
-Windows build containers (MSVC image, compile capture, the Windows native host: T-041, T-042, T-043,
-T-049) are not needed for a Linux target and are not part of readiness. The first runs are
-Linux-only; the Windows family follows once the loop works on Linux.
+Default Linux readiness neither requires nor commissions a Windows worker. If the
+[MSVC build profile](windows-msvc-build.md) is explicitly enabled, pin verification checks its
+Windows context as well. This does not establish a successful Windows build or complete capture.

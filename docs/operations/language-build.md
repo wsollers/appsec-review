@@ -38,7 +38,10 @@ requirement. Unsupported native containers/closure and Go PE build settings rema
 `job_build_environment_analysis` handoff and artifact, declared as operational inputs in the
 language-build contract (and inherited by internal build iterations). These declarations admit
 the pinned read; they do not turn advisory environment facts into compiler proof.
-The current execution implementations include Linux native, Rust/Cargo, JVM/Java/Kotlin, Go,
+The optional [native MSVC lane](windows-msvc-build.md) consumes a Windows-specific project
+dispatch. A Windows compile and protected MSBuild log do not imply Linux compiler capture,
+CodeQL readiness, or that a PDB matches a particular PE.
+The other execution implementations include Linux native, Rust/Cargo, JVM/Java/Kotlin, Go,
 Node/JavaScript/TypeScript, Python packaging, PHP/Composer, Linux-capable .NET SDK projects and
 solutions, and WebAssembly output producers. Accepted Windows-only and .NET Framework projects
 publish explicit `NOT_APPLICABLE` receipts.

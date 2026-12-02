@@ -97,6 +97,22 @@ probe_argv = ["/bin/sh", "-c", "java -version && GRADLE_USER_HOME=/tmp/gradle GR
 probe_expect = ["openjdk version \"17.", "Gradle 8.9", "10001"]
 purpose = "Pinned non-root Android Gradle application build and capture environment."
 [[images]]
+id = "audit-buildenv-msvc"
+state = "enabled"
+manual = true
+kind = "buildenv"
+version = "msbuild-x64-1"
+tag = "audit-buildenv-msvc:local"
+context = "containers/buildenv/msvc"
+dockerfile = "Dockerfile"
+architectures = ["windows/amd64"]
+dependencies = []
+license = "Operator-licensed Microsoft Visual Studio Build Tools and Windows SDK"
+license_source = "Operator's private offline layout and Server Core base license"
+provenance = "Operator-provisioned Windows image; no Visual Studio binaries or machine-specific pins in Git"
+purpose = "Isolated Windows x64 MSBuild executor. Provision separately on the configured Windows daemon; not part of Linux --all."
+
+[[images]]
 id = "buildenv-native-toolchain"
 state = "enabled"
 kind = "buildenv"

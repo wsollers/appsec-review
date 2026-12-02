@@ -272,6 +272,9 @@ def _validate_context(workspace: BuildWorkspace, context: ReplayContext,
         raise ReplayRefused("graph_mismatch", "structural graph or source changed")
     from appsec_review.jobs.build_topology_artifacts import guard_action
     failed_request = _read(workspace.run_dir, failure["request"])
+    from appsec_review.config.windows_msvc import uses_windows_container
+    if uses_windows_container(failed_request["dispatch"]):
+        raise ReplayRefused("unsupported_executor", "Windows MSVC builds do not support detached recipe replay")
     try:
         guard_action(workspace.run_dir, failed_request["dispatch"], graph=graph, releases=context.releases)
     except ValueError as error:
