@@ -459,11 +459,6 @@ def link_piece_threats(
         if not pids:
             for eid in threat.element_ids:
                 pids.update(elem_pieces.get(eid, ()))
-        else:
-            for eid in threat.element_ids:
-                pids.update(elem_pieces.get(eid, ()) & {
-                    pid for bid in threat.boundary_ids for pid in boundary_pieces.get(bid, ())
-                })
         for pid in pids:
             if pid in matched_by_piece:
                 matched_by_piece[pid].append(threat)
@@ -617,13 +612,17 @@ def project_piece_documents(
         closed_elem_ids.add(f["source"])
         closed_elem_ids.add(f["target"])
     for bid in kept_boundary_ids:
-        closed_elem_ids.update(boundaries_by_id[bid]["inside"])
+        b_inside = boundaries_by_id[bid]["inside"]
+        if not any(m in closed_elem_ids for m in b_inside):
+            closed_elem_ids.update(b_inside)
     for tid in kept_threat_ids:
         closed_elem_ids.update(threats_by_id[tid]["element_ids"])
     for epid in kept_ep_ids:
         closed_elem_ids.add(eps_by_id[epid]["process"])
     for aid in kept_asset_ids:
-        closed_elem_ids.update(assets_by_id[aid]["held_by"])
+        a_holders = assets_by_id[aid]["held_by"]
+        if not any(h in closed_elem_ids for h in a_holders):
+            closed_elem_ids.update(a_holders)
 
     kept_actor_ids: set[str] = set()
     for eid in list(closed_elem_ids):

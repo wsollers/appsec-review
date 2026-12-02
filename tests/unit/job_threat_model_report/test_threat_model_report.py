@@ -134,7 +134,7 @@ def _sample_threat_model_bundle(
                 "build_unit_id": "bu:rsync",
                 "artifact_path": "rsync",
                 "component_ids": ("comp:rsync",),
-                "source_paths": ("authenticate.c", "receiver.c", "flist.c"),
+                "source_paths": ("authenticate.c", "receiver.c", "flist.c", "socket.c"),
                 "source_roots": ("",),
                 "built": True,
             },
@@ -585,3 +585,26 @@ def test_job_runner_rejects_tampered_upstream_dfd_artifact(tmp_path: Path) -> No
             upstream_handoffs={TM_JOB: tm_sha},
         )
 
+
+def test_decomposed_subsystem_enclosing_process_boundary_validates_and_isolates_pieces() -> None:
+    bundle = _sample_threat_model_bundle("2026-11-30-0001")
+    dfd_doc = bundle["dfd"]
+    proc_names = [e["name"] for e in dfd_doc["elements"] if e["kind"] == "process"]
+    assert any("Authentication and Session" in name for name in proc_names)
+    assert any("Storage and File Transfer" in name for name in proc_names)
+
+    enclosing = [
+        b for b in dfd_doc["boundaries"]
+        if b["kind"] == "process" and "Application process boundary enclosing rsync" in b.get("name", "")
+    ]
+    assert len(enclosing) == 1
+    pbid = enclosing[0]["id"]
+    assert len(enclosing[0]["inside"]) >= 2
+    assert any(pbid in f["crosses"] for f in dfd_doc["flows"])
+
+    # Authentication and data_storage piece projections validate cleanly and isolate their own subsystem
+    pieces_by_kind = {p["kind"]: p for p in bundle["pieces"]}
+    auth_procs = [e["name"] for e in pieces_by_kind["authentication"]["dfd"]["elements"] if e["kind"] == "process"]
+    storage_procs = [e["name"] for e in pieces_by_kind["data_persistence"]["dfd"]["elements"] if e["kind"] == "process"]
+    assert auth_procs == ["rsync: Authentication and Session"]
+    assert storage_procs == ["rsync: Storage and File Transfer"]

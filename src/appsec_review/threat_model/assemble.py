@@ -1854,23 +1854,44 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             if bkind in {BoundaryKind.STORAGE, BoundaryKind.SUBSYSTEM} and bid not in raw_boundaries:
                 raw_boundaries[bid] = Boundary(bid, bkind, (pid,), bbasis, bev, bname)
 
+    enclosing_crosses_by_flow: dict[str, list[str]] = {}
     for dgroup in decomposed_groups:
         surviving_subs = tuple(sorted(
             elements[sub_key].id for sub_key in dgroup.subsystem_keys if sub_key in elements
         ))
         if len(surviving_subs) >= 2:
-            pbid = element_id("tb", {"process_group": dgroup.parent_id, "kind": BoundaryKind.PROCESS.value})
-            raw_boundaries.setdefault(
-                pbid,
-                Boundary(
+            surviving_set = set(surviving_subs)
+            crossing_group_flows = [
+                f for f in flows
+                if (f.source in surviving_set) != (f.target in surviving_set)
+            ]
+            if crossing_group_flows:
+                pbid = element_id("tb", {"process_group": dgroup.parent_id, "kind": BoundaryKind.PROCESS.value})
+                group_ev = bounded_evidence(
+                    (*dgroup.evidence, *(item for flow in crossing_group_flows for item in flow.evidence)),
+                    limit,
+                )
+                raw_boundaries.setdefault(
                     pbid,
-                    BoundaryKind.PROCESS,
-                    surviving_subs,
-                    dgroup.basis,
-                    dgroup.evidence,
-                    f"Application process boundary enclosing {dgroup.parent_name}",
-                ),
-            )
+                    Boundary(
+                        pbid,
+                        BoundaryKind.PROCESS,
+                        surviving_subs,
+                        dgroup.basis,
+                        group_ev,
+                        f"Application process boundary enclosing {dgroup.parent_name}",
+                    ),
+                )
+                for flow in crossing_group_flows:
+                    enclosing_crosses_by_flow.setdefault(flow.id, []).append(pbid)
+
+    if enclosing_crosses_by_flow:
+        flows = [
+            replace(f, crosses=tuple(sorted(set(f.crosses) | set(enclosing_crosses_by_flow[f.id]))))
+            if f.id in enclosing_crosses_by_flow
+            else f
+            for f in flows
+        ]
 
     kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps)
     kept_boundary_ids = {b.id for b in kept_boundaries}
