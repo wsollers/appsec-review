@@ -35,7 +35,7 @@ _KNOWN_STATUSES = frozenset(str(item) for item in ProducerStatus)
 _REFERENCE_FIELD = re.compile(r"(?:.*_)?(?:artifact|artifacts|reference|references|receipt|receipts)$")
 _REFERENCE_FIELDS = {
     "index_manifest", "outcomes", "input_manifest", "object", "dependencies", "evidence_refs",
-    "native_output", "native_outputs", "intake",
+    "native_output", "native_outputs", "intake", "backing", "source_backing", "upstream",
 }
 _SOURCE_DATA_FIELDS = {
     "files", "source_files", "source_metrics", "artifact_candidates", "source_inventory",
@@ -44,12 +44,24 @@ _SOURCE_DATA_FIELDS = {
     # Build-unit descriptors: target-relative markers and descriptor documents with their hashes.
     # A target that owns a top-level ``data/`` folder would otherwise have them read as run files.
     "markers", "descriptor_package",
-    # Analysis-plan records of target files: scanner and component scopes, topology facts,
-    # evidence-bundle documents, build-file lists, projected target-artifact candidates and
-    # prefix samples (same collision; T-096). Nested ``intake`` references stay byte-verified.
-    "scope", "facts", "documents", "build_files", "recognized_build_files", "sample",
-    "accepted_artifacts", "targets", "link_outputs", "compile_databases", "declarations",
+    # Analysis-plan and dependency-intelligence records of target files: scanner and component
+    # scopes, topology facts/definitions/systems, evidence-bundle documents, build-file lists,
+    # projected target-artifact candidates, prefix samples and inline native discovery documents
+    # (same collision; T-096). Nested ``intake``/``backing``/``upstream`` references stay verified.
+    "scope", "facts", "definitions", "systems", "documents", "build_files",
+    "recognized_build_files", "sample", "accepted_artifacts", "targets", "link_outputs",
+    "compile_databases", "declarations", "native_discovery_document",
 }
+
+
+def _is_source_observation(value: Mapping[str, Any]) -> bool:
+    """Identify target/workspace source records that carry ``path`` + ``sha256`` metadata."""
+    if value.get("domain") in {"target", "workspace"} or "source_domain" in value:
+        return True
+    return any(key in value for key in (
+        "evidence_id", "line", "start_line", "end_line", "lines",
+        "declaration", "predicate", "definition_id",
+    ))
 
 
 def _read(root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
@@ -82,7 +94,8 @@ def collect_artifacts(root: Path, *values: Any) -> list[dict[str, Any]]:
                 # Source inventories also have path/hash/size fields. Those are
                 # not run artifacts; artifact fields and the run's data namespace are.
                 if "run_path" in value or declared or (
-                        not source_data and isinstance(relative, str) and relative.startswith("data/")):
+                        not source_data and not _is_source_observation(value)
+                        and isinstance(relative, str) and relative.startswith("data/")):
                     references += 1
                     ref = artifacts.get(relative) if isinstance(relative, str) else None
                     if ref is None:

@@ -11,7 +11,7 @@ from typing import Any
 from appsec_review import seeding
 from appsec_review.config.cbmc import CbmcSettings
 from appsec_review.config.seeding import SeededSettings
-from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
+from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
 from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.cpp_index_scopes import (
     IndexScope, accepted_cpp_scopes, container_compile_database, partition_compile_commands, project_prefix,
@@ -446,6 +446,9 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
                    upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
                                         "sha256": upstream_sha},))
     load_verified_manifest(unit.job.run_root, manifest, file_sha256(manifest))
+    coverage_unavailable = bool(document["gaps"]) and not any(
+        item["property_count"] for item in document["results"]
+    )
     status = (ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else
               ProducerStatus.SUCCEEDED if document["results"] else ProducerStatus.NOT_APPLICABLE)
     summary = {"schema": SUMMARY_SCHEMA, "target_snapshot": snapshot, "plan": plan_ref,
@@ -455,7 +458,8 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
     reference = _write(unit, unit.unit_root / "summary.json", summary)
     return {"schema": SUMMARY_SCHEMA, "artifact": reference, "artifacts": artifacts,
             "index_manifest": run_artifact(unit.job.run_root, manifest),
-            "item_count": len(document["results"]), "gaps": document["gaps"], "terminal_status": status}
+            "item_count": len(document["results"]), "gaps": document["gaps"], "terminal_status": status,
+            **({"coverage_disposition": CoverageDisposition.UNAVAILABLE} if coverage_unavailable else {})}
 
 
 def _validate(context: Any, result: Mapping[str, Any] | None) -> None:
@@ -485,9 +489,11 @@ def build_job(*, executor_factory=None) -> Job:
     def load(unit: UnitContext):
         document = plan(unit.job, CbmcSettings.from_mapping(unit.job.config.settings))
         reference = _write(unit, unit.unit_root / "plan.json", document)
+        unavailable = bool(document["gaps"]) and not document["work"]
         return {"artifact": reference, "artifacts": collect_artifacts(unit.job.run_root, document),
                 "gaps": document["gaps"], "terminal_status":
-                ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else ProducerStatus.SUCCEEDED}
+                ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else ProducerStatus.SUCCEEDED,
+                **({"coverage_disposition": CoverageDisposition.UNAVAILABLE} if unavailable else {})}
 
     def run(unit: UnitContext):
         source = _read(unit, unit.output("load.accepted_inputs")["artifact"])
@@ -496,9 +502,13 @@ def build_job(*, executor_factory=None) -> Job:
         unit.job.events.write("CBMC_ANALYSIS_COMPLETED", unit_id=unit.unit_id,
                               counts=document["counts"], execution_count=len(document["executions"]),
                               gap_count=len(document["gaps"]))
+        unavailable = bool(document["gaps"]) and not any(
+            item["property_count"] for item in document["results"]
+        )
         return {"artifact": reference, "artifacts": collect_artifacts(unit.job.run_root, document),
                 "gaps": document["gaps"], "terminal_status":
-                ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else ProducerStatus.SUCCEEDED}
+                ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else ProducerStatus.SUCCEEDED,
+                **({"coverage_disposition": CoverageDisposition.UNAVAILABLE} if unavailable else {})}
 
     def accept(unit: UnitContext):
         reference = unit.output("analyze.bounded_checks")["artifact"]

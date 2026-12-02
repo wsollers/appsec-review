@@ -654,6 +654,46 @@ def test_analysis_plan_projected_target_artifacts_verify_nested_intake_without_r
         collect_artifacts(root, tampered)
 
 
+def test_native_discovery_target_data_evidence_is_metadata_while_backing_is_bound(tmp_path):
+    """Dependency-intelligence inline ``native_discovery_document`` and graph node ``evidence``
+    may reference target ``data/...`` files (e.g. Freeciv ``data/themes/gui-sdl3/human/COPYING.*``)
+    without misclassifying them as missing run files, while keeping ``upstream`` and ``backing``
+    run artifacts bound and verified."""
+    target_evidence = {
+        "evidence_id": "native-evidence:copying",
+        "domain": "target",
+        "path": "data/themes/gui-sdl3/human/COPYING.fireflysung",
+        "sha256": "c" * 64,
+        "lines": [1, 12],
+    }
+    node_evidence = {"path": "data/Makefile.am", "sha256": "d" * 64, "line": "1"}
+
+    def produce(unit):
+        upstream_path = unit.unit_root / "protected-native-inputs.json"
+        backing_path = unit.unit_root / "native-package-backing.json"
+        atomic_json(upstream_path, {"schema": "fixture/1", "inputs": []})
+        atomic_json(backing_path, {"schema": "fixture/1", "package": "sdl3-theme"})
+        return {
+            "native_discovery_document": {
+                "schema": "appsec-review/native-dependency-discovery/1",
+                "evidence": [target_evidence],
+                "packages": [{"name": "sdl3-theme", "backing": reference(unit.job.run_root, backing_path)}],
+                "upstream": [reference(unit.job.run_root, upstream_path)],
+            },
+            "execution_graph": {"nodes": [{"node_id": "n1", "evidence": [node_evidence]}]},
+        }
+
+    _, _, _, outcome, root = publish(tmp_path, produce)
+    assert outcome["handoff"]["coverage"]["disposition"] == "complete"
+    artifact_paths = {ref["path"] for ref in outcome["handoff"]["artifacts"]}
+    assert "data/themes/gui-sdl3/human/COPYING.fireflysung" not in artifact_paths
+    assert "data/Makefile.am" not in artifact_paths
+    doc = outcome["result"]["outputs"]["work.only"]["native_discovery_document"]
+    assert doc["upstream"][0]["path"] in artifact_paths
+    assert doc["packages"][0]["backing"]["path"] in artifact_paths
+    verify_handoff_integrity(root, outcome["handoff"])
+
+
 def test_graph_export_artifact_survives_common_handoff_projection(tmp_path):
     def produce(unit):
         path = unit.unit_root / "graph-export.json"
