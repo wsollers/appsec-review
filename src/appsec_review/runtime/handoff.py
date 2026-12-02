@@ -35,7 +35,7 @@ _KNOWN_STATUSES = frozenset(str(item) for item in ProducerStatus)
 _REFERENCE_FIELD = re.compile(r"(?:.*_)?(?:artifact|artifacts|reference|references|receipt|receipts)$")
 _REFERENCE_FIELDS = {
     "index_manifest", "outcomes", "input_manifest", "object", "dependencies", "evidence_refs",
-    "native_output", "native_outputs",
+    "native_output", "native_outputs", "intake",
 }
 _SOURCE_DATA_FIELDS = {
     "files", "source_files", "source_metrics", "artifact_candidates", "source_inventory",
@@ -45,8 +45,10 @@ _SOURCE_DATA_FIELDS = {
     # A target that owns a top-level ``data/`` folder would otherwise have them read as run files.
     "markers", "descriptor_package",
     # Analysis-plan records of target files: scanner and component scopes, topology facts,
-    # evidence-bundle documents, build-file lists and prefix samples (same collision; T-096).
+    # evidence-bundle documents, build-file lists, projected target-artifact candidates and
+    # prefix samples (same collision; T-096). Nested ``intake`` references stay byte-verified.
     "scope", "facts", "documents", "build_files", "recognized_build_files", "sample",
+    "accepted_artifacts", "targets", "link_outputs", "compile_databases", "declarations",
 }
 
 

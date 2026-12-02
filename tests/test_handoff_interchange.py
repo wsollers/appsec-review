@@ -595,6 +595,65 @@ def test_analysis_plan_scopes_facts_and_documents_under_a_target_data_folder_are
         collect_artifacts(root, {"artifact": record})
 
 
+def test_analysis_plan_projected_target_artifacts_verify_nested_intake_without_reading_target_paths(tmp_path):
+    """Projected catalog artifact candidates carry target-relative ``path`` values (including under a
+    target ``data/`` folder) while nesting the run-owned shared-object reference under ``intake``."""
+    compile_db = {"path": "data/compile_commands.json", "sha256": "c" * 64}
+    declaration = {"path": "data/CMakeLists.txt", "sha256": "d" * 64}
+
+    def produce(unit):
+        data_obj = unit.job.run_root / "data" / "shared" / "objects" / ("1" * 64)
+        bin_obj = unit.job.run_root / "data" / "shared" / "objects" / ("2" * 64)
+        atomic_json(data_obj, {"kind": "bz2-asset"})
+        atomic_json(bin_obj, {"kind": "shared-lib"})
+        data_intake = {**reference(unit.job.run_root, data_obj), "schema": "appsec-review/target-artifact-intake/1"}
+        bin_intake = {**reference(unit.job.run_root, bin_obj), "schema": "appsec-review/target-artifact-intake/1"}
+        projected_data = {
+            "path": "data/graphics/tech/3d/adn.ac.bz2",
+            "sha256": data_intake["sha256"],
+            "size_bytes": data_intake["size_bytes"],
+            "intake": data_intake,
+        }
+        projected_bin = {
+            "path": "vendor/prebuilt/libhelper.so",
+            "sha256": bin_intake["sha256"],
+            "size_bytes": bin_intake["size_bytes"],
+            "intake": bin_intake,
+        }
+        return {
+            "catalog": {"accepted_artifacts": [projected_data, projected_bin], "compile_databases": [compile_db]},
+            "summary": {"accepted_artifacts": [projected_data, projected_bin]},
+            "plan": {
+                "compile_databases": [compile_db],
+                "build_topology": {
+                    "targets": [projected_data, projected_bin],
+                    "link_outputs": [projected_bin],
+                    "declarations": [declaration],
+                },
+            },
+        }
+
+    _, _, _, outcome, root = publish(tmp_path, produce)
+    artifact_paths = {ref["path"] for ref in outcome["handoff"]["artifacts"]}
+    assert "data/graphics/tech/3d/adn.ac.bz2" not in artifact_paths
+    assert "vendor/prebuilt/libhelper.so" not in artifact_paths
+    assert "data/compile_commands.json" not in artifact_paths
+    assert "data/CMakeLists.txt" not in artifact_paths
+    assert f"data/shared/objects/{'1' * 64}" in artifact_paths
+    assert f"data/shared/objects/{'2' * 64}" in artifact_paths
+    verify_handoff_integrity(root, outcome["handoff"])
+    tampered = {
+        "accepted_artifacts": [{
+            "path": "data/graphics/tech/3d/adn.ac.bz2",
+            "sha256": "e" * 64,
+            "size_bytes": 12,
+            "intake": {"path": f"data/shared/objects/{'e' * 64}", "sha256": "e" * 64, "size_bytes": 12},
+        }]
+    }
+    with pytest.raises(ValueError, match=f"shared artifact missing: data/shared/objects/{'e' * 64}"):
+        collect_artifacts(root, tampered)
+
+
 def test_graph_export_artifact_survives_common_handoff_projection(tmp_path):
     def produce(unit):
         path = unit.unit_root / "graph-export.json"
