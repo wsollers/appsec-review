@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import io
+import lzma
 from pathlib import Path
 import struct
 import subprocess
@@ -569,3 +572,427 @@ def test_packages_observation_and_archive_risks_handle_ar_static_libraries(tmp_p
     assert thin_risk_gaps == [
         "packaged configuration external thin-archive member not inspected: secret.env"
     ]
+
+
+def _v7_tar_bytes(member_name: str, payload: bytes) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+        info = tarfile.TarInfo(member_name)
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+    raw = bytearray(buf.getvalue())
+    # Strip POSIX ustar magic/version/uname/gname to construct a genuine V7 tar header block.
+    raw[257:329] = b"\0" * (329 - 257)
+    raw[148:156] = b" " * 8
+    checksum = sum(raw[:512])
+    raw[148:156] = f"{checksum:06o}\0 ".encode("ascii")
+    assert raw[257:263] == b"\0" * 6
+    return bytes(raw)
+
+
+def _valid_bmp_bytes() -> bytes:
+    return (
+        b"BM"
+        + struct.pack("<III", 70, 0, 54)
+        + struct.pack("<IiiHHIIIIII", 40, 1, 1, 1, 24, 0, 16, 0, 0, 0, 0)
+        + b"\0" * 16
+    )
+
+
+def _valid_non_pie_elf64() -> bytes:
+    # 64-bit little-endian ET_EXEC (2) ELF with 0 program headers (complete bounded header).
+    return struct.pack(
+        "<4sBBBB8xHHIQQQIHHHHHH",
+        b"\x7fELF",
+        2,  # ELFCLASS64
+        1,  # ELFDATA2LSB
+        1,  # EV_CURRENT
+        0,
+        2,  # ET_EXEC -> triggers CHECK_PIE
+        62,  # EM_X86_64
+        1,  # EV_CURRENT
+        0x401000,
+        0,
+        0,
+        0,
+        64,
+        56,
+        0,
+        64,
+        0,
+        0,
+    )
+
+
+def test_compressed_tar_archives_preserve_container_classification_and_member_listing(
+    tmp_path: Path,
+) -> None:
+    limits = ArchiveLimits()
+    for ext, mode, expected_comp in (
+        ("tar.gz", "w:gz", "gzip"),
+        ("tar.bz2", "w:bz2", "bzip2"),
+        ("tar.xz", "w:xz", "xz"),
+    ):
+        archive_path = tmp_path / f"pkg.{ext}"
+        with tarfile.open(archive_path, mode) as tf:
+            info = tarfile.TarInfo("pkg/hello.txt")
+            info.size = 5
+            tf.addfile(info, io.BytesIO(b"hello"))
+        cls = classify(archive_path, {}, name=archive_path.name)
+        assert cls["format"] == "compressed-archive"
+        assert cls["family"] == "archive"
+        assert cls["container"] is True
+        assert cls["compression"] == expected_comp
+        inspected = inspect_archive(archive_path, limits)
+        assert inspected["safe"] is True and inspected["gaps"] == []
+        assert [m["path"] for m in inspected["members"]] == ["pkg/hello.txt"]
+
+    # V7 tarball (no ustar magic at offset 257) compressed with gzip still classifies as archive.
+    v7_tgz = tmp_path / "legacy-v7.tgz"
+    v7_tgz.write_bytes(gzip.compress(_v7_tar_bytes("v7/readme.txt", b"v7-tar")))
+    v7_cls = classify(v7_tgz, {}, name=v7_tgz.name)
+    assert v7_cls["format"] == "compressed-archive" and v7_cls["container"] is True
+    v7_inspected = inspect_archive(v7_tgz, limits)
+    assert v7_inspected["safe"] is True and [m["path"] for m in v7_inspected["members"]] == ["v7/readme.txt"]
+
+    # PAX extended header longer than the 4096-byte probe still classifies as compressed-archive.
+    pax_tgz = tmp_path / "long-pax.tar.gz"
+    long_dir = "/".join(["segment_" + ("a" * 80) for _ in range(60)])
+    long_member = f"{long_dir}/leaf.txt"
+    with tarfile.open(pax_tgz, "w:gz", format=tarfile.PAX_FORMAT) as tf:
+        info = tarfile.TarInfo(long_member)
+        info.size = 4
+        tf.addfile(info, io.BytesIO(b"data"))
+    pax_cls = classify(pax_tgz, {}, name=pax_tgz.name)
+    assert pax_cls["format"] == "compressed-archive" and pax_cls["container"] is True
+    pax_inspected = inspect_archive(pax_tgz, limits)
+    assert pax_inspected["safe"] is True and [m["path"] for m in pax_inspected["members"]] == [long_member]
+
+    # Empty tarballs (two 512-byte NUL EOF blocks) keep compressed-archive classification.
+    empty_tbz = tmp_path / "empty.tar.bz2"
+    with tarfile.open(empty_tbz, "w:bz2"):
+        pass
+    empty_cls = classify(empty_tbz, {}, name=empty_tbz.name)
+    assert empty_cls["format"] == "compressed-archive" and empty_cls["container"] is True
+    assert inspect_archive(empty_tbz, limits) == {
+        "members": [],
+        "member_count": 0,
+        "expanded_bytes": 0,
+        "gaps": [],
+        "safe": True,
+    }
+
+    # Declared package overrides on valid compressed tarballs still keep container=True.
+    sdist_cls = classify(v7_tgz, {"kind": "sdist"}, name="pkg-1.0.tar.gz")
+    assert sdist_cls["format"] == "python-package" and sdist_cls["container"] is True
+    node_cls = classify(
+        v7_tgz, {"kind": "package-archive", "producer": {"family": "node"}}, name="pkg-1.0.tgz"
+    )
+    assert node_cls["format"] == "node-package" and node_cls["container"] is True
+
+
+def test_corrupt_compressed_streams_preserve_corrupt_archive_reporting(tmp_path: Path) -> None:
+    limits = ArchiveLimits()
+    for filename, payload, expected_comp in (
+        ("bad.gz", b"\x1f\x8b\x08\x00not-deflate-stream", "gzip"),
+        ("bad.bz2", b"BZh9not-bzip2-blocks", "bzip2"),
+        ("bad.xz", b"\xfd7zXZ\x00not-lzma2-stream", "xz"),
+    ):
+        corrupt_path = tmp_path / filename
+        corrupt_path.write_bytes(payload)
+        cls = classify(corrupt_path, {}, name=filename)
+        assert cls["format"] == "compressed-archive"
+        assert cls["container"] is True
+        assert cls["corrupt"] is True
+        assert cls["compression"] == expected_comp
+        inv_obs, inv_gaps = builtin_observation(corrupt_path, cls, "inventory", limits)
+        assert inv_obs["archive"]["safe"] is False
+        assert any(g.startswith("corrupt or unsupported archive:") for g in inv_gaps)
+        pkg_obs, pkg_gaps = builtin_observation(corrupt_path, cls, "packages", limits)
+        assert pkg_obs["archive"]["safe"] is False
+        assert any(g.startswith("corrupt or unsupported archive:") for g in pkg_gaps)
+
+    # Mid-stream corruption after a valid >4096-byte tar prefix still reports an honest archive gap
+    # (including lzma.LZMAError / EOFError) instead of raising an unhandled exception.
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w") as tf:
+        first = tarfile.TarInfo("first.cfg")
+        body = (b"key=value\n" * 800) + bytes(range(256)) * 20
+        first.size = len(body)
+        tf.addfile(first, io.BytesIO(body))
+        second = tarfile.TarInfo("second.cfg")
+        second.size = 4
+        tf.addfile(second, io.BytesIO(b"tail"))
+    valid_xz = lzma.compress(tar_buf.getvalue(), preset=0)
+    mid_corrupt_xz = tmp_path / "truncated.tar.xz"
+    mid_corrupt_xz.write_bytes(valid_xz[: len(valid_xz) // 2])
+    mid_cls = classify(mid_corrupt_xz, {}, name=mid_corrupt_xz.name)
+    assert mid_cls["format"] == "compressed-archive" and mid_cls["container"] is True
+    mid_inv = inspect_archive(mid_corrupt_xz, limits)
+    assert mid_inv["safe"] is False
+    assert any(g.startswith("corrupt or unsupported archive:") for g in mid_inv["gaps"])
+    risks, risk_gaps = _packaged_archive_risks(mid_corrupt_xz, limits)
+    assert risks == [] and any("packaged configuration inspection incomplete:" in g for g in risk_gaps)
+
+
+def test_single_file_compressed_streams_and_freeciv_bz2_assets_emit_zero_readerror_gaps(
+    tmp_path: Path,
+) -> None:
+    """Regression for FreeCiv run 2026-12-02-0003: single-file .bz2/.gz/.xz assets (sky.bmp.bz2,
+    *.ac.bz2, single-stream data/binaries) must classify with container=False and emit zero
+    'corrupt or unsupported archive: ReadError' gaps in job_artifact_security_analysis."""
+    from appsec_review.jobs.job_artifact_security_analysis import (
+        build_job,
+        load_accepted_artifact_security_analysis,
+    )
+    from appsec_review.runtime import GraphRunner
+    from appsec_review.storage import file_sha256
+    from tests.artifact_input_support import recorded_job
+    from tests.unit.job_artifact_security_analysis import support as asa_tests
+
+    ac3d_payload = b'AC3Db\nMATERIAL "" rgb 1 1 1  amb 0.2 0.2 0.2\nOBJECT world\nkids 0\n'
+    bmp_payload = _valid_bmp_bytes()
+
+    sky_bmp_bz2 = tmp_path / "sky.bmp.bz2"
+    sky_bmp_bz2.write_bytes(bz2.compress(bmp_payload))
+    bmp_cls = classify(sky_bmp_bz2, {"kind": "target-binary"}, name="sky.bmp.bz2")
+    assert bmp_cls["format"] == "image-bmp"
+    assert bmp_cls["family"] == "media-asset"
+    assert bmp_cls["asset_category"] == "image"
+    assert bmp_cls["compression"] == "bzip2"
+    assert bmp_cls["container"] is False
+
+    adn_ac_bz2 = tmp_path / "adn.ac.bz2"
+    adn_ac_bz2.write_bytes(bz2.compress(ac3d_payload))
+    ac_cls = classify(adn_ac_bz2, {"kind": "target-binary"}, name="adn.ac.bz2")
+    assert ac_cls["format"] == "model-ac3d"
+    assert ac_cls["family"] == "media-asset"
+    assert ac_cls["asset_category"] == "model"
+    assert ac_cls["compression"] == "bzip2"
+    assert ac_cls["container"] is False
+
+    svgz = tmp_path / "icon.svgz"
+    svgz.write_bytes(gzip.compress(b"<svg xmlns='http://www.w3.org/2000/svg'/>"))
+    svg_cls = classify(svgz, {}, name="icon.svgz")
+    assert svg_cls["format"] == "image-svg" and svg_cls["family"] == "media-asset"
+    assert svg_cls["container"] is False and svg_cls["compression"] == "gzip"
+
+    # Zero-filled single-file .bz2 stream is NOT mistaken for an empty 1024-NUL tar archive.
+    zeros_bz2 = tmp_path / "zeros.bin.bz2"
+    zeros_bz2.write_bytes(bz2.compress(b"\0" * 2048))
+    zeros_cls = classify(zeros_bz2, {"kind": "target-binary"}, name="zeros.bin.bz2")
+    assert zeros_cls["format"] == "compressed-data"
+    assert zeros_cls["family"] == "compressed"
+    assert zeros_cls["container"] is False
+
+    tar_bz2_bytes = io.BytesIO()
+    with tarfile.open(fileobj=tar_bz2_bytes, mode="w:bz2") as tf:
+        info = tarfile.TarInfo("sub/item.txt")
+        info.size = 3
+        tf.addfile(info, io.BytesIO(b"abc"))
+
+    def make_artifacts(run_root: Path) -> list[dict]:
+        specs = [
+            ("sky.bmp.bz2", bz2.compress(bmp_payload), "target-binary"),
+            ("adn.ac.bz2", bz2.compress(ac3d_payload), "target-binary"),
+            ("notes.txt.gz", gzip.compress(b"plain compressed text\n"), "target-binary"),
+            ("module.ko.xz", lzma.compress(_valid_non_pie_elf64()), "shared-library"),
+            ("bundle.tar.bz2", tar_bz2_bytes.getvalue(), "package-archive"),
+            ("corrupt.bz2", b"BZh9corrupt-stream-payload", "package-archive"),
+        ]
+        rows = []
+        for idx, (fname, data, kind) in enumerate(specs):
+            p = run_root / "data" / "build" / "mixed" / fname
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+            rows.append(
+                {
+                    "path": p.relative_to(run_root).as_posix(),
+                    "workspace_path": f"data/graphics/tech/3d/{fname}",
+                    "sha256": file_sha256(p),
+                    "size_bytes": p.stat().st_size,
+                    "kind": kind,
+                    "build_unit_id": "build-unit-fixture",
+                    "mapping": "exact-workspace-path",
+                    "mapping_confidence": 1.0,
+                }
+            )
+        return rows
+
+    job_dir = tmp_path / "job_run"
+    job_dir.mkdir()
+    config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
+        job_dir, artifacts_factory=make_artifacts
+    )
+    scanner_calls: list[tuple[str, str]] = []
+
+    def fake_scanner(capability, path, artifact, timeout, limit):
+        scanner_calls.append((capability, Path(artifact["workspace_path"]).name))
+        return {
+            "stdout": b"",
+            "stderr": b"",
+            "exit_code": 0,
+            "payload": b"[]" if capability == "cve_bin_tool" else b"{}",
+            "tool_identity": {"scanner": capability, "image": "fixture", "rules": "fixture"},
+        }
+
+    GraphRunner(
+        config,
+        [
+            recorded_job(run_root, "job_language_build"),
+            recorded_job(run_root, "job_artifact_indexing"),
+            build_job(scanner_runner=fake_scanner),
+        ],
+    ).run(target_root=target, source_fingerprint=fingerprint, run_id=run_id)
+
+    accepted = load_accepted_artifact_security_analysis(run_root)
+    # Media .bz2 assets never invoke external catalogers/scanners.
+    scanned_names = {fname for _, fname in scanner_calls}
+    assert "sky.bmp.bz2" not in scanned_names
+    assert "adn.ac.bz2" not in scanned_names
+    # External binary-only scanners (blint, cve_bin_tool, spotbugs) are not invoked on compressed streams.
+    for cap, fname in scanner_calls:
+        assert cap not in {"blint", "cve_bin_tool", "spotbugs"}, (cap, fname)
+
+    all_gaps = accepted["gaps"]
+    # Only corrupt.bz2 (1 in inventory + 1 in packages, both keyed to corrupt.bz2's artifact_id)
+    # produces a corrupt-archive gap; none of sky.bmp.bz2, adn.ac.bz2, notes.txt.gz, module.ko.xz,
+    # or bundle.tar.bz2 emit any gap at all.
+    inv_corrupt_gaps = [g for g in accepted["capabilities"]["inventory"]["gaps"] if "corrupt or unsupported archive:" in g]
+    pkg_corrupt_gaps = [g for g in accepted["capabilities"]["packages"]["gaps"] if "corrupt or unsupported archive:" in g]
+    assert len(inv_corrupt_gaps) == 1
+    assert len(pkg_corrupt_gaps) == 1
+    corrupt_artifact_prefix = inv_corrupt_gaps[0].split(":", 1)[0]
+    assert pkg_corrupt_gaps[0].startswith(f"{corrupt_artifact_prefix}: corrupt or unsupported archive:")
+    assert {g for g in all_gaps if "corrupt or unsupported archive:" in g or "ReadError" in g} == {
+        inv_corrupt_gaps[0],
+        inv_corrupt_gaps[0].split(": ", 1)[1],
+    }
+
+    # Verify corrupt_artifact_prefix belongs strictly to corrupt.bz2, and check every persisted
+    # inventory shard classification on disk.
+    import json as _json
+
+    shard_by_name = {}
+    for shard_file in (run_root / "data/artifact-security/shards/inventory").glob("*/result.json"):
+        doc = _json.loads(shard_file.read_text(encoding="utf-8"))
+        fname = Path(doc["artifact"]["workspace_path"]).name
+        shard_by_name[fname] = doc
+    assert shard_by_name["corrupt.bz2"]["artifact_id"] == corrupt_artifact_prefix
+    assert shard_by_name["sky.bmp.bz2"]["classification"]["format"] == "image-bmp"
+    assert shard_by_name["sky.bmp.bz2"]["classification"]["container"] is False
+    assert shard_by_name["sky.bmp.bz2"]["gaps"] == []
+    assert shard_by_name["adn.ac.bz2"]["classification"]["format"] == "model-ac3d"
+    assert shard_by_name["adn.ac.bz2"]["classification"]["container"] is False
+    assert shard_by_name["adn.ac.bz2"]["gaps"] == []
+    assert shard_by_name["notes.txt.gz"]["classification"]["format"] == "compressed-data"
+    assert shard_by_name["notes.txt.gz"]["classification"]["container"] is False
+    assert shard_by_name["notes.txt.gz"]["gaps"] == []
+    assert shard_by_name["module.ko.xz"]["classification"]["format"] == "compressed-elf"
+    assert shard_by_name["module.ko.xz"]["classification"]["container"] is False
+    assert shard_by_name["module.ko.xz"]["gaps"] == []
+    assert shard_by_name["bundle.tar.bz2"]["classification"]["format"] == "compressed-archive"
+    assert shard_by_name["bundle.tar.bz2"]["classification"]["container"] is True
+    assert shard_by_name["bundle.tar.bz2"]["gaps"] == []
+
+    # All 6 artifacts are inventoried; only the 2 container archives (bundle.tar.bz2 + corrupt.bz2)
+    # enter builtin packages inspection, and module.ko.xz produces the builtin CHECK_PIE finding.
+    assert accepted["capabilities"]["inventory"]["observation_count"] == 6
+    assert accepted["capabilities"]["packages"]["observation_count"] == 2
+    assert accepted["capabilities"]["native"]["observation_count"] == 1
+    assert accepted["finding_count"] >= 1
+
+
+def test_compressed_executable_and_bytecode_streams_classify_and_observe_cleanly(
+    tmp_path: Path,
+) -> None:
+    limits = ArchiveLimits()
+
+    # Compressed ELF (even disguised with a .png.gz media suffix) classifies as compressed-elf.
+    disguised_elf = tmp_path / "evil.png.gz"
+    disguised_elf.write_bytes(gzip.compress(_valid_non_pie_elf64()))
+    elf_cls = classify(disguised_elf, {"kind": "resource"}, name="evil.png.gz")
+    assert elf_cls["format"] == "compressed-elf"
+    assert elf_cls["compressed_format"] == "elf"
+    assert elf_cls["family"] == "native"
+    assert elf_cls["container"] is False
+    elf_obs, elf_gaps = builtin_observation(disguised_elf, elf_cls, "native", limits)
+    assert elf_obs["binary_format"] == "ELF" and elf_obs["class_bits"] == 64
+    assert any(r["check_id"] == "CHECK_PIE" for r in elf_obs["security_risks"])
+    assert any("pinned scanner" in g for g in elf_gaps)
+
+    # Compressed PE, .NET assembly, COFF, thin Mach-O, universal Mach-O.
+    pe_gz = tmp_path / "tool.exe.gz"
+    pe_gz.write_bytes(gzip.compress(b"MZ" + b"\0" * 64))
+    pe_cls = classify(pe_gz, {}, name="tool.exe.gz")
+    assert pe_cls["format"] == "compressed-pe" and pe_cls["family"] == "native" and not pe_cls["container"]
+    pe_obs, _ = builtin_observation(pe_gz, pe_cls, "native", limits)
+    assert pe_obs == {"binary_format": "pe", "managed": False}
+
+    dotnet_xz = tmp_path / "App.dll.xz"
+    dotnet_xz.write_bytes(lzma.compress(b"MZ" + b"\0" * 32 + b"BSJB" + b"\0" * 32))
+    dn_cls = classify(dotnet_xz, {}, name="App.dll.xz")
+    assert dn_cls["format"] == "compressed-dotnet-assembly" and dn_cls["family"] == "dotnet"
+    dn_obs, _ = builtin_observation(dotnet_xz, dn_cls, "native", limits)
+    assert dn_obs == {"binary_format": "dotnet-assembly", "managed": True}
+
+    coff_bz2 = tmp_path / "unit.obj.bz2"
+    coff_bz2.write_bytes(bz2.compress(b"d\x86" + b"\0" * 38))
+    coff_cls = classify(coff_bz2, {}, name="unit.obj.bz2")
+    assert coff_cls["format"] == "compressed-coff" and coff_cls["family"] == "native"
+
+    macho_gz = tmp_path / "libx.dylib.gz"
+    macho_gz.write_bytes(gzip.compress(struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 6, 0, 0, 0, 0)))
+    macho_cls = classify(macho_gz, {}, name="libx.dylib.gz")
+    assert macho_cls["format"] == "compressed-macho" and macho_cls["family"] == "native"
+    macho_obs, _ = builtin_observation(macho_gz, macho_cls, "native", limits)
+    assert macho_obs == {"binary_format": "macho", "universal": False}
+
+    fat_payload = (
+        b"\xca\xfe\xba\xbe"
+        + struct.pack(">I", 1)
+        + struct.pack(">IIIII", 0x01000007, 3, 32, 32, 3)
+        + b"\0" * 4
+        + struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 2, 0, 0, 0, 0)
+    )
+    fat_bz2 = tmp_path / "universal.bin.bz2"
+    fat_bz2.write_bytes(bz2.compress(fat_payload))
+    fat_cls = classify(fat_bz2, {}, name="universal.bin.bz2")
+    assert fat_cls["format"] == "compressed-macho" and fat_cls["universal"] is True
+    fat_obs, _ = builtin_observation(fat_bz2, fat_cls, "native", limits)
+    assert fat_obs == {"binary_format": "macho", "universal": True}
+
+    # Compressed JVM class, Wasm module, mid-stream truncated Wasm, PHP phar, and Python bytecode.
+    cls_gz = tmp_path / "Minimal.class.gz"
+    cls_gz.write_bytes(gzip.compress(_minimal_jvm_class()))
+    jvm_cls = classify(cls_gz, {}, name="Minimal.class.gz")
+    assert jvm_cls["format"] == "compressed-jvm-class" and jvm_cls["family"] == "jvm"
+    jvm_obs, _ = builtin_observation(cls_gz, jvm_cls, "jvm", limits)
+    assert jvm_obs == {"major_version": 65, "minor_version": 0}
+
+    wasm_gz = tmp_path / "mod.wasm.gz"
+    wasm_gz.write_bytes(gzip.compress(b"\0asm\x01\0\0\0"))
+    wasm_cls = classify(wasm_gz, {}, name="mod.wasm.gz")
+    assert wasm_cls["format"] == "compressed-wasm" and wasm_cls["family"] == "wasm"
+    wasm_obs, _ = builtin_observation(wasm_gz, wasm_cls, "wasm", limits)
+    assert wasm_obs["version"] == 1
+
+    # Mid-stream truncated .wasm.xz after >4096 valid prefix reports corrupt compressed stream gap cleanly.
+    big_custom = _wasm_section(0, _wasm_name("pad") + bytes((i % 251 for i in range(8192))))
+    full_wasm_xz = lzma.compress(b"\0asm\x01\0\0\0" + big_custom, preset=0)
+    trunc_wasm_xz = tmp_path / "trunc.wasm.xz"
+    trunc_wasm_xz.write_bytes(full_wasm_xz[:-24])
+    trunc_cls = classify(trunc_wasm_xz, {}, name="trunc.wasm.xz")
+    assert trunc_cls["format"] == "compressed-wasm"
+    trunc_obs, trunc_gaps = builtin_observation(trunc_wasm_xz, trunc_cls, "wasm", limits)
+    assert trunc_obs == {} and any(g.startswith("corrupt compressed stream:") for g in trunc_gaps)
+
+    phar_gz = tmp_path / "app.phar.gz"
+    phar_gz.write_bytes(gzip.compress(b"<?php __HALT_COMPILER(); ?>GBMB"))
+    phar_cls = classify(phar_gz, {}, name="app.phar.gz")
+    assert phar_cls["format"] == "compressed-php-phar" and phar_cls["container"] is False
+
+    pyc_gz = tmp_path / "mod.pyc.gz"
+    pyc_gz.write_bytes(gzip.compress(b"P" * 24))
+    pyc_cls = classify(pyc_gz, {"kind": "pyc"}, name="mod.pyc.gz")
+    assert pyc_cls["format"] == "compressed-python-bytecode" and pyc_cls["container"] is False

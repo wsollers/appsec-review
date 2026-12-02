@@ -67,7 +67,7 @@ class AssetFormat:
 # Suffixes that also name native objects, code, manifests, or generic containers. Declaring one of
 # these as a fallback is rejected; such formats are recognized by content only.
 AMBIGUOUS_SUFFIXES = frozenset({
-    ".obj", ".o", ".mod", ".ts", ".x", ".m", ".pak", ".bin", ".dat", ".raw", ".res", ".asset",
+    ".obj", ".o", ".mod", ".ts", ".x", ".m", ".ac", ".pak", ".bin", ".dat", ".raw", ".res", ".asset",
     ".map", ".lib", ".a", ".so", ".dll", ".exe", ".pkg", ".spec",
 })
 
@@ -221,6 +221,7 @@ ASSET_FORMATS: tuple[AssetFormat, ...] = (
     AssetFormat("milkshape", _M, ((0, b"MS3D000000"),), suffixes=_suffixes(".ms3d")),
     AssetFormat("lightwave", _M, content=_iff(b"LWO2", b"LWOB", b"LWS2"), suffixes=_suffixes(".lwo", ".lws")),
     AssetFormat("blitz3d", _M, ((0, b"BB3D"),), suffixes=_suffixes(".b3d")),
+    AssetFormat("ac3d", _M, ((0, b"AC3Db\n"), (0, b"AC3Db\r\n"), (0, b"AC3Dc\n"), (0, b"AC3Dc\r\n"))),
     # GPU textures.
     AssetFormat("dds", _T, ((0, b"DDS "),), suffixes=_suffixes(".dds")),
     AssetFormat("ktx", _T, ((0, b"\xabKTX 11\xbb\r\n\x1a\n"), (0, b"\xabKTX 20\xbb\r\n\x1a\n")),
