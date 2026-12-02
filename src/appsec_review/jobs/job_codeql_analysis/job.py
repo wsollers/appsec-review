@@ -22,7 +22,8 @@ from appsec_review.container_runtime.project_images import derived_base_image_id
 from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif, tree_manifest
 from appsec_review.codeql import execution_metrics
 from appsec_review.codeql.runtime import (
-    CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError, compile_cache_volume,
+    CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
+    action_resources, action_timeout, compile_cache_volume,
     graph_compile_arguments, graph_export_arguments, load_asset_lock,
     load_graph_exports,
 )
@@ -1132,11 +1133,12 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         shutil.rmtree(staging)
         return {**base, "export_status": "FAILED", "export_identity": identity,
                 "export_execution": compiled["execution"], "gaps": compiled["gaps"]}
+    export_threads, export_ram_mb = action_resources(settings, "export")
     argv = graph_export_arguments(
         database="export/database", pack="export/pack", columns="export/columns.json",
         asset_lock="export/assets.lock.json", language=scope.language, output_dir="exports",
         row_limit=settings.export_queries.row_limit, max_bytes=settings.export_queries.max_bytes,
-        threads=settings.threads, ram_mb=settings.ram_mb, scope_file=f"export/{SCOPE_FILE}",
+        threads=export_threads, ram_mb=export_ram_mb, scope_file=f"export/{SCOPE_FILE}",
         seeds_file=f"export/{SEEDS_FILE}")
     unit.job.events.write("TOOL_INVOCATION_STARTED", **event, image_id=image.image_id)
     result = executor.execute("export", argv, scratch_root=scope_root)
@@ -1625,17 +1627,20 @@ def build_job() -> Job:
         shared_seed_lock = threading.Lock()
 
         def admitted(action, function, *args, scope_id, query_profile=None):
-            threads, ram = settings.threads, settings.ram_mb
-            if action == "export":
-                threads = max(threads, settings.compile_threads)
-                ram = max(ram, settings.compile_ram_mb)
-            elif action == "normalize":
-                threads, ram = 1, 1
+            threads, ram = (
+                (1, 1) if action == "normalize" else action_resources(settings, action)
+            )
             overhead = 0 if action == "normalize" else 1024
             request = Reservation(threads, ram + overhead + budget.staging_memory_mb)
+            queue_headroom = max(1, int(getattr(settings, "concurrency", 2)))
+            reserve_timeout = max(
+                action_timeout(settings, "database"),
+                action_timeout(settings, "query"),
+                (action_timeout(settings, "compile") + action_timeout(settings, "export")) * queue_headroom,
+            )
             try:
                 with admission.reserve(request, events=unit.job.events, action=f"codeql.{action}",
-                                       timeout_seconds=settings.database_timeout_seconds,
+                                       timeout_seconds=reserve_timeout,
                                        unit_id=unit.unit_id, scope_id=scope_id,
                                        query_profile=query_profile) as lease_id, \
                         operation_span(unit.job.events, f"codeql.{action}", unit_id=unit.unit_id,
@@ -1777,10 +1782,15 @@ def build_job() -> Job:
         write_manifest(destination, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
             target_root=unit.job.target_root or Path(), indexes=indexes,
             upstream_manifests=tuple(upstream_manifests))
+        export_by_scope = {
+            item["scope_id"]: item for item in normalized["exports"] if "scope_id" in item
+        }
         scopes = []
         for item in normalized["scopes"]:
             scope = item["scope"]
             profile = item.get("query_profile", {"query_id": "default", "kind": "default"})
+            export_item = export_by_scope.get(scope["scope_id"], {})
+            scope_gaps = list(dict.fromkeys([*item.get("gaps", ()), *export_item.get("gaps", ())]))
             scopes.append({"scope_id": scope["scope_id"], "language": scope["language"],
                 "source_languages": scope["source_languages"], "root": scope["root"],
                 "build_unit_id": scope["build_unit_id"], "mode": scope["mode"],
@@ -1792,7 +1802,7 @@ def build_job() -> Job:
                 "query_suite": profile["query_suite"],
                 "sarif_results": item.get("sarif_result_count", 0),
                 "normalized_observations": item.get("observation_count", 0),
-                "gaps": item.get("gaps", [])})
+                "gaps": scope_gaps})
         gaps = list(dict.fromkeys([*plan_value.gaps, *normalized["gaps"]]))
         processing_decisions = []
         for raw in plan_value.decisions:
@@ -1801,10 +1811,18 @@ def build_job() -> Job:
                 matching = [item for item in scopes if item["language"] == decision.language and
                             ((decision.project_id.startswith("source:") and item["build_unit_id"] is None) or
                              item["build_unit_id"] == decision.project_id)]
+                matching_exports = [
+                    export_by_scope[item["scope_id"]]
+                    for item in matching if item["scope_id"] in export_by_scope
+                ]
+                exports_ok = all(
+                    item.get("export_status") in {"SUCCEEDED", "NOT_APPLICABLE"} and not item.get("gaps")
+                    for item in matching_exports
+                )
                 decision = finalize_processing(
-                    decision, succeeded=bool(matching) and all(
+                    decision, succeeded=bool(matching) and exports_ok and all(
                         item["terminal_status"] == "SUCCEEDED" for item in matching),
-                    evidence_complete=bool(matching) and not any(
+                    evidence_complete=bool(matching) and exports_ok and not any(
                         item.get("gaps") for item in matching),
                     toolchain_available=bool(plan_value.extractor_inventory),
                 )
