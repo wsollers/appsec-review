@@ -314,19 +314,30 @@ def test_new_tunables_are_operationally_compatible_with_legacy_snapshots():
     before["jobs"]["job_owasp_control_assessment"]["settings"].pop("max_requests_per_turn", None)
     before["jobs"]["job_project_build"]["settings"].pop("repair_bounds", None)
     before["jobs"]["job_artifact_indexing"]["settings"].pop("max_artifacts", None)
-    for key in (
-        "max_scopes",
-        "max_units_per_scope",
-        "max_entry_points_per_package",
-        "max_sinks_per_package",
-        "max_guards_per_package",
-        "max_findings_per_package",
-        "max_dependencies_per_package",
-    ):
-        before["jobs"]["job_review_package_assembly"]["settings"].pop(key, None)
 
     # Identical defaults must yield zero operational changes against legacy snapshot.
     assert operational_changes(before, after) == []
+
+    # Legacy snapshots predating job_review_package_assembly bounds classify the widened
+    # shipped bounds as coverage deltas while preserving persisted intermediate revisions.
+    legacy_pkg = deepcopy(before)
+    mid_rev = deepcopy(before)
+    mid_defaults = {
+        "max_scopes": 500,
+        "max_units_per_scope": 24,
+        "max_entry_points_per_package": 64,
+        "max_sinks_per_package": 96,
+        "max_guards_per_package": 64,
+        "max_findings_per_package": 96,
+        "max_dependencies_per_package": 64,
+    }
+    for key, val in mid_defaults.items():
+        legacy_pkg["jobs"]["job_review_package_assembly"]["settings"].pop(key, None)
+        mid_rev["jobs"]["job_review_package_assembly"]["settings"][key] = val
+    assert operational_changes(legacy_pkg, mid_rev) == []
+    pkg_deltas = operational_changes(legacy_pkg, after)
+    assert len(pkg_deltas) == 7
+    assert all(item["job_id"] == "job_review_package_assembly" and item["category"] == "coverage" for item in pkg_deltas)
 
     # Tuning the newly exposed limits must classify cleanly as coverage changes.
     tuned = deepcopy(after)
