@@ -30,14 +30,17 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "threat_model" / "client_server_c"
 CATALOG = "job_target_catalog"
 SETTINGS = "[jobs.job_threat_model_generation.settings]\nenabled = true\n"
+REPORT_SETTINGS = "[jobs.job_threat_model_report.settings]\nenabled = true\n"
 
 
 def _config(tmp_path: Path, *, enabled: bool = True, edit: Any = None, profile: str | None = None):
     """The real configuration under ``tmp_path``, optionally overriding ``enabled``."""
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
     assert text.count(SETTINGS) == 1, "the committed configuration keeps the job enabled"
+    assert text.count(REPORT_SETTINGS) == 1, "the committed configuration keeps the report job enabled"
     if not enabled:
         text = text.replace(SETTINGS, SETTINGS.replace("true", "false"))
+        text = text.replace(REPORT_SETTINGS, REPORT_SETTINGS.replace("true", "false"))
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "appsec-review.toml").write_text(edit(text) if edit else text, encoding="utf-8")
     shutil.copytree(ROOT / "data" / "reference" / "threat-model", tmp_path / "data" / "reference" / "threat-model",
@@ -56,11 +59,18 @@ def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_in
     registry.require_matches(config.jobs, surface="threat-model test")
     jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     order = list(jobs)
-    assert order.index("job_owasp_control_assessment") < order.index(JOB_ID) < order.index("job_review_data_indexing")
+    assert (
+        order.index("job_owasp_control_assessment")
+        < order.index(JOB_ID)
+        < order.index("job_threat_model_report")
+        < order.index("job_review_data_indexing")
+    )
     assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment"]
-    assert JOB_ID in jobs["job_review_data_indexing"]["dependencies"]
+    assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
+    assert "job_threat_model_report" in jobs["job_review_data_indexing"]["dependencies"]
     assert jobs[JOB_ID]["upstream_handoffs"] == sorted({producer for producer, _ in DECLARED_INPUTS})
     assert JOB_ID in jobs["job_review_data_indexing"]["upstream_handoffs"]
+    assert "job_threat_model_report" in jobs["job_review_data_indexing"]["upstream_handoffs"]
 
     configured = config.jobs[JOB_ID]
     assert configured.name == "threat_model_generation" and configured.workers == 2
@@ -92,17 +102,29 @@ def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_di
     assert config.jobs[JOB_ID].typed_settings.limits == Limits()
     enabled_jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
     assert JOB_ID in enabled_jobs
-    assert JOB_ID in enabled_jobs["job_review_data_indexing"]["dependencies"]
+    assert enabled_jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
+    assert "job_threat_model_report" in enabled_jobs["job_review_data_indexing"]["dependencies"]
+    assert JOB_ID in enabled_jobs["job_review_data_indexing"]["upstream_handoffs"]
 
     disabled_dir = tmp_path / "disabled"
     disabled_config = _config(disabled_dir, enabled=False)
     assert disabled_config.jobs[JOB_ID].settings["enabled"] is False and not job_is_enabled(disabled_config, JOB_ID)
     jobs = {item["job_id"]: item for item in describe_wave1(disabled_config, builtin_registry())["jobs"]}
     assert JOB_ID not in jobs
+    assert "job_threat_model_report" not in jobs
     assert JOB_ID not in jobs["job_review_data_indexing"]["dependencies"]
     assert JOB_ID not in jobs["job_review_data_indexing"]["upstream_handoffs"]
     with pytest.raises(ValueError, match=f"job is disabled by configuration: {JOB_ID}"):
         main(["--config", str(disabled_dir / "appsec-review.toml"), "run", JOB_ID])
+
+    orphan_report_dir = tmp_path / "orphan-report"
+    orphan_report_cfg = _config(
+        orphan_report_dir,
+        enabled=True,
+        edit=lambda raw: raw.replace(SETTINGS, SETTINGS.replace("true", "false")),
+    )
+    with pytest.raises(ValueError, match="job_threat_model_report requires enabled job_threat_model_generation"):
+        describe_wave1(orphan_report_cfg, builtin_registry())
 
 
 def test_generated_entity_kinds_are_indirect_under_review_admissibility() -> None:

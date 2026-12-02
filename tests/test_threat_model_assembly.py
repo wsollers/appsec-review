@@ -289,6 +289,48 @@ def test_datastore_interaction_yields_a_store_without_a_boundary_and_an_unknown(
     assert UnknownKind.BOUNDARY_NOT_ESTABLISHED in kinds_about(assembly, pid(server))
 
 
+def test_multi_module_binary_decomposes_into_high_level_subsystems_under_enclosing_process_boundary() -> None:
+    daemon = process(
+        "rsync",
+        paths=(
+            "clientserver.c",
+            "authenticate.c",
+            "receiver.c",
+            "generator.c",
+            "checksum.c",
+            "main.c",
+        ),
+        roots=(".",),
+    )
+    assembly = built(
+        daemon,
+        site(Interaction.NETWORK_LISTEN, "clientserver.c", 120),
+        site(Interaction.AUTH_VERIFY, "authenticate.c", 48),
+        site(Interaction.NETWORK_RECEIVE, "authenticate.c", 52, source_class="remote"),
+        site(Interaction.FILE_WRITE, "receiver.c", 210),
+        site(Interaction.FILE_READ, "generator.c", 90),
+    )
+
+    procs = [el for el in assembly.elements if el.kind is ElementKind.PROCESS]
+    proc_names = sorted(el.name for el in procs)
+    assert len(procs) >= 3
+    assert any("Network Ingress" in name for name in proc_names)
+    assert any("Authentication" in name for name in proc_names)
+    assert any("File Transfer" in name for name in proc_names)
+
+    from appsec_review.threat_model.contract import BoundaryKind
+    proc_boundaries = [b for b in assembly.boundaries if b.kind is BoundaryKind.PROCESS]
+    assert len(proc_boundaries) == 1
+    assert set(el.id for el in procs) <= set(proc_boundaries[0].inside)
+
+    peer_ext = [
+        el for el in assembly.elements
+        if el.kind is ElementKind.EXTERNAL_ENTITY and "network" in el.name.lower()
+    ]
+    assert len(peer_ext) == 1, "decomposed subsystems share one network peer instead of duplicating actors"
+
+
+
 def _rich_facts() -> list[Fact]:
     server = process("server", paths=("server/main.c",), roots=("server/",))
     client = process("client", unit="unit-b", roots=("client/",))

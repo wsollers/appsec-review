@@ -464,27 +464,39 @@ def render_otm(
             if _text(pid) in piece_slug_by_id:
                 f_slugs.add(piece_slug_by_id[_text(pid)])
         crossed = sorted({_text(c) for c in (flow.get("crosses") or ()) if _text(c)})
-        ftags = sorted(
-            {
-                f"interaction:{interaction}",
-                f"basis:{_text(flow.get('basis')) or 'derived'}",
-                *(f"crosses:{c}" for c in crossed),
-                *(f"piece:{s}" for s in f_slugs),
-            }
-        )
+        f_attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
+        f_cstate = _text(f_attrs.get("control_state")).strip()
+        f_bctrls = [
+            _int_clean(dict(bc))
+            for bc in (f_attrs.get("boundary_controls") or ())
+            if isinstance(bc, Mapping)
+        ]
+        tag_set = {
+            f"interaction:{interaction}",
+            f"basis:{_text(flow.get('basis')) or 'derived'}",
+            *(f"crosses:{c}" for c in crossed),
+            *(f"piece:{s}" for s in f_slugs),
+        }
+        if f_cstate:
+            tag_set.add(f"controls:{f_cstate}")
+        ftags = sorted(tag_set)
 
-        otm_dataflows.append(
-            {
-                "id": fid,
-                "name": fname,
-                "source": src,
-                "destination": dst,
-                "bidirectional": False,
-                "assets": flow_assets,
-                "threats": threat_instances_by_flow.get(fid, []),
-                "tags": ftags,
+        df_entry: dict[str, Any] = {
+            "id": fid,
+            "name": fname,
+            "source": src,
+            "destination": dst,
+            "bidirectional": False,
+            "assets": flow_assets,
+            "threats": threat_instances_by_flow.get(fid, []),
+            "tags": ftags,
+        }
+        if f_cstate or f_bctrls:
+            df_entry["attributes"] = {
+                "control_state": f_cstate or "not_examined",
+                "boundary_controls": f_bctrls,
             }
-        )
+        otm_dataflows.append(df_entry)
 
     ordered_gaps = tuple(gaps_by_id[gid] for gid in sorted(gaps_by_id))
     result_gaps = [ _int_clean(g) for g in (result.get("gaps") or ()) if isinstance(g, Mapping) ]

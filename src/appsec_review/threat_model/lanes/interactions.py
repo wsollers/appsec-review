@@ -318,10 +318,38 @@ def _string_items(value: Any) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _summarize_guard_tokens(
+    sanitizers: tuple[str, ...],
+    guards: tuple[str, ...],
+    sink_class: str | None,
+    fallback: str,
+) -> str:
+    named_sans = tuple(s for s in sanitizers if not s.startswith("asr:"))
+    named_guards = tuple(g for g in guards if not g.startswith("asr:"))
+    opaque_sans = len(sanitizers) - len(named_sans)
+    opaque_guards = len(guards) - len(named_guards)
+    parts: list[str] = []
+    if named_sans:
+        parts.append(", ".join(named_sans[:3]))
+    elif opaque_sans:
+        parts.append(f"{opaque_sans} sanitizer(s)")
+    if named_guards:
+        parts.append(", ".join(named_guards[:3]))
+    elif opaque_guards:
+        parts.append(f"{opaque_guards} path guard(s)")
+    if parts:
+        suffix = f" before {sink_class}" if sink_class else ""
+        return f"{', '.join(parts)}{suffix}"
+    return sink_class or fallback
+
+
 def _graph_mitigation(record: EvidenceRecord, kind: str, basis: Basis) -> _MitigationCandidate | None:
     payload = record.payload
     result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
     path = record.span.path if record.span is not None else (_text(payload.get("path")) or _text(result.get("path")))
+    if path and any(seg in {"third_party", "vendor", "node_modules", "external", "submodules"}
+                    for seg in path.replace("\\", "/").lower().split("/")[:-1]):
+        return None
     component_id = _text(scope.get("component_id")) or _text(payload.get("component_id")) or _text(result.get("component_id"))
     build_unit_id = _text(scope.get("build_unit_id")) or _text(payload.get("build_unit_id")) or _text(result.get("build_unit_id"))
     function = _mapping(result, "enclosing_function")
@@ -331,23 +359,28 @@ def _graph_mitigation(record: EvidenceRecord, kind: str, basis: Basis) -> _Mitig
                   or _text(result.get("sink_class")) or _text(payload.get("sink_class")))
     mitigation_kind: str | None = None
     detail: str | None = None
+    guard_state_out: str | None = None
     if kind in {"guard_fact", "guard", "sanitizer", "validator"}:
         guard_state = (_text(result.get("guard_state")) or _text(payload.get("guard_state")) or "").lower()
         if kind == "guard_fact" and guard_state in _NON_GUARD_STATES:
             return None
         if payload.get("verified") is False or result.get("verified") is False:
             return None
+        guard_state_out = guard_state or None
         mitigation_kind = (_text(payload.get("mitigation_kind")) or _text(result.get("mitigation_kind"))
                            or _text(result.get("guard_kind")) or _text(payload.get("guard_kind"))
                            or ("guard_condition" if kind == "guard_fact" else kind))
-        detail = (_text(result.get("condition_display")) or _text(payload.get("callee"))
-                  or _text(result.get("callee")) or guard_state or mitigation_kind)
+        raw_detail = (_text(result.get("condition_display")) or _text(payload.get("callee"))
+                      or _text(result.get("callee")) or guard_state or mitigation_kind)
+        detail = raw_detail if not (raw_detail or "").startswith("asr:") else (guard_state or mitigation_kind)
     elif kind == "flow_summary":
         sanitizes = _string_items(result.get("sanitizes") or payload.get("sanitizes"))
         if not sanitizes and payload.get("verified") is not True and result.get("verified") is not True:
             return None
         mitigation_kind = "sanitizer"
-        detail = ",".join(sanitizes) if sanitizes else (symbol or "flow_sanitizer")
+        guard_state_out = "dominating"
+        named = tuple(s for s in sanitizes if not s.startswith("asr:"))
+        detail = ", ".join(named[:4]) if named else (symbol or "flow_sanitizer")
     elif kind in {"dataflow_path", "taint_flow", "sink_site"}:
         guards = _string_items(result.get("guards") or payload.get("guards"))
         sanitizers = _string_items(result.get("sanitizers") or payload.get("sanitizers"))
@@ -358,7 +391,8 @@ def _graph_mitigation(record: EvidenceRecord, kind: str, basis: Basis) -> _Mitig
             return None
         mitigation_kind = (_text(payload.get("mitigation_kind"))
                            or ("sanitizer" if (sanitizers or has_dom_san) else "guard_condition"))
-        detail = ",".join((*sanitizers, *guards)) or sink_class or mitigation_kind
+        guard_state_out = "dominating" if (has_dom_san or sanitizers or verified_flag) else "path_guard"
+        detail = _summarize_guard_tokens(sanitizers, guards, sink_class, mitigation_kind)
     if mitigation_kind is None:
         return None
     owner = component_id or path or record.entity_id
@@ -371,8 +405,15 @@ def _graph_mitigation(record: EvidenceRecord, kind: str, basis: Basis) -> _Mitig
     native_identity = ("code_guard", owner, mitigation_kind, locator_or_id)
     attributes = {
         "source": "code_analysis",
-        "state_hint": MitigationState.EVIDENCE_FOUND.value,
+        "state_hint": (
+            MitigationState.PARTIALLY_MITIGATED.value
+            if guard_state_out == "non_dominating"
+            else MitigationState.EVIDENCE_FOUND.value
+        ),
         "mitigation_kind": mitigation_kind,
+        "guard_state": guard_state_out,
+        "sink_class": sink_class,
+        "detail": detail,
         "component_id": component_id,
         "build_unit_id": build_unit_id,
         "path": path,

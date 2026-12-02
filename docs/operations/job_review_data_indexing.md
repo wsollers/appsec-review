@@ -228,6 +228,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_cbmc_analysis` | `cbmc_coverage` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_summary` | `appsec-review/cbmc-summary/1` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_raw` | `application/octet-stream` | handoff | optional | gap |
+| `job_threat_model_report` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_report` | `threat_model_reports` | `appsec-review/threat-model-report/1` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -261,7 +263,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_sanitizer_build`, `job_threat_model_generation`, `job_cbmc_analysis`.
+Declared predecessors: `job_sanitizer_build`, `job_threat_model_report`, `job_cbmc_analysis`.
 
 ### Declared dataflow
 
@@ -1153,6 +1155,16 @@ flowchart LR
   input_schema176["application/octet-stream"]
   producer176 --> input176 --> job
   input176 -. schema .-> input_schema176
+  producer177["job_threat_model_report"]
+  input177["handoff"]
+  input_schema177["appsec-review/job-handoff/2"]
+  producer177 --> input177 --> job
+  input177 -. schema .-> input_schema177
+  producer178["job_threat_model_report"]
+  input178["threat_model_reports"]
+  input_schema178["appsec-review/threat-model-report/1"]
+  producer178 --> input178 --> job
+  input178 -. schema .-> input_schema178
   output0["accepted_input_summary"]
   output_schema0["appsec-review/review-data-indexing-inputs/2"]
   job --> output0

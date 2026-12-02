@@ -14,8 +14,9 @@ import re
 from typing import Iterable, Sequence
 
 from .code_flow import role_box_kind, role_title
-from .model import (Bar, BarChart, Block, Box, Bullets, Code, Document, Fields, Field, FlowDiagram, Heading, IdList, Item, Lane, Legend,
-                    Note, PageBreak, Para, RadarChart, Segment, Stats, Table, Timeline, Truncation)
+from .model import (Bar, BarChart, Block, Box, Bullets, Code, DfdDiagram, Document, Fields, Field, FlowDiagram,
+                    Heading, IdList, Item, Lane, Legend, Note, PageBreak, Para, RadarChart, Segment, Stats, Table,
+                    Timeline, Truncation)
 from .text import clean, tex, tex_code_line, tex_mono, token
 
 escape_latex = tex
@@ -542,6 +543,132 @@ def _flow_diagram(block: FlowDiagram) -> list[str]:
     return lines + _chart_close(block.caption or "", None)
 
 
+_DFD_STRUCTURAL_KINDS = frozenset({"process", "subsystem"})
+
+
+def _dfd_diagram(block: DfdDiagram) -> list[str]:
+    lines = _chart_open(block.title, block.unit)
+    if not block.nodes:
+        lines.append(r"\chartempty{No DFD elements}")
+        return lines + _chart_close(block.caption, None)
+
+    width = max(120.0, float(block.width))
+    height = max(80.0, float(block.height))
+    # A4 portrait text area is 168mm wide; keep rendered chart <= 185mm tall so it never overflows a page.
+    if height / width > 185.0 / 168.0:
+        open_box = r"\noindent\makebox[\linewidth][c]{\resizebox{!}{185mm}{\begin{tikzpicture}[x=1pt,y=-1pt]"
+        close_box = r"\end{tikzpicture}}}\par"
+    else:
+        open_box = r"\noindent\resizebox{\linewidth}{!}{\begin{tikzpicture}[x=1pt,y=-1pt]"
+        close_box = r"\end{tikzpicture}}\par"
+
+    lines += [
+        open_box,
+        rf"\useasboundingbox {_pt(0.0, 0.0)} rectangle {_pt(width, height)};",
+        rf"\fill[white] {_pt(0.0, 0.0)} rectangle {_pt(width, height)};",
+    ]
+
+    for bnd in block.boundaries:
+        is_structural = bnd.kind in _DFD_STRUCTURAL_KINDS
+        fill_col = "provenance-fill" if is_structural else "gap-fill"
+        draw_col = "provenance-accent" if is_structural else "gap-accent"
+        lines.append(
+            rf"\filldraw[fill={fill_col},fill opacity=0.35,draw={draw_col},line width=0.9pt,dashed,rounded corners=5pt] "
+            rf"{_pt(bnd.x, bnd.y)} rectangle {_pt(bnd.x + bnd.width, bnd.y + bnd.height)};"
+        )
+        hdr_lines = bnd.header_lines or (f"[{bnd.kind.upper()}] {bnd.label}",)
+        max_chars = max(16, int((bnd.width - 16.0) / 5.2))
+        for idx, hdr in enumerate(hdr_lines[:2]):
+            hy = bnd.y + 11.0 + idx * 11.0
+            lines.append(
+                rf"\node[anchor=west,inner sep=0pt,text={draw_col},font=\sffamily\bfseries\fontsize{{8}}{{9.5}}\selectfont] "
+                rf"at {_pt(bnd.x + 8.0, hy)} {{{tex(_fit(hdr, max_chars))}}};"
+            )
+
+    for edge in block.edges:
+        if len(edge.points) < 2:
+            continue
+        stroke_col = "gap-accent" if edge.crosses_boundary else "muted"
+        dash_opt = ",dashed" if edge.crosses_boundary else ""
+        pts_tex = " -- ".join(_pt(px, py) for px, py in edge.points)
+        lines.append(
+            rf"\draw[-stealth,draw={stroke_col},line width=0.95pt{dash_opt}] {pts_tex};"
+        )
+        raw_lbl = edge.label.strip()
+        if edge.stride_letters:
+            stride_tag = "/".join(edge.stride_letters)
+            raw_lbl = f"{raw_lbl} [{stride_tag}]" if raw_lbl else f"[{stride_tag}]"
+        if raw_lbl:
+            cw = edge.callout_width if edge.callout_width > 12.0 else min(168.0, max(42.0, len(raw_lbl) * 5.0 + 12.0))
+            ch = edge.callout_height if edge.callout_height > 10.0 else 16.0
+            max_lbl_chars = max(10, int((cw - 8.0) / 4.8))
+            lx0 = edge.label_x - cw / 2.0
+            ly0 = edge.label_y - ch / 2.0
+            lines.append(
+                rf"\filldraw[fill=white,fill opacity=0.94,draw={stroke_col},line width=0.45pt,rounded corners=2.5pt] "
+                rf"{_pt(lx0, ly0)} rectangle {_pt(lx0 + cw, ly0 + ch)};"
+            )
+            lines.append(
+                rf"\node[anchor=center,inner sep=0pt,text=ink,font=\sffamily\fontsize{{7.2}}{{8.6}}\selectfont] "
+                rf"at {_pt(edge.label_x, edge.label_y)} {{{tex(_fit(raw_lbl, max_lbl_chars))}}};"
+            )
+
+    for node in block.nodes:
+        x, y, w, h = node.x, node.y, node.width, node.height
+        if node.kind == "external_entity":
+            lines.append(
+                rf"\filldraw[fill=evidence-fill,draw=evidence-accent,line width=1.1pt] "
+                rf"{_pt(x, y)} rectangle {_pt(x + w, y + h)};"
+            )
+            sub_txt = "EXTERNAL ENTITY"
+            accent = "evidence-accent"
+        elif node.kind == "data_store":
+            lines.append(
+                rf"\fill[feedback-fill] {_pt(x, y)} rectangle {_pt(x + w, y + h)};"
+            )
+            lines.append(
+                rf"\draw[draw=feedback-accent,line width=1.35pt] {_pt(x, y)} -- {_pt(x + w, y)};"
+            )
+            lines.append(
+                rf"\draw[draw=feedback-accent,line width=1.35pt] {_pt(x, y + h)} -- {_pt(x + w, y + h)};"
+            )
+            sub_txt = "DATA STORE"
+            accent = "feedback-accent"
+        else:
+            lines.append(
+                rf"\filldraw[fill=result-fill,draw=result-accent,line width=1.1pt,rounded corners=7pt] "
+                rf"{_pt(x, y)} rectangle {_pt(x + w, y + h)};"
+            )
+            sub_txt = "PROCESS"
+            accent = "result-accent"
+
+        cx = x + w / 2.0
+        cy = y + h / 2.0
+        max_node_chars = max(10, int((w - 14.0) / 5.4))
+        title_y = cy - 6.0 if node.stride_letters else cy - 3.5
+        sub_y = cy + 6.5 if node.stride_letters else cy + 8.5
+        lines.append(
+            rf"\node[anchor=center,inner sep=0pt,text=ink,font=\sffamily\bfseries\fontsize{{8.8}}{{10.5}}\selectfont] "
+            rf"at {_pt(cx, title_y)} {{{tex(_fit(node.label, max_node_chars))}}};"
+        )
+        if h >= 34.0:
+            lines.append(
+                rf"\node[anchor=center,inner sep=0pt,text={accent},font=\sffamily\bfseries\fontsize{{6.4}}{{7.6}}\selectfont] "
+                rf"at {_pt(cx, sub_y)} {{{tex(sub_txt)}}};"
+            )
+        if node.stride_letters and h >= 48.0:
+            stride_str = " ".join(node.stride_letters)
+            count_sfx = f" ({node.threat_count})" if node.threat_count > 0 else ""
+            lines.append(
+                rf"\node[anchor=center,inner sep=1.2pt,fill=claim-fill,draw=claim-accent,line width=0.4pt,"
+                rf"rounded corners=1.8pt,text=claim-accent,font=\ttfamily\bfseries\fontsize{{6.2}}{{7.2}}\selectfont] "
+                rf"at {_pt(cx, y + h - 8.5)} {{{tex_mono(stride_str + count_sfx)}}};"
+            )
+
+    lines.append(close_box)
+    return lines + _chart_close(block.caption, None)
+
+
 def _block(block: Block) -> list[str]:
     if isinstance(block, Heading):
         command = {1: r"\rsection", 2: r"\rsubsection", 3: r"\rsubsubsection", 4: r"\rminor"}.get(block.level, r"\rminor")
@@ -566,6 +693,8 @@ def _block(block: Block) -> list[str]:
         return _radar_chart(block)
     if isinstance(block, FlowDiagram):
         return _flow_diagram(block)
+    if isinstance(block, DfdDiagram):
+        return _dfd_diagram(block)
     raise TypeError(f"unknown block {type(block).__name__}")
 
 

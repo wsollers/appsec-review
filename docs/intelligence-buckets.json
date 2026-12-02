@@ -226,6 +226,7 @@
     "test_coverage": "metrics",
     "test_coverage_handoff": "metrics",
     "threat_model_documents": "review_products",
+    "threat_model_reports": "review_products",
     "topology_refinement_inputs": "build_and_deployment",
     "tree_sitter_acceptance": "syntax",
     "tree_sitter_ast": "syntax",

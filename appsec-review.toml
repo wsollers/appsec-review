@@ -1168,6 +1168,40 @@ workers = 1
 [jobs.job_threat_model_generation.steps.publication.tasks.publish_handoff]
 
 
+# Visual STRIDE threat model report: renders the accepted overall and per-piece DFDs alongside
+# 4-column STRIDE candidate issue tables ("Finding ID", "STRIDE CAT", "Control name",
+# "Description of issue") across JSON, Markdown, self-contained HTML, and vector TikZ LaTeX/PDF.
+[jobs.job_threat_model_report]
+name = "threat_model_report"
+workers = 1
+
+[jobs.job_threat_model_report.settings]
+enabled = true
+include_pieces = true
+include_roles_and_assumptions = true
+include_boundary_controls = true
+max_threats_per_section = 200
+table_page_rows = 18
+render_pdf = true
+image_tag = "appsec-review/tool-report-latex:1.0.0"
+render_timeout_seconds = 300
+max_pdf_bytes = 33554432
+
+[jobs.job_threat_model_report.steps.load]
+workers = 1
+[jobs.job_threat_model_report.steps.load.tasks.accepted_inputs]
+
+[jobs.job_threat_model_report.steps.report]
+workers = 1
+[jobs.job_threat_model_report.steps.report.tasks.assemble]
+[jobs.job_threat_model_report.steps.report.tasks.render]
+[jobs.job_threat_model_report.steps.report.tasks.render_pdf]
+
+[jobs.job_threat_model_report.steps.acceptance]
+workers = 1
+[jobs.job_threat_model_report.steps.acceptance.tasks.publish_handoff]
+
+
 [jobs.job_review_data_indexing]
 name = "review_data_indexing"
 workers = 1

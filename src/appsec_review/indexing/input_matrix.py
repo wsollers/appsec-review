@@ -102,6 +102,7 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
      ("query_artifacts", "query_observations")),
     # Generated DFD and threat model: routing context, artifact-only, never the target's own documents.
     ("generated_threat_model", ("job_threat_model_generation",), "artifact_only", ("threat_boundaries",), ("query_precomputed", "coverage")),
+    ("threat_model_reports", ("job_threat_model_report",), "artifact_only", (), ("coverage",)),
     ("owasp_controls", ("job_owasp_control_assessment",), "current", ("control_evidence", "review_package"),
      ("query_owasp_workbench", "query_precomputed")),
     ("security_tags", ("job_security_tagging",), "current", ("scanner_correlation", "hotspot_context"),

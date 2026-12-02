@@ -36,13 +36,19 @@ from appsec_review.threat_model.index_view import DECLARED_INPUTS
 ROOT = Path(__file__).resolve().parents[3]
 CATALOG = "job_target_catalog"
 SETTINGS = "[jobs.job_threat_model_generation.settings]\nenabled = true\n"
+REPORT_SETTINGS = "[jobs.job_threat_model_report.settings]\nenabled = true\n"
 
 
-def _config(tmp_path: Path, *, enabled: bool = True, edit: Any = None):
+def _config(tmp_path: Path, *, enabled: bool = True, report_enabled: bool | None = None, edit: Any = None):
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
     assert text.count(SETTINGS) == 1
+    assert text.count(REPORT_SETTINGS) == 1
     if not enabled:
         text = text.replace(SETTINGS, SETTINGS.replace("true", "false"))
+    if report_enabled is None:
+        report_enabled = enabled
+    if not report_enabled:
+        text = text.replace(REPORT_SETTINGS, REPORT_SETTINGS.replace("true", "false"))
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "appsec-review.toml").write_text(edit(text) if edit else text, encoding="utf-8")
     shutil.copytree(ROOT / "data" / "reference" / "threat-model", tmp_path / "data" / "reference" / "threat-model",
@@ -76,9 +82,15 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     registry.require_matches(config.jobs, surface="threat-model unit")
     jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     order = list(jobs)
-    assert order.index("job_owasp_control_assessment") < order.index(JOB_ID) < order.index("job_review_data_indexing")
+    assert (
+        order.index("job_owasp_control_assessment")
+        < order.index(JOB_ID)
+        < order.index("job_threat_model_report")
+        < order.index("job_review_data_indexing")
+    )
     assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment"]
-    assert JOB_ID in jobs["job_review_data_indexing"]["dependencies"]
+    assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
+    assert "job_threat_model_report" in jobs["job_review_data_indexing"]["dependencies"]
     assert jobs[JOB_ID]["upstream_handoffs"] == sorted({producer for producer, _ in DECLARED_INPUTS})
     assert JOB_ID in jobs["job_review_data_indexing"]["upstream_handoffs"]
     indexed_inputs = [item for item in registry.build("job_review_data_indexing").contract.inputs
@@ -202,11 +214,17 @@ def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_di
     enabled_jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
     assert JOB_ID in enabled_jobs
 
+    orphan_report_dir = tmp_path / "orphan-report"
+    orphan_report = _config(orphan_report_dir, enabled=False, report_enabled=True)
+    with pytest.raises(ValueError, match="job_threat_model_report requires enabled job_threat_model_generation"):
+        describe_wave1(orphan_report, builtin_registry())
+
     disabled_dir = tmp_path / "disabled"
     disabled = _config(disabled_dir, enabled=False)
     assert disabled.jobs[JOB_ID].settings["enabled"] is False and not job_is_enabled(disabled, JOB_ID)
     jobs = {item["job_id"]: item for item in describe_wave1(disabled, builtin_registry())["jobs"]}
     assert JOB_ID not in jobs
+    assert "job_threat_model_report" not in jobs
     assert JOB_ID not in jobs["job_review_data_indexing"]["dependencies"]
     assert JOB_ID not in jobs["job_review_data_indexing"]["upstream_handoffs"]
     with pytest.raises(ValueError, match=f"job is disabled by configuration: {JOB_ID}"):

@@ -7,14 +7,15 @@ Every string from the run is HTML-escaped; there is no raw HTML in the document 
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
 
 from .code_flow import role_box_kind, role_title
 from .model import (
-    BarChart, Block, Box, Bullets, Code, Document, Field, Fields, FlowDiagram, Heading, IdList,
-    Item, Legend, Note, PageBreak, Para, RadarChart, Stats, Table, Timeline, Truncation,
+    BarChart, Block, Box, Bullets, Code, DfdDiagram, Document, Field, Fields, FlowDiagram, Heading,
+    IdList, Item, Legend, Note, PageBreak, Para, RadarChart, Stats, Table, Timeline, Truncation,
 )
 from .text import clean, esc, esc_line, token
 from .tokens import (
@@ -132,6 +133,8 @@ details.inner>summary{cursor:pointer;font-size:.78rem;color:var(--muted)}
 .bar-fill{height:100%;border-radius:2px}
 .flow-card{margin:1rem 0}
 .flow-svg{display:block;width:100%;height:auto;overflow:visible}
+.dfd-card{margin:1rem 0}
+.dfd-svg{display:block;max-width:100%;height:auto;margin:0 auto;border-radius:4px}
 .flow-cap{margin:.5rem 0 0;font-size:.82rem;color:var(--muted)}
 @media (max-width:34rem){
   body{font-size:14px}.page{padding:1rem .75rem 3rem}.cover h1{font-size:1.7rem}
@@ -603,6 +606,26 @@ def _flow_diagram(block: FlowDiagram) -> str:
     )
 
 
+def _dfd_diagram(block: DfdDiagram) -> str:
+    unit_html = f'<span class="chart-unit">{esc_line(block.unit)}</span>' if block.unit else ""
+    cap_html = (
+        f'<figcaption class="flow-cap">{esc_line(block.caption)}</figcaption>'
+        if block.caption
+        else ""
+    )
+    svg_text = block.svg.strip()
+    if svg_text:
+        b64 = base64.b64encode(svg_text.encode("utf-8")).decode("ascii")
+        body = f'<img class="dfd-svg" src="data:image/svg+xml;base64,{b64}" alt="{esc_line(block.title)}"/>'
+    else:
+        body = '<div class="radar-empty">No DFD elements</div>'
+    return (
+        '<figure class="chart-card dfd-card">'
+        f'<div class="chart-head"><h4>{esc_line(block.title)}</h4>{unit_html}</div>'
+        f"{body}{cap_html}</figure>"
+    )
+
+
 def _block(block: Block) -> str:
     if isinstance(block, Heading):
         level = min(max(block.level, 1), 4)
@@ -628,6 +651,8 @@ def _block(block: Block) -> str:
         return _timeline(block)
     if isinstance(block, FlowDiagram):
         return _flow_diagram(block)
+    if isinstance(block, DfdDiagram):
+        return _dfd_diagram(block)
     if isinstance(block, PageBreak):
         return ""
     raise TypeError(f"unknown block {type(block).__name__}")

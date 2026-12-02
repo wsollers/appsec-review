@@ -517,6 +517,31 @@ def _mitigation_summary_cell(threat: Mapping[str, Any]) -> _Prose | None:
     return _Prose(", ".join(parts)) if parts else None
 
 
+def _flow_controls_cell(flow: Mapping[str, Any]) -> _Prose | None:
+    if not (flow.get("crosses") or ()):
+        return None
+    attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
+    cstate = _text(attrs.get("control_state")).strip()
+    raw_ctrls = attrs.get("boundary_controls")
+    ctrls = [c for c in raw_ctrls if isinstance(c, Mapping)] if isinstance(raw_ctrls, (list, tuple)) else []
+    if not cstate and not ctrls:
+        return None
+    parts: list[str] = []
+    if cstate:
+        parts.append(f"state: {cstate}")
+    for c in ctrls[:4]:
+        cid = _text(c.get("control_id")).strip()
+        cst = _text(c.get("state")).strip()
+        summ = _text(c.get("summary")).strip()
+        loc = _text(c.get("locator")).strip()
+        detail_bits = [b for b in (cst, summ, loc) if b]
+        if cid and detail_bits:
+            parts.append(f"{cid} ({', '.join(detail_bits)})")
+        elif cid:
+            parts.append(cid)
+    return _Prose(", ".join(parts)) if parts else None
+
+
 def _table(headers: Sequence[str], rows: Iterable[Sequence[Any]]) -> list[str]:
     body = ["| " + " | ".join(_cell(item) for item in row) + " |"
             for row in rows]
@@ -600,10 +625,21 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
                      for item in boundaries))
 
     lines += ["## Flows", ""]
-    lines += _table(("Id", "Source", "Target", "Interaction", "Basis", "Crosses"),
-                    ([item.get("id"), item.get("source"), item.get("target"), item.get("interaction"),
-                      item.get("basis"), sorted(_text(crossed) for crossed in item.get("crosses") or ())]
-                     for item in _records(dfd, "flows")))
+    lines += _table(
+        ("Id", "Source", "Target", "Interaction", "Basis", "Crosses", "Boundary controls"),
+        (
+            [
+                item.get("id"),
+                item.get("source"),
+                item.get("target"),
+                item.get("interaction"),
+                item.get("basis"),
+                sorted(_text(crossed) for crossed in item.get("crosses") or ()),
+                _flow_controls_cell(item),
+            ]
+            for item in _records(dfd, "flows")
+        ),
+    )
 
     lines += ["## Entry points", ""]
     lines += _table(("Id", "Process", "Interaction", "Source class", "Enclosing symbol", "Basis", "First locator"),
@@ -827,10 +863,11 @@ def render_piece_markdown(
 
         lines += ["## Flows", ""]
         lines += _table(
-            ("Id", "Source", "Target", "Interaction", "Basis", "Crosses"),
+            ("Id", "Source", "Target", "Interaction", "Basis", "Crosses", "Boundary controls"),
             ([
                 item.get("id"), item.get("source"), item.get("target"), item.get("interaction"),
                 item.get("basis"), sorted(_text(c) for c in (item.get("crosses") or ())),
+                _flow_controls_cell(item),
             ] for item in p_flows),
         )
 

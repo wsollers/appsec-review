@@ -7,6 +7,8 @@ impact summaries.
 """
 from __future__ import annotations
 
+from dataclasses import replace
+import re
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model.assemble import Assembly, bounded_evidence
@@ -52,9 +54,77 @@ def _evidence_path(ev: EvidenceRef) -> str | None:
     return ev.locator.split(":", 1)[0]
 
 
+_GENERIC_ROOT_DIRS = frozenset({
+    "src", "source", "lib", "app", "pkg", "cmd", "internal",
+    "services", "packages", "modules", "crates", "apps",
+})
+_ASVS_CHAPTER_INTERACTIONS: Mapping[int, frozenset[Interaction]] = {
+    2: frozenset({
+        Interaction.AUTH_VERIFY, Interaction.HTTP_REQUEST_HANDLE,
+        Interaction.NETWORK_RECEIVE, Interaction.RPC_HANDLE, Interaction.SECRET_READ,
+    }),
+    3: frozenset({
+        Interaction.AUTH_VERIFY, Interaction.HTTP_REQUEST_HANDLE,
+        Interaction.NETWORK_RECEIVE, Interaction.RPC_HANDLE,
+    }),
+    4: frozenset({
+        Interaction.AUTH_VERIFY, Interaction.HTTP_REQUEST_HANDLE,
+        Interaction.RPC_HANDLE, Interaction.PRIVILEGE_CHANGE,
+        Interaction.FILE_READ, Interaction.FILE_WRITE, Interaction.DATASTORE_QUERY,
+    }),
+    5: frozenset({
+        Interaction.NETWORK_RECEIVE, Interaction.HTTP_REQUEST_HANDLE,
+        Interaction.RPC_HANDLE, Interaction.DESERIALIZE,
+        Interaction.DATASTORE_QUERY, Interaction.PROCESS_SPAWN,
+        Interaction.FILE_READ, Interaction.ARGUMENT_READ,
+    }),
+    6: frozenset({
+        Interaction.SECRET_READ, Interaction.FILE_WRITE, Interaction.DATASTORE_QUERY,
+    }),
+    8: frozenset({
+        Interaction.SECRET_READ, Interaction.NETWORK_RECEIVE, Interaction.NETWORK_SEND,
+        Interaction.HTTP_REQUEST_HANDLE, Interaction.FILE_WRITE, Interaction.DATASTORE_QUERY,
+    }),
+    9: frozenset({
+        Interaction.NETWORK_LISTEN, Interaction.NETWORK_RECEIVE,
+        Interaction.NETWORK_CONNECT, Interaction.NETWORK_SEND,
+        Interaction.HTTP_REQUEST_HANDLE, Interaction.RPC_HANDLE,
+    }),
+    10: frozenset({
+        Interaction.CODE_LOAD, Interaction.PROCESS_SPAWN,
+    }),
+    12: frozenset({
+        Interaction.FILE_READ, Interaction.FILE_WRITE, Interaction.DESERIALIZE,
+    }),
+    13: frozenset({
+        Interaction.HTTP_REQUEST_HANDLE, Interaction.RPC_HANDLE,
+        Interaction.NETWORK_RECEIVE, Interaction.NETWORK_SEND, Interaction.DESERIALIZE,
+    }),
+    14: frozenset({
+        Interaction.ENVIRONMENT_READ, Interaction.ARGUMENT_READ,
+        Interaction.FILE_READ, Interaction.CODE_LOAD, Interaction.PROCESS_SPAWN,
+    }),
+}
+_ASVS_RE = re.compile(r"^v(\d+)\.\d+", re.IGNORECASE)
+
+
 def _top_segment(path: str) -> str:
-    stripped = path.strip("/")
-    return stripped.split("/", 1)[0] if "/" in stripped else ""
+    stripped = path.strip("/").replace("\\", "/")
+    parts = [p for p in stripped.split("/") if p]
+    if len(parts) < 2:
+        return ""
+    if parts[0].lower() in _GENERIC_ROOT_DIRS:
+        return f"{parts[0]}/{parts[1]}" if len(parts) >= 3 else ""
+    return parts[0]
+
+
+def _asvs_interactions(control_id: Any) -> frozenset[Interaction]:
+    if not isinstance(control_id, str):
+        return frozenset()
+    m = _ASVS_RE.match(control_id.strip())
+    if not m:
+        return frozenset()
+    return _ASVS_CHAPTER_INTERACTIONS.get(int(m.group(1)), frozenset())
 
 
 def _parse_stride_hints(raw: Any) -> frozenset[Stride]:
@@ -105,6 +175,9 @@ def _evaluate_mitigation(
 
     elem_objs = [elements_by_id[eid] for eid in element_ids if eid in elements_by_id]
     elem_names = {e.name.lower() for e in elem_objs}
+    for e in elem_objs:
+        if isinstance(parent_name := e.attributes.get("parent_process"), str) and parent_name.strip():
+            elem_names.add(parent_name.strip().lower())
     elem_comps = {c for e in elem_objs for c in e.component_ids}
     elem_units = {
         u for e in elem_objs if isinstance(u := e.attributes.get("build_unit_id"), str) and u
@@ -117,6 +190,9 @@ def _evaluate_mitigation(
         for attr_key in ("path", "artifact_path"):
             if isinstance(p := e.attributes.get(attr_key), str) and p:
                 threat_paths.add(p)
+        for mod_p in (e.attributes.get("source_modules") or ()):
+            if isinstance(mod_p, str) and mod_p:
+                threat_paths.add(mod_p)
     threat_prefixes = {_top_segment(p) for p in threat_paths if _top_segment(p)}
 
     pos_ev: list[EvidenceRef] = []
@@ -161,10 +237,12 @@ def _evaluate_mitigation(
                 continue
 
         s_hints = _parse_stride_hints(attrs.get("stride_hints"))
-        i_hints = _parse_interaction_hints(attrs.get("interaction_hints"))
+        i_hints = _parse_interaction_hints(attrs.get("interaction_hints")) or _asvs_interactions(
+            attrs.get("control_id")
+        )
         if s_hints and stride not in s_hints:
             continue
-        if i_hints and not bool(threat_interactions & i_hints):
+        if i_hints and threat_interactions and not bool(threat_interactions & i_hints):
             continue
 
         state_token = _norm(attrs.get("state_hint") or attrs.get("state") or "evidence_found")
@@ -206,6 +284,199 @@ def _evaluate_mitigation(
     if pos_ev:
         return Mitigation(MitigationState.EVIDENCE_FOUND, bounded_evidence(pos_ev, ref_limit)), sorted_controls
     return Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE), ()
+
+
+_MAX_BOUNDARY_CONTROLS_PER_FLOW = 8
+
+
+def bind_boundary_controls(
+    assembly: Assembly,
+    hints: Sequence[Fact],
+    limits: Limits,
+) -> Assembly:
+    """Attach observed or assessed security controls to each trust-boundary-crossing flow.
+
+    Flows that do not cross any trust boundary are returned unchanged. Declared-only hints are
+    recorded with ``state="declared_unverified"`` and never promote ``control_state`` to
+    ``evidence_found`` or ``partially_mitigated``.
+    """
+    if not assembly.flows:
+        return assembly
+
+    elements_by_id: dict[str, Element] = {elem.id: elem for elem in assembly.elements}
+    process_count = sum(1 for elem in assembly.elements if elem.kind is ElementKind.PROCESS)
+    ref_limit = limits.max_evidence_refs_per_element
+    valid_hints = [
+        fact for fact in hints
+        if fact.kind is FactKind.MITIGATION_HINT and fact.evidence
+    ]
+
+    updated_flows: list[Flow] = []
+    changed = False
+    for flow in assembly.flows:
+        if not flow.crosses:
+            updated_flows.append(flow)
+            continue
+        changed = True
+        if not valid_hints:
+            new_attrs = {
+                **flow.attributes,
+                "control_state": MitigationState.NOT_EXAMINED.value,
+                "boundary_controls": (),
+            }
+            updated_flows.append(replace(flow, attributes=new_attrs))
+            continue
+
+        endpoint_objs = [elements_by_id[eid] for eid in (flow.source, flow.target) if eid in elements_by_id]
+        endpoint_ids = {flow.source, flow.target}
+        endpoint_names = {e.name.lower() for e in endpoint_objs}
+        for e in endpoint_objs:
+            if isinstance(pname := e.attributes.get("parent_process"), str) and pname.strip():
+                endpoint_names.add(pname.strip().lower())
+        endpoint_comps = {c for e in endpoint_objs for c in e.component_ids}
+        endpoint_units = {
+            u for e in endpoint_objs if isinstance(u := e.attributes.get("build_unit_id"), str) and u
+        }
+        direct_flow_paths = {lp for ev in flow.evidence if (lp := _evidence_path(ev)) is not None}
+        module_paths = set(direct_flow_paths)
+        for e in endpoint_objs:
+            if isinstance(p := e.attributes.get("path"), str) and p:
+                module_paths.add(p)
+            for mod_p in (e.attributes.get("source_modules") or ()):
+                if isinstance(mod_p, str) and mod_p:
+                    module_paths.add(mod_p)
+        flow_prefixes = {_top_segment(p) for p in module_paths if _top_segment(p)}
+
+        pos_ev: list[EvidenceRef] = []
+        partial_ev: list[EvidenceRef] = []
+        gap_ev: list[EvidenceRef] = []
+        control_records: dict[tuple[str, str], dict[str, Any]] = {}
+        corroborating_ev: list[EvidenceRef] = []
+
+        for fact in valid_hints:
+            attrs = fact.attributes
+            target_id = attrs.get("flow_id") or attrs.get("element_id") or attrs.get("target_id")
+            comp_id = attrs.get("component_id")
+            unit_id = attrs.get("build_unit_id")
+            hint_path = attrs.get("path")
+            if not isinstance(hint_path, str) or not hint_path:
+                hint_path = next((_evidence_path(ev) for ev in fact.evidence if _evidence_path(ev)), None)
+
+            if isinstance(target_id, str) and target_id.strip():
+                t_norm = target_id.strip()
+                if t_norm != flow.id and t_norm not in endpoint_ids and t_norm.lower() not in endpoint_names:
+                    continue
+            elif isinstance(hint_path, str) and hint_path.strip():
+                is_sink_specific = bool(attrs.get("sink_class"))
+                if is_sink_specific and direct_flow_paths:
+                    if hint_path not in direct_flow_paths:
+                        continue
+                else:
+                    h_top = _top_segment(hint_path)
+                    path_hit = (
+                        hint_path in module_paths
+                        or (bool(h_top) and h_top in flow_prefixes)
+                        or (process_count <= 1 and not module_paths)
+                    )
+                    if not path_hit:
+                        continue
+            elif isinstance(comp_id, str) and comp_id.strip():
+                if comp_id not in endpoint_comps and comp_id.lower() not in endpoint_names:
+                    continue
+            elif isinstance(unit_id, str) and unit_id.strip():
+                if unit_id not in endpoint_units:
+                    continue
+
+            i_hints = _parse_interaction_hints(attrs.get("interaction_hints")) or _asvs_interactions(
+                attrs.get("control_id")
+            )
+            if i_hints and flow.interaction not in i_hints:
+                continue
+
+            state_token = _norm(attrs.get("state_hint") or attrs.get("state") or "evidence_found")
+            declared_only = _is_declared_only(fact)
+            if state_token == "gap_identified":
+                item_state = MitigationState.GAP_IDENTIFIED.value
+                gap_ev.extend(fact.evidence)
+            elif declared_only:
+                item_state = "declared_unverified"
+            elif state_token == "partially_mitigated":
+                item_state = MitigationState.PARTIALLY_MITIGATED.value
+                partial_ev.extend(fact.evidence)
+            elif state_token in {"evidence_found", "mitigated", "verified"}:
+                item_state = MitigationState.EVIDENCE_FOUND.value
+                pos_ev.extend(fact.evidence)
+            else:
+                continue
+
+            ctrl_id = next(
+                (
+                    str(v).strip()
+                    for k in ("control_id", "mitigation_kind")
+                    if isinstance(v := attrs.get(k), str) and str(v).strip()
+                ),
+                fact.name.strip() or "control",
+            )
+            kind_tok = str(attrs.get("mitigation_kind") or "security_control").strip()
+            dedup_key = (item_state, ctrl_id)
+            if dedup_key not in control_records:
+                rec: dict[str, Any] = {
+                    "control_id": ctrl_id,
+                    "kind": kind_tok,
+                    "state": item_state,
+                }
+                if isinstance(src := attrs.get("source"), str) and src.strip():
+                    rec["source"] = src.strip()
+                if isinstance(summ := attrs.get("summary"), str) and summ.strip():
+                    rec["summary"] = summ.strip()[:160]
+                loc = next(
+                    (
+                        ev.locator.split("#", 1)[0]
+                        for ev in fact.evidence
+                        if ev.locator
+                    ),
+                    None,
+                )
+                if loc:
+                    rec["locator"] = loc
+                control_records[dedup_key] = rec
+                corroborating_ev.extend(fact.evidence)
+
+        if partial_ev or (pos_ev and gap_ev):
+            overall = MitigationState.PARTIALLY_MITIGATED
+        elif gap_ev:
+            overall = MitigationState.GAP_IDENTIFIED
+        elif pos_ev:
+            overall = MitigationState.EVIDENCE_FOUND
+        else:
+            overall = MitigationState.NOT_FOUND_IN_EVIDENCE
+
+        state_rank = {
+            MitigationState.EVIDENCE_FOUND.value: 0,
+            MitigationState.PARTIALLY_MITIGATED.value: 1,
+            MitigationState.GAP_IDENTIFIED.value: 2,
+            "declared_unverified": 3,
+        }
+        ordered_controls = tuple(
+            control_records[k]
+            for k in sorted(control_records, key=lambda pair: (state_rank.get(pair[0], 9), pair[1]))
+        )[:_MAX_BOUNDARY_CONTROLS_PER_FLOW]
+
+        merged_flow_ev = (
+            bounded_evidence((*flow.evidence, *corroborating_ev), ref_limit)
+            if corroborating_ev
+            else flow.evidence
+        )
+        new_attrs = {
+            **flow.attributes,
+            "control_state": overall.value,
+            "boundary_controls": ordered_controls,
+        }
+        updated_flows.append(replace(flow, evidence=merged_flow_ev, attributes=new_attrs))
+
+    if not changed:
+        return assembly
+    return replace(assembly, flows=tuple(updated_flows))
 
 
 def _compute_priority(

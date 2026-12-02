@@ -54,6 +54,8 @@ def wave1_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]] | Non
              if contract.dispatch is DispatchClass.REVIEW_GRAPH}
     if "job_remediation_validation" in registered and "job_remediation_planning" not in registered:
         raise ValueError("job_remediation_validation requires enabled job_remediation_planning")
+    if "job_threat_model_report" in registered and "job_threat_model_generation" not in registered:
+        raise ValueError("job_threat_model_report requires enabled job_threat_model_generation")
     edges = {name: tuple(dict.fromkeys((*contract.schedule_after, *contract.consumes)))
              for name, contract in graph.items()}
     for name, parents in edges.items():

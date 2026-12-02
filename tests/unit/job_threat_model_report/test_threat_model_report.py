@@ -1,0 +1,587 @@
+"""End-to-end unit tests for job_threat_model_report and threat_model_report rendering."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+import shutil
+from typing import Any
+
+import pytest
+
+from appsec_review.config import load_config
+from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.interchange import ProducerStatus
+from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
+from appsec_review.jobs.engineering_contracts import (
+    THREAT_MODEL_REPORT_HANDOFF_SCHEMA,
+    THREAT_MODEL_REPORT_SCHEMA,
+)
+from appsec_review.jobs.job_threat_model_generation.datasets import DATASETS as TM_DATASETS
+from appsec_review.jobs.job_threat_model_report import JOB_ID, build_job
+from appsec_review.reporting.threat_model_report import (
+    PieceReportView,
+    build_threat_model_report,
+    render_threat_model_html,
+    render_threat_model_latex,
+    render_threat_model_markdown,
+)
+from appsec_review.review.models import IntegrityError
+from appsec_review.runtime import Job, JobRunner, Unit
+from appsec_review.runtime.contracts import JobContract
+from appsec_review.storage import atomic_bytes
+from appsec_review.threat_model.assemble import assemble
+from appsec_review.threat_model.contract import (
+    Basis,
+    EvidenceRecord,
+    Fact,
+    FactKind,
+    Interaction,
+    LaneResult,
+    Limits,
+    Origin,
+    Publication,
+    RESULT_SCHEMA,
+    SourceSpan,
+    canonical,
+    cite,
+)
+from appsec_review.threat_model.documents import build_documents, plain
+from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats, project_piece_bundle
+from appsec_review.threat_model.reference import load_reference
+from appsec_review.threat_model.svg import render_svg_views
+from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
+from appsec_review.threat_model.validate import validate_documents
+from tests.release_support import write_release
+from tests.test_job_runtime import write_config
+
+ROOT = Path(__file__).resolve().parents[3]
+TM_JOB = "job_threat_model_generation"
+IMAGE_TAG = "appsec-review/tool-report-latex:1.0.0"
+IMAGE_ID = "sha256:" + "ab" * 32
+PDF_BYTES = b"%PDF-1.5\n" + b"threat model report vector tikz dfd pdf " * 3 + b"\n%%EOF\n"
+LIMITS = Limits()
+
+
+def _fake_pdf_executor(
+    seen: list[tuple[str, ...]],
+    *,
+    image_id: str = IMAGE_ID,
+    render_status: int = 0,
+    pdf: bytes | None = PDF_BYTES,
+    timed_out: bool = False,
+):
+    class FixtureExecutor(ContainerExecutor):
+        def _docker_bind_source(self, path):
+            return path
+
+    def factory(catalog, root):
+        def runner(argv, timeout):
+            seen.append(tuple(argv))
+            if argv[1:3] == ("image", "inspect"):
+                return CommandOutcome(0, image_id.encode("utf-8"), b"")
+            if "run" in argv:
+                mounts = [argv[i + 1] for i, value in enumerate(argv) if value == "--mount"]
+                spec = next(item for item in mounts if "dst=/scratch" in item)
+                scratch = Path(spec.split("src=", 1)[1].split(",dst=")[0])
+                if pdf is not None:
+                    (scratch / "report.pdf").write_bytes(pdf)
+                (scratch / "report.log").write_bytes(b"xelatex compilation ok\n")
+                (scratch / "report.pdfinfo.txt").write_bytes(b"Pages: 5\n")
+                return CommandOutcome(render_status, b"stdout", b"stderr", timed_out=timed_out)
+            if "inspect" in argv:
+                return CommandOutcome(1, b"", b"No such container")
+            return CommandOutcome(0, b"", b"")
+
+        return FixtureExecutor(catalog, root, runner=runner)
+
+    return factory
+
+
+def _sample_threat_model_bundle(
+    run_id: str,
+    attempt_id: str = "attempt-0001",
+    target_snapshot: str = "target-sha256:" + "7" * 64,
+) -> dict[str, Any]:
+    pub = Publication("job_tree_sitter_ast", "tree_sitter_ast", "ast", "shard-0000", "a" * 64)
+    rec_auth = EvidenceRecord(
+        "ent:auth:1",
+        "call_site",
+        "auth_server",
+        {},
+        pub,
+        span=SourceSpan("authenticate.c", "b" * 64, 48, 55),
+    )
+    rec_io = EvidenceRecord(
+        "ent:io:1",
+        "call_site",
+        "write_file",
+        {},
+        pub,
+        span=SourceSpan("receiver.c", "c" * 64, 102, 118),
+    )
+    ev_auth = (cite(rec_auth, Basis.OBSERVED_SYNTAX, "test.auth"),)
+    ev_io = (cite(rec_io, Basis.OBSERVED_SYNTAX, "test.io"),)
+
+    facts = [
+        Fact(
+            FactKind.PROCESS,
+            {"build_unit": "bu:rsync"},
+            "rsync",
+            Basis.VERIFIED_SEMANTIC,
+            ev_auth,
+            {
+                "build_unit_id": "bu:rsync",
+                "artifact_path": "rsync",
+                "component_ids": ("comp:rsync",),
+                "source_paths": ("authenticate.c", "receiver.c", "flist.c"),
+                "source_roots": ("",),
+                "built": True,
+            },
+        ),
+        Fact(
+            FactKind.INTERACTION,
+            {"site": "authenticate.c:48"},
+            "auth_server",
+            Basis.OBSERVED_SYNTAX,
+            ev_auth,
+            {
+                "interaction": Interaction.AUTH_VERIFY.value,
+                "path": "authenticate.c",
+                "source_class": "network_socket",
+                "sink_class": "auth_check",
+                "callee": "check_secret",
+                "enclosing_symbol": "auth_server",
+                "build_unit_id": "bu:rsync",
+                "component_id": "comp:rsync",
+                "guarded": True,
+            },
+        ),
+        Fact(
+            FactKind.INTERACTION,
+            {"site": "receiver.c:102"},
+            "receive_data",
+            Basis.OBSERVED_SYNTAX,
+            ev_io,
+            {
+                "interaction": Interaction.FILE_WRITE.value,
+                "path": "receiver.c",
+                "source_class": "network_stream",
+                "sink_class": "filesystem",
+                "callee": "do_open",
+                "enclosing_symbol": "receive_data",
+                "build_unit_id": "bu:rsync",
+                "component_id": "comp:rsync",
+                "guarded": False,
+            },
+        ),
+        Fact(
+            FactKind.MITIGATION_HINT,
+            {"control": "ASVS-V2.2.1"},
+            "ASVS-V2.2.1",
+            Basis.DECLARED,
+            ev_auth,
+            {
+                "control_id": "ASVS-V2.2.1",
+                "title": "Challenge-response credential verification",
+                "status": "implemented",
+                "component_ids": ("comp:rsync",),
+                "paths": ("authenticate.c",),
+            },
+        ),
+    ]
+
+    reference = load_reference(ROOT)
+    lane = LaneResult(tuple(facts), (), ())
+    mitigation_hints = tuple(f for f in facts if f.kind is FactKind.MITIGATION_HINT)
+    base_assembly = assemble((lane,), reference, LIMITS, unit_id="test.assemble")
+    pieced = assign_pieces(base_assembly, reference, LIMITS, emit_piece_models=True, unit_id="test.pieces")
+    bound = bind_boundary_controls(pieced, mitigation_hints, LIMITS)
+    raw_threats, _ = enumerate_threats(
+        bound,
+        reference,
+        LIMITS,
+        unit_id="test.threats",
+        emit_element_stride_threats=True,
+        mitigation_facts=mitigation_hints,
+    )
+    assembly, threats, _ = link_piece_threats(bound, raw_threats, LIMITS, unit_id="test.pieces")
+
+    origin = Origin(run_id, attempt_id, target_snapshot, reference.sha256s)
+    docs = build_documents(origin, assembly, threats, (), ())
+    dfd_doc = plain(docs.dfd)
+    tm_doc = plain(docs.threat_model)
+    ev_doc = plain(docs.evidence)
+    res_doc = plain(docs.result)
+    validate_documents(dfd_doc, tm_doc, ev_doc, res_doc)
+
+    svg_views, _ = render_svg_views(dfd_doc, tm_doc, LIMITS, unit_id="test.render")
+    sys_svg = svg_views.get("threat-model.svg") or svg_views.get("dfd.svg") or ""
+    piece_bundles: list[dict[str, Any]] = []
+    for p_rec in sorted(tm_doc.get("pieces") or (), key=lambda p: str(p["id"])):
+        pid = str(p_rec["id"])
+        slug = str(p_rec["slug"])
+        p_dfd, p_tm, p_ev, p_res = project_piece_bundle(pid, dfd_doc, tm_doc, result=res_doc)
+        validate_documents(p_dfd, p_tm, p_ev, p_res)
+        p_svg = svg_views.get(f"pieces/{slug}.svg") or ""
+        piece_bundles.append(
+            {
+                "piece_id": pid,
+                "slug": slug,
+                "name": str(p_rec["name"]),
+                "kind": str(p_rec["kind"]),
+                "summary": str(p_rec["summary"]),
+                "dfd": p_dfd,
+                "threat_model": p_tm,
+                "evidence": p_ev,
+                "result": p_res,
+                "svg": p_svg,
+            }
+        )
+
+    return {
+        "origin": origin,
+        "assembly": assembly,
+        "threats": threats,
+        "dfd": dfd_doc,
+        "threat_model": tm_doc,
+        "evidence": ev_doc,
+        "result": res_doc,
+        "svg": sys_svg,
+        "pieces": piece_bundles,
+    }
+
+
+def _runner_environment(
+    tmp_path: Path,
+    *,
+    render_pdf: bool = True,
+    enabled: bool = True,
+    include_pieces: bool = True,
+    max_threats_per_section: int = 200,
+) -> tuple[Any, JobRunner]:
+    write_release(tmp_path, ("job_fixture", TM_JOB, JOB_ID))
+    shutil.copytree(
+        ROOT / "data" / "reference" / "threat-model",
+        tmp_path / "data" / "reference" / "threat-model",
+        dirs_exist_ok=True,
+    )
+    repo_toml = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
+    tm_section = repo_toml.split(f"[jobs.{TM_JOB}]", 1)[1].split(f"[jobs.{JOB_ID}]", 1)[0]
+    cfg_path = write_config(tmp_path)
+    with cfg_path.open("a", encoding="utf-8") as stream:
+        stream.write('\n[review_policy.releases]\nplatform = "fixture/1"\nvalidation = "fixture/1"\n')
+        stream.write(f"\n[jobs.{TM_JOB}]{tm_section}\n")
+        stream.write(
+            f'\n[jobs.{JOB_ID}]\nname = "threat_model_report"\nworkers = 1\n'
+            f'\n[jobs.{JOB_ID}.settings]\n'
+            f'enabled = {"true" if enabled else "false"}\n'
+            f'include_pieces = {"true" if include_pieces else "false"}\n'
+            f'include_roles_and_assumptions = true\n'
+            f'include_boundary_controls = true\n'
+            f'max_threats_per_section = {max_threats_per_section}\n'
+            f'table_page_rows = 18\n'
+            f'render_pdf = {"true" if render_pdf else "false"}\n'
+            f'image_tag = "{IMAGE_TAG}"\n'
+            f'render_timeout_seconds = 300\n'
+            f'max_pdf_bytes = 33554432\n'
+            f'\n[jobs.{JOB_ID}.steps.load]\nworkers = 1\n'
+            f'[jobs.{JOB_ID}.steps.load.tasks.accepted_inputs]\n'
+            f'\n[jobs.{JOB_ID}.steps.report]\nworkers = 1\n'
+            f'[jobs.{JOB_ID}.steps.report.tasks.assemble]\n'
+            f'[jobs.{JOB_ID}.steps.report.tasks.render]\n'
+            f'[jobs.{JOB_ID}.steps.report.tasks.render_pdf]\n'
+            f'\n[jobs.{JOB_ID}.steps.acceptance]\nworkers = 1\n'
+            f'[jobs.{JOB_ID}.steps.acceptance.tasks.publish_handoff]\n'
+        )
+    config = load_config(cfg_path)
+    return config, JobRunner(config)
+
+
+def _execute_job(
+    runner: JobRunner,
+    job: Job,
+    *,
+    run_id: str,
+    target_root: Path | None = None,
+    source_fingerprint: str = "none",
+    upstream_handoffs: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    claim = runner.begin_attempt(
+        job,
+        run_id=run_id,
+        target_root=target_root,
+        source_fingerprint=source_fingerprint,
+        upstream_handoffs=dict(upstream_handoffs or {}),
+    )
+    for unit in job.units:
+        runner.execute_or_reuse_unit(job, claim, unit.unit_id)
+    return dict(runner.finalize_attempt(job, claim))
+
+
+def _publish_upstream_threat_model(runner: JobRunner) -> tuple[str, Path, str]:
+    run_id, run_root = runner.runs.create(datetime(2026, 11, 30, tzinfo=UTC))
+    snapshot = "target-sha256:" + "7" * 64
+    target_dir = runner.config.runtime.repository_root / "target-fixture"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "authenticate.c").write_text("int auth_server(void) { return 0; }\n", encoding="utf-8")
+
+    def publish_tm(unit):
+        root = unit.job.run_root
+        attempt_id = unit.job.attempt_id
+        bundle = _sample_threat_model_bundle(root.name, attempt_id=attempt_id, target_snapshot=snapshot)
+        out_dir = unit.job.attempt_root / "artifacts" / "threat-model"
+
+        artifacts: dict[str, dict[str, str]] = {}
+
+        def _emit_bytes(logical_key: str, data: bytes) -> None:
+            dest = out_dir / logical_key
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            atomic_bytes(dest, data)
+            artifacts[logical_key] = {**artifact_ref(root, dest), "size_bytes": len(data)}
+
+        _emit_bytes("dfd.json", canonical(bundle["dfd"]))
+        _emit_bytes("threat-model.json", canonical(bundle["threat_model"]))
+        _emit_bytes("evidence.json", canonical(bundle["evidence"]))
+        _emit_bytes("views/threat-model.svg", bundle["svg"].encode("utf-8"))
+
+        for p_item in bundle["pieces"]:
+            slug = p_item["slug"]
+            _emit_bytes(f"pieces/{slug}/dfd.json", canonical(p_item["dfd"]))
+            _emit_bytes(f"pieces/{slug}/threat-model.json", canonical(p_item["threat_model"]))
+            _emit_bytes(f"pieces/{slug}/evidence.json", canonical(p_item["evidence"]))
+            _emit_bytes(f"pieces/{slug}/result.json", canonical(p_item["result"]))
+            _emit_bytes(f"views/pieces/{slug}.svg", p_item["svg"].encode("utf-8"))
+
+        docs_with_arts = build_documents(
+            bundle["origin"],
+            bundle["assembly"],
+            bundle["threats"],
+            (),
+            (),
+            artifacts=artifacts,
+        )
+        res_plain = plain(docs_with_arts.result)
+        res_dest = out_dir / "result.json"
+        res_dest.parent.mkdir(parents=True, exist_ok=True)
+        atomic_bytes(res_dest, canonical(res_plain))
+        res_ref = artifact_ref(root, res_dest)
+
+        return {
+            "schema": RESULT_SCHEMA,
+            "artifact": res_ref,
+            "artifacts": dict(sorted({**artifacts, "result.json": res_ref}.items())),
+            "counts": dict(res_plain["counts"]),
+            "joined_gap_count": 0,
+            "gaps": [],
+            "terminal_status": ProducerStatus.SUCCEEDED.value,
+        }
+
+    from appsec_review.runtime.contracts import TargetAccess
+    from appsec_review.runtime.units import UnitExecutor
+    import json
+
+    tm_units = (Unit("publication.publish_handoff", publish_tm),)
+    tm_job = Job(
+        TM_JOB,
+        "threat_model_generation",
+        UnitExecutor(tm_units).execute,
+        units=tm_units,
+        schema_identity=RESULT_SCHEMA,
+        datasets=TM_DATASETS,
+        contract=JobContract(target_access=TargetAccess.CHECKOUT),
+        strict_gaps=True,
+    )
+    res = _execute_job(
+        runner,
+        tm_job,
+        run_id=run_id,
+        target_root=target_dir,
+        source_fingerprint=snapshot,
+    )
+    assert res["status"]["status"] == "SUCCEEDED"
+    pointer = json.loads((run_root / "data" / "jobs" / TM_JOB / "latest.json").read_text(encoding="utf-8"))
+    return run_id, run_root, str(pointer["handoff_sha256"])
+
+
+def test_direct_report_assembly_and_markdown_html_latex_renderers() -> None:
+    bundle = _sample_threat_model_bundle("2026-11-30-0001")
+    piece_views = [
+        PieceReportView(
+            piece_id=p["piece_id"],
+            slug=p["slug"],
+            name=p["name"],
+            kind=p["kind"],
+            summary=p["summary"],
+            dfd=p["dfd"],
+            threat_model=p["threat_model"],
+            evidence=p["evidence"],
+            svg=p["svg"],
+        )
+        for p in bundle["pieces"]
+    ]
+    built = build_threat_model_report(
+        run_id="2026-11-30-0001",
+        target_snapshot_id="target-sha256:" + "7" * 64,
+        upstream_handoff={
+            "job_id": TM_JOB,
+            "attempt_id": "attempt-0001",
+            "handoff_sha256": "f" * 64,
+            "terminal_status": "SUCCEEDED",
+        },
+        system_dfd=bundle["dfd"],
+        system_threat_model=bundle["threat_model"],
+        system_evidence=bundle["evidence"],
+        system_result=bundle["result"],
+        system_svg=bundle["svg"],
+        pieces=piece_views,
+    )
+
+    report_payload = built.payload
+    assert report_payload["schema"] == THREAT_MODEL_REPORT_SCHEMA
+    assert report_payload["counts"]["system_threats"] >= 2
+    assert report_payload["counts"]["pieces"] >= 1
+    rows = report_payload["system"]["issues"]
+    assert rows[0]["finding_id"] == "TM-0001"
+    assert any("(" in r["stride_display"] for r in rows)
+    assert any("ASVS-V2.2.1" in r["control_name"] for r in rows)
+
+    md = render_threat_model_markdown(report_payload)
+    assert "![Overall System Threat Model](diagrams/system-dfd.svg)" in md
+    assert "| Finding ID | STRIDE CAT | Control name | Description of issue |" in md
+    assert "TM-0001" in md
+
+    html_out = render_threat_model_html(built.document)
+    assert "data:image/svg+xml;base64," in html_out
+    assert "<th>Finding ID</th>" in html_out
+    assert "<th>STRIDE CAT</th>" in html_out
+    assert "<th>Control name</th>" in html_out
+    assert "<th>Description of issue</th>" in html_out
+
+    tex_out = render_threat_model_latex(built.document)
+    assert r"\begin{tikzpicture}" in tex_out
+    assert "Finding ID" in tex_out and "STRIDE CAT" in tex_out
+    assert "Control name" in tex_out and "Description of issue" in tex_out
+
+
+def _publish_result(run_root: Path, accepted_ho: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    ctrl = accepted_ho["outputs"]["acceptance.publish_handoff"]
+    assert set(ctrl.keys()) == {"schema", "terminal_status", "item_count", "artifact", "gaps"}
+    attempt_id = accepted_ho["attempt_id"]
+    res_path = (
+        run_root
+        / "data"
+        / "jobs"
+        / JOB_ID
+        / "attempts"
+        / attempt_id
+        / "steps"
+        / "acceptance"
+        / "tasks"
+        / "publish_handoff"
+        / "result.json"
+    )
+    return dict(json.loads(res_path.read_text(encoding="utf-8")))
+
+
+def test_job_runner_publishes_pdf_html_markdown_and_diagrams(tmp_path: Path) -> None:
+    config, runner = _runner_environment(tmp_path, render_pdf=True)
+    run_id, run_root, tm_sha = _publish_upstream_threat_model(runner)
+
+    seen_cmds: list[tuple[str, ...]] = []
+    pinned_id = str(config.job(JOB_ID).settings["image_id"])
+    job = build_job(repository_root=ROOT, executor_factory=_fake_pdf_executor(seen_cmds, image_id=pinned_id))
+
+    result = _execute_job(
+        runner,
+        job,
+        run_id=run_id,
+        upstream_handoffs={TM_JOB: tm_sha},
+    )
+    assert result["status"]["status"] == "SUCCEEDED"
+
+    published = accepted_handoff(run_root, JOB_ID)
+    assert published is not None
+    payload = _publish_result(run_root, published.handoff)
+    assert payload["schema"] == THREAT_MODEL_REPORT_HANDOFF_SCHEMA
+    assert payload["terminal_status"] == "SUCCEEDED"
+    assert payload["pdf"]["state"] == "rendered"
+    assert read_bound(run_root, payload["pdf"]["file"]) == PDF_BYTES
+    assert b"![Overall System Threat Model" in read_bound(run_root, payload["markdown"])
+    assert b"data:image/svg+xml;base64," in read_bound(run_root, payload["html"])
+    assert len(payload["diagram_files"]) >= 2
+    report_json = read_bound_json(run_root, payload["artifact"])
+    assert report_json["schema"] == THREAT_MODEL_REPORT_SCHEMA
+    assert report_json["counts"]["system_threats"] >= 2
+    assert any("run" in cmd for cmd in seen_cmds)
+
+
+def test_job_runner_handles_pdf_disabled_and_pdf_container_failure_gaps(tmp_path: Path) -> None:
+    # Case 1: render_pdf = False -> COMPLETED_WITH_GAPS (non-retryable policy gap) with pdf.state == "not_rendered"
+    _, runner_no_pdf = _runner_environment(tmp_path / "no_pdf", render_pdf=False)
+    run_id_1, run_root_1, tm_sha_1 = _publish_upstream_threat_model(runner_no_pdf)
+    res_1 = _execute_job(
+        runner_no_pdf,
+        build_job(
+            repository_root=ROOT,
+            executor_factory=lambda *_: pytest.fail("PDF executor should not run when render_pdf=False"),
+        ),
+        run_id=run_id_1,
+        upstream_handoffs={TM_JOB: tm_sha_1},
+    )
+    assert res_1["status"]["status"] == "COMPLETED_WITH_GAPS"
+    pub_1 = accepted_handoff(run_root_1, JOB_ID)
+    assert pub_1 is not None
+    out_1 = _publish_result(run_root_1, pub_1.handoff)
+    assert out_1["pdf"]["state"] == "not_rendered"
+    assert out_1["pdf"]["file"] is None
+    assert len(out_1["gaps"]) == 1
+    assert out_1["gaps"][0]["code"] == "producer_reported_gap"
+    assert out_1["gaps"][0]["retryable"] is False
+
+    # Case 2: XeLaTeX container fails -> COMPLETED_WITH_GAPS with retryable producer_failed gap
+    cfg_fail, runner_fail = _runner_environment(tmp_path / "fail_pdf", render_pdf=True)
+    run_id_2, run_root_2, tm_sha_2 = _publish_upstream_threat_model(runner_fail)
+    pinned_id = str(cfg_fail.job(JOB_ID).settings["image_id"])
+    res_2 = _execute_job(
+        runner_fail,
+        build_job(
+            repository_root=ROOT,
+            executor_factory=_fake_pdf_executor([], image_id=pinned_id, render_status=1, pdf=None),
+        ),
+        run_id=run_id_2,
+        upstream_handoffs={TM_JOB: tm_sha_2},
+    )
+    assert res_2["status"]["status"] == "COMPLETED_WITH_GAPS"
+    pub_2 = accepted_handoff(run_root_2, JOB_ID)
+    assert pub_2 is not None
+    out_2 = _publish_result(run_root_2, pub_2.handoff)
+    assert out_2["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert out_2["pdf"]["state"] == "render_failed"
+    assert len(out_2["gaps"]) == 1
+    assert out_2["gaps"][0]["schema"] == "appsec-review/producer-gap/1"
+    assert out_2["gaps"][0]["code"] == "producer_failed"
+    assert out_2["gaps"][0]["retryable"] is True
+
+
+def test_job_runner_rejects_tampered_upstream_dfd_artifact(tmp_path: Path) -> None:
+    _, runner = _runner_environment(tmp_path, render_pdf=False)
+    run_id, run_root, tm_sha = _publish_upstream_threat_model(runner)
+    tm_handoff = accepted_handoff(run_root, TM_JOB)
+    assert tm_handoff is not None
+
+    tm_res_ref = tm_handoff.handoff["outputs"]["publication.publish_handoff"]["artifact"]
+    tm_res_doc = read_bound_json(run_root, tm_res_ref)
+    dfd_rel = tm_res_doc["artifacts"]["dfd.json"]["path"]
+    (run_root / dfd_rel).write_bytes(b'{"tampered": true}\n')
+
+    with pytest.raises((IntegrityError, ValueError)):
+        _execute_job(
+            runner,
+            build_job(repository_root=ROOT),
+            run_id=run_id,
+            upstream_handoffs={TM_JOB: tm_sha},
+        )
+

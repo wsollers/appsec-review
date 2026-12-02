@@ -744,7 +744,8 @@
           "scores_and_findings",
           "tag_assignments",
           "tagging_documents",
-          "threat_model_documents"
+          "threat_model_documents",
+          "threat_model_reports"
         ]
       },
       "definition": "Review routing context, hypotheses, decisions, findings, developer artifacts and reports retain their original assurance and evidence-authority distinctions.",
@@ -793,7 +794,8 @@
           "job_review_package_assembly",
           "job_review_prioritization",
           "job_security_tagging",
-          "job_threat_model_generation"
+          "job_threat_model_generation",
+          "job_threat_model_report"
         ]
       },
       "retrieval_indexes": {
@@ -8644,6 +8646,56 @@
       "schema": "appsec-review/threat-model-generation/1",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_threat_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "routing_context",
+      "bucket": "review_products",
+      "dataset": "threat_model_reports",
+      "description": "The machine-readable STRIDE threat model report (threat-model-report.json), its deterministic Markdown (threat-model-report.md), HTML (threat-model-report.html), standalone SVG diagrams (diagrams/**), and vector LaTeX/PDF (threat-model-report.tex, threat-model-report.pdf, receipt.json and retained renderer logs), all hash-pinned by the accepted handoff.",
+      "family": "threat_model",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_threat_model_report",
+      "producer_languages": {
+        "basis": "job_threat_model_report: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/threat-model-report/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_threat_model_report.datasets",
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "accepted_evidence"
@@ -21152,7 +21204,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21169,7 +21222,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -21276,7 +21330,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21293,7 +21348,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -21400,7 +21456,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21417,7 +21474,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -21524,7 +21582,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21541,7 +21600,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -21648,7 +21708,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21665,7 +21726,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -21772,7 +21834,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21789,7 +21852,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -21896,7 +21960,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -21913,7 +21978,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22020,7 +22086,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22037,7 +22104,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22144,7 +22212,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22161,7 +22230,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22268,7 +22338,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22285,7 +22356,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22392,7 +22464,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22409,7 +22482,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22516,7 +22590,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22533,7 +22608,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22640,7 +22716,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22657,7 +22734,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22764,7 +22842,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22781,7 +22860,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -22888,7 +22968,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -22905,7 +22986,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -23012,7 +23094,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -23029,7 +23112,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {
@@ -23136,7 +23220,8 @@
         "job_threat_model_generation/generated_otm",
         "job_threat_model_generation/generated_threat_model",
         "job_threat_model_generation/generated_tm7",
-        "job_threat_model_generation/threat_model_documents"
+        "job_threat_model_generation/threat_model_documents",
+        "job_threat_model_report/threat_model_reports"
       ],
       "unbound_producers": [
         "job_detailed_finding_report",
@@ -23153,7 +23238,8 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
-        "job_threat_model_generation"
+        "job_threat_model_generation",
+        "job_threat_model_report"
       ]
     },
     {

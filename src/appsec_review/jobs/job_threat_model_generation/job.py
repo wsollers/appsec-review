@@ -47,7 +47,7 @@ from appsec_review.threat_model.render import (
     MARKDOWN_FILE, render_dot, render_markdown, render_mermaid, render_piece_markdown, render_piece_mermaid,
 )
 from appsec_review.threat_model.svg import render_svg_views
-from appsec_review.threat_model.threats import enumerate_threats
+from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
 from appsec_review.threat_model.tm7 import render_tm7
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
 from appsec_review.threat_model.view import open_input, truncated_gap
@@ -403,6 +403,7 @@ def build_job() -> Job:
             for fact in _lane(unit, lane_id).facts
             if fact.kind is FactKind.MITIGATION_HINT
         )
+        assembly = bind_boundary_controls(assembly, mitigation_facts, settings.limits)
         raw_threats, threat_gaps = enumerate_threats(
             assembly,
             reference,

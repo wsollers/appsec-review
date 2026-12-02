@@ -269,6 +269,18 @@ def test_mitigation_evaluation_covers_all_states_and_ignores_declared_positive_c
         c["control_id"] for c in http_spoof.related_controls
     ]
 
+    from appsec_review.threat_model.threats import bind_boundary_controls
+    bound_assembly = bind_boundary_controls(assembly, hints, LIMITS)
+    http_flow = next(f for f in bound_assembly.flows if f.interaction is Interaction.HTTP_REQUEST_HANDLE)
+    assert "boundary_controls" in http_flow.attributes
+    assert any(c.get("control_id") == "ASVS-V2.1" for c in http_flow.attributes["boundary_controls"])
+    assert http_flow.attributes["control_state"] in {
+        "evidence_found",
+        "partially_mitigated",
+        "gap_identified",
+        "not_found_in_evidence",
+    }
+
 
 def test_priority_scoring_rich_linkages_and_end_to_end_document_validation() -> None:
     srv = process("api", roots=("api/",))

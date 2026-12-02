@@ -448,6 +448,26 @@ def render_tm7(
         t_assumptions = ", ".join(sorted(_text(a) for a in (threat.get("assumption_ids") or ()) if _text(a)))
         t_assets = ", ".join(sorted(_text(a) for a in (threat.get("asset_ids") or ()) if _text(a)))
         t_pieces = ", ".join(sorted(_text(p) for p in (threat.get("piece_ids") or ()) if _text(p)))
+        flow_bctrl_parts: list[str] = []
+        for fid in t_flows:
+            f_attrs = (flows_by_id.get(fid) or {}).get("attributes")
+            if not isinstance(f_attrs, Mapping):
+                continue
+            f_cstate = _text(f_attrs.get("control_state")).strip()
+            if f_cstate:
+                flow_bctrl_parts.append(f"{fid}: state={f_cstate}")
+            for bc in f_attrs.get("boundary_controls") or ():
+                if not isinstance(bc, Mapping):
+                    continue
+                bc_id = _text(bc.get("control_id")).strip()
+                bc_st = _text(bc.get("state")).strip()
+                bc_sum = _text(bc.get("summary")).strip()
+                if bc_id:
+                    entry = f"{bc_id} [{bc_st}]" if bc_st else bc_id
+                    if bc_sum:
+                        entry = f"{entry}: {bc_sum}"
+                    flow_bctrl_parts.append(entry)
+        t_boundary_controls = "; ".join(flow_bctrl_parts)
 
         if type_id not in referenced_templates:
             referenced_templates[type_id] = (category_label, title, question or full_description)
@@ -480,6 +500,7 @@ def render_tm7(
             *_kv_xml("Assumptions", t_assumptions),
             *_kv_xml("Assets", t_assets),
             *_kv_xml("Pieces", t_pieces),
+            *_kv_xml("BoundaryControls", t_boundary_controls),
             "        </Properties>",
             "      </a:Value>",
             "    </a:KeyValueOfstringThreatpc_P0_PhOB>",

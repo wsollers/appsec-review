@@ -816,23 +816,61 @@ def _non_redacted(value: Any) -> str | None:
     return text
 
 
+_THIRD_PARTY_DIRS = frozenset({"third_party", "vendor", "node_modules", "external", "submodules"})
+
+_ASSET_KIND_TITLES: Mapping[str, str] = {
+    AssetKind.CRYPTOGRAPHIC_MATERIAL.value: "Cryptographic key material",
+    AssetKind.SESSION_TOKEN.value: "Session and authentication tokens",
+    AssetKind.CREDENTIAL_SECRET.value: "Credentials and secret material",
+    AssetKind.AUDIT_TELEMETRY.value: "Audit and telemetry records",
+    AssetKind.APPLICATION_DATA.value: "Application domain data",
+}
+
+
+def _is_third_party_path(path: str | None) -> bool:
+    if not path:
+        return False
+    parts = [seg for seg in path.replace("\\", "/").lower().split("/")[:-1] if seg]
+    return any(seg in _THIRD_PARTY_DIRS for seg in parts)
+
+
+def _is_gap_entity(rec: EvidenceRecord) -> bool:
+    return rec.entity_kind == "gap" or rec.entity_id.startswith("gap:")
+
+
+def _module_scope(path: str | None) -> str | None:
+    if not path:
+        return None
+    norm = path.replace("\\", "/").strip("/")
+    if not norm:
+        return None
+    stem = norm.rsplit(".", 1)[0] if "." in norm.rsplit("/", 1)[-1] else norm
+    return stem
+
+
 def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: str,
                               out: list[_PendingFact]) -> None:
     for rec in records:
+        if _is_gap_entity(rec):
+            continue
         payload = rec.payload
         path = _record_path(rec)
+        if _is_third_party_path(path):
+            continue
         component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
         symbol = (_non_redacted(payload.get("symbol")) or _non_redacted(payload.get("qualified_name"))
                   or _non_redacted(payload.get("target_name")) or _non_redacted(rec.name) or rec.entity_id)
+        if symbol.startswith("gap:"):
+            continue
         tag = (_non_redacted(payload.get("tag")) or _non_redacted(payload.get("tag_id"))
                or _non_redacted(payload.get("category")) or _non_redacted(payload.get("pattern")) or "")
         rec_name = _non_redacted(rec.name) or ""
         combined = f"{symbol} {rec_name} {tag} {' '.join(_seq_strs(payload.get('tags')))}"
         toks = _tokens(combined)
         ref = cite(rec, Basis.DECLARED, f"declarations.{source_label}.{rec.entity_kind}")
-        owner_key = component_id or path or rec.entity_id
+        scope_key = component_id or _module_scope(path) or rec.entity_id
 
-        # Role hints from auth/RBAC/admin/session symbols & tags
+        # Role hints from auth/RBAC/admin/session symbols & tags (rolled up to module/component scope)
         if toks & {"admin", "administrator", "superuser", "rbac", "authorize", "require_role", "is_admin"}:
             role_kind = RoleKind.PRIVILEGED_ADMINISTRATOR.value
             role_name = "Administrator"
@@ -853,8 +891,8 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
         if role_kind:
             out.append(_PendingFact(
                 kind=FactKind.ROLE_HINT,
-                native_identity=[source_label, "role", owner_key, role_kind, symbol],
-                name=f"{role_name} ({symbol})",
+                native_identity=["code_role", scope_key, role_kind],
+                name=f"{role_name} ({scope_key})",
                 basis=Basis.DECLARED,
                 reference=ref,
                 attributes={
@@ -864,11 +902,11 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
                     "path": path,
                     "component_id": component_id,
                     "symbol": symbol,
-                    "description": f"{role_name} surface indicated by {source_label} '{symbol}'.",
+                    "description": f"{role_name} surface indicated in {scope_key}.",
                 },
             ))
 
-        # Asset hints from credential/token/key/PII/audit symbols & tags
+        # Asset hints from credential/token/key/PII/audit symbols & tags (high-level asset view, no C-symbol stores)
         if toks & {"password", "secret", "credential", "apikey", "api_key", "private_key", "signing_key",
                    "crypto", "x509", "hmac", "kms", "keyvault", "jwt", "session_token", "access_token",
                    "refresh_token", "cookie"}:
@@ -881,14 +919,15 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
             else:
                 asset_kind = AssetKind.CREDENTIAL_SECRET.value
                 sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+            asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
             out.append(_PendingFact(
                 kind=FactKind.ASSET_HINT,
-                native_identity=[source_label, "asset", owner_key, asset_kind, symbol],
-                name=f"{symbol} ({asset_kind})",
+                native_identity=["code_asset", scope_key, asset_kind],
+                name=asset_label,
                 basis=Basis.DECLARED,
                 reference=ref,
                 attributes={
-                    "name": symbol,
+                    "name": asset_label,
                     "asset_kind": asset_kind,
                     "sensitivity": sensitivity,
                     "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
@@ -898,8 +937,8 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
                 },
             ))
 
-        # Persistence / repository / model symbols & tags -> DATA_STORE + ASSET_HINT
-        if toks & {"repository", "dao", "entity", "table", "model", "schema", "migration", "persistence",
+        # Domain persistence / model / audit symbols emit high-level ASSET_HINTs (never symbol-level DATA_STORE nodes)
+        if toks & {"repository", "dao", "entity", "model", "schema", "migration", "persistence",
                    "datastore", "database", "pii", "audit_log", "audit"}:
             if toks & {"audit", "audit_log"}:
                 asset_kind = AssetKind.AUDIT_TELEMETRY.value
@@ -909,14 +948,15 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
                 sensitivity = (AssetSensitivity.CONFIDENTIAL.value
                                if toks & {"pii", "personal", "ssn", "email", "billing", "payment", "user"}
                                else AssetSensitivity.INTERNAL.value)
+            asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
             out.append(_PendingFact(
                 kind=FactKind.ASSET_HINT,
-                native_identity=[source_label, "data_asset", owner_key, asset_kind, symbol],
-                name=f"{symbol} ({asset_kind})",
+                native_identity=["code_asset", scope_key, asset_kind, sensitivity],
+                name=asset_label,
                 basis=Basis.DECLARED,
                 reference=ref,
                 attributes={
-                    "name": symbol,
+                    "name": asset_label,
                     "asset_kind": asset_kind,
                     "sensitivity": sensitivity,
                     "cia_concerns": _map_cia(None, asset_kind),
@@ -925,21 +965,6 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
                     "symbol": symbol,
                 },
             ))
-            if toks & {"repository", "dao", "table", "migration", "persistence", "datastore", "database"}:
-                out.append(_PendingFact(
-                    kind=FactKind.DATA_STORE,
-                    native_identity=[source_label, "datastore", owner_key, symbol],
-                    name=symbol,
-                    basis=Basis.DECLARED,
-                    reference=ref,
-                    attributes={
-                        "name": symbol,
-                        "store_type": "application_persistence",
-                        "path": path,
-                        "component_id": component_id,
-                        "symbol": symbol,
-                    },
-                ))
 
 
 def _extract_ci_records(observations: Sequence[EvidenceRecord], findings: Sequence[EvidenceRecord],
@@ -1038,8 +1063,12 @@ def _extract_ci_records(observations: Sequence[EvidenceRecord], findings: Sequen
 
 def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
     for rec in records:
+        if _is_gap_entity(rec):
+            continue
         payload = rec.payload
         path = _record_path(rec)
+        if _is_third_party_path(path):
+            continue
         component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
         rule_id = (_text(payload.get("rule_id")) or _text(payload.get("native_rule_id"))
                    or _text(payload.get("check_id")) or _text(payload.get("detector")) or rec.entity_kind)
@@ -1101,12 +1130,16 @@ def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_P
 def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
     for rec in records:
         payload = rec.payload
-        component_id = _text(payload.get("component_id"))
+        ctrl_obj = _mapping(payload, "control")
+        comp_obj = _mapping(payload, "component")
+        component_id = _text(payload.get("component_id")) or _text(comp_obj.get("component_id"))
         control_id = (_text(payload.get("control_id")) or _text(payload.get("control_identity"))
+                      or _text(ctrl_obj.get("identity")) or _text(ctrl_obj.get("id"))
                       or _text(payload.get("standard_id")) or rec.name)
         summary = (_text(payload.get("summary")) or _text(payload.get("rationale"))
                    or _text(payload.get("title")) or _text(payload.get("description"))
-                   or f"OWASP {family} record {rec.name}")
+                   or _text(ctrl_obj.get("title")) or _text(ctrl_obj.get("text"))
+                   or f"OWASP {family} record {control_id}")
         basis = Basis.DECLARED if family == "component-classification" else Basis.VERIFIED_SEMANTIC
         ref = cite_artifact(rec, basis, f"declarations.owasp.{family}", locator=rec.name)
 
@@ -1172,7 +1205,8 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
 
         if family == "control-result":
             verdict = (_text(payload.get("outcome")) or _text(payload.get("status"))
-                       or _text(payload.get("verdict")) or _text(payload.get("result")) or "").lower()
+                       or _text(payload.get("verdict")) or _text(payload.get("result"))
+                       or _text(payload.get("control_status")) or "").lower()
             stride_hints = _normalize_strides(payload.get("stride_hints"), f"{control_id} {summary}")
             if verdict in {"pass", "passed", "satisfied", "verified", "compliant", "met"}:
                 out.append(_PendingFact(
@@ -1264,6 +1298,9 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
             continue
 
         if family == "finding-package":
+            # appsec-review/finding-package/1 in owasp-workbench is an unassessed work-unit bundle, not a finding.
+            if payload.get("schema") == "appsec-review/finding-package/1" or "proof_obligations" in payload:
+                continue
             stride_hints = _normalize_strides(payload.get("stride_hints"), f"{control_id} {summary}")
             out.append(_PendingFact(
                 kind=FactKind.MITIGATION_HINT,

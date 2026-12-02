@@ -33,6 +33,7 @@ Rules, in the order they are applied:
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -205,6 +206,114 @@ _ASSUMPTION_STATE_ALIASES: Mapping[str, AssumptionState] = {
 _EXTERNAL_REPUDIATION_BOUNDARIES = frozenset({
     BoundaryKind.NETWORK, BoundaryKind.PRIVILEGE, BoundaryKind.SUPPLY_CHAIN,
 })
+_THIRD_PARTY_PREFIXES = ("third_party/", "vendor/", "node_modules/", "external/", "submodules/")
+_SUBSYSTEM_BUCKETS: tuple[tuple[str, str, frozenset[str]], ...] = (
+    (
+        "ingress_protocol",
+        "Network Ingress and Protocol",
+        frozenset({
+            "request", "protocol", "router", "route", "handler", "endpoint", "http",
+            "rpc", "grpc", "socket", "listener", "gateway", "ingress", "api", "net",
+            "controller", "serve", "server", "clientserver", "accept", "conn", "connection",
+        }),
+    ),
+    (
+        "auth_session",
+        "Authentication and Session",
+        frozenset({
+            "auth", "authn", "authz", "authenticate", "authentication", "authorize",
+            "authorization", "login", "logout", "session", "token", "jwt",
+            "oauth", "oidc", "rbac", "acl", "credential", "identity", "sso", "saml",
+        }),
+    ),
+    (
+        "archive_codec",
+        "Archive and Payload Processing",
+        frozenset({
+            "archive", "bundle", "compress", "decompress", "codec", "parser", "parse",
+            "serde", "marshal", "unmarshal", "upload", "extract", "tar", "zip", "pack",
+        }),
+    ),
+    (
+        "storage_persistence",
+        "Storage and File Transfer",
+        frozenset({
+            "store", "storage", "repo", "repository", "db", "database", "dao", "cache",
+            "persist", "persistence", "ledger", "journal", "vault", "receiver", "recv",
+            "sender", "transfer", "fileio",
+        }),
+    ),
+    (
+        "worker_execution",
+        "Worker and Command Execution",
+        frozenset({
+            "worker", "job", "task", "exec", "spawn", "runner", "plugin", "hook",
+            "maintenance", "cron", "sync", "util", "utils", "admin", "daemon",
+        }),
+    ),
+)
+_SUBSYSTEM_TITLES: Mapping[str, str] = {
+    **{key: title for key, title, _ in _SUBSYSTEM_BUCKETS},
+    "core_logic": "Core Application Logic",
+}
+_SUBSYSTEM_ORDER: tuple[str, ...] = (*(key for key, _, _ in _SUBSYSTEM_BUCKETS), "core_logic")
+_GLUE_STEMS = frozenset({"main", "init", "app", "bootstrap", "cli", "config", "env", "common", "types"})
+_HIGH_LEVEL_FLOW_DATA: Mapping[Interaction, str] = {
+    Interaction.NETWORK_LISTEN: "Inbound listener binding",
+    Interaction.NETWORK_RECEIVE: "Inbound network payload",
+    Interaction.HTTP_REQUEST_HANDLE: "Inbound HTTP request payload",
+    Interaction.RPC_HANDLE: "Inbound RPC request payload",
+    Interaction.NETWORK_CONNECT: "Outbound peer connection",
+    Interaction.NETWORK_SEND: "Outbound network response",
+    Interaction.AUTH_VERIFY: "Caller credential verification",
+    Interaction.SECRET_READ: "Secret and key material read",
+    Interaction.DESERIALIZE: "Structured payload deserialization",
+    Interaction.FILE_READ: "Local file and archive read",
+    Interaction.FILE_WRITE: "Processed file and state write",
+    Interaction.DATASTORE_QUERY: "Persistent datastore query",
+    Interaction.CODE_LOAD: "Dynamic module load",
+    Interaction.PROCESS_SPAWN: "Child command execution",
+    Interaction.ENVIRONMENT_READ: "Process environment read",
+    Interaction.ARGUMENT_READ: "Startup CLI arguments",
+    Interaction.LOCAL_IPC: "Local IPC message",
+    Interaction.PRIVILEGE_CHANGE: "Process privilege transition",
+}
+
+
+def _is_third_party_module(path: str) -> bool:
+    norm = path.strip().replace("\\", "/").lstrip("./").lower()
+    return any(norm.startswith(prefix) or f"/{prefix}" in norm for prefix in _THIRD_PARTY_PREFIXES)
+
+
+def _classify_subsystem_module(path: str) -> str:
+    norm = path.strip().replace("\\", "/").lstrip("./")
+    parts = [p for p in norm.split("/") if p]
+    filename = parts[-1] if parts else norm
+    stem = filename.rsplit(".", 1)[0]
+    stem_tokens = frozenset(re.findall(r"[a-z0-9]+", stem.lower()))
+    for key, _, vocab in _SUBSYSTEM_BUCKETS:
+        if stem_tokens & vocab:
+            return key
+    dir_tokens = frozenset(tok for seg in parts[:-1] for tok in re.findall(r"[a-z0-9]+", seg.lower()))
+    for key, _, vocab in _SUBSYSTEM_BUCKETS:
+        if dir_tokens & vocab:
+            return key
+    if stem_tokens and stem_tokens <= _GLUE_STEMS:
+        return "__glue__"
+    return "core_logic"
+
+
+def _library_subsystem_preference(lib_name: str) -> str | None:
+    low = lib_name.lower()
+    if any(tok in low for tok in ("zlib", "lz4", "zstd", "bz2", "archive", "tar", "zip", "json", "xml", "yaml", "protobuf")):
+        return "archive_codec"
+    if any(tok in low for tok in ("jwt", "oauth", "oidc", "crypto", "ssl", "tls", "sodium", "pam", "krb")):
+        return "auth_session"
+    if any(tok in low for tok in ("sql", "sqlite", "pq", "postgres", "mysql", "redis", "mongo", "rocksdb", "leveldb")):
+        return "storage_persistence"
+    if any(tok in low for tok in ("curl", "http", "grpc", "nghttp", "uv", "asio", "event")):
+        return "ingress_protocol"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,18 +372,19 @@ class _NamedPeer:
 @dataclass(slots=True)
 class _Crossing:
     """One flow in the making: a process, the peer element beyond it and the sites that show it."""
-    process: st
-    peer: st
+    process: str
+    peer: str
     peer_kind: ElementKind
-    peer_name: st
+    peer_name: str
     peer_attributes: Mapping[str, Any]
     interaction: Interaction
-    direction: st
+    direction: str
     boundary_kind: BoundaryKind | None
     boundary_id: str | None = None
     boundary_inside: tuple[str, ...] = ()
     extra_crosses: tuple[str, ...] = ()
     named_peer: bool = False
+    flow_data: str | None = None
     sites: list[_Site] = field(default_factory=list)
     ownership: list[str] = field(default_factory=list)
 
@@ -421,13 +531,15 @@ class _Owners:
     """Rule 3: which processes own an interaction site."""
 
     def __init__(self, processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _Thing],
-                 folds: Mapping[bytes, frozenset[bytes]]) -> None:
+                 folds: Mapping[bytes, frozenset[bytes]],
+                 non_primary_subsystems: frozenset[bytes] = frozenset()) -> None:
         # Candidates are (kind, key) pairs: a process and a library may share an identity.
         self._reach: dict[tuple[str, bytes], frozenset[bytes]] = {}
         self._by_unit: dict[str, set[tuple[str, bytes]]] = {}
         self._by_path: dict[str, set[tuple[str, bytes]]] = {}
         self._by_root: dict[str, set[tuple[str, bytes]]] = {}
         self._by_comp: dict[str, set[tuple[str, bytes]]] = {}
+        self._non_primary = frozenset((FactKind.PROCESS.value, k) for k in non_primary_subsystems)
         for things in (processes, libraries):
             for key, thing in things.items():
                 candidate = (thing.kind.value, key)
@@ -438,6 +550,12 @@ class _Owners:
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
+
+    def _narrow_primary(self, candidates: set[tuple[str, bytes]]) -> set[tuple[str, bytes]]:
+        if not self._non_primary:
+            return candidates
+        reduced = candidates - self._non_primary
+        return reduced if reduced else candidates
 
     def _processes(self, candidates: Iterable[tuple[str, bytes]]) -> frozenset[bytes]:
         return frozenset().union(*(self._reach[candidate] for candidate in candidates))
@@ -450,15 +568,161 @@ class _Owners:
             narrowed = matched & listing  # a unit with several artifacts: prefer those that list the file
             if narrowed:
                 return self._processes(narrowed), SOURCE_PATH
-            return self._processes(matched), BUILD_UNIT
+            return self._processes(self._narrow_primary(matched)), BUILD_UNIT
         if listing:
             return self._processes(listing), SOURCE_PATH
         if site.component_id is not None and site.component_id in self._by_comp:
-            return self._processes(self._by_comp[site.component_id]), BUILD_UNIT
+            return self._processes(self._narrow_primary(self._by_comp[site.component_id])), BUILD_UNIT
         for root in self._roots if site.path is not None else ():  # longest first; "" matches every path, last
             if site.path.startswith(root):
-                return self._processes(self._by_root[root]), SOURCE_ROOT
+                return self._processes(self._narrow_primary(self._by_root[root])), SOURCE_ROOT
         return frozenset(), SOURCE_ROOT
+
+
+@dataclass(frozen=True, slots=True)
+class _DecomposedGroup:
+    parent_id: str
+    parent_name: str
+    subsystem_keys: tuple[bytes, ...]
+    primary_key: bytes
+    basis: Basis
+    evidence: tuple[EvidenceRef, ...]
+
+
+def _decompose_multi_module_processes(
+    processes: dict[bytes, _Thing],
+    libraries: Mapping[bytes, _Thing],
+    folds: dict[bytes, frozenset[bytes]],
+    sites: Sequence[_Site],
+    facts: Sequence[Fact],
+    limit: int,
+) -> tuple[dict[bytes, _Thing], dict[bytes, frozenset[bytes]], tuple[_DecomposedGroup, ...], frozenset[bytes]]:
+    site_paths = {site.path for site in sites if site.path}
+    evidence_by_path: dict[str, list[EvidenceRef]] = {}
+    for site in sites:
+        if site.path:
+            evidence_by_path.setdefault(site.path, []).extend(site.evidence)
+    for fact in facts:
+        fpath = fact.attributes.get("path")
+        if isinstance(fpath, str) and fpath:
+            evidence_by_path.setdefault(fpath, []).extend(fact.evidence)
+
+    out_procs: dict[bytes, _Thing] = {}
+    replacement_by_parent: dict[bytes, tuple[dict[str, bytes], bytes]] = {}
+    groups: list[_DecomposedGroup] = []
+    non_primary: set[bytes] = set()
+
+    for key in sorted(processes):
+        thing = processes[key]
+        first_party = sorted(p for p in thing.paths if p and not _is_third_party_module(p))
+        if len(first_party) < 4:
+            out_procs[key] = thing
+            continue
+
+        raw_buckets: dict[str, list[str]] = {}
+        glue_paths: list[str] = []
+        for path in first_party:
+            bkey = _classify_subsystem_module(path)
+            if bkey == "__glue__":
+                glue_paths.append(path)
+            else:
+                raw_buckets.setdefault(bkey, []).append(path)
+
+        ordered_keys = [b for b in _SUBSYSTEM_ORDER if b in raw_buckets]
+        if len(ordered_keys) < 2:
+            out_procs[key] = thing
+            continue
+
+        primary_bucket = "ingress_protocol" if "ingress_protocol" in raw_buckets else ordered_keys[0]
+        if glue_paths:
+            raw_buckets.setdefault(primary_bucket, []).extend(glue_paths)
+
+        active_buckets = [b for b in ordered_keys if any(p in site_paths for p in raw_buckets[b])]
+        if len(active_buckets) < 2:
+            out_procs[key] = thing
+            continue
+
+        if primary_bucket not in active_buckets:
+            primary_bucket = "ingress_protocol" if "ingress_protocol" in active_buckets else active_buckets[0]
+        for inactive in [b for b in ordered_keys if b not in active_buckets]:
+            raw_buckets[primary_bucket].extend(raw_buckets.pop(inactive))
+
+        final_buckets = [b for b in _SUBSYSTEM_ORDER if b in raw_buckets]
+        parent_id = element_id("proc", thing.identity)
+        parent_basis = strongest(*(f.basis for f in thing.facts))
+        parent_ev = bounded_evidence((ev for f in thing.facts for ev in f.evidence), limit)
+
+        bucket_to_sub_key: dict[str, bytes] = {}
+        sub_keys: list[bytes] = []
+        for bkey in final_buckets:
+            bpaths = sorted(set(raw_buckets[bkey]))
+            sub_identity = {"parent": thing.identity, "subsystem": bkey}
+            sub_key = canonical(sub_identity)
+            sub_label = f"{thing.name}: {_SUBSYSTEM_TITLES[bkey]}"
+            module_ev = [ev for p in bpaths for ev in evidence_by_path.get(p, ())]
+            sub_facts: list[Fact] = []
+            for pfact in thing.facts:
+                updated_attrs = {
+                    **pfact.attributes,
+                    "source_paths": tuple(bpaths),
+                    "source_roots": (),
+                    "parent_process": thing.name,
+                    "subsystem_role": bkey,
+                    "source_modules": tuple(bpaths),
+                }
+                merged_ev = bounded_evidence((*pfact.evidence, *module_ev), limit)
+                sub_facts.append(replace(
+                    pfact,
+                    native_identity=sub_identity,
+                    name=sub_label,
+                    evidence=merged_ev,
+                    attributes=updated_attrs,
+                ))
+            out_procs[sub_key] = _Thing(
+                FactKind.PROCESS,
+                sub_key,
+                sub_identity,
+                sub_label,
+                tuple(sub_facts),
+                thing.units,
+                frozenset(bpaths),
+                thing.roots if bkey == primary_bucket else frozenset(),
+            )
+            bucket_to_sub_key[bkey] = sub_key
+            sub_keys.append(sub_key)
+            if bkey != primary_bucket:
+                non_primary.add(sub_key)
+
+        primary_sub_key = bucket_to_sub_key[primary_bucket]
+        replacement_by_parent[key] = (bucket_to_sub_key, primary_sub_key)
+        groups.append(_DecomposedGroup(
+            parent_id=parent_id,
+            parent_name=thing.name,
+            subsystem_keys=tuple(sub_keys),
+            primary_key=primary_sub_key,
+            basis=parent_basis,
+            evidence=parent_ev,
+        ))
+
+    if not replacement_by_parent:
+        return processes, folds, (), frozenset()
+
+    out_folds: dict[bytes, frozenset[bytes]] = {}
+    for lib_key, reached in folds.items():
+        lib_pref = _library_subsystem_preference(libraries[lib_key].name) if lib_key in libraries else None
+        mapped: set[bytes] = set()
+        for proc_key in reached:
+            if proc_key in replacement_by_parent:
+                bucket_map, primary_sub_key = replacement_by_parent[proc_key]
+                if lib_pref and lib_pref in bucket_map:
+                    mapped.add(bucket_map[lib_pref])
+                else:
+                    mapped.add(primary_sub_key)
+            else:
+                mapped.add(proc_key)
+        out_folds[lib_key] = frozenset(mapped)
+
+    return out_procs, out_folds, tuple(groups), frozenset(non_primary)
 
 
 def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element:
@@ -473,6 +737,17 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element
     }
     if any(fact.attributes.get("test_only") is True for fact in facts):
         attributes["test_only"] = True
+    for extra_key in ("parent_process", "subsystem_role"):
+        vals = sorted(v for fact in facts if isinstance(v := fact.attributes.get(extra_key), str) and v)
+        if vals:
+            attributes[extra_key] = vals[0]
+    mod_paths = sorted({
+        m for fact in facts
+        for m in _texts(fact.attributes.get("source_modules"))
+        if m
+    })
+    if mod_paths:
+        attributes["source_modules"] = tuple(mod_paths)
     return Element(element_id("proc", thing.identity), ElementKind.PROCESS, thing.name,
                    NameBasis.ARTIFACT_NAME if built else NameBasis.DECLARED_NAME,
                    strongest(*(fact.basis for fact in facts)),
@@ -586,7 +861,7 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
                 crossing.interaction, strongest(*(site.basis for site in crossing.sites)),
                 bounded_evidence((item for site in crossing.sites for item in site.evidence),
                                  limits.max_evidence_refs_per_element),
-                tuple(sorted(set(crosses_list))), None,
+                tuple(sorted(set(crosses_list))), crossing.flow_data,
                 {"direction": crossing.direction, "site_count": len(crossing.sites),
                  "ownership": max(crossing.ownership, key=OWNERSHIP.index)})
 
@@ -638,6 +913,17 @@ def _resolve_holder_elements(
                     holders.add(elem.id)
     for comp in comps:
         holders.update(by_comp.get(comp, ()))
+    fact_paths = {
+        p for fact in group
+        if isinstance(p := fact.attributes.get("path"), str) and p.strip()
+    }
+    if fact_paths and len(holders) > 1:
+        narrowed = {
+            eid for eid in holders
+            if fact_paths & set(_texts(elements_by_id[eid].attributes.get("source_modules")))
+        }
+        if narrowed:
+            holders = narrowed
     if not holders:
         candidates = sorted(
             e.id for e in elements_by_id.values() if e.kind in {ElementKind.DATA_STORE, ElementKind.PROCESS}
@@ -821,6 +1107,17 @@ def _build_roles(
             e.id for e in elements_by_id.values()
             if e.kind is ElementKind.PROCESS and (not comps or bool(comps & frozenset(e.component_ids)))
         )
+        role_paths = {
+            p for fact in group
+            if isinstance(p := fact.attributes.get("path"), str) and p.strip()
+        }
+        if role_paths and len(matched_procs) > 1:
+            narrowed_procs = [
+                pid for pid in matched_procs
+                if role_paths & set(_texts(elements_by_id[pid].attributes.get("source_modules")))
+            ]
+            if narrowed_procs:
+                matched_procs = narrowed_procs
         ep_ids: set[str] = set()
         for pid in matched_procs:
             ep_ids.update(ep.id for ep in eps_by_proc.get(pid, ()))
@@ -1191,9 +1488,13 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     facts = [fact for result in lane_results for fact in result.facts]
     limit = limits.max_evidence_refs_per_element
     supplied_documents = _collect_supplied_documents(facts)
-    processes, libraries = _things(facts, FactKind.PROCESS), _things(facts, FactKind.LIBRARY)
-    folds = _folds(processes, libraries, facts)
-    owners = _Owners(processes, libraries, folds)
+    sites = _sites(facts, limit)
+    raw_proc_things, libraries = _things(facts, FactKind.PROCESS), _things(facts, FactKind.LIBRARY)
+    raw_folds = _folds(raw_proc_things, libraries, facts)
+    processes, folds, decomposed_groups, non_primary_subsystems = _decompose_multi_module_processes(
+        raw_proc_things, libraries, raw_folds, sites, facts, limit,
+    )
+    owners = _Owners(processes, libraries, folds, non_primary_subsystems)
     unknowns: list[Unknown] = []
     gaps: list[Mapping[str, Any]] = []
 
@@ -1213,6 +1514,11 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     thing_by_proc_id = {elem.id: processes[key] for key, elem in elements.items()}
     all_proc_comps = frozenset(comp for elem in elements.values() for comp in elem.component_ids)
     names = {element.id: element.name for element in elements.values()}
+    parent_scope_by_proc: dict[str, tuple[str, str]] = {}
+    for dgroup in decomposed_groups:
+        for sub_key in dgroup.subsystem_keys:
+            if sub_key in elements:
+                parent_scope_by_proc[elements[sub_key].id] = (dgroup.parent_id, dgroup.parent_name)
 
     raw_named_stores = _named_peers(facts, FactKind.DATA_STORE, ElementKind.DATA_STORE, "store", "store_type", limit)
     kept_named_store_elems = _bounded(
@@ -1267,7 +1573,7 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     crossings: dict[tuple[str, str, str], _Crossing] = {}
     entry_points: list[EntryPoint] = []
     unowned: dict[tuple[str, str], int] = {}
-    for site in _sites(facts, limit):
+    for site in sites:
         keys, ownership = owners.of(site)
         owning = sorted(elements[key].id for key in keys if key in elements)
         if not owning:
@@ -1279,6 +1585,8 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         for process in owning:
             proc_elem = proc_by_id[process]
             proc_thing = thing_by_proc_id[process]
+            peer_scope_id, peer_scope_name = parent_scope_by_proc.get(process, (process, names[process]))
+            high_level_data = _HIGH_LEVEL_FLOW_DATA.get(site.interaction) if process in parent_scope_by_proc else None
             hint_extra = tuple(
                 bid for bid, bkind, _, _, _ in hint_boundaries_by_proc.get(process, ())
                 if bkind not in {BoundaryKind.STORAGE, BoundaryKind.SUBSYSTEM}
@@ -1302,19 +1610,21 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                             process, sid, ElementKind.DATA_STORE, target_store.element.name,
                             target_store.element.attributes, site.interaction, INBOUND, BoundaryKind.STORAGE,
                             boundary_id=sbid, boundary_inside=(sid,), extra_crosses=hint_extra, named_peer=True,
+                            flow_data=high_level_data,
                         )
                         crossing = crossings.setdefault((process, sid, site.interaction.value), made)
                         crossing.sites.append(site)
                         crossing.ownership.append(ownership)
                 else:
-                    sid = element_id("store", {"process": process, "interaction": site.interaction.value})
-                    sname = STORE_NAMES[Interaction.SECRET_READ].format(name=names[process])
+                    sid = element_id("store", {"process": peer_scope_id, "interaction": site.interaction.value})
+                    sname = STORE_NAMES[Interaction.SECRET_READ].format(name=peer_scope_name)
                     sbid = _storage_boundary_id(sid)
                     made = _Crossing(
                         process, sid, ElementKind.DATA_STORE, sname,
-                        {"interaction": site.interaction.value, "process": process, "store_type": "secret_store"},
+                        {"interaction": site.interaction.value, "process": peer_scope_id, "store_type": "secret_store"},
                         site.interaction, INBOUND, BoundaryKind.STORAGE,
                         boundary_id=sbid, boundary_inside=(sid,), extra_crosses=hint_extra,
+                        flow_data=high_level_data,
                     )
                     crossing = crossings.setdefault((process, sid, site.interaction.value), made)
                     crossing.sites.append(site)
@@ -1330,16 +1640,17 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                             process, sid, ElementKind.DATA_STORE, target_store.element.name,
                             target_store.element.attributes, site.interaction, OUTBOUND, BoundaryKind.STORAGE,
                             boundary_id=sbid, boundary_inside=(sid,), extra_crosses=hint_extra, named_peer=True,
+                            flow_data=high_level_data,
                         )
                         crossing = crossings.setdefault((process, sid, site.interaction.value), made)
                         crossing.sites.append(site)
                         crossing.ownership.append(ownership)
                 else:
-                    peer = element_id("store", {"process": process, "interaction": site.interaction.value})
+                    peer = element_id("store", {"process": peer_scope_id, "interaction": site.interaction.value})
                     name = STORE_NAMES.get(site.interaction, "Store reached by {name} through " + site.interaction.value)
-                    made = _Crossing(process, peer, ElementKind.DATA_STORE, name.format(name=names[process]),
-                                     {"interaction": site.interaction.value, "process": process}, site.interaction,
-                                     OUTBOUND, None, extra_crosses=hint_extra)
+                    made = _Crossing(process, peer, ElementKind.DATA_STORE, name.format(name=peer_scope_name),
+                                     {"interaction": site.interaction.value, "process": peer_scope_id}, site.interaction,
+                                     OUTBOUND, None, extra_crosses=hint_extra, flow_data=high_level_data)
                     crossing = crossings.setdefault((process, peer, site.interaction.value), made)
                     crossing.sites.append(site)
                     crossing.ownership.append(ownership)
@@ -1369,18 +1680,19 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                         process, eid, ElementKind.EXTERNAL_ENTITY, target_ext.element.name,
                         target_ext.element.attributes, site.interaction, rule.direction, rule.boundary_kind,
                         boundary_id=primary_bid, boundary_inside=(process,),
-                        extra_crosses=tuple(ext_extra), named_peer=True,
+                        extra_crosses=tuple(ext_extra), named_peer=True, flow_data=high_level_data,
                     )
                     crossing = crossings.setdefault((process, eid, site.interaction.value), made)
                     crossing.sites.append(site)
                     crossing.ownership.append(ownership)
             else:
-                peer = element_id("ext", {"process": process, "key": rule.external_key})
+                peer = element_id("ext", {"process": peer_scope_id, "key": rule.external_key})
                 primary_bid = _boundary_id(process, rule.boundary_kind)
                 made = _Crossing(process, peer, ElementKind.EXTERNAL_ENTITY, rule.external_name,
-                                 {"external_key": rule.external_key, "process": process}, site.interaction,
+                                 {"external_key": rule.external_key, "process": peer_scope_id}, site.interaction,
                                  rule.direction, rule.boundary_kind,
-                                 boundary_id=primary_bid, boundary_inside=(process,), extra_crosses=hint_extra)
+                                 boundary_id=primary_bid, boundary_inside=(process,), extra_crosses=hint_extra,
+                                 flow_data=high_level_data)
                 crossing = crossings.setdefault((process, peer, site.interaction.value), made)
                 crossing.sites.append(site)
                 crossing.ownership.append(ownership)
@@ -1541,6 +1853,24 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         for bid, bkind, bname, bbasis, bev in items:
             if bkind in {BoundaryKind.STORAGE, BoundaryKind.SUBSYSTEM} and bid not in raw_boundaries:
                 raw_boundaries[bid] = Boundary(bid, bkind, (pid,), bbasis, bev, bname)
+
+    for dgroup in decomposed_groups:
+        surviving_subs = tuple(sorted(
+            elements[sub_key].id for sub_key in dgroup.subsystem_keys if sub_key in elements
+        ))
+        if len(surviving_subs) >= 2:
+            pbid = element_id("tb", {"process_group": dgroup.parent_id, "kind": BoundaryKind.PROCESS.value})
+            raw_boundaries.setdefault(
+                pbid,
+                Boundary(
+                    pbid,
+                    BoundaryKind.PROCESS,
+                    surviving_subs,
+                    dgroup.basis,
+                    dgroup.evidence,
+                    f"Application process boundary enclosing {dgroup.parent_name}",
+                ),
+            )
 
     kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps)
     kept_boundary_ids = {b.id for b in kept_boundaries}

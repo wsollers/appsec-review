@@ -1555,6 +1555,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                               if _snapshot is not None else OpenVexExportSettings.from_mapping(settings))
         elif job_id == "job_threat_model_generation":
             typed_settings = parse_threat_model_settings(settings)
+        elif job_id == "job_threat_model_report":
+            from appsec_review.jobs.job_threat_model_report.settings import ThreatModelReportSettings
+            typed_settings = ThreatModelReportSettings.from_mapping(settings)
         elif job_id == "job_remediation_planning":
             from .remediation import RemediationPlanningSettings
             typed_settings = RemediationPlanningSettings.from_mapping(settings)

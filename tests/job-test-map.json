@@ -1018,6 +1018,15 @@
       ],
       "live": []
     },
+    "job_threat_model_report": {
+      "unit": [
+        "tests/unit/job_threat_model_report/test_contract_and_settings.py",
+        "tests/unit/job_threat_model_report/test_threat_model_report.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_tree_sitter_ast": {
       "unit": [
         "tests/unit/job_tree_sitter_ast/test_cfg_and_guards.py",
@@ -1232,6 +1241,7 @@
         "job_test_coverage",
         "job_third_party_data_sync",
         "job_threat_model_generation",
+        "job_threat_model_report",
         "job_tree_sitter_ast"
       ],
       "unit": [
@@ -1302,6 +1312,7 @@
         "job_test_coverage",
         "job_third_party_data_sync",
         "job_threat_model_generation",
+        "job_threat_model_report",
         "job_tree_sitter_ast"
       ],
       "unit": [

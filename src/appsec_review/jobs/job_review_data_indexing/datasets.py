@@ -54,6 +54,7 @@ from appsec_review.runtime.contracts import (
 )
 
 from appsec_review.jobs.job_cbmc_analysis.datasets import DATASETS as CBMC_DATASETS
+from appsec_review.jobs.job_threat_model_report.datasets import DATASETS as THREAT_MODEL_REPORT_DATASETS
 from appsec_review.runtime.contracts import accepted_inputs
 
 CONTRACT = JobContract(
@@ -408,8 +409,13 @@ CONTRACT = JobContract(
                          "appsec-review/public-feed-use/1", channel=InputChannel.EXTERNAL,
                          authority=EvidenceAuthority.REFERENCE),
         *accepted_inputs("job_cbmc_analysis", CBMC_DATASETS),
+        *accepted_inputs(
+            "job_threat_model_report",
+            THREAT_MODEL_REPORT_DATASETS,
+            authority=EvidenceAuthority.ROUTING_CONTEXT,
+        ),
     ),
-    schedule_after=('job_binary_evidence_indexing', 'job_dependency_intelligence', 'job_owasp_control_assessment', 'job_profile_data', 'job_sanitizer_build', 'job_test_coverage', 'job_threat_model_generation'),
+    schedule_after=('job_binary_evidence_indexing', 'job_dependency_intelligence', 'job_owasp_control_assessment', 'job_profile_data', 'job_sanitizer_build', 'job_test_coverage', 'job_threat_model_generation', 'job_threat_model_report'),
     dispatch=DispatchClass.REVIEW_GRAPH,
     target_access=TargetAccess.CHECKOUT,
     always_execute=False,
