@@ -571,7 +571,8 @@ def _probe_one(unit: UnitContext, entry: Mapping[str, Any], executor_factory=Non
                            derived_from_image_id=derived_base_image_id(image))
     executor = executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
         profile, timeout_seconds=int(unit.job.config.settings["command_timeout_seconds"]),
-        output_bytes=int(unit.job.config.settings["output_bytes"]))
+        output_bytes=int(unit.job.config.settings["output_bytes"]),
+        network="bridge" if action["family"] != "native" or bool(recipe.get("network_required")) else "none")
     executor.resolve()
     if (action["family"] == "node" and recipe.get("network_required")
             and not _node_recipe_restores_dependencies(recipe)):
@@ -1280,16 +1281,17 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             selected = deterministic if deterministic is not None else item.get("recipe")
             recipe_fields: dict[str, Any] = {}
             if isinstance(selected, Mapping):
+                packages = list(selected.get("system_packages", ()))
                 recipe_fields = {
-                    "recipe": {**dict(selected), "system_packages": []},
-                    "package_hints": list(selected.get("system_packages", ())),
+                    "recipe": {**dict(selected), "system_packages": packages},
+                    "package_hints": packages,
                     "requires_inference": False,
                     "recipe_provenance": (
                         "deterministic-windows-msvc" if binding else
                         "deterministic-cmake-marker" if deterministic is not None and item.get("family") == "native"
                         else "deterministic-phpize-marker" if deterministic is not None and item.get("family") == "php"
                         else "deterministic-jvm-source-set" if deterministic is not None
-                        else "accepted-inference-default-image"),
+                        else "accepted-inference" if packages else "accepted-inference-default-image"),
                 }
             resolved_actions.append({**dict(item), **recipe_fields, **({"windows_msvc": binding} if binding else {}),
                 "build_dependencies": sorted(dependencies[str(item["build_unit_id"])])})

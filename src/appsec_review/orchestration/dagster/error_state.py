@@ -100,6 +100,13 @@ def _finalize_failed_run(source, runs_dir: Path, error_path: Path) -> Path | Non
         details = {"dagster_run_id": source.run_id, "completion_status": source.status.value,
                    "error_state_file": str(error_path)}
         trigger = source.tags.get("appsec/trigger", "manual")
+        try:
+            from appsec_review.container_runtime.derived_images import cleanup_run_derived_images
+            cleanup_run_derived_images(
+                root, log=log, run_id=application_id, trigger=trigger, dagster_run_id=source.run_id
+            )
+        except Exception:  # terminal receipt must still be recorded if Docker is unreachable
+            pass
         records, _ = log.read()
         for event in ("GRAPH_FAILED" if source.status is DagsterRunStatus.FAILURE else "GRAPH_CANCELED",
                       "RUN_COMPLETED"):

@@ -499,7 +499,8 @@ def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: s
         resolver = CodeQLImageResolver(
             repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
             settings=settings, timeout_seconds=settings.database_timeout_seconds,
-            output_bytes=settings.output_bytes, releases=_policy(unit).releases)
+            output_bytes=settings.output_bytes, releases=_policy(unit).releases,
+            run_root=getattr(unit.job, "run_root", None))
         result = resolver.resolve(build_image_tag=build_image_tag, build_image_id=build_image_id,
                                   runtime_user=runtime_user, build_image_derived_from=build_image_derived_from)
         image = result[0]

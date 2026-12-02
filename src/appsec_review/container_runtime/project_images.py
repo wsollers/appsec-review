@@ -398,6 +398,7 @@ class ProjectImageResolver:
         self.output_bytes = output_bytes
         self.runner = runner or _run
         self.releases = releases or ComponentReleases()
+        self.run_root = run_root
         self.cache_namespace = hashlib.sha256(str((run_root or target_root).resolve()).encode()).hexdigest()[:24]
         # None defers to the process-wide default, resolved at first use rather than construction.
         self._image_verifier = image_verifier
@@ -465,9 +466,10 @@ class ProjectImageResolver:
         lines.append(workdir)
         restore = _restore_command({**recipe, "build_system": recipe.get("build_system")})
         if bool(recipe.get("network_required")):
-            if restore is None:
+            if restore is not None:
+                lines.append(_json_instruction("RUN", restore))
+            elif profile.name != "native":
                 raise ValueError("network-required recipe has no supported deterministic dependency restore")
-            lines.append(_json_instruction("RUN", restore))
         repair_restores = repair_restore_commands(recipe)
         for directory, argv in repair_restores:
             lines.extend((f"WORKDIR {directory}", _json_instruction("RUN", argv)))
@@ -484,7 +486,9 @@ class ProjectImageResolver:
         from appsec_review.storage.shared import safe_path
         hashes = dependency_hashes(self.target_root, recipe)
         identity, dockerfile = self._definition(recipe, profile, hashes)
-        customized = (bool(recipe.get("system_packages")) or bool(recipe.get("network_required")) or
+        restore = _restore_command({**recipe, "build_system": recipe.get("build_system")})
+        customized = (bool(recipe.get("system_packages")) or
+                      (bool(recipe.get("network_required")) and restore is not None) or
                       bool(recipe.get("image_repairs")))
         if self._inspect(profile.tag) != profile.image_id:
             raise ValueError(f"base build image identity changed: {profile.name}")
@@ -516,6 +520,14 @@ class ProjectImageResolver:
                     if builder_namespace() is not None:
                         verify_builder_receipt(value["preparation_receipt"], identity=identity, tag=tag,
                                                image_id=image_id)
+                    from .derived_images import record_run_derived_image
+                    record_run_derived_image(
+                        self.run_root,
+                        kind=f"project:{profile.name}",
+                        tag=tag,
+                        image_id=image_id,
+                        base_image_id=profile.derived_from_image_id or profile.image_id,
+                    )
                     return ProjectImage(**{**value, "reused": True,
                                            "cache_disposition": "HIT",
                                            "cache_rejection_reason": None,
@@ -573,4 +585,12 @@ class ProjectImageResolver:
                                         "REJECTED" if rejection_reason else "MISS", rejection_reason, 0,
                                         declarations, builder.receipt() if builder is not None else None))
             atomic_json(manifest_path, value)
+            from .derived_images import record_run_derived_image
+            record_run_derived_image(
+                self.run_root,
+                kind=f"project:{profile.name}",
+                tag=tag,
+                image_id=image_id,
+                base_image_id=profile.derived_from_image_id or profile.image_id,
+            )
             return ProjectImage(**value), stdout[:self.output_bytes], stderr[:self.output_bytes]

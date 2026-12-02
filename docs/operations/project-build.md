@@ -309,10 +309,15 @@ namespace in `runs/metadata/project-images/`. Reuse requires operator-declared `
 unrelated query declarations do not. Supplied generator/Dockerfile payloads are not fingerprinted:
 `dockerfile_sha256` remains null, and the owner must update the relevant release declaration when
 the generator or build environment changes. Missing declarations disable image reuse.
-Within an active review resource scope, a missing derived image requires the authenticated
-`review_policy.image_builder`; absent capability produces a per-project `BLOCKED`
-`derived_image_preparation_unavailable` gap, never a default-network local `docker buildx`
-fallback. This applies to initial dependency preparation and image-changing recipe recovery.
+Without a configured `review_policy.image_builder` or native execution, missing derived project
+and CodeQL runtime images are built into ephemeral run-scoped child layers (`FROM` the verified
+pinned base image) via `docker buildx build --load --pull=false`, recorded in
+`runs/<run-id>/data/orchestration/derived-images.json`, shared across build and analysis jobs
+within that run, and automatically removed when the Dagster run terminates (writing
+`runs/<run-id>/data/orchestration/derived-images-cleanup.json` without modifying pinned base
+images). When an authenticated `review_policy.image_builder` is configured or native execution is
+requested, image preparation must go through that builder; absent capability produces a per-project
+`BLOCKED` `derived_image_preparation_unavailable` gap.
 Pinned baselines and policy-valid prepared-image cache hits do not require new preparation, and
 supported sibling work continues. Replay `--prepared-image` consumes existing bounded approval
 evidence with the full image profile; it does not commission or invoke a builder itself.

@@ -1065,7 +1065,10 @@ def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster
         executor = executor_factory(child, profile) if executor_factory else BuildContainerExecutor(
             profile, timeout_seconds=int(child.job.config.settings["command_timeout_seconds"]),
             output_bytes=int(child.job.config.settings["output_bytes"]),
-            network="none" if request["dispatch"]["family"] == "native" else "bridge",
+            network="bridge" if (
+                request["dispatch"]["family"] != "native"
+                or bool((request["dispatch"].get("recipe") or {}).get("network_required"))
+            ) else "none",
             lease_directory=unit.job.run_root / "data/build/iterations/leases" / request["attempt_id"])
         return CapturedExecutor(executor)
 
@@ -1260,7 +1263,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
     executor = executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
         profile, timeout_seconds=int(unit.job.config.settings["command_timeout_seconds"]),
         output_bytes=int(unit.job.config.settings["output_bytes"]),
-        network="none" if family == "native" else "bridge")
+        network="bridge" if family != "native" or bool(recipe.get("network_required")) else "none")
     executor.resolve()
     if (family == "node" and recipe.get("network_required")
             and not _node_recipe_restores_dependencies(recipe)):

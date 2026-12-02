@@ -192,7 +192,8 @@ class CodeQLImageResolver:
     def __init__(self, *, repository_root: Path, metadata_root: Path, settings: RuntimeSettings,
                  timeout_seconds: int = 1800, output_bytes: int = 8 * 1024 * 1024,
                  runner: Runner | None = None, releases: ComponentReleases | None = None,
-                 image_verifier: ImageSignatureVerifier | None = None) -> None:
+                 image_verifier: ImageSignatureVerifier | None = None,
+                 run_root: Path | None = None) -> None:
         self.repository_root = repository_root
         self.metadata_root = metadata_root
         self.settings = settings
@@ -200,6 +201,7 @@ class CodeQLImageResolver:
         self.output_bytes = output_bytes
         self.runner = runner or _run
         self.releases = releases or ComponentReleases()
+        self.run_root = run_root
         # None defers to the process-wide default, resolved at first use rather than construction.
         self._image_verifier = image_verifier
 
@@ -323,6 +325,24 @@ class CodeQLImageResolver:
                     if namespace is not None:
                         verify_builder_receipt(value["preparation_receipt"], identity=identity, tag=image_tag,
                                                image_id=image_id)
+                    from appsec_review.container_runtime.derived_images import record_run_derived_image
+                    prefix = namespace[:12] if namespace else ""
+                    record_run_derived_image(
+                        self.run_root,
+                        kind="codeql",
+                        tag=image_tag,
+                        image_id=image_id,
+                        base_image_id=self.settings.source_image_id,
+                        protected_image_ids=(
+                            (self.settings.source_image_id,)
+                            if str(build_image_tag).startswith("appsec-review-project-")
+                            else (self.settings.source_image_id, build_image_id)
+                        ),
+                        helper_tags=(
+                            f"appsec-review-codeql-source:{prefix}{self.settings.source_image_id[7:31]}",
+                            f"appsec-review-codeql-base:{prefix}{build_image_id[7:31]}",
+                        ) if namespace is None else (),
+                    )
                     return CodeQLImage(**{**value, "reused": True, "image_build_performed": False}), b"", b""
             from appsec_review.runtime.resources import require_bounded_image_builder
             require_bounded_image_builder()
@@ -378,6 +398,20 @@ class CodeQLImageResolver:
                 image_build_performed=True,
             ))
             atomic_json(manifest_path, value)
+            from appsec_review.container_runtime.derived_images import record_run_derived_image
+            record_run_derived_image(
+                self.run_root,
+                kind="codeql",
+                tag=image_tag,
+                image_id=image_id,
+                base_image_id=self.settings.source_image_id,
+                protected_image_ids=(
+                    (self.settings.source_image_id,)
+                    if str(build_image_tag).startswith("appsec-review-project-")
+                    else (self.settings.source_image_id, build_image_id)
+                ),
+                helper_tags=(source_tag, base_tag) if builder is None else (),
+            )
             return CodeQLImage(**value), stdout[:self.output_bytes], stderr[:self.output_bytes]
 
 

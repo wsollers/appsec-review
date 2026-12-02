@@ -337,8 +337,15 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
     try:
         profile = BuildProfile(str(receipt.get("family")), str(image["image_tag"]), str(image["image_id"]),
                                str(image["user"]), derived_from_image_id=derived_base_image_id(image))
+        recipe_meta = receipt.get("recipe")
+        network_mode = (
+            "bridge"
+            if isinstance(recipe_meta, Mapping) and bool(recipe_meta.get("network_required"))
+            else "none"
+        )
         executor = executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
-            profile, timeout_seconds=settings.command_timeout_seconds, output_bytes=settings.output_bytes)
+            profile, timeout_seconds=settings.command_timeout_seconds, output_bytes=settings.output_bytes,
+            network=network_mode)
         executor.resolve()
     except (KeyError, RuntimeError, ValueError, TimeoutError) as exc:
         return gap(f"the accepted build image is unavailable or changed ({type(exc).__name__}: {exc})", "FAILED")

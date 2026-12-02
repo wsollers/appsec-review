@@ -101,7 +101,10 @@ def test_project_image_is_derived_from_recipe_and_reused(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("customization", ("packages", "network", "repair"))
-def test_review_image_cache_miss_never_reaches_unbounded_buildx(tmp_path: Path, customization: str) -> None:
+def test_review_image_cache_miss_never_reaches_unbounded_buildx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, customization: str
+) -> None:
+    monkeypatch.setenv("APPSEC_NATIVE_REQUESTED", "1")
     (tmp_path / "go.mod").write_text("module fixture\n", encoding="utf-8")
     base = "sha256:" + "a" * 64
     calls = []

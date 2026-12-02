@@ -6,6 +6,12 @@ from .build_capture import (
     BuildExecutionRecorder, CaptureIntegrityError, CaptureScope, VerifiedCapture,
     verify_capture_record,
 )
+from .derived_images import (
+    DERIVED_IMAGES_CLEANUP_SCHEMA,
+    DERIVED_IMAGES_SCHEMA,
+    cleanup_run_derived_images,
+    record_run_derived_image,
+)
 from .project_images import (
     ProjectImage,
     ProjectImageBuildError,
@@ -29,6 +35,10 @@ __all__ = [
     "CaptureIntegrityError",
     "CaptureScope",
     "VerifiedCapture",
+    "DERIVED_IMAGES_CLEANUP_SCHEMA",
+    "DERIVED_IMAGES_SCHEMA",
+    "cleanup_run_derived_images",
+    "record_run_derived_image",
     "ProjectImage",
     "ProjectImageBuildError",
     "ProjectImageResolver",

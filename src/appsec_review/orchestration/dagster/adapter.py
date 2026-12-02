@@ -391,11 +391,15 @@ def _build_dagster_graph(name: str, jobs: tuple[Job, ...], config: AppConfig | R
         ordered_decisions = [decisions[job.job_id] for job in jobs if job.job_id in decisions]
         started = min(datetime.fromisoformat(value["graph_started_at"]) for value in values)
         run_root = config.runtime.runs_dir / run_id
+        log = PipelineLog(run_root)
         if len(jobs) > 1:
+            from appsec_review.container_runtime.derived_images import cleanup_run_derived_images
             from appsec_review.jobs.build_iterations import finish_build_workspaces
             finish_build_workspaces(run_root, config.build_workspaces)
+            cleanup_run_derived_images(
+                run_root, log=log, run_id=run_id, trigger=trigger, dagster_run_id=context.run_id
+            )
         event = "GRAPH_COMPLETED_WITH_GAPS" if completion == "COMPLETED_WITH_GAPS" else "GRAPH_SUCCEEDED"
-        log = PipelineLog(run_root)
         log.write(event, run_id=run_id, trigger=trigger, orchestrator="dagster",
                   details={"dagster_run_id": context.run_id, "completion_status": completion,
                            "duration_ms": max(0, int((datetime.now(timezone.utc) - started).total_seconds() * 1000))})
