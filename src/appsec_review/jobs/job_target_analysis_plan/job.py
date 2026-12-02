@@ -129,6 +129,14 @@ def load_accepted_plan(run_root: Path, *, max_artifact_bytes: int | None = None)
             from appsec_review.jobs.job_build_environment_analysis.job import load_environment
             contract = {key: environment[key] for key in
                         ("schema", "workflow", "expected_producer", "mode", "reference", "reason")}
+            if "windows_msvc" in environment:
+                from appsec_review.config.windows_msvc import parse_windows_msvc
+                from appsec_review.runtime.configuration import configuration_snapshot
+                snapshot = configuration_snapshot(Path(run_root), handoff["resolved_config_sha256"])
+                settings = snapshot.document.get("jobs", {}).get("job_project_build", {}).get("settings", {})
+                if parse_windows_msvc(settings.get("windows_msvc")) != parse_windows_msvc(environment["windows_msvc"]):
+                    raise ValueError("accepted planning execution profile differs from its frozen configuration")
+                contract["windows_msvc"] = environment["windows_msvc"]
             current = load_environment(Path(run_root), plan["source_fingerprint"], contract)
             # Availability reason is a persisted outcome, not the launch reason.
             if any(environment[key] != current[key] for key in
@@ -258,6 +266,11 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                                    unit.output("catalog_summary.load_accepted_catalog").get("history"))
         value["build_environment"] = unit.output("catalog_summary.load_accepted_catalog")["environment"]
         environment = value["build_environment"]
+        windows = "windows_msvc" in environment
+        if windows:
+            for action in value["build_topology"]["build_actions"]:
+                if action["family"] == "native" and action["build_system"] == "msbuild":
+                    action["requires_inference"] = False
         environment_gaps = environment["evidence"]["gaps"] if environment["evidence"] is not None else []
         if environment["availability"] == "UNAVAILABLE":
             environment_gaps = [*environment_gaps, environment["reason"]]
@@ -269,7 +282,7 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                               skipped_scanner_count=len(value["scanner_non_selections"]),
                               build_system_count=len(value["build_topology"]["build_systems"]),
                               gap_count=len(value["coverage_gaps"]))
-        return {"plan": value, "ambiguities": ambiguity_reasons(summary)}
+        return {"plan": value, "ambiguities": ambiguity_reasons(summary, windows_msvc=windows)}
 
     def resolve(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
@@ -313,7 +326,9 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         persona = persona_path.read_text(encoding="utf-8")
         grouped: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
         for raw_unit in summary.get("build_units", ()):
-            if raw_unit.get("build_system") == "unity":
+            if raw_unit.get("build_system") == "unity" or (
+                    "windows_msvc" in plan["build_environment"] and raw_unit.get("family") == "native"
+                    and raw_unit.get("build_system") == "msbuild"):
                 continue
             image_profile = required_image_profile(raw_unit)
             build_unit = {**dict(raw_unit), "required_image_profile": image_profile,
@@ -349,7 +364,8 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                                "compile_databases": [value for value in summary["compile_databases"]
                                                      if str(value["path"]) in paths],
                                "accepted_artifacts": [], "build_units": build_units,
-                               "build_environment": plan["build_environment"],
+                               "build_environment": {key: value for key, value in plan["build_environment"].items()
+                                                     if key != "windows_msvc"},
                                "feedback_limits": asdict(limits),
                                "capability_limits": {
                                    "min_documents": limits.min_documents,

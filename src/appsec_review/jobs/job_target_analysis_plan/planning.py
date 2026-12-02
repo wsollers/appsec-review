@@ -153,7 +153,7 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
     return summary
 
 
-def ambiguity_reasons(summary: Mapping[str, Any]) -> list[str]:
+def ambiguity_reasons(summary: Mapping[str, Any], *, windows_msvc: bool = False) -> list[str]:
     reasons: list[str] = []
     roots = [str(item["root"]) for item in summary["components"]]
     duplicates = sorted(root for root, count in Counter(roots).items() if count > 1)
@@ -164,7 +164,9 @@ def ambiguity_reasons(summary: Mapping[str, Any]) -> list[str]:
         reasons.append("mixed-language multi-component ownership may require contextual refinement")
     if any(str(gap).find("generated") >= 0 or str(gap).find("vendor") >= 0 for gap in summary["catalog_gaps"]):
         reasons.append("generated or vendored ownership is incomplete in the accepted catalog")
-    if any(item.get("build_system") != "unity" for item in summary.get("build_units", ())):
+    if any(item.get("build_system") != "unity" and not (
+            windows_msvc and item.get("family") == "native" and item.get("build_system") == "msbuild")
+           for item in summary.get("build_units", ())):
         reasons.append("buildable units require inference-derived build recipes")
     return reasons
 

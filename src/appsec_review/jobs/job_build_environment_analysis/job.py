@@ -9,6 +9,7 @@ import re
 import time
 
 from appsec_review.config.loader import BuildEnvironmentSettings, parse_bounded_settings
+from appsec_review.config.windows_msvc import parse_windows_msvc
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.runtime.consume import accepted_upstream
@@ -124,7 +125,11 @@ def environment_contract(config, orchestration, upstream):
             raise ValueError("optional prior environment requires an explicitly supplied exact reference")
     mode = ("DISABLED" if configured is not None and not enabled else
             "OPTIONAL_PRIOR" if optional else "EXPECTED_CURRENT" if expected else "NOT_RUN")
+    project = config.jobs.get("job_project_build")
+    windows = (parse_windows_msvc(project.settings.get("windows_msvc"))
+               if project and project.settings.get("enabled", True) else None)
     return {"schema": "appsec-review/build-environment-availability/1",
+            **({"windows_msvc": {"enabled": True, **asdict(windows)}} if windows is not None else {}),
             "workflow": workflow, "expected_producer": JOB_ID if mode == "EXPECTED_CURRENT" else None,
             "mode": mode, "reference": reference,
             "reason": {"DISABLED": "explicit configuration disables the producer",
@@ -217,7 +222,9 @@ def validate_environment(value):
 
 
 def load_environment(run_root, source_fingerprint, contract):
-    if (set(contract) != {"schema", "workflow", "expected_producer", "mode", "reference", "reason"}
+    if "windows_msvc" in contract and parse_windows_msvc(contract["windows_msvc"]) is None:
+        raise ValueError("planning execution profile must be an explicit enabled Windows profile")
+    if (set(contract) - {"windows_msvc"} != {"schema", "workflow", "expected_producer", "mode", "reference", "reason"}
             or contract["schema"] != "appsec-review/build-environment-availability/1"
             or contract["mode"] not in {"DISABLED", "NOT_RUN", "OPTIONAL_PRIOR", "EXPECTED_CURRENT"}
             or not isinstance(contract["workflow"], str) or not contract["workflow"]

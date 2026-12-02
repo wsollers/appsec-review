@@ -37,6 +37,7 @@ from appsec_review.jobs.build_bookkeeping import (
     BookkeepingExclusions, bookkeeping_reason, cargo_profile_directories,
 )
 from appsec_review.config.build_outputs import BuildOutputPolicy
+from appsec_review.config.windows_msvc import parse_windows_msvc
 from appsec_review.jobs.build_discovery import (
     copied_source_symlink, ensure_declared_build_dir, native_build_capability_gap, validate_build_recipe,
 )
@@ -46,6 +47,7 @@ from appsec_review.jobs.build_outcome import build_succeeded
 from appsec_review.jobs.cataloging import source_fingerprint, write_json
 from appsec_review.inference import Infer, ModelRequest
 from appsec_review.jobs.job_target_analysis_plan import load_accepted_plan
+from appsec_review.jobs.windows_msvc_admission import supported_variant, windows_image, windows_recipe, windows_selections
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
@@ -1011,6 +1013,7 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
 def _validate_config(context, _result) -> None:
     from appsec_review.config.unity import parse_unity_build_settings
     parse_unity_build_settings(context.config.settings.get("unity"))
+    parse_windows_msvc(context.config.settings.get("windows_msvc"))
     parse_build_repair_bounds(context.config.settings.get("repair_bounds"))
     expected = ("plan", "image", "static_dispatch", "probe", "build_dispatch", "acceptance")
     if tuple(context.config.steps) != expected:
@@ -1236,7 +1239,7 @@ def _prepared_dispatch(unit: UnitContext, entry: Mapping[str, Any]) -> dict[str,
         "preparation_identity": hashlib.sha256(canonical_json(entry)).hexdigest(),
         "execution_mode": "iterative", "build_dependencies": list(action.get("build_dependencies", ())),
         "execution_owner": "job_language_build",
-        "capabilities": list(_BUILD_CAPABILITIES[action["family"]]),
+        "capabilities": ["build", "binary"] if "windows_msvc" in bound else list(_BUILD_CAPABILITIES[action["family"]]),
         "target_annotation": [{key: proof[key] for key in ("proof_kind", "status", "unresolved_inputs")}
                               for proof in bound["enforcement"]],
     }
@@ -1255,10 +1258,23 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
         for edge in accepted_graph["edges"]:
             dependencies[edge["consumer_build_unit_id"]].add(edge["producer_build_unit_id"])
         resolved_actions = []
+        profile = parse_windows_msvc(unit.job.config.settings.get("windows_msvc"))
+        planned_profile = parse_windows_msvc((accepted.get("build_environment") or {}).get("windows_msvc"))
+        windows, refusals = windows_selections(actions, profile)
+        if profile != planned_profile:
+            windows = {}
+            refusals = {item["build_unit_id"]: "windows_msvc_profile_changed: replan against the current profile"
+                        for item in actions if (item["family"], item["build_system"]) == ("native", "msbuild")}
+        variants = unit.job.config.settings.get("variants", {})
         from appsec_review.jobs.build_topology_artifacts import selected_cache_actions
         selected_promotions = selected_cache_actions(unit.job.run_root)
         for item in actions:
-            deterministic = (_deterministic_native_recipe(unit, item) or
+            uid = item["build_unit_id"]
+            binding = windows.get(uid)
+            if binding and not all(supported_variant(variants.get(key, {})) for key in ("native", uid)):
+                refusals[uid] = "windows_msvc_variant_override_not_supported"
+            deterministic = (windows_recipe(item, binding) if binding else
+                             _deterministic_native_recipe(unit, item) or
                              _deterministic_jvm_recipe(unit, item) or
                              _deterministic_phpize_recipe(unit, item))
             selected = deterministic if deterministic is not None else item.get("recipe")
@@ -1269,14 +1285,15 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     "package_hints": list(selected.get("system_packages", ())),
                     "requires_inference": False,
                     "recipe_provenance": (
+                        "deterministic-windows-msvc" if binding else
                         "deterministic-cmake-marker" if deterministic is not None and item.get("family") == "native"
                         else "deterministic-phpize-marker" if deterministic is not None and item.get("family") == "php"
                         else "deterministic-jvm-source-set" if deterministic is not None
                         else "accepted-inference-default-image"),
                 }
-            resolved_actions.append({**dict(item), **recipe_fields,
+            resolved_actions.append({**dict(item), **recipe_fields, **({"windows_msvc": binding} if binding else {}),
                 "build_dependencies": sorted(dependencies[str(item["build_unit_id"])])})
-            if item["build_unit_id"] in selected_promotions:
+            if not binding and uid not in refusals and uid in selected_promotions:
                 resolved_actions[-1]["recipe"] = selected_promotions[item["build_unit_id"]]["recipe"]
         from appsec_review.jobs.build_topology_artifacts import bind_actions
         resolved_actions = bind_actions(
@@ -1295,7 +1312,9 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             if decision.action is ApplicabilityAction.RUN:
                 actions.append({**action, "processing_facts": facts.as_dict(),
                                 "build_capture_decision": decision.as_dict()})
-                capability_gap = native_build_capability_gap(action)
+                capability_gap = refusals.get(action["build_unit_id"])
+                if capability_gap is None and "windows_msvc" not in action:
+                    capability_gap = native_build_capability_gap(action)
                 if capability_gap is not None:
                     gaps.append(f"{action['build_unit_id']}: {capability_gap}")
                 elif action.get("build_system") != "unity" and not isinstance(action.get("recipe"), Mapping):
@@ -1322,21 +1341,25 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             actions, source_fingerprint=unit.job.source_fingerprint,
             relationships=accepted["build_topology"].get("relationships", ()),
             variants=unit.job.config.settings.get("variants", {}), accepted_graph=accepted_graph)
-        return {"actions": actions, "execution_graph": graph,
+        return {"actions": actions, "execution_graph": graph, **({"windows_refusals": refusals} if refusals else {}),
                 "scanner_selections": accepted["scanner_selections"],
                 "action_count": len(actions), "processing_decisions": decisions,
                 "terminal_status": "GAP" if gaps else "SUCCEEDED", "gaps": gaps}
 
     def image_handler(family: str):
         def execute(unit: UnitContext) -> Mapping[str, Any]:
-            actions = [value for value in unit.output("plan.load_recipes")["actions"] if value.get("family") == family]
+            plan = unit.output("plan.load_recipes")
+            actions = [value for value in plan["actions"] if value.get("family") == family]
             profiles = profiles_from_settings(unit.job.config.settings["profiles"])
             resolver = None
             entries, gaps = [], []
             for action in actions:
                 if action.get("build_system") == "unity":
                     continue
-                capability_gap = native_build_capability_gap(action)
+                binding = action.get("windows_msvc")
+                capability_gap = plan.get("windows_refusals", {}).get(action["build_unit_id"])
+                if capability_gap is None and binding is None:
+                    capability_gap = native_build_capability_gap(action)
                 if capability_gap is not None:
                     gap = f"{action['build_unit_id']}: {capability_gap}"
                     entries.append({"action": action, "image": None, "terminal_status": "BLOCKED", "gaps": [gap]})
@@ -1349,6 +1372,20 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     gaps.append(gap)
                     continue
                 from appsec_review.jobs.build_topology_artifacts import guard_action
+                if binding is not None:
+                    image = windows_image(binding, recipe)
+                    try:
+                        guard_action(unit.job.run_root, {**action, "image": image},
+                                     configuration=unit.job.config.settings,
+                                     releases=unit.job.review_policy.releases.view())
+                    except ValueError as error:
+                        gap = f"{action['build_unit_id']}: {error}"
+                        entries.append({"action": action, "image": None, "terminal_status": "BLOCKED", "gaps": [gap]})
+                        gaps.append(gap)
+                    else:
+                        entries.append({"action": action, "image": image, "preparation": "operator-pin-only",
+                                        "terminal_status": "SUCCEEDED", "gaps": []})
+                    continue
                 profile = profiles[str(recipe.get("image_profile", family))]
                 try:
                     guard_action(unit.job.run_root, action,
@@ -1483,6 +1520,8 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                             "artifacts": [], "commands": [],
                             "gaps": scoped_gaps(entry["gaps"], unit.unit_id, action["build_unit_id"])})
                         continue
+                    if entry["image"].get("executor_kind") == "windows-container":
+                        continue  # Only job_language_build executes this admitted project.
                     dispatch = _prepared_dispatch(unit, entry)
                     try:
                         receipt = _execute_one(
