@@ -31,7 +31,12 @@ from appsec_review.container_runtime import (
     profiles_from_settings,
     verify_capture_record,
 )
-from appsec_review.container_runtime.project_images import derived_base_image_id, node_dependency_root
+from appsec_review.container_runtime.project_images import (
+    dependency_hashes,
+    derived_base_image_id,
+    node_dependency_root,
+    project_recipe_identity,
+)
 from appsec_review.jobs.artifact_kinds import binary_role, require_artifact_kind
 from appsec_review.jobs.build_bookkeeping import (
     BookkeepingExclusions, bookkeeping_reason, cargo_profile_directories,
@@ -53,8 +58,8 @@ from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 
 from .repair import (
-    REPAIR_SCHEMA, BuildRepairBounds, apply_repair, image_repair_errors,
-    parse_build_repair_bounds, repair_options, validate_repair_proposal,
+    REPAIR_SCHEMA, BuildRepairBounds, RepairStopped, apply_repair, image_repair_errors,
+    parse_build_repair_bounds, repair_options, validate_repair_proposal, validated_system_packages,
 )
 from appsec_review.jobs.job_project_build.datasets import CONTRACT, DATASETS
 from appsec_review.guidance.skills import load_runtime_skill
@@ -691,6 +696,39 @@ def _repair_cache(unit: UnitContext, base_recipe_identity: str) -> Path:
     return unit.job.metadata_root / "project-build-repairs" / identity / "accepted.json"
 
 
+def _write_repair_cache(unit: UnitContext, base_identity: str, *,
+                        candidate: Mapping[str, Any], repaired_image: Any) -> None:
+    cache = _repair_cache(unit, base_identity)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(cache.parent / "repair.lock"):
+        atomic_json(cache, {
+            "schema": REPAIR_CACHE_SCHEMA,
+            "base_recipe_identity": base_identity,
+            "recipe": dict(candidate),
+            "recipe_identity": repaired_image.recipe_identity,
+            "image_id": repaired_image.image_id,
+            "dockerfile_sha256": repaired_image.dockerfile_sha256,
+            "dockerfile_path": repaired_image.dockerfile_path,
+        })
+
+
+def _prospective_base_recipe_identity(unit: UnitContext, action: Mapping[str, Any],
+                                      recipe: Mapping[str, Any], resolver: Any,
+                                      profile: BuildProfile) -> str | None:
+    recipe_with_system = {**recipe, "build_system": action["build_system"]}
+    if hasattr(resolver, "definition"):
+        identity, _dockerfile = resolver.definition(recipe_with_system, profile)
+        return str(identity)
+    if unit.job.target_root is not None and unit.job.target_root.is_dir():
+        try:
+            hashes = dependency_hashes(unit.job.target_root, recipe)
+        except (OSError, ValueError):
+            return None
+        return project_recipe_identity(
+            recipe_with_system, profile, hashes, releases=unit.job.review_policy.releases)
+    return None
+
+
 def _repair_validation_unit(action: Mapping[str, Any], recipe: Mapping[str, Any]) -> dict[str, Any]:
     documents = [{"path": str(path)} for path in recipe.get("dependency_files", ())]
     return {"build_unit_id": action["build_unit_id"], "family": action["family"],
@@ -981,6 +1019,395 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
             "attempts": attempts, "repair_attempt_count": repair_limit}
 
 
+def _execute_native_probe_with_repairs(
+    unit: UnitContext,
+    entry: Mapping[str, Any],
+    *,
+    executor_factory=None,
+    image_resolver_factory=None,
+    infer: Infer | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    from appsec_review.jobs.build_topology_artifacts import bind_actions, guard_action
+    from appsec_review.jobs.job_language_build.job import _execute_one
+    from appsec_review.runtime import execution_safety as safety
+
+    safety.check_running()
+    action = dict(entry["action"])
+    build_unit_id = str(action["build_unit_id"])
+    dispatch = _prepared_dispatch(unit, entry)
+    try:
+        first_receipt = _execute_one(
+            unit, dispatch, {}, executor_factory,
+            input_handoff_sha256=unit.job.upstream_handoffs["job_target_analysis_plan"])
+    except (OSError, ValueError, RuntimeError) as error:
+        atomic_json(unit.unit_root / build_unit_id / "failure.json", {
+            "gaps": [producer_gap("producer_failed", str(error), scope_id=build_unit_id)],
+            "terminal_status": "FAILED"})
+        unit.job.events.write("PROJECT_NATIVE_BUILD_FAILED", unit_id=unit.unit_id,
+                              build_unit_id=build_unit_id, error_type=type(error).__name__)
+        raise ProjectBuildFailed(str(error)) from error
+
+    initial_image_error = entry.get("initial_image_error")
+    base_identity = str(entry.get("base_recipe_identity") or entry["image"]["recipe_identity"])
+    if first_receipt.get("terminal_status") != "FAILED" and initial_image_error is None:
+        return ({
+            **first_receipt,
+            "probe_disposition": "CAPTURED",
+            "accepted_recipe": action["recipe"],
+            "accepted_image": entry["image"],
+            "recipe_provenance": action.get("recipe_provenance", "accepted-inference"),
+            "base_recipe_identity": base_identity,
+            "repair_attempt_count": 0,
+            "repair_proposals_path": None,
+        }, None)
+
+    safety.failed_result(
+        first_receipt.get("terminal_status") == "FAILED",
+        "initial project build failed; repair is disabled for this run",
+        action="build.probe",
+    )
+    model = unit.job.config.settings.get("model", {})
+    model_enabled = bool(model.get("enabled", False)) if isinstance(model, Mapping) else False
+    repair_limit = int(unit.job.config.settings.get("repair_attempts", 0))
+    repair_bounds = parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
+    if infer is None or not model_enabled or repair_limit <= 0:
+        extra_gaps = list(first_receipt.get("gaps", ()))
+        if initial_image_error is not None:
+            extra_gaps.append(
+                f"initial project image customization failed "
+                f"({initial_image_error['error_class']}: {initial_image_error['message']})"
+            )
+        if not model_enabled and infer is not None:
+            extra_gaps.append("build image repair model is disabled")
+        status = str(first_receipt.get("terminal_status", "FAILED"))
+        if status == "SUCCEEDED" and extra_gaps:
+            status = "COMPLETED_WITH_GAPS"
+        return ({
+            **first_receipt,
+            "terminal_status": status,
+            "gaps": extra_gaps,
+            "probe_disposition": "CAPTURED",
+            "accepted_recipe": action["recipe"],
+            "accepted_image": entry["image"],
+            "recipe_provenance": action.get("recipe_provenance", "accepted-inference"),
+            "base_recipe_identity": base_identity,
+            "repair_attempt_count": 0,
+            "repair_proposals_path": None,
+        }, None)
+
+    profiles = profiles_from_settings(unit.job.config.settings["profiles"])
+    profile = profiles[str(action["recipe"].get("image_profile", "native"))]
+    resolver = (
+        image_resolver_factory(unit) if image_resolver_factory
+        else ProjectImageResolver(
+            metadata_root=unit.job.metadata_root,
+            target_root=unit.job.target_root or Path(),
+            releases=unit.job.review_policy.releases,
+            run_root=unit.job.run_root,
+            timeout_seconds=int(unit.job.config.settings["image_build_timeout_seconds"]),
+            output_bytes=int(unit.job.config.settings["output_bytes"]),
+        )
+    )
+    planning_action = dict(entry.get("initial_action") or action)
+    probe_diag = _probe_diagnostics(unit, first_receipt)
+    initial_failure_summary: dict[str, Any] | None = None
+    if initial_image_error is not None:
+        current_recipe = dict(planning_action["recipe"])
+        initial_failure_summary = {
+            "error_class": initial_image_error["error_class"],
+            "message": initial_image_error["message"],
+            "system_packages": list(initial_image_error.get("system_packages", ())),
+            "stdout_tail": initial_image_error.get("stdout_tail", ""),
+            "stderr_tail": initial_image_error.get("stderr_tail", ""),
+        }
+        attempts: list[dict[str, Any]] = [
+            {
+                "attempt_number": 0,
+                "kind": "initial-image-build",
+                "terminal_status": "FAILED",
+                "error_class": initial_image_error["error_class"],
+                "gaps": [initial_image_error["message"]],
+                "system_packages": list(initial_image_error.get("system_packages", ())),
+                "streams": dict(initial_image_error.get("streams", {})),
+            },
+            {
+                "attempt_number": 1,
+                "kind": "fallback-default-image",
+                "recipe_identity": entry["image"]["recipe_identity"],
+                "image_id": entry["image"]["image_id"],
+                "terminal_status": first_receipt["terminal_status"],
+                "gaps": list(first_receipt.get("gaps", ())),
+            },
+        ]
+        diagnostics: dict[str, Any] = {
+            **probe_diag,
+            "initial_image_build_failure": initial_failure_summary,
+        }
+    else:
+        current_recipe = dict(action["recipe"])
+        attempts = [{
+            "attempt_number": 1,
+            "kind": ("reused-repair" if action.get("recipe_provenance") == "reused-image-repair"
+                     else "default"),
+            "recipe_identity": entry["image"]["recipe_identity"],
+            "image_id": entry["image"]["image_id"],
+            "terminal_status": first_receipt["terminal_status"],
+            "gaps": list(first_receipt.get("gaps", ())),
+        }]
+        diagnostics = probe_diag
+
+    last_receipt = first_receipt
+    executed_entry: dict[str, Any] | None = None
+    proposals_log: list[dict[str, Any]] = []
+    proposals_file = unit.unit_root / build_unit_id / "repair-proposals.json"
+    proposals_rel: str | None = None
+    stopped_reason: str | None = None
+    repairs_run = 0
+    stream_limit = int(unit.job.config.settings["output_bytes"])
+
+    def write_proposals() -> str:
+        atomic_json(proposals_file, {
+            "schema": "appsec-review/build-image-repair-proposals/1",
+            "build_unit_id": build_unit_id,
+            "base_recipe_identity": base_identity,
+            "proposals": proposals_log,
+        })
+        return proposals_file.relative_to(unit.job.run_root).as_posix()
+
+    for repair_number in range(1, repair_limit + 1):
+        repairs_run = repair_number
+        repair_root = unit.unit_root / build_unit_id / f"repair-{repair_number:03d}"
+        attempt_started = time.monotonic()
+        inference_pending = False
+        probe_executing = False
+        proposal_record: dict[str, Any] = {"repair_number": repair_number}
+        try:
+            if hasattr(resolver, "definition"):
+                _identity, dockerfile = resolver.definition(
+                    {**current_recipe, "build_system": action["build_system"]}, profile)
+            else:
+                dockerfile = f"FROM {profile.tag}\n".encode("utf-8")
+            atomic_bytes(repair_root / "Dockerfile", dockerfile)
+            inference_pending = True
+            proposal = _infer_repair(
+                unit, action=planning_action, recipe=current_recipe, dockerfile=dockerfile,
+                diagnostics=diagnostics, attempts=attempts, repair_number=repair_number,
+                infer=infer, bounds=repair_bounds)
+            inference_pending = False
+            proposal_record["proposal"] = dict(proposal)
+            atomic_json(repair_root / "proposal.json", dict(proposal))
+            candidate = apply_repair(
+                current_recipe, proposal, build_system=str(action["build_system"]),
+                bounds=repair_bounds)
+            errors = validate_build_recipe(
+                candidate, _repair_validation_unit(planning_action, candidate))
+            if errors:
+                raise ValueError("repaired build recipe is invalid: " + "; ".join(errors))
+            current_recipe = candidate
+            candidate_action = bind_actions(
+                unit.job.run_root,
+                [{**planning_action, "recipe": candidate,
+                  "recipe_provenance": "inference-image-repair"}],
+                policy=unit.job.config.settings["build_selection"],
+                releases=unit.job.review_policy.releases.view(),
+            )[0]
+            guard_action(unit.job.run_root, candidate_action,
+                         releases=unit.job.review_policy.releases.view(),
+                         image_identity=profile.image_id)
+            image_started = time.monotonic()
+            repaired_image, stdout, stderr = resolver.resolve(
+                {**candidate, "build_system": action["build_system"]}, profile)
+            image_streams = {
+                "stdout": _retained_stream(
+                    unit.job.run_root, repair_root / "image-build.stdout", stdout, stream_limit),
+                "stderr": _retained_stream(
+                    unit.job.run_root, repair_root / "image-build.stderr", stderr, stream_limit),
+            }
+            image_value = _image_dict(repaired_image, profile.user)
+            guard_action(unit.job.run_root, {**candidate_action, "image": image_value},
+                         releases=unit.job.review_policy.releases.view())
+            candidate_entry = {
+                "action": candidate_action,
+                "image": image_value,
+                "base_recipe_identity": base_identity,
+                "attempt_identity": f"{unit.job.attempt_id}:{build_unit_id}:repair:{repair_number}",
+                "command_identity": hashlib.sha256(canonical_json({
+                    "kind": "project-image-build",
+                    "recipe_identity": repaired_image.recipe_identity,
+                })).hexdigest(),
+                "duration_ms": int((time.monotonic() - image_started) * 1000),
+                "streams": image_streams,
+                "terminal_status": "SUCCEEDED",
+                "gaps": [],
+            }
+            candidate_dispatch = _prepared_dispatch(unit, candidate_entry)
+            probe_attempt_root = (
+                unit.job.run_root / "data" / "build" / "probes" / "units"
+                / build_unit_id / "attempts" / unit.job.attempt_id
+            )
+            if probe_attempt_root.exists():
+                shutil.rmtree(probe_attempt_root)
+            probe_executing = True
+            last_receipt = _execute_one(
+                unit, candidate_dispatch, {}, executor_factory,
+                input_handoff_sha256=unit.job.upstream_handoffs["job_target_analysis_plan"])
+            probe_executing = False
+            executed_entry = candidate_entry
+            proposal_record["terminal_status"] = last_receipt["terminal_status"]
+            proposals_log.append(proposal_record)
+            proposals_rel = write_proposals()
+            attempts.append({
+                "attempt_number": len(attempts) + 1,
+                "kind": "inference-repair",
+                "repair_number": repair_number,
+                "recipe_identity": repaired_image.recipe_identity,
+                "image_id": repaired_image.image_id,
+                "dockerfile_sha256": repaired_image.dockerfile_sha256,
+                "dockerfile_path": repaired_image.dockerfile_path,
+                "system_packages": list(candidate["system_packages"]),
+                "image_repairs": dict(candidate.get("image_repairs", {})),
+                "attempt_identity": candidate_entry["attempt_identity"],
+                "command_identity": candidate_entry["command_identity"],
+                "duration_ms": candidate_entry["duration_ms"],
+                "streams": image_streams,
+                "terminal_status": last_receipt["terminal_status"],
+                "gaps": list(last_receipt.get("gaps", ())),
+            })
+            if last_receipt["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
+                if last_receipt["terminal_status"] == "SUCCEEDED":
+                    _write_repair_cache(
+                        unit, base_identity, candidate=candidate, repaired_image=repaired_image)
+                unit.job.events.write(
+                    "PROJECT_IMAGE_REPAIR_ACCEPTED", unit_id=unit.unit_id,
+                    build_unit_id=build_unit_id, family=action["family"],
+                    repair_attempt=repair_number,
+                    recipe_identity=repaired_image.recipe_identity,
+                    image_id=repaired_image.image_id)
+                return ({
+                    **last_receipt,
+                    "probe_disposition": "CAPTURED",
+                    "accepted_recipe": candidate,
+                    "accepted_image": image_value,
+                    "recipe_provenance": "inference-image-repair",
+                    "base_recipe_identity": base_identity,
+                    "attempts": attempts,
+                    "repair_attempt_count": repair_number,
+                    "repair_proposals_path": proposals_rel,
+                }, candidate_entry)
+            diagnostics = _probe_diagnostics(unit, last_receipt)
+        except Exception as exc:
+            from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ProviderError
+            if inference_pending and not isinstance(
+                    exc, (ExecutionLimit, ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired)):
+                raise
+            if probe_executing and isinstance(exc, (OSError, ValueError, RuntimeError)):
+                atomic_json(unit.unit_root / build_unit_id / "failure.json", {
+                    "gaps": [producer_gap("producer_failed", str(exc), scope_id=build_unit_id)],
+                    "terminal_status": "FAILED"})
+                unit.job.events.write("PROJECT_NATIVE_BUILD_FAILED", unit_id=unit.unit_id,
+                                      build_unit_id=build_unit_id, error_type=type(exc).__name__)
+                raise ProjectBuildFailed(str(exc)) from exc
+            stdout = exc.stdout if isinstance(exc, ProjectImageBuildError) else b""
+            stderr = exc.stderr if isinstance(exc, ProjectImageBuildError) else str(exc).encode("utf-8")
+            image_streams = {
+                "stdout": _retained_stream(
+                    unit.job.run_root, repair_root / "image-build.stdout", stdout, stream_limit),
+                "stderr": _retained_stream(
+                    unit.job.run_root, repair_root / "image-build.stderr", stderr, stream_limit),
+            }
+            proposal_record["error"] = {
+                "error_class": type(exc).__name__,
+                "message": str(exc)[:4096],
+            }
+            proposals_log.append(proposal_record)
+            proposals_rel = write_proposals()
+            if isinstance(exc, ProjectImageBuildError):
+                diagnostics = {
+                    "terminal_status": "FAILED",
+                    "error_class": type(exc).__name__,
+                    "stdout_tail": stdout[-32768:].decode("utf-8", "replace"),
+                    "stderr_tail": stderr[-32768:].decode("utf-8", "replace"),
+                }
+            else:
+                base_diag = _probe_diagnostics(unit, last_receipt)
+                if executed_entry is None and initial_failure_summary is not None:
+                    base_diag = {**base_diag, "initial_image_build_failure": initial_failure_summary}
+                diagnostics = {
+                    **base_diag,
+                    "repair_error": {"error_class": type(exc).__name__, "message": str(exc)[:4096]},
+                }
+            unavailable = isinstance(exc, ImagePreparationUnavailable)
+            attempts.append({
+                "attempt_number": len(attempts) + 1,
+                "kind": "inference-repair",
+                "repair_number": repair_number,
+                "terminal_status": "BLOCKED" if unavailable else "FAILED",
+                "error_class": type(exc).__name__,
+                "gaps": [str(exc)[:4096]],
+                "attempt_identity": f"{unit.job.attempt_id}:{build_unit_id}:repair:{repair_number}",
+                "command_identity": hashlib.sha256(canonical_json({
+                    "kind": "project-image-build",
+                    "repair_number": repair_number,
+                    "family": action["family"],
+                })).hexdigest(),
+                "duration_ms": int((time.monotonic() - attempt_started) * 1000),
+                "streams": image_streams,
+                "system_packages": list(current_recipe.get("system_packages", ())),
+                "image_repairs": dict(current_recipe.get("image_repairs", {})),
+            })
+            unit.job.events.write(
+                "PROJECT_IMAGE_REPAIR_BLOCKED" if unavailable else "PROJECT_IMAGE_REPAIR_FAILED",
+                unit_id=unit.unit_id, build_unit_id=build_unit_id, family=action["family"],
+                repair_attempt=repair_number, error_class=type(exc).__name__)
+            if unavailable:
+                final_entry = executed_entry or entry
+                return ({
+                    **last_receipt,
+                    "terminal_status": "BLOCKED",
+                    "probe_disposition": "BLOCKED",
+                    "gaps": [*last_receipt.get("gaps", ()), str(exc)],
+                    "accepted_recipe": final_entry["action"]["recipe"],
+                    "accepted_image": final_entry["image"],
+                    "recipe_provenance": final_entry["action"].get("recipe_provenance", "accepted-inference"),
+                    "base_recipe_identity": base_identity,
+                    "attempts": attempts,
+                    "repair_attempt_count": repairs_run,
+                    "repair_proposals_path": proposals_rel,
+                }, executed_entry)
+            if isinstance(exc, RepairStopped) and exc.reason_code == "not_image_repairable":
+                stopped_reason = f"build image repair stopped after attempt {repair_number}: {exc}"
+                break
+
+    final_entry = executed_entry or entry
+    final_gaps = list(last_receipt.get("gaps", ()))
+    if executed_entry is None and initial_image_error is not None:
+        final_gaps.append(
+            f"initial project image customization failed "
+            f"({initial_image_error['error_class']}: {initial_image_error['message']})"
+        )
+    final_gaps.append(
+        stopped_reason or f"build remained unavailable after {repairs_run} image repair attempts"
+    )
+    final_status = (
+        "COMPLETED_WITH_GAPS"
+        if last_receipt.get("terminal_status") in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+        else "FAILED"
+    )
+    return ({
+        **last_receipt,
+        "terminal_status": final_status,
+        "probe_disposition": "CAPTURED",
+        "gaps": final_gaps,
+        "accepted_recipe": final_entry["action"]["recipe"],
+        "accepted_image": final_entry["image"],
+        "recipe_provenance": final_entry["action"].get("recipe_provenance", "accepted-inference"),
+        "base_recipe_identity": base_identity,
+        "attempts": attempts,
+        "repair_attempt_count": repairs_run,
+        "repair_proposals_path": proposals_rel,
+    }, executed_entry)
+
+
 def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapping[str, Any]:
     from appsec_review.runtime.consume import accepted_upstream
     accepted = accepted_upstream(run_root, "job_project_build")
@@ -1076,9 +1503,26 @@ def _reuse_accepted_repair(unit: UnitContext, action: Mapping[str, Any], base_id
             not isinstance(recipe, Mapping)):
         raise ValueError("accepted build image repair cache is invalid")
     repair_bounds = parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
+    recorded_repair_errors = (
+        image_repair_errors(recipe, str(action["build_system"]), bounds=repair_bounds)
+        if "image_repairs" in recipe
+        else list(validate_repair_proposal(
+            {
+                "schema": REPAIR_SCHEMA,
+                "system_packages": list(recipe.get("system_packages", ())),
+                "environment": {},
+                "package_manager": None,
+                "dependency_restores": [],
+                "reason": "recorded image repair",
+            },
+            recipe=recipe,
+            build_system=str(action["build_system"]),
+            bounds=repair_bounds,
+        ))
+    )
     errors = list(dict.fromkeys([
         *validate_build_recipe(recipe, _repair_validation_unit(action, recipe)),
-        *image_repair_errors(recipe, str(action["build_system"]), bounds=repair_bounds),
+        *recorded_repair_errors,
     ]))
     if errors:
         raise ValueError("accepted build image repair recipe is invalid: " + "; ".join(errors))
@@ -1266,6 +1710,7 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             refusals = {item["build_unit_id"]: "windows_msvc_profile_changed: replan against the current profile"
                         for item in actions if (item["family"], item["build_system"]) == ("native", "msbuild")}
         variants = unit.job.config.settings.get("variants", {})
+        repair_bounds = parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
         from appsec_review.jobs.build_topology_artifacts import selected_cache_actions
         selected_promotions = selected_cache_actions(unit.job.run_root)
         for item in actions:
@@ -1280,15 +1725,27 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             selected = deterministic if deterministic is not None else item.get("recipe")
             recipe_fields: dict[str, Any] = {}
             if isinstance(selected, Mapping):
+                raw_packages = selected.get("system_packages", ())
+                package_hints = (
+                    list(raw_packages)
+                    if isinstance(raw_packages, Sequence) and not isinstance(raw_packages, (str, bytes))
+                    else []
+                )
+                planned_packages = (
+                    []
+                    if (deterministic is not None or binding)
+                    else validated_system_packages(raw_packages, bounds=repair_bounds)
+                )
                 recipe_fields = {
-                    "recipe": {**dict(selected), "system_packages": []},
-                    "package_hints": list(selected.get("system_packages", ())),
+                    "recipe": {**dict(selected), "system_packages": planned_packages},
+                    "package_hints": package_hints,
                     "requires_inference": False,
                     "recipe_provenance": (
                         "deterministic-windows-msvc" if binding else
                         "deterministic-cmake-marker" if deterministic is not None and item.get("family") == "native"
                         else "deterministic-phpize-marker" if deterministic is not None and item.get("family") == "php"
                         else "deterministic-jvm-source-set" if deterministic is not None
+                        else "accepted-inference" if planned_packages
                         else "accepted-inference-default-image"),
                 }
             resolved_actions.append({**dict(item), **recipe_fields, **({"windows_msvc": binding} if binding else {}),
@@ -1419,23 +1876,90 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     image_started = time.monotonic()
                     unit.job.events.write("PROJECT_IMAGE_BUILD_STARTED", unit_id=unit.unit_id,
                                           build_unit_id=action["build_unit_id"], family=family)
-                    image, stdout, stderr = resolver.resolve({**recipe, "build_system": action["build_system"]}, profile)
-                    guard_action(unit.job.run_root, {**action, "image": {"image_id": image.image_id}},
-                                 releases=unit.job.review_policy.releases.view())
-                    base_recipe_identity = image.recipe_identity
-                    cached = _reuse_accepted_repair(unit, action, base_recipe_identity,
-                                                    resolver, profile)
+                    logs = unit.unit_root / str(action["build_unit_id"])
+                    logs.mkdir(parents=True, exist_ok=True)
+                    stream_limit = int(unit.job.config.settings["output_bytes"])
+                    prospective_identity = _prospective_base_recipe_identity(
+                        unit, action, recipe, resolver, profile)
+                    cached = (
+                        _reuse_accepted_repair(unit, action, prospective_identity, resolver, profile)
+                        if prospective_identity is not None
+                        and _repair_cache(unit, prospective_identity).is_file()
+                        else None
+                    )
+                    initial_action: Mapping[str, Any] | None = None
+                    initial_image_error: dict[str, Any] | None = None
                     if cached is not None:
+                        base_recipe_identity = prospective_identity
                         action, value = cached
                         image = None
+                        stdout = stderr = b""
                         unit.job.events.write("PROJECT_IMAGE_REPAIR_REUSED", unit_id=unit.unit_id,
                             build_unit_id=action["build_unit_id"], family=family,
                             recipe_identity=value["recipe_identity"], image_id=value["image_id"])
                     else:
-                        value = _image_dict(image, profile.user)
-                    logs = unit.unit_root / str(action["build_unit_id"])
-                    logs.mkdir(parents=True, exist_ok=True)
-                    stream_limit = int(unit.job.config.settings["output_bytes"])
+                        try:
+                            image, stdout, stderr = resolver.resolve(
+                                {**recipe, "build_system": action["build_system"]}, profile)
+                        except ProjectImageBuildError as initial_exc:
+                            if not (action.get("recipe_provenance") == "accepted-inference"
+                                    and bool(recipe.get("system_packages"))):
+                                raise
+                            from appsec_review.jobs.build_topology_artifacts import bind_actions
+                            initial_streams = {
+                                "stdout": _retained_stream(
+                                    unit.job.run_root, logs / "initial-image-build.stdout",
+                                    initial_exc.stdout, stream_limit),
+                                "stderr": _retained_stream(
+                                    unit.job.run_root, logs / "initial-image-build.stderr",
+                                    initial_exc.stderr, stream_limit),
+                            }
+                            fallback_recipe = {**dict(recipe), "system_packages": []}
+                            fallback_action = bind_actions(
+                                unit.job.run_root,
+                                [{**dict(action), "recipe": fallback_recipe,
+                                  "recipe_provenance": "accepted-inference-default-image"}],
+                                policy=unit.job.config.settings["build_selection"],
+                                releases=unit.job.review_policy.releases.view(),
+                            )[0]
+                            guard_action(unit.job.run_root, fallback_action,
+                                         releases=unit.job.review_policy.releases.view(),
+                                         image_identity=profile.image_id)
+                            image, _fb_stdout, _fb_stderr = resolver.resolve(
+                                {**fallback_recipe, "build_system": action["build_system"]}, profile)
+                            stdout, stderr = initial_exc.stdout, initial_exc.stderr
+                            value = _image_dict(image, profile.user)
+                            guard_action(unit.job.run_root, {**fallback_action, "image": value},
+                                         releases=unit.job.review_policy.releases.view())
+                            base_recipe_identity = prospective_identity or image.recipe_identity
+                            initial_action = action
+                            initial_image_error = {
+                                "error_class": type(initial_exc).__name__,
+                                "message": str(initial_exc)[:4096],
+                                "system_packages": list(recipe.get("system_packages", ())),
+                                "streams": initial_streams,
+                                "stdout_tail": initial_exc.stdout[-32768:].decode("utf-8", "replace"),
+                                "stderr_tail": initial_exc.stderr[-32768:].decode("utf-8", "replace"),
+                            }
+                            action = fallback_action
+                        else:
+                            guard_action(unit.job.run_root, {**action, "image": {"image_id": image.image_id}},
+                                         releases=unit.job.review_policy.releases.view())
+                            base_recipe_identity = image.recipe_identity
+                            cached = (
+                                _reuse_accepted_repair(
+                                    unit, action, base_recipe_identity, resolver, profile)
+                                if prospective_identity != base_recipe_identity
+                                else None
+                            )
+                            if cached is not None:
+                                action, value = cached
+                                image = None
+                                unit.job.events.write("PROJECT_IMAGE_REPAIR_REUSED", unit_id=unit.unit_id,
+                                    build_unit_id=action["build_unit_id"], family=family,
+                                    recipe_identity=value["recipe_identity"], image_id=value["image_id"])
+                            else:
+                                value = _image_dict(image, profile.user)
                     streams = {
                         "stdout": _retained_stream(unit.job.run_root, logs / "image-build.stdout", stdout, stream_limit),
                         "stderr": _retained_stream(unit.job.run_root, logs / "image-build.stderr", stderr, stream_limit),
@@ -1448,14 +1972,22 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                             reuse_disposition=image.cache_disposition,
                             reuse_rejection_reason=image.cache_rejection_reason,
                             saved_count=image.saved_build_count)
-                    entries.append({"action": action, "image": value,
-                                    "base_recipe_identity": base_recipe_identity,
-                                    "attempt_identity": f"{unit.job.attempt_id}:{action['build_unit_id']}:image",
-                                    "command_identity": hashlib.sha256(canonical_json({"kind": "project-image-build",
-                                        "recipe_identity": base_recipe_identity})).hexdigest(),
-                                    "duration_ms": int((time.monotonic() - image_started) * 1000),
-                                    "streams": streams,
-                                    "terminal_status": "SUCCEEDED", "gaps": []})
+                    entry_record: dict[str, Any] = {
+                        "action": action, "image": value,
+                        "base_recipe_identity": base_recipe_identity,
+                        "attempt_identity": f"{unit.job.attempt_id}:{action['build_unit_id']}:image",
+                        "command_identity": hashlib.sha256(canonical_json({
+                            "kind": "project-image-build",
+                            "recipe_identity": base_recipe_identity,
+                        })).hexdigest(),
+                        "duration_ms": int((time.monotonic() - image_started) * 1000),
+                        "streams": streams,
+                        "terminal_status": "SUCCEEDED", "gaps": [],
+                    }
+                    if initial_action is not None and initial_image_error is not None:
+                        entry_record["initial_action"] = initial_action
+                        entry_record["initial_image_error"] = initial_image_error
+                    entries.append(entry_record)
                 except (RuntimeError, ValueError, OSError) as exc:
                     logs = unit.unit_root / str(action["build_unit_id"])
                     logs.mkdir(parents=True, exist_ok=True)
@@ -1516,8 +2048,8 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
     def probe_handler(family: str):
         def execute(unit: UnitContext) -> Mapping[str, Any]:
             receipts = []
+            preparations: dict[str, dict[str, Any]] = {}
             if family == "native":
-                from appsec_review.jobs.job_language_build.job import _execute_one
                 graph = unit.output("plan.load_recipes")["execution_graph"]
                 connected = {edge[key] for edge in graph["edges"]
                              for key in ("producer_build_unit_id", "consumer_build_unit_id")}
@@ -1535,21 +2067,12 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                         continue
                     if entry["image"].get("executor_kind") == "windows-container":
                         continue  # Only job_language_build executes this admitted project.
-                    dispatch = _prepared_dispatch(unit, entry)
-                    try:
-                        receipt = _execute_one(
-                            unit, dispatch, {}, executor_factory,
-                            input_handoff_sha256=unit.job.upstream_handoffs["job_target_analysis_plan"])
-                    except (OSError, ValueError, RuntimeError) as error:
-                        atomic_json(unit.unit_root / action["build_unit_id"] / "failure.json", {
-                            "gaps": [producer_gap("producer_failed", str(error),
-                                                 scope_id=action["build_unit_id"])],
-                            "terminal_status": "FAILED"})
-                        unit.job.events.write("PROJECT_NATIVE_BUILD_FAILED", unit_id=unit.unit_id,
-                                              build_unit_id=action["build_unit_id"],
-                                              error_type=type(error).__name__)
-                        raise ProjectBuildFailed(str(error)) from error
-                    receipts.append({**receipt, "probe_disposition": "CAPTURED"})
+                    receipt, updated_entry = _execute_native_probe_with_repairs(
+                        unit, entry, executor_factory=executor_factory,
+                        image_resolver_factory=image_resolver_factory, infer=infer)
+                    if updated_entry is not None:
+                        preparations[str(action["build_unit_id"])] = updated_entry
+                    receipts.append(receipt)
             if family == "dotnet":
                 from appsec_review.config.unity import parse_unity_build_settings
                 from appsec_review.jobs.unity_build import execute_unity_build
@@ -1563,6 +2086,7 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             gaps = [record for value in receipts for record in
                     scoped_gaps(value["gaps"], unit.unit_id, value["build_unit_id"])]
             return {"family": family, "receipts": receipts, "probe_count": len(receipts),
+                    **({"preparations": preparations} if preparations else {}),
                     "reused_count": sum(value.get("probe_disposition") == "REUSED" for value in receipts),
                     "terminal_status": "NOT_APPLICABLE" if not receipts else "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED",
                     "gaps": gaps}
@@ -1570,24 +2094,34 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
 
     def build_dispatch_handler(family: str):
         def execute(unit: UnitContext) -> Mapping[str, Any]:
-            receipts = unit.output(f"probe.{family}")["receipts"]
+            probe_output = unit.output(f"probe.{family}")
+            receipts = probe_output["receipts"]
+            probe_preparations = probe_output.get("preparations", {})
             images = {value["action"]["build_unit_id"]: value for value in unit.output(f"image.{family}")["entries"]}
             dispatches, gaps = [], []
             for entry in images.values():
-                action = entry["action"]
-                if entry["terminal_status"] != "SUCCEEDED":
-                    gaps.extend(entry["gaps"])
+                uid = str(entry["action"]["build_unit_id"])
+                effective_entry = probe_preparations.get(uid, entry)
+                action = effective_entry["action"]
+                if effective_entry["terminal_status"] != "SUCCEEDED":
+                    gaps.extend(effective_entry["gaps"])
                     continue
                 accepted_recipe = action["recipe"]
-                accepted_image = entry["image"]
-                value = _prepared_dispatch(unit, entry)
+                accepted_image = effective_entry["image"]
+                value = _prepared_dispatch(unit, effective_entry)
                 if family == "native":
                     receipt = next((item for item in receipts
                                     if item["build_unit_id"] == action["build_unit_id"]), None)
                     if receipt is not None:
-                        value.update(execution_owner="job_project_build",
-                                     build_receipt_sha256=hashlib.sha256(canonical_json(receipt)).hexdigest(),
-                                     enforcement=receipt.get("enforcement", []))
+                        value.update(
+                            accepted_recipe=accepted_recipe,
+                            accepted_image=accepted_image,
+                            repair_attempt_count=receipt.get("repair_attempt_count", 0),
+                            repair_proposals_path=receipt.get("repair_proposals_path"),
+                            execution_owner="job_project_build",
+                            build_receipt_sha256=hashlib.sha256(canonical_json(receipt)).hexdigest(),
+                            enforcement=receipt.get("enforcement", []),
+                        )
                 from appsec_review.jobs.build_topology_artifacts import guard_action
                 guard_action(unit.job.run_root, value, releases=unit.job.review_policy.releases.view())
                 dispatches.append(value)
@@ -1600,10 +2134,25 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
         return execute
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
-        images = {family: unit.output(f"image.{family}") for family in BUILD_FAMILIES}
+        images = {family: dict(unit.output(f"image.{family}")) for family in BUILD_FAMILIES}
         probes = {family: unit.output(f"probe.{family}") for family in BUILD_FAMILIES}
         static = {lane: unit.output(f"static_dispatch.{lane}") for lane in STATIC_LANES}
         builds = {family: unit.output(f"build_dispatch.{family}") for family in BUILD_FAMILIES}
+        native_preparations = probes["native"].get("preparations", {})
+        if native_preparations:
+            images["native"] = {
+                **images["native"],
+                "entries": [
+                    native_preparations.get(str(item["action"]["build_unit_id"]), item)
+                    for item in images["native"]["entries"]
+                ],
+            }
+        execution_actions = [
+            native_preparations[str(item["build_unit_id"])]["action"]
+            if str(item["build_unit_id"]) in native_preparations
+            else item
+            for item in unit.output("plan.load_recipes")["actions"]
+        ]
         receipts = [value for family in BUILD_FAMILIES for value in probes[family]["receipts"]]
         gaps = [gap for collection in (images, probes, builds) for value in collection.values() for gap in value["gaps"]]
         planned_decisions = [decision_from_mapping(item) for item in
@@ -1626,7 +2175,7 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
         document = {"schema": SCHEMA, "source_fingerprint": unit.job.source_fingerprint, "images": images,
                     "execution_mode": "iterative",
                     "execution_graph": unit.output("plan.load_recipes")["execution_graph"],
-                    "execution_actions": unit.output("plan.load_recipes")["actions"],
+                    "execution_actions": execution_actions,
                     "probes": probes, "probe_receipts": receipts,
                     "static_dispatches": [item for value in static.values() for item in value["dispatches"]],
                     "build_dispatches": [item for value in builds.values() for item in value["dispatches"]],

@@ -1003,3 +1003,572 @@ def test_infer_repair_honors_optional_model_retries(tmp_path: Path, monkeypatch)
             diagnostics={"terminal_status": "FAILED"}, attempts=[], repair_number=1, infer=_schema_err,
         )
     assert len(first_err_calls) == 1
+
+
+# --- Native planned system_packages preservation, image fallback, and bounded repair ------------
+
+NATIVE_UNIT_20 = "build-unit-" + "a" * 20
+
+
+def _meson_recipe(
+    *,
+    build_unit_id: str = NATIVE_UNIT_20,
+    system_packages: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema": "appsec-review/build-recipe/1",
+        "build_unit_id": build_unit_id,
+        "image_profile": "native",
+        "source_dir": ".",
+        "build_dir": "build",
+        "system_packages": [] if system_packages is None else list(system_packages),
+        "environment": {},
+        "dependency_files": ["meson.build"],
+        "configure_commands": [["meson", "setup", "build", ".", "--backend=ninja", "--wrap-mode=nodownload"]],
+        "build_commands": [["ninja", "-C", "build"]],
+        "expected_outputs": ["build/compile_commands.json", "build/freeciv-server"],
+        "network_required": False,
+        "reason": "planned meson recipe",
+    }
+
+
+def _stub_topology_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(build_topology_artifacts, "selected_cache_actions", lambda _r: {})
+    monkeypatch.setattr(
+        build_topology_artifacts,
+        "bind_actions",
+        lambda _r, acts, **kw: [
+            {
+                **dict(a),
+                "topology_refinement": {
+                    "path": "artifacts/build/topology/acceptances/mock.json",
+                    "sha256": hashlib.sha256(canonical_json(dict(a).get("recipe", {}))).hexdigest(),
+                },
+            }
+            for a in acts
+        ],
+    )
+    monkeypatch.setattr(
+        build_topology_artifacts,
+        "guard_action",
+        lambda _r, act, **kw: {
+            "enforcement": [],
+            "recipe_digest": hashlib.sha256(canonical_json(act["recipe"])).hexdigest(),
+        },
+    )
+    monkeypatch.setattr(project_job, "resolved_configuration_identity", lambda _r: "c" * 64)
+    monkeypatch.setattr(
+        project_job, "selected_graph", lambda actions, **kw: {"nodes": len(actions), "edges": []}
+    )
+
+
+def _accepted_native_plan(
+    target_root: Path,
+    *,
+    system_packages: list[str],
+    build_unit_id: str = NATIVE_UNIT_20,
+) -> dict[str, Any]:
+    meson_content = "project('freeciv', 'c')\nexecutable('freeciv-server', 'main.c')\n"
+    (target_root / "meson.build").write_text(meson_content, encoding="utf-8")
+    (target_root / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    meson_sha = file_sha256(target_root / "meson.build")
+    return {
+        "build_topology": {
+            "build_actions": [
+                {
+                    "build_unit_id": build_unit_id,
+                    "family": "native",
+                    "root": ".",
+                    "build_system": "meson",
+                    "markers": [{"path": "meson.build", "sha256": meson_sha}],
+                    "descriptor_package": {
+                        "documents": [
+                            {"path": "meson.build", "sha256": meson_sha, "content": meson_content}
+                        ],
+                        "gaps": [],
+                    },
+                    "recipe": _meson_recipe(
+                        build_unit_id=build_unit_id, system_packages=system_packages
+                    ),
+                }
+            ],
+            "executable_graph": {"schema": "appsec-review/build-topology-graph/2", "edges": []},
+            "relationships": [],
+            "source_only_scopes": [],
+        },
+        "scanner_selections": [],
+    }
+
+
+def _native_image_for_recipe(
+    target_root: Path,
+    releases: ComponentReleases,
+    recipe: Mapping[str, Any],
+    profile: BuildProfile,
+    *,
+    image_id: str | None = None,
+    reused: bool = False,
+) -> ProjectImage:
+    from appsec_review.container_runtime.project_images import project_recipe_identity
+
+    dep_hashes = {
+        str(p): file_sha256(target_root / str(p))
+        for p in recipe.get("dependency_files", ())
+        if (target_root / str(p)).is_file()
+    }
+    resolved_profile = BuildProfile(profile.name, profile.tag, IMAGE_ID, profile.user)
+    identity = project_recipe_identity(
+        {**dict(recipe), "build_system": "meson"},
+        resolved_profile,
+        dep_hashes,
+        releases=releases,
+    )
+    pkgs = list(recipe.get("system_packages", ()))
+    chosen_id = image_id if image_id is not None else (ALT_IMAGE_ID if pkgs else IMAGE_ID)
+    return ProjectImage(
+        schema="appsec-review/project-image/1",
+        recipe_identity=identity,
+        family=profile.name,
+        base_image_id=IMAGE_ID,
+        image_tag=profile.tag,
+        image_id=chosen_id,
+        dockerfile_sha256=hashlib.sha256(
+            f"FROM {IMAGE_ID}\nRUN apt-get install {' '.join(pkgs)}\n".encode("utf-8")
+        ).hexdigest(),
+        customized=bool(pkgs),
+        reused=reused,
+        dependency_hashes=dep_hashes,
+        dockerfile_path="Dockerfile",
+    )
+
+
+def _valid_enforcement(disp: Mapping[str, Any], *, proven: bool = True) -> dict[str, Any]:
+    from appsec_review.jobs.job_project_build.enforcement import AXES, ENFORCEMENT_SCHEMA, RULES
+
+    axes = {k: ("linux" if k == "os" else "x86_64" if k == "isa" else None) for k in AXES}
+    proof: dict[str, Any] = {
+        "schema": ENFORCEMENT_SCHEMA,
+        "build_unit_id": disp["build_unit_id"],
+        "operation_id": "1" * 64,
+        "operation_binding": "1" * 64,
+        "required_axes": dict.fromkeys(AXES),
+        "proof_kind": "captured_invocation",
+        "status": "proven" if proven else "unknown",
+        "proven_axes": axes if proven else dict.fromkeys(AXES),
+        "unresolved_inputs": [] if proven else ["capture_empty"],
+        "scope_rule": RULES,
+        "source_evidence_refs": [],
+        "source_fingerprint": disp["source_fingerprint"],
+        "catalog_bundle_identity": "2" * 64,
+        "selection_id": "3" * 64,
+        "recipe_digest": hashlib.sha256(canonical_json(disp["recipe"])).hexdigest(),
+        "profile_identity": "4" * 64,
+        "closure_manifest": {
+            "schema": "appsec-review/captured-native-closure/1",
+            "image_id": disp["image"]["image_id"],
+            "profiles": {},
+            "operations": ["1" * 64],
+            "compilers": [{"executable": "/usr/bin/clang", "trusted": True}] if proven else [],
+            "translation_units": ["main.c"] if proven else [],
+            "native_artifacts": [],
+            "observed_axes": [axes] if proven else [],
+            "captures": [{"sha256": "5" * 64}] if proven else [],
+        },
+    }
+    proof["enforcement_id"] = hashlib.sha256(canonical_json(proof)).hexdigest()
+    return proof
+
+
+def _run_publish_and_verify_language_build(
+    ctx: SimpleNamespace, units: Mapping[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    for fam in BUILD_FAMILIES:
+        ctx.outputs.setdefault(f"image.{fam}", {"entries": [], "gaps": []})
+        ctx.outputs.setdefault(f"probe.{fam}", {"receipts": [], "gaps": []})
+        ctx.outputs.setdefault(f"build_dispatch.{fam}", {"dispatches": [], "gaps": []})
+    for lane in STATIC_LANES:
+        ctx.outputs.setdefault(f"static_dispatch.{lane}", {"dispatches": [], "gaps": []})
+    ctx.unit_id = "acceptance.publish_handoff"
+    pub = units["acceptance.publish_handoff"].handler(ctx)
+    handoff_doc = json.loads((ctx.job.run_root / pub["artifact"]["path"]).read_bytes())
+    handoff = ctx.job.attempt_root / "handoff.json"
+    write_fixture_handoff(
+        ctx.job.run_root,
+        handoff,
+        {
+            "job_id": "job_project_build",
+            "attempt_id": ctx.job.attempt_id,
+            "source_fingerprint": ctx.job.source_fingerprint,
+            "outputs": {
+                "acceptance.publish_handoff": {
+                    "terminal_status": pub["terminal_status"],
+                    "artifact": pub["artifact"],
+                    "gaps": [],
+                }
+            },
+        },
+    )
+    atomic_json(
+        ctx.job.run_root / "data" / "jobs" / "job_project_build" / "latest.json",
+        {
+            "attempt_id": ctx.job.attempt_id,
+            "handoff_path": handoff.relative_to(ctx.job.run_root).as_posix(),
+            "handoff_sha256": file_sha256(handoff),
+        },
+    )
+    loaded = load_accepted_builds(ctx.job.run_root)
+    assert loaded == {
+        **handoff_doc,
+        "project_build_artifact_sha256": pub["artifact"]["sha256"],
+        "project_build_handoff_sha256": file_sha256(handoff),
+    }
+
+    monkeypatch.setattr(lang_job, "source_fingerprint", lambda _p: ctx.job.source_fingerprint)
+    monkeypatch.setattr(lang_job, "_validate_checkpoint_artifacts", lambda _r, _p: None)
+    lang_unit = SimpleNamespace(
+        job=SimpleNamespace(
+            run_root=ctx.job.run_root,
+            target_root=ctx.job.target_root,
+            source_fingerprint=ctx.job.source_fingerprint,
+            review_policy=ctx.job.review_policy,
+            config=SimpleNamespace(settings={}),
+        )
+    )
+    dispatches, _all = lang_job._dispatches(lang_unit, families=frozenset({"native"}))
+    assert len(dispatches) == 1
+    return dispatches[0]
+
+
+def test_plan_preserves_validated_system_packages_into_native_image_probe_and_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    _stub_topology_guards(monkeypatch)
+    ctx = _unit_context(tmp_path, unit_id="plan.load_recipes")
+    plan_doc = _accepted_native_plan(
+        ctx.job.target_root,
+        system_packages=["zlib1g-dev", "libreadline-dev", "zlib1g-dev"],
+    )
+    monkeypatch.setattr(project_job, "load_accepted_plan", lambda _r: plan_doc)
+
+    resolved_packages: list[list[str]] = []
+
+    def _resolve(rec: Mapping[str, Any], prof: BuildProfile):
+        pkgs = list(rec.get("system_packages", ()))
+        resolved_packages.append(pkgs)
+        img = _native_image_for_recipe(ctx.job.target_root, ctx.job.review_policy.releases, rec, prof)
+        return img, f"FROM {IMAGE_ID}\n".encode("utf-8"), b"built customized image"
+
+    units = {
+        u.unit_id: u
+        for u in build_job(
+            image_resolver_factory=lambda _u: SimpleNamespace(resolve=_resolve),
+            unity_executor_factory=lambda: None,
+        ).units
+    }
+
+    planned = units["plan.load_recipes"].handler(ctx)
+    act = planned["actions"][0]
+    assert act["recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+    assert act["package_hints"] == ["zlib1g-dev", "libreadline-dev", "zlib1g-dev"]
+    assert act["recipe_provenance"] == "accepted-inference"
+    ctx.outputs["plan.load_recipes"] = planned
+
+    ctx.unit_id = "image.native"
+    img_out = units["image.native"].handler(ctx)
+    assert resolved_packages == [["libreadline-dev", "zlib1g-dev"]]
+    assert img_out["entries"][0]["image"]["customized"] is True
+    assert img_out["entries"][0]["image"]["image_id"] == ALT_IMAGE_ID
+    ctx.outputs["image.native"] = img_out
+
+    monkeypatch.setattr(
+        lang_job,
+        "_execute_one",
+        lambda _u, disp, _p, _ef, **kw: {
+            "build_unit_id": disp["build_unit_id"],
+            "family": "native",
+            "root": ".",
+            "source_fingerprint": ctx.job.source_fingerprint,
+            "recipe": disp["recipe"],
+            "image": disp["image"],
+            "recipe_identity": disp["recipe_identity"],
+            "image_id": disp["image"]["image_id"],
+            "terminal_status": "SUCCEEDED",
+            "artifacts": [{"path": "build/freeciv-server"}],
+            "commands": [{"ordinal": 1, "exit_code": 0}],
+            "gaps": [],
+            "enforcement": [_valid_enforcement(disp)],
+        },
+    )
+    ctx.unit_id = "probe.native"
+    probe_out = units["probe.native"].handler(ctx)
+    assert probe_out["terminal_status"] == "SUCCEEDED"
+    assert probe_out["receipts"][0]["image_id"] == ALT_IMAGE_ID
+    ctx.outputs["probe.native"] = probe_out
+
+    ctx.unit_id = "build_dispatch.native"
+    bd_out = units["build_dispatch.native"].handler(ctx)
+    assert bd_out["dispatches"][0]["recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+    assert bd_out["dispatches"][0]["image"]["image_id"] == ALT_IMAGE_ID
+    ctx.outputs["build_dispatch.native"] = bd_out
+
+    verified_dispatch = _run_publish_and_verify_language_build(ctx, units, monkeypatch)
+    assert verified_dispatch["image"]["image_id"] == ALT_IMAGE_ID
+    assert verified_dispatch["recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+
+
+def test_native_probe_failure_runs_bounded_image_repair_and_persists_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    _stub_topology_guards(monkeypatch)
+    ctx = _unit_context(tmp_path, unit_id="plan.load_recipes", repair_attempts=3)
+    plan_doc = _accepted_native_plan(ctx.job.target_root, system_packages=[])
+    monkeypatch.setattr(project_job, "load_accepted_plan", lambda _r: plan_doc)
+
+    def _resolve(rec: Mapping[str, Any], prof: BuildProfile):
+        pkgs = list(rec.get("system_packages", ()))
+        if "libmissing-apt-pkg" in pkgs:
+            raise ProjectImageBuildError(
+                "apt failed",
+                stdout=b"Reading package lists...",
+                stderr=b"E: Unable to locate package libmissing-apt-pkg",
+            )
+        img = _native_image_for_recipe(ctx.job.target_root, ctx.job.review_policy.releases, rec, prof)
+        return img, f"FROM {IMAGE_ID}\n".encode("utf-8"), b"built"
+
+    infer_requests: list[Any] = []
+
+    def _infer(req: Any, *, timeout_seconds: int) -> ModelResult:
+        infer_requests.append(req)
+        if len(infer_requests) == 1:
+            return ModelResult(
+                proposal={
+                    "schema": REPAIR_SCHEMA,
+                    "system_packages": ["libmissing-apt-pkg"],
+                    "environment": {},
+                    "package_manager": None,
+                    "dependency_restores": [],
+                    "reason": "try missing package name first",
+                },
+                input_tokens=10,
+                output_tokens=10,
+                cache_tokens=0,
+            )
+        return ModelResult(
+            proposal={
+                "schema": REPAIR_SCHEMA,
+                "system_packages": ["libreadline-dev", "zlib1g-dev"],
+                "environment": {},
+                "package_manager": None,
+                "dependency_restores": [],
+                "reason": "install libreadline-dev and zlib1g-dev",
+            },
+            input_tokens=12,
+            output_tokens=12,
+            cache_tokens=0,
+        )
+
+    units = {
+        u.unit_id: u
+        for u in build_job(
+            infer=_infer,
+            image_resolver_factory=lambda _u: SimpleNamespace(resolve=_resolve),
+            unity_executor_factory=lambda: None,
+        ).units
+    }
+
+    planned = units["plan.load_recipes"].handler(ctx)
+    assert planned["actions"][0]["recipe_provenance"] == "accepted-inference-default-image"
+    ctx.outputs["plan.load_recipes"] = planned
+
+    ctx.unit_id = "image.native"
+    img_out = units["image.native"].handler(ctx)
+    assert img_out["entries"][0]["image"]["image_id"] == IMAGE_ID
+    ctx.outputs["image.native"] = img_out
+
+    exec_images: list[str] = []
+
+    def _exec_one(_u: Any, disp: Mapping[str, Any], _p: Any, _ef: Any, **kw: Any) -> dict[str, Any]:
+        exec_images.append(disp["image"]["image_id"])
+        log_path = ctx.job.run_root / "data" / "build" / "probes" / f"attempt_{len(exec_images)}.stdout"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if disp["image"]["image_id"] == IMAGE_ID:
+            log_path.write_text("meson.build:12:0: ERROR: C shared or static library 'readline' not found\n", encoding="utf-8")
+            return {
+                "build_unit_id": disp["build_unit_id"],
+                "family": "native",
+                "root": ".",
+                "source_fingerprint": ctx.job.source_fingerprint,
+                "recipe": disp["recipe"],
+                "image": disp["image"],
+                "recipe_identity": disp["recipe_identity"],
+                "image_id": disp["image"]["image_id"],
+                "terminal_status": "FAILED",
+                "artifacts": [],
+                "commands": [
+                    {
+                        "ordinal": 1,
+                        "argv": ["meson", "setup", "build", "."],
+                        "exit_code": 1,
+                        "stdout": {"path": log_path.relative_to(ctx.job.run_root).as_posix()},
+                    }
+                ],
+                "gaps": ["command 1 exited with status 1"],
+                "enforcement": [_valid_enforcement(disp, proven=False)],
+            }
+        log_path.write_text("Build targets in project: 1\n", encoding="utf-8")
+        return {
+            "build_unit_id": disp["build_unit_id"],
+            "family": "native",
+            "root": ".",
+            "source_fingerprint": ctx.job.source_fingerprint,
+            "recipe": disp["recipe"],
+            "image": disp["image"],
+            "recipe_identity": disp["recipe_identity"],
+            "image_id": disp["image"]["image_id"],
+            "terminal_status": "SUCCEEDED",
+            "artifacts": [{"path": "build/freeciv-server"}],
+            "commands": [{"ordinal": 1, "exit_code": 0}],
+            "gaps": [],
+            "enforcement": [_valid_enforcement(disp)],
+        }
+
+    monkeypatch.setattr(lang_job, "_execute_one", _exec_one)
+    ctx.unit_id = "probe.native"
+    probe_out = units["probe.native"].handler(ctx)
+    assert exec_images == [IMAGE_ID, ALT_IMAGE_ID]
+    assert len(infer_requests) == 2
+    assert "readline" in json.dumps(infer_requests[0].summary)
+    assert "Unable to locate package libmissing-apt-pkg" in json.dumps(infer_requests[1].summary)
+
+    receipt = probe_out["receipts"][0]
+    assert receipt["terminal_status"] == "SUCCEEDED"
+    assert receipt["repair_attempt_count"] == 2
+    assert receipt["accepted_image"]["image_id"] == ALT_IMAGE_ID
+    assert receipt["accepted_recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+    assert "Image repair: install libreadline-dev and zlib1g-dev" in receipt["accepted_recipe"]["reason"]
+    assert "image_repairs" not in receipt["accepted_recipe"]
+    assert (ctx.job.run_root / receipt["repair_proposals_path"]).is_file()
+    ctx.outputs["probe.native"] = probe_out
+
+    ctx.unit_id = "build_dispatch.native"
+    bd_out = units["build_dispatch.native"].handler(ctx)
+    assert bd_out["dispatches"][0]["image"]["image_id"] == ALT_IMAGE_ID
+    assert bd_out["dispatches"][0]["recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+    ctx.outputs["build_dispatch.native"] = bd_out
+
+    verified_dispatch = _run_publish_and_verify_language_build(ctx, units, monkeypatch)
+    assert verified_dispatch["image"]["image_id"] == ALT_IMAGE_ID
+    assert verified_dispatch["recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+
+    # Step retry in the same run/attempt reuses the accepted repair directly in image.native
+    rerun_ctx = _unit_context(tmp_path, unit_id="image.native", repair_attempts=3)
+    rerun_ctx.job.source_fingerprint = ctx.job.source_fingerprint
+    rerun_ctx.outputs["plan.load_recipes"] = planned
+    reused_img = units["image.native"].handler(rerun_ctx)
+    assert reused_img["entries"][0]["terminal_status"] == "SUCCEEDED"
+    assert reused_img["entries"][0]["action"]["recipe_provenance"] == "reused-image-repair"
+    assert reused_img["entries"][0]["action"]["recipe"]["system_packages"] == ["libreadline-dev", "zlib1g-dev"]
+    assert reused_img["entries"][0]["image"]["image_id"] == ALT_IMAGE_ID
+    assert reused_img["entries"][0]["image"]["image_id"] == ALT_IMAGE_ID
+
+
+def test_initial_project_image_build_error_on_planned_packages_falls_back_into_native_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_language_build.job as lang_job
+
+    _stub_topology_guards(monkeypatch)
+    ctx = _unit_context(tmp_path, unit_id="plan.load_recipes", repair_attempts=2)
+    plan_doc = _accepted_native_plan(ctx.job.target_root, system_packages=["libobsolete99-dev"])
+    monkeypatch.setattr(project_job, "load_accepted_plan", lambda _r: plan_doc)
+
+    def _resolve(rec: Mapping[str, Any], prof: BuildProfile):
+        pkgs = list(rec.get("system_packages", ()))
+        if "libobsolete99-dev" in pkgs:
+            raise ProjectImageBuildError(
+                "docker build failed",
+                stdout=b"apt-get update ok",
+                stderr=b"E: Package 'libobsolete99-dev' has no installation candidate",
+            )
+        img = _native_image_for_recipe(ctx.job.target_root, ctx.job.review_policy.releases, rec, prof)
+        return img, f"FROM {IMAGE_ID}\n".encode("utf-8"), b"built"
+
+    summaries: list[str] = []
+
+    def _infer(req: Any, *, timeout_seconds: int) -> ModelResult:
+        summaries.append(json.dumps(req.summary))
+        return ModelResult(
+            proposal={
+                "schema": REPAIR_SCHEMA,
+                "system_packages": ["libreadline-dev"],
+                "environment": {},
+                "package_manager": None,
+                "dependency_restores": [],
+                "reason": "replace libobsolete99-dev with libreadline-dev",
+            },
+            input_tokens=8,
+            output_tokens=8,
+            cache_tokens=0,
+        )
+
+    units = {
+        u.unit_id: u
+        for u in build_job(
+            infer=_infer,
+            image_resolver_factory=lambda _u: SimpleNamespace(resolve=_resolve),
+            unity_executor_factory=lambda: None,
+        ).units
+    }
+
+    planned = units["plan.load_recipes"].handler(ctx)
+    assert planned["actions"][0]["recipe"]["system_packages"] == ["libobsolete99-dev"]
+    ctx.outputs["plan.load_recipes"] = planned
+
+    ctx.unit_id = "image.native"
+    img_out = units["image.native"].handler(ctx)
+    assert img_out["terminal_status"] == "SUCCEEDED"
+    entry = img_out["entries"][0]
+    assert entry["terminal_status"] == "SUCCEEDED"
+    assert entry["image"]["image_id"] == IMAGE_ID
+    assert entry["action"]["recipe"]["system_packages"] == []
+    assert entry["initial_image_error"] is not None
+    ctx.outputs["image.native"] = img_out
+
+    monkeypatch.setattr(
+        lang_job,
+        "_execute_one",
+        lambda _u, disp, _p, _ef, **kw: {
+            "build_unit_id": disp["build_unit_id"],
+            "family": "native",
+            "root": ".",
+            "source_fingerprint": ctx.job.source_fingerprint,
+            "recipe": disp["recipe"],
+            "image": disp["image"],
+            "recipe_identity": disp["recipe_identity"],
+            "image_id": disp["image"]["image_id"],
+            "terminal_status": "FAILED" if disp["image"]["image_id"] == IMAGE_ID else "SUCCEEDED",
+            "artifacts": [] if disp["image"]["image_id"] == IMAGE_ID else [{"path": "build/freeciv-server"}],
+            "commands": [{"ordinal": 1, "exit_code": 1 if disp["image"]["image_id"] == IMAGE_ID else 0}],
+            "gaps": ["missing header"] if disp["image"]["image_id"] == IMAGE_ID else [],
+            "enforcement": [_valid_enforcement(disp, proven=disp["image"]["image_id"] != IMAGE_ID)],
+        },
+    )
+    ctx.unit_id = "probe.native"
+    probe_out = units["probe.native"].handler(ctx)
+    assert len(summaries) == 1
+    assert "libobsolete99-dev" in summaries[0]
+    assert probe_out["receipts"][0]["terminal_status"] == "SUCCEEDED"
+    assert probe_out["receipts"][0]["accepted_image"]["image_id"] == ALT_IMAGE_ID
+    ctx.outputs["probe.native"] = probe_out
+
+    ctx.unit_id = "build_dispatch.native"
+    ctx.outputs["build_dispatch.native"] = units["build_dispatch.native"].handler(ctx)
+    verified_dispatch = _run_publish_and_verify_language_build(ctx, units, monkeypatch)
+    assert verified_dispatch["image"]["image_id"] == ALT_IMAGE_ID
+    assert verified_dispatch["recipe"]["system_packages"] == ["libreadline-dev"]

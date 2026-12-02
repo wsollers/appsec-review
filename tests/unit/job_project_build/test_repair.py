@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.jobs.job_project_build.repair import (
-    MAX_DEPENDENCY_RESTORES, MAX_REPAIR_ENVIRONMENT, MAX_SYSTEM_PACKAGES, REPAIR_SCHEMA, FailureKind,
-    RepairStopped, _restore_records, apply_repair, diagnose_failure, image_repair_errors,
-    proposal_identity, repair_options, validate_repair_proposal,
+    MAX_DEPENDENCY_RESTORES, MAX_REPAIR_ENVIRONMENT, MAX_SYSTEM_PACKAGES, REPAIR_SCHEMA,
+    BuildRepairBounds, FailureKind, RepairStopped, _restore_records, apply_repair,
+    diagnose_failure, image_repair_errors, proposal_identity, repair_options,
+    validate_repair_proposal, validated_system_packages,
 )
 from tests.unit.job_project_build.test_project_build_helpers import _repair, _repair_recipe
 
@@ -189,3 +190,17 @@ def test_validate_repair_proposal_and_apply_repair_cover_all_guard_branches() ->
     with_env = {**py_recipe, "environment": {"PIP_BREAK_SYSTEM_PACKAGES": "1"}}
     with pytest.raises(ValueError, match="repair environment would replace accepted recipe environment"):
         apply_repair(with_env, _repair(environment={"PIP_BREAK_SYSTEM_PACKAGES": "1"}), build_system="python")
+
+
+def test_validated_system_packages_normalizes_valid_sets_and_rejects_invalid_or_over_bound_sets() -> None:
+    bounds = BuildRepairBounds(max_system_packages=3, max_change_chars=40)
+    assert validated_system_packages(
+        ["zlib1g-dev", "libreadline-dev", "zlib1g-dev"], bounds=bounds
+    ) == ["libreadline-dev", "zlib1g-dev"]
+    assert validated_system_packages([], bounds=bounds) == []
+    assert validated_system_packages("zlib1g-dev", bounds=bounds) == []
+    assert validated_system_packages(["zlib1g-dev", "--allow-unauthenticated"], bounds=bounds) == []
+    assert validated_system_packages(["a1", "b2", "c3", "d4"], bounds=bounds) == []
+    assert validated_system_packages(
+        ["libvery-long-package-name-exceeding-forty-chars-dev"], bounds=bounds
+    ) == []

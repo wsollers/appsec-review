@@ -142,12 +142,16 @@ def publish(root: Path, run_root: Path, *, dispatch: Mapping[str, Any], workspac
     exclusions = BookkeepingExclusions()
     entries, gaps = compile_entries(captures, initial_directory=initial, exclusions=exclusions)
     declared_database = None
-    if dispatch.get("family") == "native" and dispatch.get("build_system") == "cmake":
+    if dispatch.get("family") == "native" and dispatch.get("build_system") in {"cmake", "meson"}:
         from appsec_review.jobs.job_language_build.job import _compile_rows
         declared, declaration_gaps = _compile_rows(
             workspace, source_dir, str(dispatch["recipe"]["build_dir"]))
         gaps.extend(declaration_gaps)
         path = workspace / str(dispatch["recipe"]["build_dir"]) / "compile_commands.json"
+        if not (path.is_file() and not path.is_symlink()):
+            alt = workspace / source_dir / "compile_commands.json"
+            if alt.is_file() and not alt.is_symlink():
+                path = alt
         if path.is_file() and not path.is_symlink():
             declared_database = {"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path)}
         correlated = []
