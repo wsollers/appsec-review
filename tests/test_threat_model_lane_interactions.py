@@ -15,6 +15,10 @@ from tests.threat_model_support import FakeEvidenceView, record, span
 GRAPH = ("job_code_graph_index", "code_graph_facts")
 SYNTAX = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNALS = ("job_review_prioritization", "priority_items")
+CLANGD = ("job_cpp_symbol_index", "clangd_symbols")
+SVF = ("job_svf_alias_analysis", "svf_alias_sets")
+BINARY = ("job_binary_evidence_indexing", "binary_functions")
+EXTRA_CPP = (CLANGD, SVF, BINARY)
 UNIT = "facts.interactions"
 
 
@@ -201,11 +205,17 @@ def test_without_graph_facts_the_lane_reports_the_gap_and_uses_syntax() -> None:
     result = run(view)
     assert [(fact.basis, fact.attributes["interaction"]) for fact in result.facts] == [
         (Basis.OBSERVED_SYNTAX, "network_connect")]
-    assert codes(result) == [(GapCode.INPUT_UNAVAILABLE.value, GRAPH[0]), (GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0])]
+    assert codes(result) == [
+        (GapCode.INPUT_UNAVAILABLE.value, GRAPH[0]),
+        (GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0]),
+        *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
+    ]
     assert all(gap["schema"] == GAP_SCHEMA and gap["unit_id"] == UNIT for gap in result.gaps)
-    assert [gap["retryable"] for gap in result.gaps] == [False, False]
+    assert [gap["retryable"] for gap in result.gaps] == [False] * 5
     assert [(row.producer, row.output_kind, row.state, row.records_read) for row in result.ledger] == [
-        (*GRAPH, InputState.ABSENT, 0), (*SYNTAX, InputState.READ, 1), (*SIGNALS, InputState.DISABLED, 0)]
+        (*GRAPH, InputState.ABSENT, 0), (*SYNTAX, InputState.READ, 1), (*SIGNALS, InputState.DISABLED, 0),
+        *((*pair, InputState.ABSENT, 0) for pair in EXTRA_CPP),
+    ]
     assert not [query for query in view.queries if query[0] == "entities"], "an unreadable input is never queried"
 
 
@@ -220,10 +230,12 @@ def test_query_bound_reached_is_a_truncated_gap_naming_the_query() -> None:
     result = run(view, Limits(max_query_rows=2))
     assert codes(result) == [
         (GapCode.TRUNCATED.value, "graph.entry_point"), (GapCode.TRUNCATED.value, "syntax.call.recv"),
-        (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"), (GapCode.TRUNCATED.value, "signal.review_signal")]
+        (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"), (GapCode.TRUNCATED.value, "signal.review_signal"),
+        *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
+    ]
     assert "bound of 2" in result.gaps[0]["reason"]
     assert "1 records without a source span" in result.gaps[2]["reason"]
-    assert [row.records_read for row in result.ledger] == [3, 4, 2], "the tree-sitter row totals every name query"
+    assert [row.records_read for row in result.ledger] == [3, 4, 2, 0, 0, 0], "the tree-sitter row totals every name query"
     assert len(result.facts) == 2 + 1 + 2 + 1 + 2
     assert all(query[-1] == 2 for query in view.queries)
 
@@ -234,6 +246,7 @@ def test_entry_point_limit_reached_is_a_truncated_gap() -> None:
     view.add_call("recv", *(call_site(f"ast:{index}", "recv", "src/a.c", index + 1) for index in range(4)))
     result = run(view, Limits(max_entry_points=3))
     assert codes(result) == [(GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0]),
+                             *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
                              (GapCode.TRUNCATED.value, "interactions.max_entry_points")]
     assert "bound of 3" in result.gaps[-1]["reason"]
     kept = [(fact.basis, fact.attributes["path"], fact.native_identity["start_line"]) for fact in result.facts]
@@ -287,7 +300,10 @@ def test_result_is_independent_of_record_order() -> None:
     distinct = [fact for fact in result.facts if fact.attributes["path"] == "src/io.c"
                 and fact.native_identity["start_line"] == 12]
     assert len(distinct) == 3 and all(len(fact.evidence) == 1 for fact in distinct)
-    assert codes(result) == [(GapCode.LOCATION_UNRESOLVED.value, "syntax.call")]
+    assert codes(result) == [
+        (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"),
+        *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
+    ]
 
 
 def test_nothing_established_is_an_empty_result_gap() -> None:
@@ -296,7 +312,29 @@ def test_nothing_established_is_an_empty_result_gap() -> None:
     result = run(view)
     assert result.facts == ()
     assert codes(result) == [(GapCode.PRODUCER_REPORTED_GAP.value, "/".join(SYNTAX)),
-                             (GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0]), (GapCode.EMPTY_RESULT.value, "interactions")]
-    assert [row.state for row in result.ledger] == [InputState.READ, InputState.PARTIAL, InputState.ABSENT]
+                             (GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0]),
+                             *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
+                             (GapCode.EMPTY_RESULT.value, "interactions")]
+    assert [row.state for row in result.ledger] == [InputState.READ, InputState.PARTIAL, InputState.ABSENT,
+                                                    InputState.ABSENT, InputState.ABSENT, InputState.ABSENT]
     nothing_read = run(FakeEvidenceView())
-    assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 3
+    assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 6
+
+
+def test_cpp_clangd_svf_and_binary_inputs_yield_verified_and_heuristic_interactions() -> None:
+    clangd_rec = record(*CLANGD, "symbol", "sym:1",
+                        {"lang": "cpp", "name": "recv", "scope": "net::", "build_unit_id": "unit-1"},
+                        at=span("src/net.cpp", 44), name="recv")
+    svf_rec = record(*SVF, "indirect_call_targets", "svf:1",
+                     {"function_demangled": "net::dispatch", "targets": [{"demangled": "connect"}]},
+                     at=span("src/net.cpp", 58))
+    bin_rec = record(*BINARY, "binary_call_site", "bin:1",
+                     {"resolved_name": "accept", "caller_name": "net::listen"},
+                     at=span("src/net.cpp", 72), name="accept")
+    view = FakeEvidenceView().add(clangd_rec, svf_rec, bin_rec)
+    result = run(view)
+    by_rule = {fact.evidence[0].rule: fact for fact in result.facts}
+    assert sorted(by_rule) == ["binary.call_site.accept", "clangd.symbol.recv", "svf.indirect_call.connect"]
+    assert by_rule["clangd.symbol.recv"].basis is Basis.VERIFIED_SEMANTIC
+    assert by_rule["svf.indirect_call.connect"].basis is Basis.VERIFIED_SEMANTIC
+    assert by_rule["binary.call_site.accept"].basis is Basis.OBSERVED_SYNTAX

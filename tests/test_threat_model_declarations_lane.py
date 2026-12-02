@@ -60,7 +60,7 @@ def test_deployment_inventory_gap_is_emitted_only_when_required() -> None:
     default_res = extract_declarations(view, REF, Limits())
     assert default_res.facts == ()
     assert default_res.gaps == ()
-    assert len(default_res.ledger) == 10
+    assert len(default_res.ledger) == 13
     assert all(row.state is InputState.ABSENT for row in default_res.ledger)
 
     required_res = extract_declarations(view, REF, Limits(), require_deployment_inventory=True)

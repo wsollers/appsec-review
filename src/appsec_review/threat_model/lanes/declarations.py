@@ -60,6 +60,9 @@ TAGS_INPUT = ("job_security_tagging", "tag_assignments")
 CI_OBSERVATIONS_INPUT = ("job_ci_configuration_analysis", "ci_observations")
 CI_FINDINGS_INPUT = ("job_ci_configuration_analysis", "ci_findings")
 STATIC_OBS_INPUT = ("job_evidence_collection", "static_tool_observations")
+CODEQL_OBS_INPUT = ("job_codeql_analysis", "codeql_observations")
+CLANG_STATIC_OBS_INPUT = ("job_clang_static_analysis", "clang_static_observations")
+INFER_OBS_INPUT = ("job_cpp_compiled_analysis", "infer_observations")
 OWASP_WORKBENCH_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
 OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 
@@ -1061,7 +1064,13 @@ def _extract_ci_records(observations: Sequence[EvidenceRecord], findings: Sequen
         ))
 
 
-def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+def _extract_static_observations(
+    records: Sequence[EvidenceRecord],
+    out: list[_PendingFact],
+    *,
+    source_name: str = "static_tool_observations",
+    basis: Basis = Basis.OBSERVED_SYNTAX,
+) -> None:
     for rec in records:
         if _is_gap_entity(rec):
             continue
@@ -1078,9 +1087,11 @@ def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_P
         summary = (_text(payload.get("summary")) or _text(payload.get("message"))
                    or _text(payload.get("title")) or f"Static tool observation {rule_id}")
         combined = f"{rule_id} {category} {cwe} {summary}".lower()
-        ref = cite(rec, Basis.OBSERVED_SYNTAX, f"declarations.static_observation.{rule_id}")
+        rule_prefix = "static_observation" if source_name == "static_tool_observations" else source_name
+        ref = cite(rec, basis, f"declarations.{rule_prefix}.{rule_id}")
         owner_key = component_id or path or rec.entity_id
         locator_key = rec.span.locator if rec.span is not None else rec.entity_id
+        id_prefix = () if source_name == "static_tool_observations" else (source_name,)
 
         is_secret = any(w in combined for w in ("secret", "credential", "api_key", "apikey", "private_key",
                                                 "hardcoded_password", "token_leak", "gitleaks", "trufflehog",
@@ -1088,9 +1099,9 @@ def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_P
         if is_secret:
             out.append(_PendingFact(
                 kind=FactKind.ASSET_HINT,
-                native_identity=["static_secret_asset", owner_key, rule_id, locator_key],
+                native_identity=["static_secret_asset", *id_prefix, owner_key, rule_id, locator_key],
                 name=f"Detected secret material ({path or owner_key})",
-                basis=Basis.OBSERVED_SYNTAX,
+                basis=basis,
                 reference=ref,
                 attributes={
                     "name": f"Secret material ({rule_id})",
@@ -1109,12 +1120,12 @@ def _extract_static_observations(records: Sequence[EvidenceRecord], out: list[_P
 
         out.append(_PendingFact(
             kind=FactKind.MITIGATION_HINT,
-            native_identity=["static_observation", owner_key, rule_id, locator_key],
+            native_identity=["static_observation", *id_prefix, owner_key, rule_id, locator_key],
             name=f"Static observation {rule_id} ({path or owner_key})",
-            basis=Basis.OBSERVED_SYNTAX,
+            basis=basis,
             reference=ref,
             attributes={
-                "source": "static_tool_observations",
+                "source": source_name,
                 "state_hint": MitigationState.GAP_IDENTIFIED.value,
                 "mitigation_kind": "secret_management" if is_secret else (category or "static_analysis_finding"),
                 "rule_id": rule_id,
@@ -1437,9 +1448,17 @@ def extract_declarations(
     ci_find = query_entities(*CI_FINDINGS_INPUT, ("finding_package", "ci_finding", "finding", "observation"))
     _extract_ci_records(ci_obs, ci_find, pending)
 
-    # 6. Static tool observations
+    # 6. Static & semantic SAST tool observations
     static_obs = query_entities(*STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"))
-    _extract_static_observations(static_obs, pending)
+    _extract_static_observations(static_obs, pending, source_name="static_tool_observations", basis=Basis.OBSERVED_SYNTAX)
+    codeql_obs = query_entities(*CODEQL_OBS_INPUT, ("tool_observation",))
+    _extract_static_observations(codeql_obs, pending, source_name="codeql_observations", basis=Basis.VERIFIED_SEMANTIC)
+    clang_static_obs = query_entities(*CLANG_STATIC_OBS_INPUT, ("tool_observation",))
+    _extract_static_observations(
+        clang_static_obs, pending, source_name="clang_static_observations", basis=Basis.VERIFIED_SEMANTIC
+    )
+    infer_obs = query_entities(*INFER_OBS_INPUT, ("tool_observation",))
+    _extract_static_observations(infer_obs, pending, source_name="infer_observations", basis=Basis.VERIFIED_SEMANTIC)
 
     # 7. OWASP workbench shards & control gaps
     readable_owasp, owasp_row, owasp_gaps = _open_optional_input(view, *OWASP_WORKBENCH_INPUT, unit_id=unit_id)

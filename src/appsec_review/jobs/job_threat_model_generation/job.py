@@ -35,9 +35,10 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.documents import Documents, build_documents, plain
 from appsec_review.threat_model.index_view import DECLARED_INPUTS, DECLARATION_INPUTS, IndexEvidenceView
+from appsec_review.reporting.sarif import canonical_sarif_bytes
 from appsec_review.threat_model.lanes.declarations import extract_declarations
 from appsec_review.threat_model.lanes.interactions import (
-    GRAPH_INPUT, SIGNAL_INPUT, SYNTAX_INPUT, interactions as run_interactions,
+    INTERACTION_INPUTS, interactions as run_interactions,
 )
 from appsec_review.threat_model.lanes.structure import INPUTS as STRUCTURE_INPUTS, structure as run_structure
 from appsec_review.threat_model.otm import render_otm
@@ -46,6 +47,7 @@ from appsec_review.threat_model.reference import Reference, load_reference
 from appsec_review.threat_model.render import (
     MARKDOWN_FILE, render_dot, render_markdown, render_mermaid, render_piece_markdown, render_piece_mermaid,
 )
+from appsec_review.threat_model.sarif import render_sarif
 from appsec_review.threat_model.svg import render_svg_views
 from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
 from appsec_review.threat_model.tm7 import render_tm7
@@ -53,6 +55,7 @@ from appsec_review.threat_model.validate import resolve_citations, validate_docu
 from appsec_review.threat_model.view import open_input, truncated_gap
 
 from .datasets import ARTIFACT_DIRECTORY, CONTRACT, DATASETS
+from .observations import publish_threat_model_observations
 
 NAME = "threat_model_generation"
 SCHEMA = RESULT_SCHEMA
@@ -75,9 +78,7 @@ DEPLOYMENT_GAP = "job_deployment_inventory/deployment_inventory producer is not 
 RENDER_BOUND = "publication.max_render_nodes"
 LANE_INPUTS = frozenset((
     *STRUCTURE_INPUTS,
-    GRAPH_INPUT,
-    SYNTAX_INPUT,
-    SIGNAL_INPUT,
+    *INTERACTION_INPUTS,
     *DECLARATION_INPUTS,
 ))
 UNREAD_INPUTS = tuple(sorted(set(DECLARED_INPUTS) - LANE_INPUTS))
@@ -88,6 +89,7 @@ EXPORT_DIRECTORY = "exports"
 PIECE_DIRECTORY = "pieces"
 TM7_FILE = "threat-model.tm7"
 OTM_FILE = "threat-model.otm.json"
+SARIF_FILE = "threat-model.sarif.json"
 
 
 class ThreatModelGenerationFailed(RuntimeError):
@@ -256,6 +258,12 @@ def _render_views_and_exports(
         otm_doc, otm_gaps = render_otm(dfd, tm, res, settings.limits, unit_id=RENDER)
         exports[OTM_FILE] = canonical(otm_doc)
         for gap in otm_gaps:
+            gaps_by_id[str(gap["gap_id"])] = gap
+    if settings.emit_sarif:
+        ev = plain(documents.evidence)
+        sarif_doc, sarif_gaps = render_sarif(dfd, tm, ev, res, settings.limits, unit_id=RENDER)
+        exports[SARIF_FILE] = canonical_sarif_bytes(sarif_doc)
+        for gap in sarif_gaps:
             gaps_by_id[str(gap["gap_id"])] = gap
 
     ordered_gaps = [gaps_by_id[gid] for gid in sorted(gaps_by_id)]
@@ -530,12 +538,29 @@ def build_job() -> Job:
         for rel, data in piece_payloads.items():
             _write(unit, rel, data)
         result = _write(unit, RESULT_FILE, result_bytes)
-        counts = dict(plain(documents.result)["counts"])
+        obs_identity, obs_shard_ref, obs_manifest_ref, obs_count = publish_threat_model_observations(
+            unit, documents, gaps,
+        )
+        counts = {**dict(plain(documents.result)["counts"]), "observations_indexed": obs_count}
         unit.job.events.write("THREAT_MODEL_PUBLISHED", unit_id=unit.unit_id, counts=counts, gap_count=len(gaps),
                               artifact=result)
         # The joined gaps are payload of result.json; the units that created them declared them.
-        return {"schema": SCHEMA, "artifact": result, "artifacts": {**artifacts, RESULT_FILE: result},
-                "counts": counts, "joined_gap_count": len(gaps), "gaps": [], "terminal_status": "SUCCEEDED"}
+        return {
+            "schema": SCHEMA,
+            "artifact": result,
+            "artifacts": {
+                **artifacts,
+                RESULT_FILE: result,
+                "observations_shard": obs_shard_ref,
+                "index_manifest": obs_manifest_ref,
+            },
+            "index_identity": obs_identity,
+            "index_manifest": obs_manifest_ref,
+            "counts": counts,
+            "joined_gap_count": len(gaps),
+            "gaps": [],
+            "terminal_status": "SUCCEEDED",
+        }
 
     units = (
         Unit(LOAD, load),

@@ -89,6 +89,9 @@ BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_code_graph_index", "code_graph_facts"),
     ("job_tree_sitter_ast", "tree_sitter_ast"),
     ("job_review_prioritization", "priority_items"),
+    ("job_cpp_symbol_index", "clangd_symbols"),
+    ("job_svf_alias_analysis", "svf_alias_sets"),
+    ("job_binary_evidence_indexing", "binary_functions"),
 )
 DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "declaration_symbols"),
@@ -99,6 +102,9 @@ DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_ci_configuration_analysis", "ci_observations"),
     ("job_ci_configuration_analysis", "ci_findings"),
     ("job_evidence_collection", "static_tool_observations"),
+    ("job_codeql_analysis", "codeql_observations"),
+    ("job_clang_static_analysis", "clang_static_observations"),
+    ("job_cpp_compiled_analysis", "infer_observations"),
     ("job_owasp_control_assessment", "owasp_workbench"),
     ("job_owasp_control_assessment", "owasp_control_gaps"),
 )

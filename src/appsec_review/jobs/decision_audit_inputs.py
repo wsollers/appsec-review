@@ -18,6 +18,7 @@ from appsec_review.jobs.job_dependency_intelligence import datasets as _dependen
 from appsec_review.jobs.job_evidence_collection import datasets as _evidence_collection
 from appsec_review.jobs.job_post_build_security_assessment import datasets as _post_build_security
 from appsec_review.jobs.job_review_data_indexing import datasets as _review_data_indexing
+from appsec_review.jobs.job_threat_model_generation import datasets as _threat_model_generation
 from appsec_review.runtime.contracts import InputRequirement, accepted_inputs
 
 
@@ -35,6 +36,7 @@ ORIGINAL_AUDIT_SOURCES = (
     ("job_evidence_collection", ("static_tool_observations",)),
     ("job_post_build_security_assessment", ("build_security",)),
     ("job_review_data_indexing", ("precomputed_products",)),
+    ("job_threat_model_generation", ("threat_model_observations",)),
 )
 _DATASETS = {
     "job_artifact_security_analysis": _artifact_security.DATASETS,
@@ -46,6 +48,7 @@ _DATASETS = {
     "job_evidence_collection": _evidence_collection.DATASETS,
     "job_post_build_security_assessment": _post_build_security.DATASETS,
     "job_review_data_indexing": _review_data_indexing.DATASETS,
+    "job_threat_model_generation": _threat_model_generation.DATASETS,
 }
 
 

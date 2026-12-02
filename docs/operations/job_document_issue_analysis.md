@@ -181,6 +181,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_tree_sitter_ast` | `tree_sitter_node_shards` | `appsec-review/tree-sitter-normalizer/1` | handoff | optional | gap |
 | `job_tree_sitter_ast` | `generated_source_backing` | `appsec-review/generated-source-backing/1` | handoff | optional | gap |
 | `job_tree_sitter_ast` | `tree_sitter_tool_io` | `appsec-review/container-execution/1` | handoff | optional | gap |
+| `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -946,6 +948,16 @@ flowchart LR
   input_schema145["appsec-review/container-execution/1"]
   producer145 --> input145 --> job
   input145 -. schema .-> input_schema145
+  producer146["job_threat_model_generation"]
+  input146["handoff"]
+  input_schema146["appsec-review/job-handoff/2"]
+  producer146 --> input146 --> job
+  input146 -. schema .-> input_schema146
+  producer147["job_threat_model_generation"]
+  input147["threat_model_observations"]
+  input_schema147["appsec-review/retrieval-index/2"]
+  producer147 --> input147 --> job
+  input147 -. schema .-> input_schema147
   output0["document_drift_issues"]
   output_schema0["appsec-review/document-drift-issue/1"]
   job --> output0

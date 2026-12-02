@@ -15,6 +15,7 @@ predicate. (Each family below ends with a catch-all row that names its own narro
 |---|---|---|---|---|
 | ``codeql`` | ``codeql`` | any | ``path`` | ``affected_construct``, ``source_to_sink_reachability`` |
 | ``codeql`` | ``codeql`` | any | ``point`` | ``affected_construct`` |
+| ``source_sast`` | ``threat-model-stride`` | any | any | none |
 | ``source_sast`` | any | any | any | ``affected_construct`` |
 | ``artifact_scanner`` | any | any | any | ``affected_construct`` |
 | ``dependency_advisory`` | any | any | any | ``affected_construct`` |
@@ -57,6 +58,8 @@ class RuleRow:
 RULES: tuple[RuleRow, ...] = (
     RuleRow("codeql", "codeql", ANY, "path", (_P.AFFECTED_CONSTRUCT, _P.SOURCE_TO_SINK_REACHABILITY)),
     RuleRow("codeql", "codeql", ANY, "point", (_P.AFFECTED_CONSTRUCT,)),
+    # STRIDE threat-model candidates are routing leads; every predicate requires independent verification.
+    RuleRow("source_sast", "threat-model-stride", ANY, ANY, ()),
     RuleRow("source_sast", ANY, ANY, ANY, (_P.AFFECTED_CONSTRUCT,)),
     RuleRow("artifact_scanner", ANY, ANY, ANY, (_P.AFFECTED_CONSTRUCT,)),
     RuleRow("dependency_advisory", ANY, ANY, ANY, (_P.AFFECTED_CONSTRUCT,)),

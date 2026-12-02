@@ -26,9 +26,12 @@ DATASETS = (
                   authority=EvidenceAuthority.PROVISIONAL),
 )
 
+from appsec_review.jobs.job_threat_model_generation.datasets import (
+    DATASETS as THREAT_MODEL_GENERATION_DATASETS,
+)
 from appsec_review.runtime.contracts import (
     Availability, DispatchClass, EvidenceAuthority, InputChannel, InputRequirement,
-    JobContract, MissingPolicy, TargetAccess,
+    JobContract, MissingPolicy, TargetAccess, accepted_inputs,
 )
 
 CONTRACT = JobContract(
@@ -333,6 +336,9 @@ CONTRACT = JobContract(
                          "appsec-review/generated-source-backing/1", authority=EvidenceAuthority.PRODUCER_EVIDENCE),
         InputRequirement("job_tree_sitter_ast", "tree_sitter_tool_io",
                          "appsec-review/container-execution/1", authority=EvidenceAuthority.PRODUCER_EVIDENCE),
+        *accepted_inputs("job_threat_model_generation", THREAT_MODEL_GENERATION_DATASETS,
+                         output_kinds=("threat_model_observations",),
+                         authority=EvidenceAuthority.ROUTING_CONTEXT),
     ),
     schedule_after=('job_review_package_assembly',),
     dispatch=DispatchClass.REVIEW_GRAPH,

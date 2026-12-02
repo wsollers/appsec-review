@@ -58,6 +58,17 @@ from appsec_review.threat_model.view import EvidenceView
 GRAPH_INPUT = ("job_code_graph_index", "code_graph_facts")
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNAL_INPUT = ("job_review_prioritization", "priority_items")
+CLANGD_SYMBOLS_INPUT = ("job_cpp_symbol_index", "clangd_symbols")
+SVF_ALIAS_INPUT = ("job_svf_alias_analysis", "svf_alias_sets")
+BINARY_FUNCTIONS_INPUT = ("job_binary_evidence_indexing", "binary_functions")
+INTERACTION_INPUTS = (
+    GRAPH_INPUT,
+    SYNTAX_INPUT,
+    SIGNAL_INPUT,
+    CLANGD_SYMBOLS_INPUT,
+    SVF_ALIAS_INPUT,
+    BINARY_FUNCTIONS_INPUT,
+)
 SEMANTIC_SIGNAL_BASIS = "verified_semantic_path"
 LANE = "interactions"
 ENTRY_POINT_BOUND = "interactions.max_entry_points"
@@ -137,8 +148,15 @@ def _callee_interaction(api_name: str | None, language: str | None,
                         rules: InteractionRules) -> tuple[Interaction, str] | None:
     if api_name is None:
         return None
-    short = api_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
-    for candidate in (api_name,) if short == api_name else (api_name, short):
+    stripped = api_name.split("(", 1)[0].strip()
+    if not stripped:
+        return None
+    short = stripped.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    seen: list[str] = []
+    for candidate in (api_name, stripped, short):
+        if candidate and candidate not in seen:
+            seen.append(candidate)
+    for candidate in seen:
         found = rules.interaction_for_callee(candidate)
         if found is None:
             continue
@@ -270,6 +288,114 @@ def _signal_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candi
     basis = Basis.VERIFIED_SEMANTIC if payload.get("basis") == SEMANTIC_SIGNAL_BASIS else Basis.OBSERVED_SYNTAX
     return _candidate(record, Interaction(interaction), basis, f"signal.{rule_id}",
                       enclosing_symbol=_signal_symbol(payload))
+
+
+def _clangd_symbol_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candidate | None:
+    payload = record.payload
+    raw_lang = (_text(payload.get("lang")) or "").lower()
+    lang = "cpp" if raw_lang in {"cpp", "c++", "cxx", "cc"} else ("c" if raw_lang == "c" else None)
+    symbol_name = _text(record.name) or _text(payload.get("name"))
+    resolved = _callee_interaction(symbol_name, lang, rules)
+    if resolved is None:
+        return None
+    scope = _text(payload.get("scope"))
+    enclosing = f"{scope}{symbol_name}" if scope and symbol_name and not symbol_name.startswith(scope) else symbol_name
+    return _candidate(
+        record,
+        resolved[0],
+        Basis.VERIFIED_SEMANTIC,
+        f"clangd.symbol.{resolved[1]}",
+        callee=resolved[1],
+        enclosing_symbol=enclosing,
+        build_unit_id=_text(payload.get("build_unit_id")),
+        component_id=_text(payload.get("component_id")),
+    )
+
+
+def _svf_candidates(record: EvidenceRecord, kind: str, rules: InteractionRules) -> tuple[_Candidate, ...]:
+    payload = record.payload
+    enclosing = _text(payload.get("function_demangled")) or _text(payload.get("function"))
+    if kind == "points_to_set":
+        callee_raw = _text(payload.get("callee"))
+        resolved = _callee_interaction(callee_raw, None, rules)
+        if resolved is None:
+            return ()
+        cand = _candidate(
+            record,
+            resolved[0],
+            Basis.VERIFIED_SEMANTIC,
+            f"svf.points_to.{resolved[1]}",
+            callee=resolved[1],
+            enclosing_symbol=enclosing,
+            build_unit_id=_text(payload.get("build_unit_id")),
+            component_id=_text(payload.get("component_id")),
+        )
+        return (cand,) if cand is not None else ()
+    raw_targets = payload.get("targets")
+    if not isinstance(raw_targets, (list, tuple)):
+        return ()
+    out: list[_Candidate] = []
+    seen_callees: set[str] = set()
+    for entry in raw_targets:
+        if isinstance(entry, Mapping):
+            target_name = _text(entry.get("demangled")) or _text(entry.get("name"))
+        elif isinstance(entry, str):
+            target_name = _text(entry)
+        else:
+            target_name = None
+        resolved = _callee_interaction(target_name, None, rules)
+        if resolved is None or resolved[1] in seen_callees:
+            continue
+        seen_callees.add(resolved[1])
+        cand = _candidate(
+            record,
+            resolved[0],
+            Basis.VERIFIED_SEMANTIC,
+            f"svf.indirect_call.{resolved[1]}",
+            callee=resolved[1],
+            enclosing_symbol=enclosing,
+            build_unit_id=_text(payload.get("build_unit_id")),
+            component_id=_text(payload.get("component_id")),
+        )
+        if cand is not None:
+            out.append(cand)
+    return tuple(out)
+
+
+def _binary_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules) -> _Candidate | None:
+    payload = record.payload
+    if kind == "binary_function":
+        if payload.get("is_export") is not True:
+            return None
+        fn_name = _text(payload.get("name")) or _text(record.name)
+        resolved = _callee_interaction(fn_name, None, rules)
+        if resolved is None:
+            return None
+        return _candidate(
+            record,
+            resolved[0],
+            Basis.OBSERVED_SYNTAX,
+            f"binary.export.{resolved[1]}",
+            callee=resolved[1],
+            enclosing_symbol=fn_name,
+            build_unit_id=_text(payload.get("build_unit_id")),
+            component_id=_text(payload.get("component_id")),
+        )
+    callee_name = _text(payload.get("resolved_name")) or _text(payload.get("callee_name")) or _text(record.name)
+    resolved = _callee_interaction(callee_name, None, rules)
+    if resolved is None:
+        return None
+    enclosing = _text(payload.get("caller_name")) or _text(payload.get("function"))
+    return _candidate(
+        record,
+        resolved[0],
+        Basis.OBSERVED_SYNTAX,
+        f"binary.call_site.{resolved[1]}",
+        callee=resolved[1],
+        enclosing_symbol=enclosing,
+        build_unit_id=_text(payload.get("build_unit_id")),
+        component_id=_text(payload.get("component_id")),
+    )
 
 
 def _stride_for_guard(mitigation_kind: str, sink_class: str | None = None) -> tuple[str, ...]:
@@ -614,6 +740,57 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
         page = view.entities(*SIGNAL_INPUT, "review_signal", limit=limits.max_query_rows)
         read, unlocated = take("signal.review_signal", page, lambda record: _signal_candidate(record, rules))
         unlocated_gap("signal.review_signal", unlocated)
+    ledger.append(views.with_count(opened.row, read))
+
+    opened = views.open_input(view, *CLANGD_SYMBOLS_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        page = view.entities(*CLANGD_SYMBOLS_INPUT, "symbol", limit=limits.max_query_rows)
+        read, unlocated = take("clangd.symbol", page, lambda record: _clangd_symbol_candidate(record, rules))
+        unlocated_gap("clangd.symbol", unlocated)
+    ledger.append(views.with_count(opened.row, read))
+
+    opened = views.open_input(view, *SVF_ALIAS_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        for svf_kind in ("indirect_call_targets", "points_to_set"):
+            page = view.entities(*SVF_ALIAS_INPUT, svf_kind, limit=limits.max_query_rows)
+            if page.truncated:
+                gaps.append(views.truncated_gap(f"svf.{svf_kind}", limits.max_query_rows, unit_id=unit_id))
+            read += len(page.records)
+            unlocated = 0
+            for record in page.records:
+                if record.span is None:
+                    unlocated += 1
+                    continue
+                candidates.extend(_svf_candidates(record, svf_kind, rules))
+            unlocated_gap(f"svf.{svf_kind}", unlocated)
+    ledger.append(views.with_count(opened.row, read))
+
+    opened = views.open_input(view, *BINARY_FUNCTIONS_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        for bin_kind in ("binary_call_site", "binary_function"):
+            page = view.entities(*BINARY_FUNCTIONS_INPUT, bin_kind, limit=limits.max_query_rows)
+            if page.truncated:
+                gaps.append(views.truncated_gap(f"binary.{bin_kind}", limits.max_query_rows, unit_id=unit_id))
+            read += len(page.records)
+            unlocated = 0
+            for record in page.records:
+                if record.span is None:
+                    if bin_kind == "binary_call_site" and record.payload.get("line_match") == "unique":
+                        unlocated += 1
+                    continue
+                found = _binary_candidate(record, bin_kind, rules)
+                if found is not None:
+                    candidates.append(found)
+            unlocated_gap(f"binary.{bin_kind}", unlocated)
     ledger.append(views.with_count(opened.row, read))
 
     for candidate in candidates:

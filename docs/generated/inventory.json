@@ -1175,6 +1175,7 @@
       "generated_model_evidence",
       "generated_model_views",
       "generated_otm",
+      "generated_sarif",
       "generated_source_backing",
       "generated_threat_model",
       "generated_tm7",
@@ -1270,6 +1271,7 @@
       "test_coverage",
       "test_coverage_handoff",
       "threat_model_documents",
+      "threat_model_observations",
       "threat_model_reports",
       "topology_refinement_inputs",
       "tree_sitter_acceptance",
@@ -1425,6 +1427,7 @@
       "appsec-review-report/1",
       "appsec-review-source-history/1",
       "appsec-review-telemetry-report/1",
+      "appsec-review-threat-model-report/1",
       "appsec-review/acceptance-checkpoint/1",
       "appsec-review/acceptance-consumer-telemetry/1",
       "appsec-review/acceptance-immutable-inputs/1",
@@ -5196,6 +5199,7 @@
       "generated_model_evidence": "review_products",
       "generated_model_views": "review_products",
       "generated_otm": "review_products",
+      "generated_sarif": "review_products",
       "generated_source_backing": "syntax",
       "generated_threat_model": "review_products",
       "generated_tm7": "review_products",
@@ -5291,6 +5295,7 @@
       "test_coverage": "metrics",
       "test_coverage_handoff": "metrics",
       "threat_model_documents": "review_products",
+      "threat_model_observations": "scanner_observations",
       "threat_model_reports": "review_products",
       "topology_refinement_inputs": "build_and_deployment",
       "tree_sitter_acceptance": "syntax",
@@ -17734,6 +17739,26 @@
             "output_kind": "tree_sitter_tool_io",
             "producer": "job_tree_sitter_ast",
             "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
           }
         ],
         "propagate_handoff": true,
@@ -17741,7 +17766,7 @@
           "job_review_package_assembly"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "7b04727f5cf5f1d87bddb627895e70c1e82cf20291af6b962527bf2baa29dc6e",
+        "sha256": "696e63b3508c0d34f38afbbbd3bae3fbbe47501916b2ba482b3f005d1b72233f",
         "target_access": "checkout"
       },
       "dagster": {
@@ -18375,6 +18400,26 @@
             "coverage": "allow_partial",
             "missing": "gap",
             "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
             "producer": "job_review_data_indexing",
             "schema": "appsec-review/job-handoff/2"
           },
@@ -18677,7 +18722,7 @@
           "job_remediation_validation"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "88ce021bfb039ed4d1a5e5853a3fd28804aa360821f17522546b470ff22769c4",
+        "sha256": "b91f4a6a77957300a9e1a0bd896ab64a8b6d54c6c10a864a204a44f4cdeafd78",
         "target_access": "accepted_evidence"
       },
       "dagster": {
@@ -20837,6 +20882,26 @@
             "output_kind": "precomputed_products",
             "producer": "job_review_data_indexing",
             "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
           }
         ],
         "propagate_handoff": true,
@@ -20848,7 +20913,7 @@
           "job_dossier_publication"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "0344607bbfdb394c12a9734541665c804475350f2778a42999f87a1493cb994c",
+        "sha256": "04756bed4b61bf8134a9a5ecd264c03bc59cd3b8be9922b4977aa07135400acf",
         "target_access": "accepted_evidence"
       },
       "dagster": {
@@ -21474,6 +21539,26 @@
             "output_kind": "generated_model_evidence",
             "producer": "job_threat_model_generation",
             "schema": "appsec-review/generated-model-evidence/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_sarif",
+            "producer": "job_threat_model_generation",
+            "schema": "application/sarif+json;version=2.1.0"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
           },
           {
             "authority": "routing_context",
@@ -23001,7 +23086,7 @@
           "job_document_issue_analysis"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "2bd12cf94bde8aa40bd826878aace97703379da1ab2ad623c5b4551df4cfee35",
+        "sha256": "4ba7020794455dbdc980ab4e768ac16e3f2f0ce8974943e5ce3bdac99fab0a3b",
         "target_access": "accepted_evidence"
       },
       "dagster": {
@@ -26531,6 +26616,26 @@
             "output_kind": "precomputed_products",
             "producer": "job_review_data_indexing",
             "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
           }
         ],
         "propagate_handoff": true,
@@ -26538,7 +26643,7 @@
           "job_final_publication_gate"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "3054ef0d29d39c129ad5a404913d249703ffe2462238c2262c64691d7a47f2dd",
+        "sha256": "6ba0ad7af0c383daf4eca334f2786f9fc322926eaf6933418e3369f260206c56",
         "target_access": "accepted_evidence"
       },
       "dagster": {
@@ -28603,6 +28708,26 @@
             "coverage": "allow_partial",
             "missing": "gap",
             "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
             "producer": "job_review_data_indexing",
             "schema": "appsec-review/job-handoff/2"
           },
@@ -28772,7 +28897,7 @@
           "job_inference_security_review"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "60c93bb86496f44332cbe32f78edc186be54ab015e875f49c90b803f32d8ec9e",
+        "sha256": "6ed49404da335151105e8f7a751ad119eca60364b933e0d4a5d835d92005e71e",
         "target_access": "accepted_evidence"
       },
       "dagster": {
@@ -32340,6 +32465,26 @@
             "coverage": "allow_partial",
             "missing": "gap",
             "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
             "producer": "job_review_data_indexing",
             "schema": "appsec-review/job-handoff/2"
           },
@@ -32510,7 +32655,7 @@
           "job_poc_generation"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "f11596619bf2ee03fa3901ad2889d2e0c50d6f1f5b714e0fcc3cd9caf4ad38e7",
+        "sha256": "b4391d027b09864669bce71faf4b91aed7cc80eb1c95fd063dc58c1677ef766f",
         "target_access": "accepted_evidence"
       },
       "dagster": {
@@ -34734,9 +34879,29 @@
             "channel": "handoff",
             "coverage": "allow_partial",
             "missing": "gap",
+            "output_kind": "generated_sarif",
+            "producer": "job_threat_model_generation",
+            "schema": "application/sarif+json;version=2.1.0"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
             "output_kind": "threat_model_documents",
             "producer": "job_threat_model_generation",
             "schema": "appsec-review/threat-model-generation/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
           },
           {
             "authority": "producer_evidence",
@@ -34911,20 +35076,18 @@
           "job_threat_model_report"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "30346e1b4ac888aadc02b240eb48d64a9796f391441433b078e03da85fceb0cb",
+        "sha256": "ad284808d2fb5c7b6c49118f403af06e894a4232178f4192a281fcd13bb318eb",
         "target_access": "checkout"
       },
       "dagster": {
         "declared_after": [
           "job_sanitizer_build",
-          "job_threat_model_report",
-          "job_cbmc_analysis"
+          "job_threat_model_report"
         ],
         "dispatch": "review_graph",
         "enabled_after": [
           "job_sanitizer_build",
-          "job_threat_model_report",
-          "job_cbmc_analysis"
+          "job_threat_model_report"
         ],
         "enabled_review_graph_member": true,
         "review_graph_member": true
@@ -37416,6 +37579,26 @@
             "output_kind": "cbmc_summary",
             "producer": "job_cbmc_analysis",
             "schema": "appsec-review/cbmc-summary/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
           }
         ],
         "propagate_handoff": true,
@@ -37423,7 +37606,7 @@
           "job_review_data_indexing"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "bb3bd64d2bdd516916238660d6ac1c223cc34227e5bfa647fd38a3ff71e12c70",
+        "sha256": "96b08fede0e34ae695b6d1afb8b7a5a52d8291b4ac6506184a2da8761ba0aed6",
         "target_access": "checkout"
       },
       "dagster": {
@@ -44059,6 +44242,26 @@
             "coverage": "allow_partial",
             "missing": "gap",
             "output_kind": "handoff",
+            "producer": "job_binary_evidence_indexing",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "binary_functions",
+            "producer": "job_binary_evidence_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
             "producer": "job_ci_configuration_analysis",
             "schema": "appsec-review/job-handoff/2"
           },
@@ -44089,6 +44292,26 @@
             "coverage": "allow_partial",
             "missing": "gap",
             "output_kind": "handoff",
+            "producer": "job_clang_static_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clang_static_observations",
+            "producer": "job_clang_static_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
             "producer": "job_code_graph_index",
             "schema": "appsec-review/job-handoff/2"
           },
@@ -44109,6 +44332,26 @@
             "coverage": "allow_partial",
             "missing": "gap",
             "output_kind": "handoff",
+            "producer": "job_codeql_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "codeql_observations",
+            "producer": "job_codeql_analysis",
+            "schema": "appsec-review/codeql-sarif-normalizer/3"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
             "producer": "job_cpp_compiled_analysis",
             "schema": "appsec-review/job-handoff/2"
           },
@@ -44120,6 +44363,36 @@
             "missing": "gap",
             "output_kind": "cpp_build_graph",
             "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "infer_observations",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_cpp_symbol_index",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clangd_symbols",
+            "producer": "job_cpp_symbol_index",
             "schema": "appsec-review/retrieval-index/2"
           },
           {
@@ -44264,6 +44537,26 @@
           },
           {
             "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_svf_alias_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "svf_alias_sets",
+            "producer": "job_svf_alias_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
             "availability": "required",
             "channel": "handoff",
             "coverage": "allow_partial",
@@ -44349,19 +44642,29 @@
           "job_dependency_intelligence",
           "job_security_tagging",
           "job_ci_configuration_analysis",
-          "job_evidence_collection"
+          "job_evidence_collection",
+          "job_code_graph_index",
+          "job_cpp_symbol_index",
+          "job_svf_alias_analysis",
+          "job_codeql_analysis",
+          "job_clang_static_analysis",
+          "job_cpp_compiled_analysis",
+          "job_binary_evidence_indexing",
+          "job_cbmc_analysis"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "0cfc91de88a191902b43e9f8859a6003102a71ba9188aad03dc21b0ae7cb3307",
+        "sha256": "dc262f1868d80c975f4fc3e6ec0d739b847493de863c68944b91ca2669bf5df8",
         "target_access": "accepted_evidence"
       },
       "dagster": {
         "declared_after": [
-          "job_owasp_control_assessment"
+          "job_owasp_control_assessment",
+          "job_cbmc_analysis"
         ],
         "dispatch": "review_graph",
         "enabled_after": [
-          "job_owasp_control_assessment"
+          "job_owasp_control_assessment",
+          "job_cbmc_analysis"
         ],
         "enabled_review_graph_member": true,
         "review_graph_member": true
@@ -44479,6 +44782,31 @@
         },
         {
           "artifacts": [
+            "data/jobs/job_threat_model_generation/attempts/*/artifacts/threat-model/exports/*.sarif.json"
+          ],
+          "authority": "routing_context",
+          "description": "OASIS SARIF 2.1.0 export of generated STRIDE threat-model candidate issues with source locations and CWE taxa.",
+          "disposition": "artifact_only",
+          "family": "threat_model",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "generated_sarif",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "generated model; routing context, not general retrieval evidence",
+          "required": false,
+          "route_gap": null,
+          "schema": "application/sarif+json;version=2.1.0",
+          "sensitivity": "internal",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
             "data/jobs/job_threat_model_generation/attempts/*/artifacts/threat-model/threat-model.json",
             "data/jobs/job_threat_model_generation/attempts/*/artifacts/threat-model/pieces/*/threat-model.json"
           ],
@@ -44554,6 +44882,34 @@
           "shard_suffixes": [],
           "step": "publication",
           "store": "retrieval"
+        },
+        {
+          "artifacts": [],
+          "authority": "routing_context",
+          "description": "Indexed STRIDE threat-model candidate observations for scanner correlation, retrieval queries and issue-pool lead intake.",
+          "disposition": "indexed",
+          "family": "scanner_findings",
+          "indexes": [
+            "observations"
+          ],
+          "mcp_tools": [
+            "find",
+            "query_precomputed",
+            "search"
+          ],
+          "output_kind": "threat_model_observations",
+          "query_route": "find/search index=observations; query_precomputed query_set=scanner_correlation",
+          "reason": null,
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/retrieval-index/2",
+          "sensitivity": "internal",
+          "shard_prefixes": [
+            "threat-model-"
+          ],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
         }
       ],
       "description": null,
@@ -44567,6 +44923,7 @@
         "emit_element_stride_threats": true,
         "emit_otm": true,
         "emit_piece_models": true,
+        "emit_sarif": true,
         "emit_svg": true,
         "emit_tm7": true,
         "enabled": true,
@@ -44622,7 +44979,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.assembly_dfd",
               "id": "assembly.dfd",
               "internal_tools": [],
-              "line": 361,
+              "line": 369,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44640,7 +44997,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.assembly_pieces",
               "id": "assembly.pieces",
               "internal_tools": [],
-              "line": 378,
+              "line": 386,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44664,7 +45021,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.declarations",
               "id": "facts.declarations",
               "internal_tools": [],
-              "line": 356,
+              "line": 364,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44682,7 +45039,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.interactions",
               "id": "facts.interactions",
               "internal_tools": [],
-              "line": 351,
+              "line": 359,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44700,7 +45057,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.structure",
               "id": "facts.structure",
               "internal_tools": [],
-              "line": 347,
+              "line": 355,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44722,7 +45079,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.load",
               "id": "load.accepted_inputs",
               "internal_tools": [],
-              "line": 308,
+              "line": 316,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44746,7 +45103,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.publish",
               "id": "publication.publish_handoff",
               "internal_tools": [],
-              "line": 481,
+              "line": 489,
               "pool": "lifecycle",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44764,7 +45121,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.render",
               "id": "publication.render",
               "internal_tools": [],
-              "line": 465,
+              "line": 473,
               "pool": "lifecycle",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44788,7 +45145,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.threats_enumerate",
               "id": "threats.enumerate",
               "internal_tools": [],
-              "line": 396,
+              "line": 404,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -44812,7 +45169,7 @@
               "handler": "appsec_review.jobs.job_threat_model_generation.job.build_job.<locals>.resolve",
               "id": "validation.resolve_citations",
               "internal_tools": [],
-              "line": 431,
+              "line": 439,
               "pool": "application",
               "settings": {},
               "source": "src/appsec_review/jobs/job_threat_model_generation/job.py",
@@ -47393,9 +47750,9 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "97f9b69a5fc809f29e9edd80b1f901557c5f8e2f60929703a870370e67a0a002",
+    "appsec-review.toml": "e4adaec7e8d7fc6419bf45586ee88ec42ed1b774fdef688beea07d92c119c0e0",
     "containers/catalog.toml": "ce886becab3e09d42219ed07f2a1d8facc9b65ad446c6b2daef59a426700c6e9",
-    "docs/intelligence-buckets.json": "e37b624ca9cd88a356e6fd1e00bcf931780dcc37f49907c70c5e8de0fb1f63b2",
+    "docs/intelligence-buckets.json": "af14891fcb433d396d1ddb3defd6084b194b93a3aabf5d5b60e7ee840b9b7cb8",
     "pipeline/guidance/registry.json": "aac3c836e00c0c8e2afb00b79fa7b58437de22f31a3c611224bcbc9d1a3408c6",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
@@ -47458,7 +47815,7 @@
     "src/appsec_review/config/image_builder_service.py": "a2cbaa1f748c630ba1816afc31a29de62494f4036cab087f0a2c4c9aa6148d3a",
     "src/appsec_review/config/image_pin_verification.py": "ebc74bd6cef04001bef7237939e73f72f585fe34f1328f4caadae845616a240a",
     "src/appsec_review/config/inference_review.py": "b08216697df488d31793393fa5b2e14de5fccca1e4521f2fc18b2820e4e84f39",
-    "src/appsec_review/config/loader.py": "33de5c3bc2e2e84f03227ed8dc19c546efd26e284f36fc71b667239520dd5f78",
+    "src/appsec_review/config/loader.py": "41da76e35fba4086e86d7d9823eb92ccc33de9c29ecc3cb032756fc6fc5de914",
     "src/appsec_review/config/native_dagster.py": "b1be8153fa77a1a565ceff7449adc5a2e01adc031ce356abaf50c0d26bbc3bb7",
     "src/appsec_review/config/native_engine.py": "b21229a3ffafb5e87e4f339b7b0e6dc3489ee6611bc06c348e310da09d189fab",
     "src/appsec_review/config/operational.py": "ae743a8280cf0853db18ec5a40fe11f9e389dcb547c640593c014ea029a9299c",
@@ -47535,7 +47892,7 @@
     "src/appsec_review/indexing/derive.py": "c718dbf76160fb443f230efed03a5174011f3ea86e82d3ceaa6b77f1f94a5050",
     "src/appsec_review/indexing/document_interfaces.py": "401d68cdc04c4b8884c75dbc7f0d5ad1c90ddf0f8f8a95e6329dc63f98cd1d15",
     "src/appsec_review/indexing/fts_worker.py": "8eea803658e3d7c88a6f552db09b65258a2fe803f8149c4f2da61db370f16e34",
-    "src/appsec_review/indexing/input_matrix.py": "ffb6964b91fc0adfed15917e9ba30ee5bd8e37c47e7cc0e71c01f955f43d6432",
+    "src/appsec_review/indexing/input_matrix.py": "6fde90ca84482a9488640659d9213277e2c3eba07f19814f024367058b769338",
     "src/appsec_review/indexing/inventory.py": "40714f5eab6f435a896531bb81ed38751a9d1db3850efb7eb11001034b8be872",
     "src/appsec_review/indexing/links.py": "2db02db580df32f0ba2fc6589ce744e3d6d0b828506446bd6c6c4da73d51ab9b",
     "src/appsec_review/indexing/matrix.py": "f5230dc7cef5a6c264cabf7598abd2a5926e0d2326f632bbac9e0a95ea9dad8c",
@@ -47561,7 +47918,7 @@
     "src/appsec_review/jobs/__init__.py": "fa204c0a8c018dea722fc544c0690911aa316cb72e6b03d0189414614242cb62",
     "src/appsec_review/jobs/accepted_review.py": "5d1351515dc0eee5e3a18b281d1b4082f0340476681df6232b018469ff604e0f",
     "src/appsec_review/jobs/artifact_kinds.py": "fd7d8f5d4d025e9d64d4c1632a2888f3d4c287e1b8bc309583c43a9be4aedd97",
-    "src/appsec_review/jobs/bound_artifacts.py": "a1dc9c5409d14abcdc81033049cc47376059a61effa70c69fff46ef0218f288e",
+    "src/appsec_review/jobs/bound_artifacts.py": "e726475478f423b1f3f5edbebeffd2e3c45389cfd67d3f68bedabe177a32b48d",
     "src/appsec_review/jobs/build_bookkeeping.py": "694acc4745068cba439a6d869ef639ce418b22ac616942c4d279e5707e5af18e",
     "src/appsec_review/jobs/build_discovery.py": "2293519323ef84c0b20d5623c8a1378bf9d3dcf6d3339061e6f1d61ecdd91d46",
     "src/appsec_review/jobs/build_iterations.py": "f68422691ea7c2eaa014e90631fc66e933598e16b2a3967248011fccd820bbd6",
@@ -47578,7 +47935,7 @@
     "src/appsec_review/jobs/component_ownership.py": "42748bca60e8c774cc8dcd93580f73f746fa5ab697b81f7ae1e17aaf66f3f5ac",
     "src/appsec_review/jobs/cpp_index_scopes.py": "545a58fedb8299fba3a8e4c7bde7de2157ed97f475a8fe5627e2eeb116fa7553",
     "src/appsec_review/jobs/cpp_seeded.py": "f03aedd4e6907c96bcc7e710507c6f8d473b293969783a2e9b0c9de9900ed390",
-    "src/appsec_review/jobs/decision_audit_inputs.py": "d2f886a460077aba5d8cc2b6724dbf7103f889efb8df5228956279619a55a392",
+    "src/appsec_review/jobs/decision_audit_inputs.py": "72328fd5203545beb55117348707089a50152126d7bcd53db3773eea7518121b",
     "src/appsec_review/jobs/delivery_scope.py": "892a97d9754eb01b4680146eee20b8c93c27f88e7f9bdf62b334c2c6337d9a46",
     "src/appsec_review/jobs/discovery_assignment.py": "910c365ab31f2e4c24fa9ea79def90934660a8c367daab650c9799645485358e",
     "src/appsec_review/jobs/engine_contracts.py": "74d239cd47e8f10e5099505246383e8862c9c58955072e82b042f0710c283a22",
@@ -47679,7 +48036,7 @@
     "src/appsec_review/jobs/job_detailed_finding_report/job.py": "909f81fa2ca761c7dc5d8301fa7b40d7e6a645bd98581f168fcac79d0d183192",
     "src/appsec_review/jobs/job_detailed_finding_report/settings.py": "a149e7bcff512a537cd14e625d5106bfd9c770678c49f9bb5b74507040cd6376",
     "src/appsec_review/jobs/job_document_issue_analysis/__init__.py": "e3bc474a66954c0e9699a7accf8e02c1ac505c2caecd7bf92781c7929831a1cf",
-    "src/appsec_review/jobs/job_document_issue_analysis/datasets.py": "b8f5b6e784040d2bfe0d1dae1123104c8390a5ec9ab30d4331261bf56f9fbca1",
+    "src/appsec_review/jobs/job_document_issue_analysis/datasets.py": "5fad01626ce1013d6632b4579fb485a65ded5124e0f3896407ce802f0b97e946",
     "src/appsec_review/jobs/job_document_issue_analysis/job.py": "d32919f0656492a4312217e38e4f348de2b30e849e593c4efe87ee69557145ea",
     "src/appsec_review/jobs/job_dossier_publication/__init__.py": "8def940a5d45905271521f85772625fdb078502fc35e501c4deea29aaa3561f2",
     "src/appsec_review/jobs/job_dossier_publication/datasets.py": "e7ce273f7db010ee5362c1a8be5831226ade3595474a3f8365d14e7c7a303236",
@@ -47714,7 +48071,7 @@
     "src/appsec_review/jobs/job_inference_security_review/__init__.py": "056c3c7d7e437b22762e7fe9b79d47560bf191833d6833acd2d2c6c8bd70da5a",
     "src/appsec_review/jobs/job_inference_security_review/audit.py": "c2d62d41ffc3c261c1121a6a003177d81171d7bde57bdd149e75a109070498e5",
     "src/appsec_review/jobs/job_inference_security_review/chains.py": "f112e3a1c671618662bfbecd67bab79468e5044b565c9bf3ac84b80bcadcbde5",
-    "src/appsec_review/jobs/job_inference_security_review/datasets.py": "872858017e0bc9bfacb671a44fd60ec94042ef109c998737df860166d0ad809c",
+    "src/appsec_review/jobs/job_inference_security_review/datasets.py": "9c560e167ba8a7181f398366133ac91392c621312ee2a2770036bd69ce9255bd",
     "src/appsec_review/jobs/job_inference_security_review/evidence_fulfillment.py": "c4e4b3639e63c6ecf27fc68a48b5854f5bdd463305eb8204c90e1d46114f748b",
     "src/appsec_review/jobs/job_inference_security_review/finding_paths.py": "27f549dde6985329f0357a74d898488162188a2cc2fcd54c09a3a69818cfa1aa",
     "src/appsec_review/jobs/job_inference_security_review/job.py": "1efb910c4507a55b185800828174aae1bc3872a64480c50062dc1e608f968626",
@@ -47809,13 +48166,13 @@
     "src/appsec_review/jobs/job_remediation_validation/static_validator.py": "0cf426586da7af5479575478c5eead282c1c09c032a3ed41cc17422fdeed8abc",
     "src/appsec_review/jobs/job_remediation_validation/workspace.py": "e207c3ec33b19a251c5ed0b18a4200e174b0d55e2efc67093de790e96c24dcb3",
     "src/appsec_review/jobs/job_review_data_indexing/__init__.py": "243c1472b698aed19a118291be135e69f5673485d8fe8816051e25150fbc2f7d",
-    "src/appsec_review/jobs/job_review_data_indexing/datasets.py": "a9ed2436c22ca43ad90f5ed87c6459377258d0c2b0457e04cd2970a6a43cddb5",
+    "src/appsec_review/jobs/job_review_data_indexing/datasets.py": "347d1ce93b6a7b87dbb221aa45e2f747bbf68ccda496cfe939cd4c0379776e23",
     "src/appsec_review/jobs/job_review_data_indexing/job.py": "26c3aeec986de7717e2dd6f2658ba5b3bc69170472c82ac9c7e8416e0e9654f9",
     "src/appsec_review/jobs/job_review_intake/__init__.py": "863e4573f521f8e5e5b5637625050398bc540b3a8bceb1112c2fc34c7e24517e",
     "src/appsec_review/jobs/job_review_intake/datasets.py": "b814fe373bd8496e4e5ac8c79958995ffd3c543827ce50eb41c4edbdcd33e684",
     "src/appsec_review/jobs/job_review_intake/job.py": "03744f205cf2c336b39a88bdd518ec31549fb51e94679bccb9c088905c5c1c18",
     "src/appsec_review/jobs/job_review_package_assembly/__init__.py": "e3bc474a66954c0e9699a7accf8e02c1ac505c2caecd7bf92781c7929831a1cf",
-    "src/appsec_review/jobs/job_review_package_assembly/datasets.py": "4189ce9fdc10a07d0f562607d91b90fff19d1e167a3df940b2cdf6f7612e79f7",
+    "src/appsec_review/jobs/job_review_package_assembly/datasets.py": "b1d7084e56bc63888ac3da8e4cf23d4ef89fe372196da3f8859dc6ffe98c950a",
     "src/appsec_review/jobs/job_review_package_assembly/job.py": "3f1649604b0a4bbe5fcdc512ddca7749555aa7ef31cec27c83712811da8526b3",
     "src/appsec_review/jobs/job_review_prioritization/__init__.py": "fe92de42e4c04fa11711d5e50cfa5be5320a1a18905e83c0cf45551911b8de82",
     "src/appsec_review/jobs/job_review_prioritization/complexity.py": "cda6424005d44411f7cd0f77983fd3602465836d86f3abf0c15c04e437bae042",
@@ -47902,8 +48259,9 @@
     "src/appsec_review/jobs/job_third_party_data_sync/steps/osv_sync/__init__.py": "636f07a2972d2efbcc67456ef7ff2a33c6147ed2a66a4302ff625bf000076b42",
     "src/appsec_review/jobs/job_third_party_data_sync/steps/osv_sync/feed.py": "777dd9e28e8e212be43292e36fe8bc1b4ea77251f65d5d398e20ca50e0fbe333",
     "src/appsec_review/jobs/job_threat_model_generation/__init__.py": "04367cec3111ea05ea3dfd33bb8dc95263531276f74ebeb61faa198f97398cd4",
-    "src/appsec_review/jobs/job_threat_model_generation/datasets.py": "afb594dac7373197bc13a69b2fa17ca9e91c723d47ff6d2982de6de9030ab126",
-    "src/appsec_review/jobs/job_threat_model_generation/job.py": "7acd96a7ca9a8aafdd5285ac3fe09454bff6637d9a6206c33a4e8f1e73977c4b",
+    "src/appsec_review/jobs/job_threat_model_generation/datasets.py": "cab0affc1f81d58dd59fc23c2f4e461bed80c5d785e1765094ed8c9e63ca213a",
+    "src/appsec_review/jobs/job_threat_model_generation/job.py": "19b185d9eb1eab0e65f628609de6c5693c33c524ecf4340a4830e191d1d97f4f",
+    "src/appsec_review/jobs/job_threat_model_generation/observations.py": "74fe7243d51b31b13222834e26022a949f46a816d8ff640d8035f38d11c95dc2",
     "src/appsec_review/jobs/job_threat_model_report/__init__.py": "af1c4e2667bf33e9d7a9bc41acf0436b56bd79f4bd59995f130e51225cef4f0d",
     "src/appsec_review/jobs/job_threat_model_report/contracts.py": "ebb710011f239b713be3e2f161909625bacb08850df8e99e178689d09f522d97",
     "src/appsec_review/jobs/job_threat_model_report/datasets.py": "c599d5b087cdc1c62bfae8ac6c9a535480f76fdff15344c8044133baca50e435",
@@ -48114,7 +48472,7 @@
     "src/appsec_review/review/independence.py": "7c89ff78f464b1fa88a3a3bb5fff33b125ae8d6c15d29795b09bc3489289b14e",
     "src/appsec_review/review/judge.py": "c8dba974766ba6f5b23cd9d645eb0144e7ebf0afe60b898ea17b5a73cd955a5e",
     "src/appsec_review/review/labels.py": "623a792bfac7d2fd004ad8142e837a50f177b69cde00da7d374dc91edf059527",
-    "src/appsec_review/review/lead_families.py": "403e31782d8d99c41b80024a455dca6ca9ef26bed4845586cc1ddc11711dce21",
+    "src/appsec_review/review/lead_families.py": "506494a479e8ecef696576bb263b05c69f162af3ca49000add0f5e541135528e",
     "src/appsec_review/review/lead_filters.py": "65bd9675f7ae3873af91e88a79a7825a53940ce5ecb7850789900d8e68116bf3",
     "src/appsec_review/review/lead_triage.py": "a2e408f83805ebff0b8b6865d385eda63e1e35fe4053a1d477bce6537a8d076c",
     "src/appsec_review/review/lead_triage_settings.py": "3d9620cb2eda8c37e64bae9e360d88af7ffb5bb7361ccd0170f2a248a5a8d39a",
@@ -48132,7 +48490,7 @@
     "src/appsec_review/review/references.py": "5e8b6ec1191f393cec79c4ce02a0181e10bb4c330dd00ec736ee99a76f22410a",
     "src/appsec_review/review/result_cache.py": "dc8f7daa923c3a9f45410ad5f2d62baadd47a3fa53a057c09ef4dc99c638a787",
     "src/appsec_review/review/schemas.py": "5c5b1668bd59c4b2fa6c128c41352bd98949afbdd6b80dc6fc3851c0161ca0da",
-    "src/appsec_review/review/scope.py": "046fa6ae6c787626bf3c07c2cb76b3ecbcc1ef2b6d5e5d53f0eaa6a3a6a95583",
+    "src/appsec_review/review/scope.py": "a34dab772124fd399de6d55a3864d62dad34b1d1a039a9954d5a434eb5478b23",
     "src/appsec_review/review/scoring/__init__.py": "6560b8357cae22111c98f0bc18dd358947964867b65cbc323bfdbd5f2e85becf",
     "src/appsec_review/review/scoring/application_matrix.py": "ed620dd1e47410ac0eacc4baaa1db20223473e7087a95d8899b45de1d5600e37",
     "src/appsec_review/review/scoring/application_matrix_v3.py": "805c91c3cb32c30f2e1d90d7d9f36d2166537231471475815b6b0396d1126c1f",
@@ -48156,7 +48514,7 @@
     "src/appsec_review/review/slicing/strategies/svf.py": "3d6865ce7daddfca5a6d81502db837211f574bceb89779f49d1e7db817cc2956",
     "src/appsec_review/review/slicing/strategies/tree_sitter.py": "e5e7e1eef911424fef6c01519ba1c6f52dcb04577b9514579e924073743d68d2",
     "src/appsec_review/review/teams.py": "5233be4f379f6b2ccf5c8f4554640adffda36c0950428dfd670120e61cbe06ab",
-    "src/appsec_review/review/tool_rules.py": "1d2d089a298f4d1fefa223e342705d662f60e7499a3bb9e3e2f545f8e0f33450",
+    "src/appsec_review/review/tool_rules.py": "f9aad1c90640820582333e55815ed8c4a8a44e5c5a4de03478bb823bec077f0c",
     "src/appsec_review/review/units.py": "6bc8ec186517fbfa3e9235ecd8b258ae3f56379f1c4aa9edc032a9f289b48bf7",
     "src/appsec_review/review/warrants.py": "39bd6a8f4a834c7b5018ed61a6820b43948e3faf4b7ef70d56455d839e3b9d3c",
     "src/appsec_review/review/worker_competence.py": "d9a42bdc76c469c18e78c81701760e0aa38eb6b4fd97af2996e22a094096af81",
@@ -48234,20 +48592,21 @@
     "src/appsec_review/target_acquisition/review_exports.py": "624a6ed2c20da6118c9c273fb31a6e60987bba04843a246e512ceb5bee7d253f",
     "src/appsec_review/target_acquisition/safety.py": "0f17c434d95aeb9af6b00847c6c9961aa42ec670c4930b80760235d69baafdbd",
     "src/appsec_review/threat_model/__init__.py": "4018d10e59da68ca00cfd8c2510a01ceb8bf59669258b20ef15bcb126b751eee",
-    "src/appsec_review/threat_model/assemble.py": "0adac5c2bd37b4a5a4f5261d3400757fb756b844342cd708ce501c8adf0edb7e",
+    "src/appsec_review/threat_model/assemble.py": "6bb13281109e7880c2d172819b7e860d662c8b641d04aedadf775e614918c154",
     "src/appsec_review/threat_model/codec.py": "2988c4faf4275bea58384091c4bbdf36df2bc387a070f7823a71b2d4170100a0",
     "src/appsec_review/threat_model/contract.py": "0c32dfb60016c8ff0ff6dbfa01828eaf0217cd501f75938eacc6596d31192c92",
     "src/appsec_review/threat_model/documents.py": "f6af4a61b0bf6c43c1d27a5a6be35bbd324dd75047dd4c50cee88b44405e7864",
-    "src/appsec_review/threat_model/index_view.py": "1c8bae4a6517032e62bcc33711ec2d4522c0277652c254ab9e92b0fe638f56cf",
+    "src/appsec_review/threat_model/index_view.py": "19653108e54b43b54cd2401316f42b77ec7fbd2208fcec5ded9b39f3abe2dbd8",
     "src/appsec_review/threat_model/lanes/__init__.py": "5f80dae69f37fe5c9dabea73255be258e89a443c22087ddf15ab96bcb6c8904f",
-    "src/appsec_review/threat_model/lanes/declarations.py": "dc8b41fa22f17b4d77aa540deac8ed94d36381f779593de61e851fe38c8cca32",
-    "src/appsec_review/threat_model/lanes/interactions.py": "59b0220e22bf89e09a31846b6b48dc8116332744f9b155a4fd2f7204a86c78b2",
+    "src/appsec_review/threat_model/lanes/declarations.py": "7470f35d2ef0b18b08942f3105bd72a15a07979b1f2c82b9c3ac0e4c2cd17c43",
+    "src/appsec_review/threat_model/lanes/interactions.py": "c6238d28c6ac32a8b5533d881819d757fe86e5b32874b2a590256bd4ad6c4cfc",
     "src/appsec_review/threat_model/lanes/structure.py": "726739be7bf5864b5f65f1d40414ad3888dec38fe56f39569fd5a957c526c8f2",
     "src/appsec_review/threat_model/layout.py": "67b199a163c2e9210539d566f6e98fe250d541fdff0de13eb876cd2c62788645",
     "src/appsec_review/threat_model/otm.py": "e1b32a10ef5c4ec438cd84cd4f936801a5e1b255968fa70b82891a47ab2d17f0",
-    "src/appsec_review/threat_model/pieces.py": "5fa9c72bacd9f9c53dc73727d0294cc445523b8e83714ab8817252b95595cba5",
+    "src/appsec_review/threat_model/pieces.py": "65c9866696a904d89e5fa8bdef14a8cf2f6710e9d47bfd9c1c13ca1a0b6cc48a",
     "src/appsec_review/threat_model/reference.py": "e6237f75232428512ed2c3a9b8dedb81fd92818885d1b899ecee250c7e3ef2c3",
     "src/appsec_review/threat_model/render.py": "e4f6af787cdd9edd9c9777973ffc69452383984a55045ed41e7129e1aac90af9",
+    "src/appsec_review/threat_model/sarif.py": "0976d13ce49942c36051db4718ff618e3edd3a851ce4975b565818b052238feb",
     "src/appsec_review/threat_model/schemas.py": "3e0c7d806cfa5c048169e70be46d9d403967cdddfefe3f9510564f2b0e5cd958",
     "src/appsec_review/threat_model/svg.py": "aa32ca0b6295866251720f96b4a8ed5965d7705f28839cc1a9cf5418e8053b41",
     "src/appsec_review/threat_model/threats.py": "855c9ae552e9ac9fdd65d7035fbe22b6d22afc428636c501a45917410ea49168",

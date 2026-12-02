@@ -555,7 +555,7 @@ THREAT_MODEL_BOUNDS = (
 )
 THREAT_MODEL_SWITCHES = (
     "emit_element_stride_threats", "emit_piece_models", "emit_tm7", "emit_otm", "emit_svg",
-    "require_deployment_inventory",
+    "emit_sarif", "require_deployment_inventory",
 )
 # Admission-ledger reservation of the index-reading lanes: (minimum, maximum) per key.
 THREAT_MODEL_RESERVATION = {"cpu": (1, 256), "memory_mb": (1, 1024 * 1024), "io_slots": (0, 256),
@@ -608,6 +608,7 @@ class ThreatModelSettings:
     emit_tm7: bool = True
     emit_otm: bool = True
     emit_svg: bool = True
+    emit_sarif: bool = True
     require_deployment_inventory: bool = False
 
     @property

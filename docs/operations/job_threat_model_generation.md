@@ -37,16 +37,16 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L361) |
-| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L378) |
-| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L356) |
-| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L351) |
-| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L347) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L308) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L481) |
-| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L465) |
-| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L396) |
-| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L431) |
+| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L369) |
+| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L386) |
+| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L364) |
+| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L359) |
+| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L355) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L316) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L489) |
+| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L473) |
+| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L404) |
+| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L439) |
 
 ### Accepted input declarations
 
@@ -55,13 +55,22 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_artifact_indexing` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_artifact_indexing` | `artifact_catalog` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_artifact_indexing` | `artifact_relationships` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_binary_evidence_indexing` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_binary_evidence_indexing` | `binary_functions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_ci_configuration_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_ci_configuration_analysis` | `ci_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_ci_configuration_analysis` | `ci_findings` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_clang_static_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_code_graph_index` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_code_graph_index` | `code_graph_facts` | `appsec-review/graph-fact/1` | handoff | optional | gap |
+| `job_codeql_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | handoff | optional | gap |
 | `job_cpp_compiled_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_cpp_symbol_index` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_cpp_symbol_index` | `clangd_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_dependency_intelligence` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_dependency_intelligence` | `native_spdx` | `SPDX-2.3` | handoff | optional | gap |
 | `job_dependency_intelligence` | `dependency_context` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
@@ -76,6 +85,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_security_tagging` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | handoff | optional | gap |
+| `job_svf_alias_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_svf_alias_analysis` | `svf_alias_sets` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
 | `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
@@ -93,9 +104,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `generated_model_evidence` | `publication` | `appsec-review/generated-model-evidence/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_model_views` | `publication` | `text/markdown` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_otm` | `publication` | `otm/0.2.0` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `generated_sarif` | `publication` | `application/sarif+json;version=2.1.0` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_threat_model` | `publication` | `appsec-review/generated-threat-model/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_tm7` | `publication` | `application/xml+tm7` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `threat_model_documents` | `publication` | `appsec-review/threat-model-generation/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `threat_model_observations` | `publication` | `appsec-review/retrieval-index/2` | indexed | `observations` | `find`, `query_precomputed`, `search` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -116,7 +129,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_owasp_control_assessment`.
+Declared predecessors: `job_owasp_control_assessment`, `job_cbmc_analysis`.
 
 ### Declared dataflow
 
@@ -138,151 +151,206 @@ flowchart LR
   input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
-  producer3["job_ci_configuration_analysis"]
+  producer3["job_binary_evidence_indexing"]
   input3["handoff"]
   input_schema3["appsec-review/job-handoff/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_ci_configuration_analysis"]
-  input4["ci_observations"]
+  producer4["job_binary_evidence_indexing"]
+  input4["binary_functions"]
   input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_ci_configuration_analysis"]
-  input5["ci_findings"]
-  input_schema5["appsec-review/retrieval-index/2"]
+  input5["handoff"]
+  input_schema5["appsec-review/job-handoff/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
-  producer6["job_code_graph_index"]
-  input6["handoff"]
-  input_schema6["appsec-review/job-handoff/2"]
+  producer6["job_ci_configuration_analysis"]
+  input6["ci_observations"]
+  input_schema6["appsec-review/retrieval-index/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_code_graph_index"]
-  input7["code_graph_facts"]
-  input_schema7["appsec-review/graph-fact/1"]
+  producer7["job_ci_configuration_analysis"]
+  input7["ci_findings"]
+  input_schema7["appsec-review/retrieval-index/2"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_cpp_compiled_analysis"]
+  producer8["job_clang_static_analysis"]
   input8["handoff"]
   input_schema8["appsec-review/job-handoff/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_cpp_compiled_analysis"]
-  input9["cpp_build_graph"]
+  producer9["job_clang_static_analysis"]
+  input9["clang_static_observations"]
   input_schema9["appsec-review/retrieval-index/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_dependency_intelligence"]
+  producer10["job_code_graph_index"]
   input10["handoff"]
   input_schema10["appsec-review/job-handoff/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_dependency_intelligence"]
-  input11["native_spdx"]
-  input_schema11["SPDX-2.3"]
+  producer11["job_code_graph_index"]
+  input11["code_graph_facts"]
+  input_schema11["appsec-review/graph-fact/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_dependency_intelligence"]
-  input12["dependency_context"]
-  input_schema12["appsec-review/retrieval-index/2"]
+  producer12["job_codeql_analysis"]
+  input12["handoff"]
+  input_schema12["appsec-review/job-handoff/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
-  producer13["job_evidence_collection"]
-  input13["handoff"]
-  input_schema13["appsec-review/job-handoff/2"]
+  producer13["job_codeql_analysis"]
+  input13["codeql_observations"]
+  input_schema13["appsec-review/codeql-sarif-normalizer/3"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_evidence_collection"]
-  input14["static_tool_observations"]
-  input_schema14["appsec-review/retrieval-index/2"]
+  producer14["job_cpp_compiled_analysis"]
+  input14["handoff"]
+  input_schema14["appsec-review/job-handoff/2"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
-  producer15["job_language_build"]
-  input15["handoff"]
-  input_schema15["appsec-review/job-handoff/2"]
+  producer15["job_cpp_compiled_analysis"]
+  input15["cpp_build_graph"]
+  input_schema15["appsec-review/retrieval-index/2"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
-  producer16["job_language_build"]
-  input16["build_actions"]
+  producer16["job_cpp_compiled_analysis"]
+  input16["infer_observations"]
   input_schema16["appsec-review/retrieval-index/2"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
-  producer17["job_owasp_control_assessment"]
+  producer17["job_cpp_symbol_index"]
   input17["handoff"]
   input_schema17["appsec-review/job-handoff/2"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_owasp_control_assessment"]
-  input18["owasp_workbench"]
-  input_schema18["appsec-review/owasp-index-shard/1"]
+  producer18["job_cpp_symbol_index"]
+  input18["clangd_symbols"]
+  input_schema18["appsec-review/retrieval-index/2"]
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
-  producer19["job_owasp_control_assessment"]
-  input19["owasp_control_gaps"]
-  input_schema19["appsec-review/owasp-control-gap/1"]
+  producer19["job_dependency_intelligence"]
+  input19["handoff"]
+  input_schema19["appsec-review/job-handoff/2"]
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
-  producer20["job_review_prioritization"]
-  input20["handoff"]
-  input_schema20["appsec-review/job-handoff/2"]
+  producer20["job_dependency_intelligence"]
+  input20["native_spdx"]
+  input_schema20["SPDX-2.3"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
-  producer21["job_review_prioritization"]
-  input21["priority_items"]
+  producer21["job_dependency_intelligence"]
+  input21["dependency_context"]
   input_schema21["appsec-review/retrieval-index/2"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
-  producer22["job_security_tagging"]
+  producer22["job_evidence_collection"]
   input22["handoff"]
   input_schema22["appsec-review/job-handoff/2"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
-  producer23["job_security_tagging"]
-  input23["tag_assignments"]
-  input_schema23["appsec-review/tag-assignment/1"]
+  producer23["job_evidence_collection"]
+  input23["static_tool_observations"]
+  input_schema23["appsec-review/retrieval-index/2"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
-  producer24["job_target_catalog"]
+  producer24["job_language_build"]
   input24["handoff"]
   input_schema24["appsec-review/job-handoff/2"]
   producer24 --> input24 --> job
   input24 -. schema .-> input_schema24
-  producer25["job_target_catalog"]
-  input25["source_files"]
+  producer25["job_language_build"]
+  input25["build_actions"]
   input_schema25["appsec-review/retrieval-index/2"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
-  producer26["job_target_catalog"]
-  input26["declaration_symbols"]
-  input_schema26["appsec-review/retrieval-index/2"]
+  producer26["job_owasp_control_assessment"]
+  input26["handoff"]
+  input_schema26["appsec-review/job-handoff/2"]
   producer26 --> input26 --> job
   input26 -. schema .-> input_schema26
-  producer27["job_target_catalog"]
-  input27["components"]
-  input_schema27["appsec-review/retrieval-index/2"]
+  producer27["job_owasp_control_assessment"]
+  input27["owasp_workbench"]
+  input_schema27["appsec-review/owasp-index-shard/1"]
   producer27 --> input27 --> job
   input27 -. schema .-> input_schema27
-  producer28["job_target_catalog"]
-  input28["target_documents"]
-  input_schema28["appsec-review/retrieval-index/2"]
+  producer28["job_owasp_control_assessment"]
+  input28["owasp_control_gaps"]
+  input_schema28["appsec-review/owasp-control-gap/1"]
   producer28 --> input28 --> job
   input28 -. schema .-> input_schema28
-  producer29["job_target_catalog"]
-  input29["build_units"]
-  input_schema29["appsec-review/retrieval-index/2"]
+  producer29["job_review_prioritization"]
+  input29["handoff"]
+  input_schema29["appsec-review/job-handoff/2"]
   producer29 --> input29 --> job
   input29 -. schema .-> input_schema29
-  producer30["job_tree_sitter_ast"]
-  input30["handoff"]
-  input_schema30["appsec-review/job-handoff/2"]
+  producer30["job_review_prioritization"]
+  input30["priority_items"]
+  input_schema30["appsec-review/retrieval-index/2"]
   producer30 --> input30 --> job
   input30 -. schema .-> input_schema30
-  producer31["job_tree_sitter_ast"]
-  input31["tree_sitter_ast"]
-  input_schema31["appsec-review/tree-sitter-normalizer/1"]
+  producer31["job_security_tagging"]
+  input31["handoff"]
+  input_schema31["appsec-review/job-handoff/2"]
   producer31 --> input31 --> job
   input31 -. schema .-> input_schema31
+  producer32["job_security_tagging"]
+  input32["tag_assignments"]
+  input_schema32["appsec-review/tag-assignment/1"]
+  producer32 --> input32 --> job
+  input32 -. schema .-> input_schema32
+  producer33["job_svf_alias_analysis"]
+  input33["handoff"]
+  input_schema33["appsec-review/job-handoff/2"]
+  producer33 --> input33 --> job
+  input33 -. schema .-> input_schema33
+  producer34["job_svf_alias_analysis"]
+  input34["svf_alias_sets"]
+  input_schema34["appsec-review/retrieval-index/2"]
+  producer34 --> input34 --> job
+  input34 -. schema .-> input_schema34
+  producer35["job_target_catalog"]
+  input35["handoff"]
+  input_schema35["appsec-review/job-handoff/2"]
+  producer35 --> input35 --> job
+  input35 -. schema .-> input_schema35
+  producer36["job_target_catalog"]
+  input36["source_files"]
+  input_schema36["appsec-review/retrieval-index/2"]
+  producer36 --> input36 --> job
+  input36 -. schema .-> input_schema36
+  producer37["job_target_catalog"]
+  input37["declaration_symbols"]
+  input_schema37["appsec-review/retrieval-index/2"]
+  producer37 --> input37 --> job
+  input37 -. schema .-> input_schema37
+  producer38["job_target_catalog"]
+  input38["components"]
+  input_schema38["appsec-review/retrieval-index/2"]
+  producer38 --> input38 --> job
+  input38 -. schema .-> input_schema38
+  producer39["job_target_catalog"]
+  input39["target_documents"]
+  input_schema39["appsec-review/retrieval-index/2"]
+  producer39 --> input39 --> job
+  input39 -. schema .-> input_schema39
+  producer40["job_target_catalog"]
+  input40["build_units"]
+  input_schema40["appsec-review/retrieval-index/2"]
+  producer40 --> input40 --> job
+  input40 -. schema .-> input_schema40
+  producer41["job_tree_sitter_ast"]
+  input41["handoff"]
+  input_schema41["appsec-review/job-handoff/2"]
+  producer41 --> input41 --> job
+  input41 -. schema .-> input_schema41
+  producer42["job_tree_sitter_ast"]
+  input42["tree_sitter_ast"]
+  input_schema42["appsec-review/tree-sitter-normalizer/1"]
+  producer42 --> input42 --> job
+  input42 -. schema .-> input_schema42
   output0["generated_dfd"]
   output_schema0["appsec-review/generated-dfd/1"]
   job --> output0
@@ -299,18 +367,26 @@ flowchart LR
   output_schema3["otm/0.2.0"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["generated_threat_model"]
-  output_schema4["appsec-review/generated-threat-model/1"]
+  output4["generated_sarif"]
+  output_schema4["application/sarif+json;version=2.1.0"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["generated_tm7"]
-  output_schema5["application/xml+tm7"]
+  output5["generated_threat_model"]
+  output_schema5["appsec-review/generated-threat-model/1"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["threat_model_documents"]
-  output_schema6["appsec-review/threat-model-generation/1"]
+  output6["generated_tm7"]
+  output_schema6["application/xml+tm7"]
   job --> output6
   output6 -. schema .-> output_schema6
+  output7["threat_model_documents"]
+  output_schema7["appsec-review/threat-model-generation/1"]
+  job --> output7
+  output7 -. schema .-> output_schema7
+  output8["threat_model_observations"]
+  output_schema8["appsec-review/retrieval-index/2"]
+  job --> output8
+  output8 -. schema .-> output_schema8
 ```
 
 <!-- generated:end -->

@@ -1552,10 +1552,12 @@ def _select_threat_boundaries(shards: ShardSet) -> tuple[Mapping[str, Any], ...]
     # Citation resolution depends on which admitted producer shards are available, not only
     # the generated document bytes. Include those identities in the derived-shard fingerprint.
     return shards.select(job=(
-        CATALOG, "job_artifact_indexing", "job_language_build", "job_cpp_compiled_analysis",
-        "job_code_graph_index", "job_tree_sitter_ast", "job_review_prioritization",
-        "job_dependency_intelligence", "job_security_tagging", "job_ci_configuration_analysis",
-        "job_evidence_collection", "job_owasp_control_assessment",
+        CATALOG, "job_artifact_indexing", "job_binary_evidence_indexing", "job_language_build",
+        "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_svf_alias_analysis",
+        "job_clang_static_analysis", "job_codeql_analysis", "job_code_graph_index",
+        "job_tree_sitter_ast", "job_review_prioritization", "job_dependency_intelligence",
+        "job_security_tagging", "job_ci_configuration_analysis", "job_evidence_collection",
+        "job_owasp_control_assessment", "job_threat_model_generation",
     ))
 
 

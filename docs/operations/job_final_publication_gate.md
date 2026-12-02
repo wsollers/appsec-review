@@ -82,6 +82,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_post_build_security_assessment` | `build_security` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -340,6 +342,16 @@ flowchart LR
   input_schema44["appsec-review/retrieval-index/2"]
   producer44 --> input44 --> job
   input44 -. schema .-> input_schema44
+  producer45["job_threat_model_generation"]
+  input45["handoff"]
+  input_schema45["appsec-review/job-handoff/2"]
+  producer45 --> input45 --> job
+  input45 -. schema .-> input_schema45
+  producer46["job_threat_model_generation"]
+  input46["threat_model_observations"]
+  input_schema46["appsec-review/retrieval-index/2"]
+  producer46 --> input46 --> job
+  input46 -. schema .-> input_schema46
   output0["publication_gate_decisions"]
   output_schema0["appsec-review/final-publication-gate/2"]
   job --> output0

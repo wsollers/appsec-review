@@ -54,6 +54,9 @@ from appsec_review.runtime.contracts import (
 )
 
 from appsec_review.jobs.job_cbmc_analysis.datasets import DATASETS as CBMC_DATASETS
+from appsec_review.jobs.job_threat_model_generation.datasets import (
+    DATASETS as THREAT_MODEL_GENERATION_DATASETS,
+)
 from appsec_review.jobs.job_threat_model_report.datasets import DATASETS as THREAT_MODEL_REPORT_DATASETS
 from appsec_review.runtime.contracts import accepted_inputs
 
@@ -375,22 +378,11 @@ CONTRACT = JobContract(
                          "appsec-review/retrieval-index/2", authority=EvidenceAuthority.PRODUCER_EVIDENCE),
         InputRequirement("job_test_coverage", "test_coverage_handoff",
                          "appsec-review/test-coverage-handoff/1", authority=EvidenceAuthority.PRODUCER_EVIDENCE),
-        InputRequirement("job_threat_model_generation", "handoff", "appsec-review/job-handoff/2",
-                         authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "generated_dfd",
-                         "appsec-review/generated-dfd/1", authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "generated_threat_model",
-                         "appsec-review/generated-threat-model/1", authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "generated_model_evidence",
-                         "appsec-review/generated-model-evidence/1", authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "generated_model_views",
-                         "text/markdown", authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "generated_tm7",
-                         "application/xml+tm7", authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "generated_otm",
-                         "otm/0.2.0", authority=EvidenceAuthority.ROUTING_CONTEXT),
-        InputRequirement("job_threat_model_generation", "threat_model_documents",
-                         "appsec-review/threat-model-generation/1", authority=EvidenceAuthority.ROUTING_CONTEXT),
+        *accepted_inputs(
+            "job_threat_model_generation",
+            THREAT_MODEL_GENERATION_DATASETS,
+            authority=EvidenceAuthority.ROUTING_CONTEXT,
+        ),
         InputRequirement("job_tree_sitter_ast", "handoff", "appsec-review/job-handoff/2",
                          authority=EvidenceAuthority.PRODUCER_EVIDENCE),
         InputRequirement("job_tree_sitter_ast", "tree_sitter_ast",

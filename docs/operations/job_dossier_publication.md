@@ -84,6 +84,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_security_tagging` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | handoff | optional | gap |
+| `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
@@ -382,156 +384,166 @@ flowchart LR
   input_schema46["appsec-review/tag-assignment/1"]
   producer46 --> input46 --> job
   input46 -. schema .-> input_schema46
-  producer47["job_review_data_indexing"]
+  producer47["job_threat_model_generation"]
   input47["handoff"]
   input_schema47["appsec-review/job-handoff/2"]
   producer47 --> input47 --> job
   input47 -. schema .-> input_schema47
-  producer48["job_review_data_indexing"]
-  input48["cross_domain_links"]
+  producer48["job_threat_model_generation"]
+  input48["threat_model_observations"]
   input_schema48["appsec-review/retrieval-index/2"]
   producer48 --> input48 --> job
   input48 -. schema .-> input_schema48
   producer49["job_review_data_indexing"]
-  input49["precomputed_products"]
-  input_schema49["appsec-review/retrieval-index/2"]
+  input49["handoff"]
+  input_schema49["appsec-review/job-handoff/2"]
   producer49 --> input49 --> job
   input49 -. schema .-> input_schema49
-  producer50["job_inference_security_review"]
-  input50["handoff"]
-  input_schema50["appsec-review/job-handoff/2"]
+  producer50["job_review_data_indexing"]
+  input50["cross_domain_links"]
+  input_schema50["appsec-review/retrieval-index/2"]
   producer50 --> input50 --> job
   input50 -. schema .-> input_schema50
-  producer51["job_inference_security_review"]
-  input51["accepted_scope"]
-  input_schema51["appsec-review/inference-review-accepted-scope/1"]
+  producer51["job_review_data_indexing"]
+  input51["precomputed_products"]
+  input_schema51["appsec-review/retrieval-index/2"]
   producer51 --> input51 --> job
   input51 -. schema .-> input_schema51
   producer52["job_inference_security_review"]
-  input52["lead_triage"]
-  input_schema52["application/json"]
+  input52["handoff"]
+  input_schema52["appsec-review/job-handoff/2"]
   producer52 --> input52 --> job
   input52 -. schema .-> input_schema52
   producer53["job_inference_security_review"]
-  input53["review_packages"]
-  input_schema53["appsec-review/review-package/7"]
+  input53["accepted_scope"]
+  input_schema53["appsec-review/inference-review-accepted-scope/1"]
   producer53 --> input53 --> job
   input53 -. schema .-> input_schema53
   producer54["job_inference_security_review"]
-  input54["review_cells"]
-  input_schema54["appsec-review/cell-attempt-receipt/1"]
+  input54["lead_triage"]
+  input_schema54["application/json"]
   producer54 --> input54 --> job
   input54 -. schema .-> input_schema54
   producer55["job_inference_security_review"]
-  input55["claim_ledger"]
-  input_schema55["appsec-review/ledger-event/1"]
+  input55["review_packages"]
+  input_schema55["appsec-review/review-package/7"]
   producer55 --> input55 --> job
   input55 -. schema .-> input_schema55
   producer56["job_inference_security_review"]
-  input56["attack_chains"]
-  input_schema56["appsec-review/attack-chain-manifest/1"]
+  input56["review_cells"]
+  input_schema56["appsec-review/cell-attempt-receipt/1"]
   producer56 --> input56 --> job
   input56 -. schema .-> input_schema56
   producer57["job_inference_security_review"]
-  input57["scores_and_findings"]
-  input_schema57["appsec-review/finding-package/2"]
+  input57["claim_ledger"]
+  input_schema57["appsec-review/ledger-event/1"]
   producer57 --> input57 --> job
   input57 -. schema .-> input_schema57
   producer58["job_inference_security_review"]
-  input58["review_audit_metadata"]
-  input_schema58["appsec-review/review-audit-publication/1"]
+  input58["attack_chains"]
+  input_schema58["appsec-review/attack-chain-manifest/1"]
   producer58 --> input58 --> job
   input58 -. schema .-> input_schema58
   producer59["job_inference_security_review"]
-  input59["review_decision_audit"]
-  input_schema59["appsec-review/review-audit-manifest/1"]
+  input59["scores_and_findings"]
+  input_schema59["appsec-review/finding-package/2"]
   producer59 --> input59 --> job
   input59 -. schema .-> input_schema59
   producer60["job_inference_security_review"]
-  input60["review_decisions"]
-  input_schema60["appsec-review/review-decision/1"]
+  input60["review_audit_metadata"]
+  input_schema60["appsec-review/review-audit-publication/1"]
   producer60 --> input60 --> job
   input60 -. schema .-> input_schema60
   producer61["job_inference_security_review"]
-  input61["review_verification_coverage"]
-  input_schema61["appsec-review/verification-coverage/1"]
+  input61["review_decision_audit"]
+  input_schema61["appsec-review/review-audit-manifest/1"]
   producer61 --> input61 --> job
   input61 -. schema .-> input_schema61
   producer62["job_inference_security_review"]
-  input62["review_decision_bases"]
-  input_schema62["appsec-review/decision-basis/1"]
+  input62["review_decisions"]
+  input_schema62["appsec-review/review-decision/1"]
   producer62 --> input62 --> job
   input62 -. schema .-> input_schema62
   producer63["job_inference_security_review"]
-  input63["review_audit_continuations"]
-  input_schema63["application/x-ndjson"]
+  input63["review_verification_coverage"]
+  input_schema63["appsec-review/verification-coverage/1"]
   producer63 --> input63 --> job
   input63 -. schema .-> input_schema63
-  producer64["job_poc_generation"]
-  input64["handoff"]
-  input_schema64["appsec-review/job-handoff/2"]
+  producer64["job_inference_security_review"]
+  input64["review_decision_bases"]
+  input_schema64["appsec-review/decision-basis/1"]
   producer64 --> input64 --> job
   input64 -. schema .-> input_schema64
-  producer65["job_poc_generation"]
-  input65["poc_generation_summary"]
-  input_schema65["appsec-review/poc-generation-handoff/2"]
+  producer65["job_inference_security_review"]
+  input65["review_audit_continuations"]
+  input_schema65["application/x-ndjson"]
   producer65 --> input65 --> job
   input65 -. schema .-> input_schema65
   producer66["job_poc_generation"]
-  input66["poc_writer_cells"]
-  input_schema66["appsec-review/poc-writer-receipt/1"]
+  input66["handoff"]
+  input_schema66["appsec-review/job-handoff/2"]
   producer66 --> input66 --> job
   input66 -. schema .-> input_schema66
   producer67["job_poc_generation"]
-  input67["poc_reproducers"]
-  input_schema67["appsec-review/poc-provenance/2"]
+  input67["poc_generation_summary"]
+  input_schema67["appsec-review/poc-generation-handoff/2"]
   producer67 --> input67 --> job
   input67 -. schema .-> input_schema67
-  producer68["job_remediation_planning"]
-  input68["handoff"]
-  input_schema68["appsec-review/job-handoff/2"]
+  producer68["job_poc_generation"]
+  input68["poc_writer_cells"]
+  input_schema68["appsec-review/poc-writer-receipt/1"]
   producer68 --> input68 --> job
   input68 -. schema .-> input_schema68
-  producer69["job_remediation_planning"]
-  input69["remediation_planning_summary"]
-  input_schema69["appsec-review/remediation-planning/1"]
+  producer69["job_poc_generation"]
+  input69["poc_reproducers"]
+  input_schema69["appsec-review/poc-provenance/2"]
   producer69 --> input69 --> job
   input69 -. schema .-> input_schema69
   producer70["job_remediation_planning"]
-  input70["remediation_proposals"]
-  input_schema70["appsec-review/remediation-plan/1"]
+  input70["handoff"]
+  input_schema70["appsec-review/job-handoff/2"]
   producer70 --> input70 --> job
   input70 -. schema .-> input_schema70
-  producer71["job_remediation_validation"]
-  input71["handoff"]
-  input_schema71["appsec-review/job-handoff/2"]
+  producer71["job_remediation_planning"]
+  input71["remediation_planning_summary"]
+  input_schema71["appsec-review/remediation-planning/1"]
   producer71 --> input71 --> job
   input71 -. schema .-> input_schema71
-  producer72["job_remediation_validation"]
-  input72["remediation_validation_summary"]
-  input_schema72["appsec-review/remediation-validations/1"]
+  producer72["job_remediation_planning"]
+  input72["remediation_proposals"]
+  input_schema72["appsec-review/remediation-plan/1"]
   producer72 --> input72 --> job
   input72 -. schema .-> input_schema72
   producer73["job_remediation_validation"]
-  input73["remediation_validation_receipts"]
-  input_schema73["appsec-review/remediation-validation/1"]
+  input73["handoff"]
+  input_schema73["appsec-review/job-handoff/2"]
   producer73 --> input73 --> job
   input73 -. schema .-> input_schema73
-  producer74["job_dependency_intelligence"]
-  input74["native_advisory_observations"]
-  input_schema74["appsec-review/retrieval-index/2"]
+  producer74["job_remediation_validation"]
+  input74["remediation_validation_summary"]
+  input_schema74["appsec-review/remediation-validations/1"]
   producer74 --> input74 --> job
   input74 -. schema .-> input_schema74
-  producer75["job_post_build_security_assessment"]
-  input75["handoff"]
-  input_schema75["appsec-review/job-handoff/2"]
+  producer75["job_remediation_validation"]
+  input75["remediation_validation_receipts"]
+  input_schema75["appsec-review/remediation-validation/1"]
   producer75 --> input75 --> job
   input75 -. schema .-> input_schema75
-  producer76["job_post_build_security_assessment"]
-  input76["build_security"]
+  producer76["job_dependency_intelligence"]
+  input76["native_advisory_observations"]
   input_schema76["appsec-review/retrieval-index/2"]
   producer76 --> input76 --> job
   input76 -. schema .-> input_schema76
+  producer77["job_post_build_security_assessment"]
+  input77["handoff"]
+  input_schema77["appsec-review/job-handoff/2"]
+  producer77 --> input77 --> job
+  input77 -. schema .-> input_schema77
+  producer78["job_post_build_security_assessment"]
+  input78["build_security"]
+  input_schema78["appsec-review/retrieval-index/2"]
+  producer78 --> input78 --> job
+  input78 -. schema .-> input_schema78
   output0["dossier_publications"]
   output_schema0["appsec-review/dossier-publication/1"]
   job --> output0

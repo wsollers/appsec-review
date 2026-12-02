@@ -291,15 +291,19 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
 
     tm7_path = base / EXPORT_DIRECTORY / "threat-model.tm7"
     otm_path = base / EXPORT_DIRECTORY / "threat-model.otm.json"
+    sarif_path = base / EXPORT_DIRECTORY / "threat-model.sarif.json"
     svg_path = base / "views" / "dfd.svg"
     dot_path = base / "views" / "dfd.dot"
     assert tm7_path.is_file() and "<ThreatModel" in tm7_path.read_text(encoding="utf-8")
     otm_doc = json.loads(otm_path.read_bytes())
     assert otm_doc["otmVersion"] == "0.2.0" and otm_doc["threats"]
+    sarif_doc = json.loads(sarif_path.read_bytes())
+    assert sarif_doc["version"] == "2.1.0" and len(sarif_doc["runs"][0]["results"]) == len(model["threats"])
     assert svg_path.is_file() and "<svg" in svg_path.read_text(encoding="utf-8")
     assert dot_path.is_file() and "digraph" in dot_path.read_text(encoding="utf-8")
     assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.tm7"]["sha256"] == file_sha256(tm7_path)
     assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.otm.json"]["sha256"] == file_sha256(otm_path)
+    assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.sarif.json"]["sha256"] == file_sha256(sarif_path)
 
     assert model["pieces"] and result["counts"]["pieces"] == len(model["pieces"])
     for piece_summary in model["pieces"]:
@@ -338,7 +342,34 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         p.relative_to(attempt.run_root).as_posix(): file_sha256(p)
         for p in sorted((attempt.run_root / "data" / "indices").rglob("*")) if p.is_file()
     }
-    assert after_indices == before_indices
+    added_indices = sorted(set(after_indices) - set(before_indices))
+    assert all(after_indices[k] == v for k, v in before_indices.items())
+    manifest_ref = outputs[PUBLISH]["index_manifest"]
+    shard_identity = outputs[PUBLISH]["index_identity"]
+    assert added_indices == sorted([manifest_ref["path"], shard_identity["relative_path"]])
+    assert shard_identity["shard_id"] == "threat-model-stride"
+    assert shard_identity["name"] == "observations"
+    assert shard_owner(job.datasets, "observations", shard_identity["shard_id"]).output_kind == "threat_model_observations"
+
+    import sqlite3
+    from appsec_review.retrieval.index import load_verified_manifest
+    verified_doc, _ = load_verified_manifest(
+        attempt.run_root,
+        attempt.run_root / manifest_ref["path"],
+        manifest_ref["sha256"],
+    )
+    assert any(item["shard_id"] == "threat-model-stride" for item in verified_doc["indexes"])
+    with sqlite3.connect(attempt.run_root / shard_identity["relative_path"]) as conn:
+        obs_rows = conn.execute(
+            "SELECT payload_json FROM entities WHERE kind = ?",
+            (EntityKind.TOOL_OBSERVATION.value,),
+        ).fetchall()
+    assert len(obs_rows) == len(model["threats"]) == outputs[PUBLISH]["counts"]["observations_indexed"]
+    for (raw_payload,) in obs_rows:
+        parsed_payload = json.loads(raw_payload)
+        assert parsed_payload["scanner"] == "threat-model-stride"
+        assert parsed_payload["authority"] == "routing_context"
+        assert parsed_payload["common"]["payload_schema"] == "appsec-review/threat-model-observation/1"
 
 
 def test_render_truncation_and_redacted_build_points_report_structured_gaps(tmp_path: Path) -> None:
@@ -548,6 +579,7 @@ def test_tunable_switches_deployment_requirement_and_declarations_end_to_end(
             "require_deployment_inventory": True,
             "emit_tm7": False,
             "emit_otm": False,
+            "emit_sarif": False,
             "emit_svg": False,
             "emit_piece_models": False,
             "emit_element_stride_threats": False,

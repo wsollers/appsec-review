@@ -1131,6 +1131,7 @@ emit_piece_models = true
 emit_tm7 = true
 emit_otm = true
 emit_svg = true
+emit_sarif = true
 require_deployment_inventory = false
 
 [jobs.job_threat_model_generation.settings.reservation]

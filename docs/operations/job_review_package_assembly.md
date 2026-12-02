@@ -186,6 +186,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_cbmc_analysis` | `cbmc_results` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_coverage` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_summary` | `appsec-review/cbmc-summary/1` | handoff | optional | gap |
+| `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -944,6 +946,16 @@ flowchart LR
   input_schema144["appsec-review/cbmc-summary/1"]
   producer144 --> input144 --> job
   input144 -. schema .-> input_schema144
+  producer145["job_threat_model_generation"]
+  input145["handoff"]
+  input_schema145["appsec-review/job-handoff/2"]
+  producer145 --> input145 --> job
+  input145 -. schema .-> input_schema145
+  producer146["job_threat_model_generation"]
+  input146["threat_model_observations"]
+  input_schema146["appsec-review/retrieval-index/2"]
+  producer146 --> input146 --> job
+  input146 -. schema .-> input_schema146
   output0["review_packages"]
   output_schema0["appsec-review/review-package-manifest/2"]
   job --> output0

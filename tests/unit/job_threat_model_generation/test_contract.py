@@ -88,10 +88,12 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
         < order.index("job_threat_model_report")
         < order.index("job_review_data_indexing")
     )
-    assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment"]
+    assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment", "job_cbmc_analysis"]
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
     assert "job_threat_model_report" in jobs["job_review_data_indexing"]["dependencies"]
-    assert jobs[JOB_ID]["upstream_handoffs"] == sorted({producer for producer, _ in DECLARED_INPUTS})
+    assert jobs[JOB_ID]["upstream_handoffs"] == sorted(
+        {producer for producer, _ in DECLARED_INPUTS if job_is_enabled(config, producer)}
+    )
     assert JOB_ID in jobs["job_review_data_indexing"]["upstream_handoffs"]
     indexed_inputs = [item for item in registry.build("job_review_data_indexing").contract.inputs
                       if item.producer == JOB_ID]
@@ -134,6 +136,9 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     assert CONTRACT.schedule_after == (
         "job_owasp_control_assessment", "job_dependency_intelligence", "job_security_tagging",
         "job_ci_configuration_analysis", "job_evidence_collection",
+        "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
+        "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
+        "job_binary_evidence_indexing", "job_cbmc_analysis",
     )
     assert {(item.producer, item.output_kind) for item in CONTRACT.inputs if item.output_kind != "handoff"} \
         == set(DECLARED_INPUTS)
@@ -148,8 +153,11 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
 def test_dataset_declarations_and_file_claim_exactness() -> None:
     assert {item.output_kind for item in DATASETS} == {
         "generated_dfd", "generated_threat_model", "generated_model_evidence", "generated_model_views",
-        "generated_tm7", "generated_otm", "threat_model_documents",
+        "generated_tm7", "generated_otm", "generated_sarif", "threat_model_documents",
+        "threat_model_observations",
     }
+    artifact_datasets = [item for item in DATASETS if item.output_kind != "threat_model_observations"]
+    obs_dataset = next(item for item in DATASETS if item.output_kind == "threat_model_observations")
     assert all(
         item.step == STEP == "publication"
         and item.disposition == "artifact_only"
@@ -159,8 +167,20 @@ def test_dataset_declarations_and_file_claim_exactness() -> None:
         and item.reason == REASON
         and not item.indexes
         and item.query_route
-        for item in DATASETS
+        for item in artifact_datasets
     )
+    assert (
+        obs_dataset.step == STEP == "publication"
+        and obs_dataset.disposition == "indexed"
+        and obs_dataset.family == "scanner_findings"
+        and obs_dataset.sensitivity == "internal"
+        and obs_dataset.authority is EvidenceAuthority.ROUTING_CONTEXT
+        and obs_dataset.indexes == ("observations",)
+        and obs_dataset.shard_prefixes == ("threat-model-",)
+        and obs_dataset.query_route
+    )
+    from appsec_review.runtime.datasets import shard_owner
+    assert shard_owner(DATASETS, "observations", "threat-model-stride") is obs_dataset
     schemas = {item.output_kind: item.schema for item in DATASETS}
     assert schemas == {
         "generated_dfd": DFD_SCHEMA,
@@ -169,7 +189,9 @@ def test_dataset_declarations_and_file_claim_exactness() -> None:
         "generated_model_views": "text/markdown",
         "generated_tm7": "application/xml+tm7",
         "generated_otm": "otm/0.2.0",
+        "generated_sarif": "application/sarif+json;version=2.1.0",
         "threat_model_documents": RESULT_SCHEMA,
+        "threat_model_observations": "appsec-review/retrieval-index/2",
     }
     prefix = f"data/jobs/{JOB_ID}/attempts/attempt_0001/{ARTIFACT_DIRECTORY}"
     expected_owners = {
@@ -192,6 +214,7 @@ def test_dataset_declarations_and_file_claim_exactness() -> None:
         f"{prefix}/{VIEW_DIRECTORY}/pieces/authentication.md": "generated_model_views",
         f"{prefix}/{EXPORT_DIRECTORY}/threat-model.tm7": "generated_tm7",
         f"{prefix}/{EXPORT_DIRECTORY}/threat-model.otm.json": "generated_otm",
+        f"{prefix}/{EXPORT_DIRECTORY}/threat-model.sarif.json": "generated_sarif",
     }
     for rel_path, expected_kind in expected_owners.items():
         matched = [item.output_kind for item in DATASETS
@@ -305,4 +328,8 @@ def test_generated_entity_kinds_are_indirect_under_review_admissibility() -> Non
     assert unlisted
     assert all(admissibility.classify(kind, predicate) is admissibility.Admissibility.INDIRECT
                for kind in unlisted for predicate in predicates)
-    assert all(not item.indexes and item.authority is EvidenceAuthority.ROUTING_CONTEXT for item in DATASETS)
+    from appsec_review.review.tool_rules import predicates_for
+    assert predicates_for("source_sast", "threat-model-stride", "TM-S-001", "point") == ()
+    assert predicates_for("source_sast", "threat-model-stride", "TM-S-001", "path") == ()
+    assert all(item.authority is EvidenceAuthority.ROUTING_CONTEXT for item in DATASETS)
+    assert [item.output_kind for item in DATASETS if item.indexes] == ["threat_model_observations"]
