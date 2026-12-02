@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import io
 import json
 from pathlib import Path
@@ -58,6 +60,20 @@ MEDIA = {
     "models/unit.gltf": (b'{"asset": {"version": "2.0"}, "meshes": []}', "model-gltf"),
     "models/unit.glb": (b"glTF\x02\0\0\0" + b"\0" * 16, "model-gltf-binary"),
     "models/cube.obj": (WAVEFRONT, "model-wavefront-obj"),
+    "models/adn.ac": (b'AC3Db\nMATERIAL "" rgb 1 1 1\nOBJECT world\nkids 0\n', "model-ac3d"),
+    "models/adn.ac.bz2": (
+        bz2.compress(b'AC3Db\nMATERIAL "" rgb 1 1 1\nOBJECT world\nkids 0\n'),
+        "model-ac3d",
+    ),
+    "textures/sky.bmp.bz2": (
+        bz2.compress(
+            b"BM"
+            + struct.pack("<III", 70, 0, 54)
+            + struct.pack("<IiiHHIIIIII", 40, 1, 1, 1, 24, 0, 16, 0, 0, 0, 0)
+            + b"\0" * 16
+        ),
+        "image-bmp",
+    ),
     "textures/rock.dds": (b"DDS |\0\0\0" + b"\0" * 16, "texture-dds"),
     "textures/rock.tga": (b"\0\0\x02\0\0\0\0\0" + b"\0" * 16, "texture-targa"),
     # Wrong suffix: the bytes decide.
@@ -74,7 +90,9 @@ SCANNED = {
     "web/package.json": (b'{"name": "x", "version": "1.0.0"}', "unknown"),
     "py/requirements.txt": (b"requests==2.0\n", "unknown"),
     "go/go.mod": (b"module example.com/x\n\ngo 1.22\n", "unknown"),
+    "build/configure.ac": (b"AC_PREREQ([2.69])\nAC_INIT([freeciv], [3.1])\n", "unknown"),
     "lib/fake.png": (ELF, "elf"),                               # executable named like an image
+    "lib/fake.png.gz": (gzip.compress(ELF), "compressed-elf"),  # compressed executable named like media
 }
 
 
@@ -133,7 +151,7 @@ def test_wavefront_obj_needs_geometry_directives() -> None:
 
 def test_declarations_reject_ambiguous_suffix_fallbacks() -> None:
     assert not set(ASSET_FORMATS_BY_SUFFIX) & AMBIGUOUS_SUFFIXES
-    assert {".obj", ".mod", ".ts"} <= AMBIGUOUS_SUFFIXES
+    assert {".obj", ".mod", ".ts", ".ac"} <= AMBIGUOUS_SUFFIXES
     with pytest.raises(ValueError, match="ambiguous suffix"):
         AssetFormat("bogus", AssetCategory.MODEL, suffixes=frozenset({".obj"}))
     assert len(MEDIA_ASSET_FORMATS) == len(ASSET_FORMATS)

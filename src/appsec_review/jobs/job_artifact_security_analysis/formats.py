@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import bz2
+import gzip
 import io
+import lzma
 from pathlib import Path, PurePosixPath
 import struct
 import tarfile
 from typing import Any
 import zipfile
+import zlib
 
 from appsec_review.media_assets import MEDIA_ASSET_FAMILY, recognize as recognize_asset
 
@@ -40,6 +44,58 @@ _FAT_MAGICS = {
     b"\xca\xfe\xba\xbe": (">", False), b"\xbe\xba\xfe\xca": ("<", False),
     b"\xca\xfe\xba\xbf": (">", True), b"\xbf\xba\xfe\xca": ("<", True),
 }
+_DECOMPRESSED_PROBE_BYTES = 4096
+_TAR_ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz")
+_DECOMPRESSION_ERRORS = (OSError, EOFError, lzma.LZMAError, zlib.error)
+
+
+def _compression_kind(head: bytes) -> tuple[str, Any] | None:
+    if head.startswith(b"\x1f\x8b"):
+        return ("gzip", gzip.open)
+    if head.startswith(b"BZh"):
+        return ("bzip2", bz2.open)
+    if head.startswith(b"\xfd7zXZ\x00"):
+        return ("xz", lzma.open)
+    return None
+
+
+def _strip_compression_suffix(name: str, compression: str) -> str:
+    low = name.lower()
+    if compression == "gzip":
+        if low.endswith(".svgz") and len(name) > 5:
+            return name[:-5] + ".svg"
+        if low.endswith(".gz") and len(name) > 3:
+            return name[:-3]
+    elif compression == "bzip2":
+        if low.endswith(".bz2") and len(name) > 4:
+            return name[:-4]
+        if low.endswith(".bz") and len(name) > 3:
+            return name[:-3]
+    elif compression == "xz":
+        if low.endswith(".xz") and len(name) > 3:
+            return name[:-3]
+    return name
+
+
+def _is_tar_stream(decompressed: bytes, effective_name: str, declared: str) -> bool:
+    if len(decompressed) > 265 and decompressed[257:263] in {b"ustar\0", b"ustar "}:
+        return True
+    if len(decompressed) >= 512:
+        try:
+            tarfile.TarInfo.frombuf(decompressed[:512], encoding="utf-8", errors="surrogateescape")
+            return True
+        except (tarfile.HeaderError, ValueError):
+            pass
+    if len(decompressed) >= 1024 and decompressed == b"\0" * len(decompressed):
+        return (
+            effective_name.lower().endswith(_TAR_ARCHIVE_SUFFIXES)
+            or declared in {
+                "sdist", "source-distribution", "python-package", "node-package",
+                "package-archive", "jar", "war", "ear", "jvm-archive", "phar",
+                "php-package", "archive", "tar",
+            }
+        )
+    return False
 
 
 def _java_header(data: bytes, *, file_bytes: int) -> str | None:
@@ -118,6 +174,206 @@ def _universal_macho(path: Path, head: bytes) -> dict[str, Any]:
         return {"format": "unrecognized-native", "family": "native", "gaps": [str(exc)]}
 
 
+def _compressed_fat_or_java(decompressed: bytes, *, probe_exhausted: bool) -> dict[str, Any]:
+    effective_bytes = 16 * 1024 * 1024 if probe_exhausted else len(decompressed)
+    java_header = (
+        _java_header(decompressed, file_bytes=effective_bytes)
+        if decompressed[:4] == b"\xca\xfe\xba\xbe"
+        else None
+    )
+    if java_header is not None:
+        return {
+            "format": "compressed-jvm-class",
+            "compressed_format": "jvm-class",
+            "family": "jvm",
+            "classification_complete": java_header == "complete",
+            "classification_basis": ["bounded-magic", "bounded-decompressed-magic"],
+            **(
+                {"gaps": ["JVM classification incomplete: constant pool/header exceeds bounded probe"]}
+                if java_header == "partial"
+                else {}
+            ),
+        }
+    order, wide = _FAT_MAGICS[decompressed[:4]]
+    if len(decompressed) >= 8:
+        count = struct.unpack_from(order + "I", decompressed, 4)[0]
+        width = 32 if wide else 20
+        table_end = 8 + count * width
+        if 1 <= count <= 128 and table_end <= len(decompressed):
+            ranges: list[tuple[int, int]] = []
+            valid = True
+            for index in range(count):
+                fields = struct.unpack_from(
+                    order + ("IIQQII" if wide else "IIIII"), decompressed, 8 + index * width
+                )
+                _, _, offset, length, align = fields[:5]
+                if (
+                    align > 63
+                    or offset % (1 << align)
+                    or offset < table_end
+                    or length < 28
+                    or (wide and fields[5] != 0)
+                    or any(offset < end and start < offset + length for start, end in ranges)
+                ):
+                    valid = False
+                    break
+                ranges.append((offset, offset + length))
+            if valid:
+                return {
+                    "format": "compressed-macho",
+                    "compressed_format": "macho",
+                    "family": "native",
+                    "universal": True,
+                    "architecture_count": count,
+                    "classification_basis": ["bounded-magic", "bounded-decompressed-magic"],
+                }
+    return {
+        "format": "unrecognized-native",
+        "family": "native",
+        "classification_basis": ["bounded-magic", "bounded-decompressed-magic"],
+        "gaps": ["universal Mach-O or JVM header in compressed stream is invalid or truncated"],
+    }
+
+
+def _classify_compressed_stream(
+    path: Path,
+    compression: str,
+    opener: Any,
+    *,
+    effective_name: str,
+    declared: str,
+    producer_family: str,
+) -> dict[str, Any]:
+    try:
+        with opener(path, "rb") as stream:
+            raw = stream.read(_DECOMPRESSED_PROBE_BYTES + 1)
+    except _DECOMPRESSION_ERRORS:
+        return {
+            "format": "compressed-archive",
+            "family": "archive",
+            "container": True,
+            "compression": compression,
+            "corrupt": True,
+            "classification_basis": ["bounded-magic"],
+        }
+    probe_exhausted = len(raw) > _DECOMPRESSED_PROBE_BYTES
+    decompressed = raw[:_DECOMPRESSED_PROBE_BYTES]
+    if _is_tar_stream(decompressed, effective_name, declared):
+        return {
+            "format": "compressed-archive",
+            "family": "archive",
+            "container": True,
+            "compression": compression,
+            "classification_basis": ["bounded-magic", "bounded-decompressed-header"],
+        }
+    inner_name = _strip_compression_suffix(effective_name, compression)
+    result: dict[str, Any] = {
+        "format": "compressed-data",
+        "family": "compressed",
+        "container": False,
+        "compression": compression,
+        "classification_basis": ["bounded-magic", "bounded-decompressed-content"],
+    }
+    if decompressed.startswith(b"\x7fELF"):
+        result.update(
+            format="compressed-elf",
+            compressed_format="elf",
+            family="native",
+            classification_basis=["bounded-magic", "bounded-decompressed-magic"],
+        )
+    elif decompressed[:4] in _MACHO_MAGICS:
+        result.update(
+            format="compressed-macho",
+            compressed_format="macho",
+            family="native",
+            classification_basis=["bounded-magic", "bounded-decompressed-magic"],
+        )
+    elif decompressed[:4] in _FAT_MAGICS:
+        result.update(_compressed_fat_or_java(decompressed, probe_exhausted=probe_exhausted))
+    elif decompressed.startswith(b"\0asm"):
+        result.update(
+            format="compressed-wasm",
+            compressed_format="wasm",
+            family="wasm",
+            classification_basis=["bounded-magic", "bounded-decompressed-magic"],
+        )
+    elif decompressed.startswith(b"MZ"):
+        managed = b"BSJB" in decompressed or declared in {"managed-assembly", "dotnet-assembly"}
+        inner_fmt = "dotnet-assembly" if managed else "pe"
+        result.update(
+            format=f"compressed-{inner_fmt}",
+            compressed_format=inner_fmt,
+            family="dotnet" if managed else "native",
+            classification_basis=["bounded-magic", "bounded-decompressed-magic"],
+        )
+    elif len(decompressed) >= 2 and decompressed[:2] in {b"L\x01", b"d\x86", b"\xaa\x64"}:
+        result.update(
+            format="compressed-coff",
+            compressed_format="coff",
+            family="native",
+            classification_basis=["bounded-magic", "bounded-decompressed-magic"],
+        )
+    elif b"__HALT_COMPILER" in decompressed and b"GBMB" in decompressed:
+        result.update(
+            format="compressed-php-phar",
+            compressed_format="php-phar",
+            family="php",
+            classification_basis=["bounded-magic", "bounded-decompressed-magic"],
+        )
+    elif declared in {"python-bytecode", "pyc"} and len(decompressed) >= 16:
+        result.update(
+            format="compressed-python-bytecode",
+            compressed_format="python-bytecode",
+            family="python",
+            classification_basis=["bounded-decompressed-header", "accepted-producer-kind"],
+        )
+    elif declared in {"native-extension", "shared-library", "executable", "object", "static-library"}:
+        result.update(
+            format="unrecognized-native",
+            family="native",
+            classification_basis=["bounded-decompressed-magic", "accepted-producer-kind"],
+        )
+    elif declared in {"node-bundle", "javascript-bundle", "generated-output", "package"}:
+        result.update(
+            format="generated-bundle",
+            family="node",
+            classification_basis=["bounded-decompressed-content", "accepted-producer-kind"],
+        )
+    elif declared in {"wheel", "source-distribution", "sdist", "zipapp", "python-package"}:
+        result.update(
+            format="python-package",
+            family="python",
+            classification_basis=["bounded-decompressed-content", "accepted-producer-kind"],
+        )
+    elif declared in {"phar", "php-package"}:
+        result.update(
+            format="php-package",
+            family="php",
+            classification_basis=["bounded-decompressed-content", "accepted-producer-kind"],
+        )
+    elif declared in {"node-package", "package-archive"} and producer_family == "node":
+        result.update(
+            format="node-package",
+            family="node",
+            classification_basis=["bounded-decompressed-content", "accepted-producer-kind"],
+        )
+    by_kind = "accepted-producer-kind" in result["classification_basis"]
+    if (result["format"] == "compressed-data" or by_kind) and (
+        asset := recognize_asset(decompressed, "" if by_kind else inner_name)
+    ) is not None:
+        result.update(
+            format=asset.format,
+            family=MEDIA_ASSET_FAMILY,
+            asset_category=asset.asset.category.value,
+            classification_basis=(
+                ["bounded-magic", "bounded-decompressed-magic"]
+                if asset.basis == "bounded-magic"
+                else ["bounded-magic", "bounded-decompressed-unrecognized", "media-suffix"]
+            ),
+        )
+    return result
+
+
 def classify(path: Path, producer: Mapping[str, Any], *, name: str = "",
              probe_bytes: int = 1024 * 1024) -> dict[str, Any]:
     """Classify from bounded bytes plus accepted producer metadata.
@@ -162,8 +418,17 @@ def classify(path: Path, producer: Mapping[str, Any], *, name: str = "",
                 result.update(format="android-package", family="archive")
         except (OSError, zipfile.BadZipFile):
             result["corrupt"] = True
-    elif head.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")):
-        result.update(format="compressed-archive", family="archive", container=True)
+    elif (compressed := _compression_kind(head)) is not None:
+        result.update(
+            _classify_compressed_stream(
+                path,
+                compressed[0],
+                compressed[1],
+                effective_name=name or path.name,
+                declared=declared,
+                producer_family=str(producer.get("producer", {}).get("family", "")).lower(),
+            )
+        )
     elif len(head) > 265 and head[257:263] in {b"ustar\0", b"ustar "}:
         result.update(format="tar", family="archive", container=True)
     elif head.startswith((b"!<arch>\n", b"!<thin>\n")):
@@ -207,7 +472,7 @@ def classify(path: Path, producer: Mapping[str, Any], *, name: str = "",
     # Media/asset magic outranks a producer kind; a suffix is a fallback only for bytes nothing else
     # recognized (``unknown``), never for content a producer declared as native or bundled.
     by_kind = "accepted-producer-kind" in result["classification_basis"]
-    if (result["format"] == "unknown" or by_kind) and (
+    if not result.get("compression") and (result["format"] == "unknown" or by_kind) and (
             asset := recognize_asset(head, "" if by_kind else name or path.name)) is not None:
         result.update(format=asset.format, family=MEDIA_ASSET_FAMILY,
                       asset_category=asset.asset.category.value,
@@ -337,7 +602,7 @@ def inspect_archive(path: Path, limits: ArchiveLimits = ArchiveLimits(), *, dept
                     if info.size > limits.member_bytes:
                         gaps.append(f"archive member byte limit exceeded: {info.name[:256]}")
                     members.append({"path": info.name, "size_bytes": info.size, "type": "directory" if info.isdir() else "file"})
-    except (OSError, EOFError, tarfile.TarError, zipfile.BadZipFile) as exc:
+    except (*_DECOMPRESSION_ERRORS, tarfile.TarError, zipfile.BadZipFile) as exc:
         gaps.append(f"corrupt or unsupported archive: {type(exc).__name__}")
     if total > limits.expanded_bytes:
         gaps.append("archive expanded byte limit exceeded")
@@ -444,9 +709,34 @@ def parse_wasm(data: bytes) -> dict[str, Any]:
                          "reference_tables": any(row.get("element_type") != 0x70 for row in all_tables)}}
 
 
+def _read_observation_payload(
+    path: Path,
+    classification: Mapping[str, Any],
+    *,
+    check_truncation: bool,
+    max_bytes: int = 16 * 1024 * 1024,
+) -> tuple[bytes | None, bool, str | None]:
+    compression = classification.get("compression")
+    opener: Any = open
+    if compression == "gzip":
+        opener = gzip.open
+    elif compression == "bzip2":
+        opener = bz2.open
+    elif compression == "xz":
+        opener = lzma.open
+    try:
+        with opener(path, "rb") as stream:
+            data = stream.read(max_bytes)
+            truncated = bool(stream.read(1)) if check_truncation else False
+        return data, truncated, None
+    except _DECOMPRESSION_ERRORS as exc:
+        return None, False, f"corrupt compressed stream: {type(exc).__name__}"
+
+
 def builtin_observation(path: Path, classification: Mapping[str, Any], capability: str,
                         limits: ArchiveLimits) -> tuple[dict[str, Any], list[str]]:
     fmt = classification["format"]
+    target_fmt = str(classification.get("compressed_format") or fmt)
     gaps: list[str] = list(classification.get("gaps", ()))
     if capability == "inventory":
         value: dict[str, Any] = {"classification": dict(classification), "size_bytes": path.stat().st_size}
@@ -463,10 +753,24 @@ def builtin_observation(path: Path, classification: Mapping[str, Any], capabilit
                 value["security_risks"], risk_gaps = _packaged_archive_risks(path, limits)
                 gaps.extend(risk_gaps)
         return value, [*gaps, "SBOM/dependency vulnerability matching requires available pinned Syft and vulnerability data"]
-    with path.open("rb") as stream:
-        data = stream.read(16 * 1024 * 1024)
-        input_truncated = bool(stream.read(1)) if capability == "wasm" else False
-    if capability == "native" and fmt == "elf":
+    if capability == "jvm" and fmt == "jvm-archive":
+        return {"archive": inspect_archive(path, limits)}, ["JVM bytecode security rules require a pinned scanner"]
+    if capability == "jvm" and fmt == "jvm-resource-archive":
+        archive = inspect_archive(path, limits)
+        return {"archive": archive, "class_count": 0}, list(archive["gaps"])
+    supported_stream = (
+        (capability == "native" and target_fmt in {"elf", "macho", "pe", "coff", "dotnet-assembly", "unrecognized-native"})
+        or (capability == "jvm" and target_fmt == "jvm-class")
+        or (capability == "wasm" and target_fmt == "wasm")
+    )
+    if not supported_stream:
+        return {}, [f"unsupported format for {capability}: {fmt}"]
+    data, input_truncated, read_gap = _read_observation_payload(
+        path, classification, check_truncation=(capability == "wasm")
+    )
+    if data is None:
+        return {}, [*gaps, read_gap] if read_gap else gaps
+    if capability == "native" and target_fmt == "elf":
         if len(data) < 20: return {}, ["ELF header is truncated"]
         endian = "little" if data[5] == 1 else "big" if data[5] == 2 else "unknown"
         order = "<" if endian == "little" else ">"
@@ -477,23 +781,18 @@ def builtin_observation(path: Path, classification: Mapping[str, Any], capabilit
                 "imports": "requires-pinned-scanner", "hardening": "bounded-header-indicators",
                 "security_risks": risks}, [
                 *gaps, *risk_gaps, "native symbols/imports/exports/loader and stack canary assessment require a pinned scanner"]
-    if capability == "native" and fmt == "macho":
-        return {"binary_format": fmt, "universal": classification.get("universal", False)}, [
+    if capability == "native" and target_fmt == "macho":
+        return {"binary_format": "macho", "universal": classification.get("universal", False)}, [
             *gaps, "Mach-O symbols/imports/exports/loader and hardening require a pinned scanner"]
-    if capability == "native" and fmt in {"pe", "coff", "dotnet-assembly", "unrecognized-native"}:
-        return {"binary_format": fmt, "managed": fmt == "dotnet-assembly"}, [
+    if capability == "native" and target_fmt in {"pe", "coff", "dotnet-assembly", "unrecognized-native"}:
+        return {"binary_format": target_fmt, "managed": target_fmt == "dotnet-assembly"}, [
             *gaps, "PE/COFF symbols/imports/exports/loader and hardening require a pinned scanner"]
-    if capability == "jvm" and fmt == "jvm-class":
+    if capability == "jvm" and target_fmt == "jvm-class":
         if len(data) < 8: return {}, ["JVM class header is truncated"]
         return {"major_version": int.from_bytes(data[6:8], "big"),
                 "minor_version": int.from_bytes(data[4:6], "big")}, [
                 *gaps, "JVM bytecode security rules require a pinned scanner"]
-    if capability == "jvm" and fmt == "jvm-archive":
-        return {"archive": inspect_archive(path, limits)}, ["JVM bytecode security rules require a pinned scanner"]
-    if capability == "jvm" and fmt == "jvm-resource-archive":
-        archive = inspect_archive(path, limits)
-        return {"archive": archive, "class_count": 0}, list(archive["gaps"])
-    if capability == "wasm" and fmt == "wasm":
+    if capability == "wasm" and target_fmt == "wasm":
         if input_truncated:
             return {"input_complete": False, "inspected_bytes": len(data)}, [
                 *gaps, "WebAssembly input truncated at builtin byte bound; resource and feature facts unavailable",
@@ -718,7 +1017,7 @@ def _packaged_archive_risks(path: Path, limits: ArchiveLimits) -> tuple[list[dic
                     if info.isfile():
                         with archive.extractfile(info) as member:
                             inspect(info.name, info.size, member.read)
-    except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile) as exc:
+    except (*_DECOMPRESSION_ERRORS, ValueError, RuntimeError, tarfile.TarError, zipfile.BadZipFile) as exc:
         # Do not publish an ambiguous first/last member when a name occurs twice.
         return [], [*gaps, f"packaged configuration inspection incomplete: {exc}"]
     return risks, gaps
