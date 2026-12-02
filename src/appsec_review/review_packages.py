@@ -26,13 +26,13 @@ ASSEMBLY_RULE = "appsec-review/assemble-review-packages/3"
 MANIFEST_SCHEMA = "appsec-review/review-package-manifest/2"
 _MENU_SEVERITIES = {"high_critical": {"critical", "high"}, "unknown": {"unknown"}}
 
-MAX_SCOPES = 500
-MAX_UNITS_PER_SCOPE = 24
-MAX_ENTRY_POINTS_PER_PACKAGE = 64
-MAX_SINKS_PER_PACKAGE = 96
-MAX_GUARDS_PER_PACKAGE = 64
-MAX_FINDINGS_PER_PACKAGE = 96
-MAX_DEPENDENCIES_PER_PACKAGE = 64
+MAX_SCOPES = 5000
+MAX_UNITS_PER_SCOPE = 500
+MAX_ENTRY_POINTS_PER_PACKAGE = 100
+MAX_SINKS_PER_PACKAGE = 200
+MAX_GUARDS_PER_PACKAGE = 500
+MAX_FINDINGS_PER_PACKAGE = 100
+MAX_DEPENDENCIES_PER_PACKAGE = 500
 
 _REVIEW_PACKAGE_BOUND_CEILINGS = {
     "max_scopes": 100_000,
@@ -343,7 +343,7 @@ def _membership(core: RetrievalCore, max_page_size: int, *, bounds: ReviewPackag
     expected = {"all": set(leads), **{menu: {identity for identity, (lead, _) in leads.items()
                                               if lead["reported_severity"] in severities}
                                      for menu, severities in _MENU_SEVERITIES.items()}}
-    doc_bound = 2_000 if resolved_bounds.max_scopes == MAX_SCOPES else resolved_bounds.max_scopes
+    doc_bound = resolved_bounds.max_scopes
     if len(document_facts) > doc_bound:
         raise ValueError("document review subjects exceed the package bound")
     expected["documents"] = {row.identity for _payload, row in document_facts}
@@ -465,8 +465,7 @@ def assemble_review_packages(
         environments = {item["name"]: item for payload, _ in sorted(build_rows.values(), key=lambda pair: pair[1].identity)
                         for item in payload["result"].get("environment_facts", ())}
         dep_limit = resolved_bounds.max_dependencies_per_package
-        metric_limit = (200 if resolved_bounds.max_findings_per_package == MAX_FINDINGS_PER_PACKAGE
-                        else max(1, resolved_bounds.max_findings_per_package * 2))
+        metric_limit = max(1, resolved_bounds.max_findings_per_package * 2)
         if len(metrics) > metric_limit or len(commands) > dep_limit or len(environments) > dep_limit:
             raise ValueError("review package context exceeds its bound; partition the source scope")
         actions = sorted({payload["result"]["build_action_id"] for payload, _ in build_rows.values()})

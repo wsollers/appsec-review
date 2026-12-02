@@ -34,7 +34,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.precomputed import FACT_SCHEMA
-from appsec_review.review_packages import verify_review_packages
+from appsec_review.review_packages import ReviewPackageBounds, assemble_review_packages, verify_review_packages
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
@@ -597,3 +597,320 @@ def test_publish_handler_rejects_snapshot_mismatch_missing_handoff_and_unbound_m
     )
     with pytest.raises(ValueError, match="require the accepted review-data-indexing manifest"):
         unit_def.handler(_make_unit_context(missing_handoff_ctx))
+
+
+def test_publish_handler_accepts_hunt_menu_with_88_tags_and_44_artifacts_under_legacy_settings(
+    tmp_path: Path,
+) -> None:
+    """Multi-lead component hunt packages with >64 unioned tags succeed under default bounds."""
+    run_id = "2026-12-01-0088"
+    run_root = tmp_path / "runs" / run_id
+    target = tmp_path / "target"
+    src_rel = "src/component.cpp"
+    src_path = target / src_rel
+    src_path.parent.mkdir(parents=True, exist_ok=True)
+    src_bytes = b"int dispatch(const char* cmd) { return 0; }\n"
+    src_path.write_bytes(src_bytes)
+    src_sha = hashlib.sha256(src_bytes).hexdigest()
+    snapshot = "target-sha256:" + "7" * 64
+
+    src_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, snapshot, {"path": src_rel})
+    fn_id = LogicalIdentity.derive(EntityKind.PRIORITY_ITEM, snapshot, {"path": src_rel, "fn": "dispatch"})
+    obs_id = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, snapshot, {"rule": "cpp.cmd", "line": 1})
+    act_id = LogicalIdentity.derive(EntityKind.BUILD_ACTION, snapshot, {"action": "act-cpp"})
+    artifact_ids = [
+        LogicalIdentity.derive(EntityKind.BUILD_ARTIFACT, snapshot, {"idx": idx})
+        for idx in range(44)
+    ]
+    tag_entities = [
+        EntityRecord(
+            LogicalIdentity.derive(EntityKind.TAG_ASSIGNMENT, snapshot, {"path": src_rel, "idx": idx}),
+            f"tag-{idx:03d}",
+            f"guard.sanitiser_{idx:03d}",
+            f"tag {idx}",
+            {
+                "tag": f"guard.sanitiser_{idx:03d}",
+                "basis": "ast",
+                "family": "guard",
+                "subject": {"kind": "source_file", "path": src_rel, "logical_id": src_id.value},
+            },
+            SourceLocation(snapshot, src_rel, src_sha, 0, len(src_bytes), 1, 1, 1, 1, {}, "exact", 1.0),
+        )
+        for idx in range(88)
+    ]
+    loc = SourceLocation(snapshot, src_rel, src_sha, 0, len(src_bytes), 1, 1, 1, 1, {}, "exact", 1.0)
+    shards: list[IndexIdentity] = []
+
+    def add_shard(
+        name: str,
+        shard_id: str,
+        entities: list[EntityRecord],
+        producer_extra: dict[str, str] | None = None,
+    ) -> None:
+        fp = index_fingerprint(
+            name=name,
+            target_snapshot=snapshot,
+            producer_artifacts=[{"shard": shard_id}],
+            tool_identity={"job": "job_review_data_indexing"},
+            parser_identity="u/1",
+            normalizer_identity="u/1",
+            mapping_identity="u/1",
+        )
+        s_path = run_root / "data" / "indices" / name / shard_id / f"{fp}.sqlite"
+        builder = IndexBuilder(s_path, name=name, fingerprint=fp, target_snapshot=snapshot, shard_id=shard_id)
+        for ent in entities:
+            builder.add_entity(ent)
+        builder.add_coverage(f"{name}:{shard_id}", "complete", None)
+        sha = builder.build()
+        shards.append(
+            IndexIdentity(
+                name,
+                "appsec-review/retrieval-index/2",
+                sha,
+                fp,
+                s_path.relative_to(run_root).as_posix(),
+                {"job": "job_review_data_indexing", "unit": "precompute.scanner_correlation", **(producer_extra or {})},
+                (),
+                shard_id,
+            )
+        )
+
+    add_shard("source", "source-files", [EntityRecord(src_id, src_rel, "component.cpp", src_rel, {"language": "C++"}, loc)])
+    add_shard("priority", "priority-items", [EntityRecord(fn_id, "dispatch", "dispatch", "fn dispatch", {"scope": "function", "score": 90}, loc)])
+    add_shard("tags", "tag-assignments", tag_entities)
+    add_shard(
+        "artifacts",
+        "catalog-unit",
+        [
+            EntityRecord(aid, aid.value, f"obj_{idx}.o", "object file", {"sha256": f"{idx:064x}", "path": f"obj_{idx}.o"}, None)
+            for idx, aid in enumerate(artifact_ids)
+        ],
+    )
+    add_shard(
+        "precomputed",
+        "qs-history-context",
+        [
+            EntityRecord(
+                LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {"qs": "history_context", "p": src_rel}),
+                "hist-1",
+                "metric_vector",
+                "history metrics",
+                {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "history_context",
+                    "fact_type": "metric_vector",
+                    "subject_path": src_rel,
+                    "subject_identity": fn_id.value,
+                    "result": {
+                        "scope": "file",
+                        "metrics": [
+                            {
+                                "name": "commits_90d",
+                                "scope_id": fn_id.value,
+                                "value": 5,
+                                "status": "available",
+                                "producer": "job_source_history_analysis",
+                                "algorithm_version": "1",
+                            }
+                        ],
+                    },
+                },
+                None,
+            )
+        ],
+        producer_extra={"query_set": "history_context"},
+    )
+    add_shard(
+        "precomputed",
+        "qs-build-provenance",
+        [
+            EntityRecord(
+                LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {"qs": "build_provenance", "p": src_rel}),
+                "build-1",
+                "build_action",
+                "build action",
+                {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "build_provenance",
+                    "fact_type": "build_action",
+                    "result": {
+                        "build_action_id": act_id.value,
+                        "source_inputs": [f"relative:{src_rel}"],
+                        "produced_artifact_ids": [aid.value for aid in artifact_ids],
+                        "command_facts": [
+                            {
+                                "build_action_id": act_id.value,
+                                "tool_id": "g++",
+                                "ordered_tokens": [
+                                    {
+                                        "ordinal": 0,
+                                        "kind": "source_input",
+                                        "safe_value": f"relative:{src_rel}",
+                                        "redacted": False,
+                                    }
+                                ],
+                                "exact_artifact_sha256": "3" * 64,
+                                "normalization_rule": "command/1",
+                            }
+                        ],
+                        "environment_facts": [],
+                    },
+                },
+                None,
+            )
+        ],
+        producer_extra={"query_set": "build_provenance"},
+    )
+    add_shard(
+        "precomputed",
+        "qs-scanner-correlation",
+        [
+            EntityRecord(
+                LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {"qs": "scanner_correlation", "k": "lead"}),
+                "lead-1",
+                "lead",
+                "cmd lead",
+                {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "scanner_correlation",
+                    "fact_type": "lead",
+                    "result": {
+                        "observation_id": obs_id.value,
+                        "scanner": "semgrep",
+                        "rule_id": "cpp.cmd",
+                        "category": "command-injection",
+                        "native_severity": "ERROR",
+                        "normalized_reported_severity": "high",
+                        "severity_rule": "semgrep/1",
+                        "component_id": "component:0001",
+                        "suppression_status": "not_suppressed",
+                        "duplicate_of": None,
+                        "location": {
+                            "exact": True,
+                            "mapping_method": "accepted_source_path",
+                            "source_path": src_rel,
+                            "file_sha256": src_sha,
+                            "start_line": 1,
+                            "end_line": 1,
+                        },
+                        "flow_ids": [],
+                    },
+                },
+                None,
+            ),
+            EntityRecord(
+                LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {"qs": "scanner_correlation", "k": "menu"}),
+                "menu-1",
+                "menu",
+                "high_critical menu",
+                {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "scanner_correlation",
+                    "fact_type": "menu",
+                    "result": {
+                        "menu": "high_critical",
+                        "component_id": "component:0001",
+                        "partition": 0,
+                        "next_partition": None,
+                        "members": [{"observation_id": obs_id.value}],
+                    },
+                },
+                None,
+            ),
+            EntityRecord(
+                LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {"qs": "scanner_correlation", "k": "audit"}),
+                "audit-1",
+                "audit",
+                "membership audit",
+                {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "scanner_correlation",
+                    "fact_type": "audit",
+                    "result": {
+                        "status": "passed",
+                        "counts": {
+                            "source_sast_observations": 1,
+                            "high_critical": 1,
+                            "unknown_severity": 0,
+                        },
+                    },
+                },
+                None,
+            ),
+        ],
+        producer_extra={"query_set": "scanner_correlation"},
+    )
+
+    manifest_path = run_root / "data" / "indices" / "manifests" / "review-data-indexing-0001.json"
+    write_manifest(manifest_path, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=shards)
+    manifest_sha = file_sha256(manifest_path)
+    manifest_ref = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha}
+
+    idx_att = run_root / "data" / "jobs" / "job_review_data_indexing" / "attempts" / "attempt_0001"
+    idx_handoff = idx_att / "handoff.json"
+    write_fixture_handoff(
+        run_root,
+        idx_handoff,
+        {
+            "job_id": "job_review_data_indexing",
+            "attempt_id": "attempt_0001",
+            "status": "ACCEPTED",
+            "completion_status": "SUCCEEDED",
+            "source_fingerprint": snapshot,
+            "artifacts": [manifest_ref, *({"path": s.relative_path, "sha256": s.sha256} for s in shards)],
+            "outputs": {
+                "publish.inventory_index": {
+                    "index_manifest": manifest_ref,
+                    "index_identity": asdict(shards[0]),
+                    "terminal_status": "SUCCEEDED",
+                }
+            },
+        },
+    )
+    idx_handoff_sha = file_sha256(idx_handoff)
+    atomic_json(
+        idx_att.parent.parent / "latest.json",
+        {
+            "schema": "appsec-review/latest-handoff/1",
+            "attempt_id": "attempt_0001",
+            "handoff_path": idx_handoff.relative_to(run_root).as_posix(),
+            "handoff_sha256": idx_handoff_sha,
+        },
+    )
+    atomic_json(
+        run_root / "data" / "indices" / "accepted.json",
+        {
+            "schema": "appsec-review/accepted-index-set/1",
+            "run_id": run_id,
+            "handoff_path": idx_handoff.relative_to(run_root).as_posix(),
+            "handoff_sha256": idx_handoff_sha,
+            "manifest_path": manifest_ref["path"],
+            "manifest_sha256": manifest_sha,
+        },
+    )
+
+    ctx = _make_job_context(
+        run_root,
+        target,
+        source_fingerprint=snapshot,
+        manifest_path=manifest_path,
+        manifest_sha=manifest_sha,
+    )
+    core, _, _ = _core(_make_unit_context(ctx))
+
+    # Tight explicit 64-tag cap reproduces the Epoch 3 failure.
+    with pytest.raises(ValueError, match="review package tags exceed their bound"):
+        assemble_review_packages(core, bounds=ReviewPackageBounds(max_guards_per_package=64))
+
+    # Legacy frozen settings ({"max_page_size": 20}) succeed with default ReviewPackageBounds.
+    outcome = build_job().handler(ctx)
+    pub = outcome["outputs"]["publication.publish_packages"]
+    assert pub["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+    assert pub["counts"]["finding_lead"] == 1
+    assert pub["counts"]["hunt"] == 1
+    pkg_dir = run_root / pub["package_directory"]
+    pkg_manifest = json.loads((pkg_dir / "manifest.json").read_text(encoding="utf-8"))
+    hunt_entry = next(item for item in pkg_manifest["packages"] if item["kind"] == "hunt")
+    hunt_pkg = json.loads((pkg_dir / f"{hunt_entry['package_id']}.json").read_text(encoding="utf-8"))
+    assert len(hunt_pkg["tag_context"]["assignments"]) == 88
+    assert len(hunt_pkg["scope"]["artifact_ids"]) == 44
