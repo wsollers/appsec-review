@@ -207,8 +207,8 @@ class BudgetSettings:
     max_retrieval_queries: int
     timeout_seconds: int
     min_requests_per_turn: int = 1
-    max_requests_per_turn: int = 16
-    max_window_lines: int = 120
+    max_requests_per_turn: int = 32
+    max_window_lines: int = 240
 
     def __post_init__(self) -> None:
         for name, low, high in (
@@ -920,11 +920,11 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     min_requests_per_turn = _int(
         budgets_value.get("min_requests_per_turn", 1), f"{field}.min_requests_per_turn", 1, 128)
     max_requests_per_turn = _int(
-        budgets_value.get("max_requests_per_turn", 16), f"{field}.max_requests_per_turn", 1, 128)
+        budgets_value.get("max_requests_per_turn", 32), f"{field}.max_requests_per_turn", 1, 128)
     if min_requests_per_turn > max_requests_per_turn:
         raise ValueError(f"{field}.min_requests_per_turn must not exceed max_requests_per_turn")
     max_window_lines = _int(
-        budgets_value.get("max_window_lines", 120), f"{field}.max_window_lines", 1, 2000)
+        budgets_value.get("max_window_lines", 240), f"{field}.max_window_lines", 1, 2000)
     budgets = BudgetSettings(
         budget_team_packages=parse_team_package_budget(budgets_value["budget_team_packages"],
                                                        f"{field}.budget_team_packages"),

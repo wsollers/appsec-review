@@ -31,10 +31,10 @@ class ModelPassSettings:
     enabled: bool = False
     max_components: int = 64
     max_excerpt_lines: int = 400
-    max_claims_per_component: int = 32
+    max_claims_per_component: int = 64
     min_citations_per_claim: int = 1
-    max_citations_per_claim: int = 8
-    max_claim_chars: int = 512
+    max_citations_per_claim: int = 16
+    max_claim_chars: int = 1200
     model: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
@@ -43,8 +43,8 @@ class ModelPassSettings:
         _bounded_int(self.max_components, "model_pass.max_components", 1, 4096)
         _bounded_int(self.max_excerpt_lines, "model_pass.max_excerpt_lines", 1, 10_000)
         _bounded_int(self.max_claims_per_component, "model_pass.max_claims_per_component", 1, 512)
-        _bounded_int(self.min_citations_per_claim, "model_pass.min_citations_per_claim", 1, 16)
-        _bounded_int(self.max_citations_per_claim, "model_pass.max_citations_per_claim", 1, 16)
+        _bounded_int(self.min_citations_per_claim, "model_pass.min_citations_per_claim", 1, 64)
+        _bounded_int(self.max_citations_per_claim, "model_pass.max_citations_per_claim", 1, 64)
         if self.min_citations_per_claim > self.max_citations_per_claim:
             raise ValueError(
                 f"{_PREFIX}.model_pass.min_citations_per_claim must not exceed max_citations_per_claim"

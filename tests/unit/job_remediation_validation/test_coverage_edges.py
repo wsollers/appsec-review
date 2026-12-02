@@ -899,7 +899,7 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
     assert "evidence_relation_bound_reached" in r_task["source_gaps"]
     assert reviewer_cap_limits[0]["max_list_items"] == 32
     assert reviewer_cap_limits[0]["max_text_chars"] == 4000
-    assert reviewer_cap_limits[0]["max_id_items"] == 64
+    assert reviewer_cap_limits[0]["max_id_items"] == 128
 
     id_capped = validation_inputs.reviewer_task(
         review_doc["packages"][0],

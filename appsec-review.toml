@@ -297,8 +297,8 @@ inference_score = 4
 # these defaults when explicitly configured on a worker job.
 [turn_limits]
 min_requests_per_turn = 1
-max_requests_per_turn = 12
-max_window_lines = 120
+max_requests_per_turn = 24
+max_window_lines = 240
 
 [jobs.job_third_party_data_sync]
 name = "third_party_data_sync"
@@ -926,11 +926,11 @@ max_response_bytes = 65536
 deadline_seconds = 300
 
 [jobs.job_target_analysis_plan.settings.proposal_bounds]
-max_proposals = 256
-max_scope_files = 10000
-max_dependencies = 128
-max_reason_bytes = 2048
-max_artifact_bytes = 33554432
+max_proposals = 512
+max_scope_files = 20000
+max_dependencies = 256
+max_reason_bytes = 4096
+max_artifact_bytes = 67108864
 
 [jobs.job_target_analysis_plan.settings.model]
 enabled = true
@@ -987,11 +987,11 @@ max_nodes_per_file = 20000
 max_nodes_per_scope = 20000
 max_files_per_scope = 128
 max_source_bytes_per_scope = 16777216
-max_generated_files = 1024
-max_generated_total_bytes = 67108864
-max_cfg_functions_per_file = 2000
-max_cfg_blocks_per_function = 4096
-max_cfg_edges_per_function = 16384
+max_generated_files = 4096
+max_generated_total_bytes = 134217728
+max_cfg_functions_per_file = 4000
+max_cfg_blocks_per_function = 8192
+max_cfg_edges_per_function = 32768
 
 [jobs.job_tree_sitter_ast.steps.load]
 workers = 1
@@ -1240,10 +1240,10 @@ workers = 1
 max_page_size = 20
 max_scopes = 5000
 max_units_per_scope = 500
-max_entry_points_per_package = 100
+max_entry_points_per_package = 200
 max_sinks_per_package = 200
 max_guards_per_package = 500
-max_findings_per_package = 100
+max_findings_per_package = 200
 max_dependencies_per_package = 500
 
 [jobs.job_review_package_assembly.steps.publication]
@@ -1257,11 +1257,11 @@ workers = 1
 [jobs.job_document_issue_analysis.settings]
 max_source_files = 20000
 max_source_file_bytes = 1048576
-max_comments_per_file = 2000
-max_comment_bytes = 16384
-max_prose_records = 20000
-max_prose_bytes = 16384
-max_issue_records = 10000
+max_comments_per_file = 4000
+max_comment_bytes = 32768
+max_prose_records = 40000
+max_prose_bytes = 32768
+max_issue_records = 40000
 
 [jobs.job_document_issue_analysis.steps.analysis]
 workers = 1
@@ -1320,11 +1320,11 @@ max_output_tokens = 2000
 timeout_seconds = 180
 
 [jobs.job_project_build.settings.repair_bounds]
-max_system_packages = 64
-max_environment_vars = 16
-max_dependency_restores = 8
-max_reason_bytes = 4096
-max_change_chars = 128
+max_system_packages = 128
+max_environment_vars = 32
+max_dependency_restores = 16
+max_reason_bytes = 8192
+max_change_chars = 256
 
 [jobs.job_project_build.settings.profiles.native]
 tag = "audit-buildenv-cpp:local"
@@ -1587,10 +1587,10 @@ member_parser_identity = "appsec-review/archive-member-normalizer/1"
 relationship_parser_identity = "appsec-review/produced-artifact-relations/2"
 normalizer_identity = "appsec-review/produced-artifact-normalizer/1"
 mapping_identity = "appsec-review/receipt-workspace-mapping/1"
-max_artifacts = 5000
-max_artifact_bytes = 268435456
-max_strings_per_artifact = 4000
-max_symbols_per_artifact = 10000
+max_artifacts = 10000
+max_artifact_bytes = 536870912
+max_strings_per_artifact = 8000
+max_symbols_per_artifact = 20000
 
 [jobs.job_artifact_indexing.steps.load]
 workers = 1
@@ -1860,7 +1860,7 @@ max_trace_value_chars = 200
 command_timeout_seconds = 45
 total_timeout_seconds = 300
 unwind_limits = [8, 32]
-max_proof_runs = 64
+max_proof_runs = 128
 
 [jobs.job_cbmc_analysis.steps.load]
 workers = 1
@@ -2464,18 +2464,18 @@ timeout_seconds = 120
 retries = 1
 
 [jobs.job_post_build_security_assessment.settings.bounds]
-max_observations = 64
-max_evidence_ids = 16
-max_controls = 16
-max_summary_chars = 2000
-max_rationale_chars = 2000
-max_limitation_items = 32
-max_limitation_chars = 512
-max_prompt_actions = 200
-max_prompt_artifacts = 200
-max_prompt_checks = 500
-max_prompt_gaps = 100
-max_prompt_notes = 100
+max_observations = 200
+max_evidence_ids = 32
+max_controls = 32
+max_summary_chars = 16384
+max_rationale_chars = 4000
+max_limitation_items = 64
+max_limitation_chars = 1024
+max_prompt_actions = 400
+max_prompt_artifacts = 400
+max_prompt_checks = 1000
+max_prompt_gaps = 200
+max_prompt_notes = 200
 
 [jobs.job_post_build_security_assessment.steps.load]
 workers = 1
@@ -2851,11 +2851,11 @@ max_components_per_batch = 5
 max_components = 128
 dynamic_authorized = false
 min_requests_per_turn = 1
-max_requests_per_turn = 12
-max_text_chars = 4000
-max_list_items = 20
-max_citations = 12
-max_hypotheses = 4
+max_requests_per_turn = 24
+max_text_chars = 8000
+max_list_items = 40
+max_citations = 24
+max_hypotheses = 8
 max_obligations_per_batch = 48
 high_reasoning_tokens_per_subject = 1250
 standard_tokens_per_subject = 250
@@ -3001,10 +3001,10 @@ max_files_per_component = 4096        # 1..1000000; further first-party files of
 enabled = false
 max_components = 64
 max_excerpt_lines = 400
-max_claims_per_component = 32
+max_claims_per_component = 64
 min_citations_per_claim = 1
-max_citations_per_claim = 8
-max_claim_chars = 512
+max_citations_per_claim = 16
+max_claim_chars = 1200
 
 [jobs.job_security_tagging.steps.taxonomy]
 workers = 1
@@ -3215,8 +3215,8 @@ max_output_tokens = 48000000
 max_retrieval_queries = 40000
 timeout_seconds = 28800
 min_requests_per_turn = 1
-max_requests_per_turn = 16
-max_window_lines = 120
+max_requests_per_turn = 32
+max_window_lines = 240
 
 [jobs.job_inference_security_review.settings.retry]
 max_attempts = 2
@@ -3381,7 +3381,7 @@ enabled = true
 agents = 4
 max_areas = 8
 planner_profile = "planner"
-max_mission_chars = 1000
+max_mission_chars = 2000
 max_text_chars = 2400
 [jobs.job_inference_security_review.settings.hunting.brief_bounds]
 max_functions = 400
@@ -3707,7 +3707,7 @@ retry_on_invalid_output = true
 max_function_lines = 80
 max_file_bytes = 16384
 max_includes = 12
-max_functions = 2
+max_functions = 4
 max_list_items = 24
 max_text_chars = 4000
 max_string_literal_bytes = 256
@@ -3715,11 +3715,11 @@ max_loop_iterations = 4096
 max_array_elements = 65536
 max_violations = 50
 min_requests_per_turn = 1
-max_requests_per_turn = 8
-max_window_lines = 120
-max_declaration_rows = 8
-max_declaration_name_chars = 128
-max_harness_bytes = 24576
+max_requests_per_turn = 16
+max_window_lines = 240
+max_declaration_rows = 16
+max_declaration_name_chars = 256
+max_harness_bytes = 49152
 
 [jobs.job_poc_generation.settings.policy]
 # Headers a PoC may include besides the project's own (found on the sink translation unit's include path).
@@ -3850,9 +3850,9 @@ max_text_chars = 4000
 max_workspace_files = 100000
 max_workspace_bytes = 1073741824
 min_requests_per_turn = 1
-max_requests_per_turn = 4
-max_window_lines = 120
-max_id_items = 64
+max_requests_per_turn = 8
+max_window_lines = 240
+max_id_items = 128
 
 # Run 2026-11-16-0005: both proposals ended on model_token_cap at 16000 output tokens with one 200-line source
 # file in context; thinking counts against output (T-5023), so the writer gets the review cells' budget.
@@ -3902,9 +3902,9 @@ max_text_chars = 4000
 max_workspace_files = 100000
 max_workspace_bytes = 1073741824
 min_requests_per_turn = 1
-max_requests_per_turn = 4
-max_window_lines = 120
-max_id_items = 64
+max_requests_per_turn = 8
+max_window_lines = 240
+max_id_items = 128
 
 [jobs.job_remediation_validation.settings.reviewer]
 provider = "claude-cli"

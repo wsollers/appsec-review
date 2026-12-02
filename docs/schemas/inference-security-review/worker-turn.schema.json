@@ -2005,7 +2005,7 @@
             "$ref": "#/$defs/request"
           },
           "minItems": 1,
-          "maxItems": 16
+          "maxItems": 32
         }
       }
     },

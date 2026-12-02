@@ -366,7 +366,7 @@ def test_validate_inference_dispositions_scope_disambiguation_and_rejections() -
         validate_inference({"schema": INFERENCE_PROPOSAL_SCHEMA, "observations": "not-a-list"},
                            checks=checks, evidence_ids={"act-1"})
     with pytest.raises(ValueError, match="inference observations exceed bound"):
-        validate_inference({"schema": INFERENCE_PROPOSAL_SCHEMA, "observations": [{}] * 101},
+        validate_inference({"schema": INFERENCE_PROPOSAL_SCHEMA, "observations": [{}] * 201},
                            checks=checks, evidence_ids={"act-1"})
 
 

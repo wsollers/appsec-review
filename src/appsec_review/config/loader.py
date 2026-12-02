@@ -102,11 +102,11 @@ class TargetDocumentSettings:
 class DocumentIssueSettings:
     max_source_files: int
     max_source_file_bytes: int
-    max_comments_per_file: int = 2000
-    max_comment_bytes: int = 16_384
-    max_prose_records: int = 20_000
-    max_prose_bytes: int = 16_384
-    max_issue_records: int = 10_000
+    max_comments_per_file: int = 4000
+    max_comment_bytes: int = 32_768
+    max_prose_records: int = 40_000
+    max_prose_bytes: int = 32_768
+    max_issue_records: int = 40_000
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_source_files <= 100_000:
@@ -544,11 +544,11 @@ class PlanningFeedbackSettings:
 
 @dataclass(frozen=True, slots=True)
 class ProposalBoundsSettings:
-    max_proposals: int = 256
-    max_scope_files: int = 10_000
-    max_dependencies: int = 128
-    max_reason_bytes: int = 2048
-    max_artifact_bytes: int = 33_554_432
+    max_proposals: int = 512
+    max_scope_files: int = 20_000
+    max_dependencies: int = 256
+    max_reason_bytes: int = 4096
+    max_artifact_bytes: int = 67_108_864
 
 
 _PROPOSAL_BOUNDS_LIMITS: dict[str, tuple[int, int]] = {

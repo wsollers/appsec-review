@@ -747,18 +747,45 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
 
 
 def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
-    from dataclasses import asdict
     from .efficacy_report import EfficacyReportSettings
-    from .loader import ProposalBoundsSettings
-    from .turn_limits import TurnLimitSettings
-    from appsec_review.jobs.job_post_build_security_assessment.assessment import PostBuildBounds
-    from appsec_review.jobs.job_project_build.repair import BuildRepairBounds
+    # Keep historical d26ca274 section defaults frozen so persisted configuration revisions
+    # predating these tables verify base_resolved_sha256 without drift, while widened shipped
+    # appsec-review.toml values classify cleanly as coverage operational deltas.
     return {
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
-        ("turn_limits",): TurnLimitSettings().view(),
-        ("jobs", "job_target_analysis_plan", "settings", "proposal_bounds"): asdict(ProposalBoundsSettings()),
-        ("jobs", "job_post_build_security_assessment", "settings", "bounds"): asdict(PostBuildBounds()),
-        ("jobs", "job_project_build", "settings", "repair_bounds"): asdict(BuildRepairBounds()),
+        ("turn_limits",): {
+            "min_requests_per_turn": 1,
+            "max_requests_per_turn": 12,
+            "max_window_lines": 120,
+        },
+        ("jobs", "job_target_analysis_plan", "settings", "proposal_bounds"): {
+            "max_proposals": 256,
+            "max_scope_files": 10_000,
+            "max_dependencies": 128,
+            "max_reason_bytes": 2048,
+            "max_artifact_bytes": 33_554_432,
+        },
+        ("jobs", "job_post_build_security_assessment", "settings", "bounds"): {
+            "max_observations": 64,
+            "max_evidence_ids": 16,
+            "max_controls": 16,
+            "max_summary_chars": 2000,
+            "max_rationale_chars": 2000,
+            "max_limitation_items": 32,
+            "max_limitation_chars": 512,
+            "max_prompt_actions": 200,
+            "max_prompt_artifacts": 200,
+            "max_prompt_checks": 500,
+            "max_prompt_gaps": 100,
+            "max_prompt_notes": 100,
+        },
+        ("jobs", "job_project_build", "settings", "repair_bounds"): {
+            "max_system_packages": 64,
+            "max_environment_vars": 16,
+            "max_dependency_restores": 8,
+            "max_reason_bytes": 4096,
+            "max_change_chars": 128,
+        },
     }
 
 

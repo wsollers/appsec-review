@@ -30,11 +30,11 @@ TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 OUTCOMES = {"satisfied", "not_satisfied", "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/4"
 DEFAULT_MIN_REQUESTS_PER_TURN = 1
-DEFAULT_MAX_REQUESTS_PER_TURN = 12
-DEFAULT_MAX_TEXT_CHARS = 4000
-DEFAULT_MAX_LIST_ITEMS = 20
-DEFAULT_MAX_CITATIONS = 12
-DEFAULT_MAX_HYPOTHESES = 4
+DEFAULT_MAX_REQUESTS_PER_TURN = 24
+DEFAULT_MAX_TEXT_CHARS = 8000
+DEFAULT_MAX_LIST_ITEMS = 40
+DEFAULT_MAX_CITATIONS = 24
+DEFAULT_MAX_HYPOTHESES = 8
 
 
 def _min_requests_per_turn(settings: OwaspSettings | None = None) -> int:

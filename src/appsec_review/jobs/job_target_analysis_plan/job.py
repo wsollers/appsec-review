@@ -76,7 +76,8 @@ def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
     bound = (max_artifact_bytes if max_artifact_bytes is not None
              else _job_proposal_bounds(unit.job).max_artifact_bytes)
     if len(canonical_json(value)) > bound:
-        raise ValueError("planning artifact exceeds its 32 MiB reader bound")
+        label = f"{bound // (1024 * 1024)} MiB" if bound % (1024 * 1024) == 0 else f"{bound}-byte"
+        raise ValueError(f"planning artifact exceeds its {label} reader bound")
     path = unit.job.attempt_root / "artifacts" / "analysis-plan" / name
     identity = write_json(path, value)
     identity["path"] = path.relative_to(unit.job.run_root).as_posix()

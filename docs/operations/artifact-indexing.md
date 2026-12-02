@@ -229,9 +229,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifact_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_artifact_bytes` | `536870912` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_artifacts` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_strings_per_artifact` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_strings_per_artifact` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_symbols_per_artifact` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_artifact_indexing/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

@@ -12,8 +12,8 @@ class TurnLimitSettings:
     """Repository-wide defaults for worker retrieval request bounds and source excerpt windows."""
 
     min_requests_per_turn: int = 1
-    max_requests_per_turn: int = 12
-    max_window_lines: int = 120
+    max_requests_per_turn: int = 24
+    max_window_lines: int = 240
 
     def view(self) -> dict[str, Any]:
         return asdict(self)

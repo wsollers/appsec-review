@@ -34,11 +34,11 @@ from appsec_review.storage.atomic import canonical_json_sha256
 REPAIR_SCHEMA = "appsec-review/build-image-repair/3"
 REPAIR_FIELDS = frozenset({"schema", "system_packages", "environment", "package_manager",
                            "dependency_restores", "reason"})
-MAX_SYSTEM_PACKAGES = 64
-MAX_REPAIR_ENVIRONMENT = 16
-MAX_DEPENDENCY_RESTORES = 8
-MAX_REASON_BYTES = 4096
-MAX_CHANGE_CHARS = 128
+MAX_SYSTEM_PACKAGES = 128
+MAX_REPAIR_ENVIRONMENT = 32
+MAX_DEPENDENCY_RESTORES = 16
+MAX_REASON_BYTES = 8192
+MAX_CHANGE_CHARS = 256
 
 _REPAIR_BOUNDS_PREFIX = "jobs.job_project_build.settings.repair_bounds"
 _REPAIR_BOUND_RANGES: dict[str, tuple[int, int]] = {

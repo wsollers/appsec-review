@@ -122,11 +122,11 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_turns` | 4 | 1–16 | Turns per bounded investigation |
 | `max_queries` | 12 | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
-| `max_requests_per_turn` | 12 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
-| `max_text_chars` | 4000 | 128–65536 | Maximum UTF-8 characters per final-turn rationale/summary string; disclosed in `capability_limits` |
-| `max_list_items` | 20 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`, `blocking_conditions`); disclosed in `capability_limits` |
-| `max_citations` | 12 | 1–100 | Maximum citations per subject assessment or hypothesis; disclosed in `capability_limits` |
-| `max_hypotheses` | 4 | 1–32 | Maximum adverse finding hypotheses per control-component row; disclosed in `capability_limits` |
+| `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
+| `max_text_chars` | 8000 | 128–65536 | Maximum UTF-8 characters per final-turn rationale/summary string; disclosed in `capability_limits` |
+| `max_list_items` | 40 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`, `blocking_conditions`); disclosed in `capability_limits` |
+| `max_citations` | 24 | 1–100 | Maximum citations per subject assessment or hypothesis; disclosed in `capability_limits` |
+| `max_hypotheses` | 8 | 1–32 | Maximum adverse finding hypotheses per control-component row; disclosed in `capability_limits` |
 | `max_obligations_per_batch` | 48 | 1–512 | Total subject obligations permitted per batch before splitting |
 | `high_reasoning_tokens_per_subject` | 1250 | 50–20000 | Output-token reserve per subject obligation when computing output-safe batch splits on high/xhigh/max reasoning models |
 | `standard_tokens_per_subject` | 250 | 50–20000 | Output-token reserve per subject obligation when computing output-safe batch splits on standard reasoning models |
@@ -265,26 +265,26 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.high_reasoning_tokens_per_subject` | `1250` | coverage | 50..20000; exact parser/cross-field bounds† |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_batches` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_citations` | `12` | coverage | 1..100; exact parser/cross-field bounds† |
+| `settings.max_citations` | `24` | coverage | 1..100; exact parser/cross-field bounds† |
 | `settings.max_components` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_components_per_batch` | `5` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_discovery_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_discovery_files` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_evidence_per_component` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_hypotheses` | `4` | coverage | 1..32; exact parser/cross-field bounds† |
-| `settings.max_list_items` | `20` | coverage | 1..200; exact parser/cross-field bounds† |
+| `settings.max_hypotheses` | `8` | coverage | 1..32; exact parser/cross-field bounds† |
+| `settings.max_list_items` | `40` | coverage | 1..200; exact parser/cross-field bounds† |
 | `settings.max_obligations_per_batch` | `48` | coverage | 1..512; exact parser/cross-field bounds† |
 | `settings.max_queries` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
+| `settings.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.max_source_lines` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_subjects_per_control` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_tag_records` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_text_chars` | `4000` | coverage | 128..65536; exact parser/cross-field bounds† |
+| `settings.max_text_chars` | `8000` | coverage | 128..65536; exact parser/cross-field bounds† |
 | `settings.max_turns` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.model.max_input_tokens` | `24000` | coverage | positive integer; exact parser/cross-field bounds† |

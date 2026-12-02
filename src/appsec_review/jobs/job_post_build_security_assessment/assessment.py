@@ -49,18 +49,18 @@ _POST_BUILD_BOUND_RANGES: dict[str, tuple[int, int]] = {
 
 @dataclass(frozen=True, slots=True)
 class PostBuildBounds:
-    max_observations: int = 64
-    max_evidence_ids: int = 16
-    max_controls: int = 16
-    max_summary_chars: int = 2000
-    max_rationale_chars: int = 2000
-    max_limitation_items: int = 32
-    max_limitation_chars: int = 512
-    max_prompt_actions: int = 200
-    max_prompt_artifacts: int = 200
-    max_prompt_checks: int = 500
-    max_prompt_gaps: int = 100
-    max_prompt_notes: int = 100
+    max_observations: int = 200
+    max_evidence_ids: int = 32
+    max_controls: int = 32
+    max_summary_chars: int = 16384
+    max_rationale_chars: int = 4000
+    max_limitation_items: int = 64
+    max_limitation_chars: int = 1024
+    max_prompt_actions: int = 400
+    max_prompt_artifacts: int = 400
+    max_prompt_checks: int = 1000
+    max_prompt_gaps: int = 200
+    max_prompt_notes: int = 200
 
     def __post_init__(self) -> None:
         for name, (low, high) in _POST_BUILD_BOUND_RANGES.items():

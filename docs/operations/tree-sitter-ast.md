@@ -86,9 +86,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_cfg_blocks_per_function` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_cfg_edges_per_function` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_cfg_functions_per_file` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_cfg_blocks_per_function` | `8192` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_cfg_edges_per_function` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_cfg_functions_per_file` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_file_bytes` | `2097152` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_files_per_scope` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_generated_bytes_per_scope` | `4194304` | coverage | positive integer; exact parser/cross-field bounds† |

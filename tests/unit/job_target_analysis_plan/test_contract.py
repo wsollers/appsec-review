@@ -192,8 +192,8 @@ def test_artifact_and_read_artifact_enforce_custody_size_and_json_object_bounds(
     ref = planner._artifact(unit, "plan.json", {"ok": True})
     assert catalog_reader.read_artifact(tmp_path, ref) == {"ok": True}
 
-    with pytest.raises(ValueError, match="exceeds its 32 MiB reader bound"):
-        planner._artifact(unit, "huge.json", {"blob": "x" * (32 * 1024 * 1024 + 1)})
+    with pytest.raises(ValueError, match="exceeds its 64 MiB reader bound"):
+        planner._artifact(unit, "huge.json", {"blob": "x" * (64 * 1024 * 1024 + 1)})
 
     with pytest.raises(ValueError, match="unsupported accepted-artifact byte limit"):
         catalog_reader.read_artifact(tmp_path, ref, byte_limit=1024)

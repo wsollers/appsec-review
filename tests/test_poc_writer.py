@@ -301,7 +301,7 @@ def test_task_input_discloses_poc_bounds_on_turn_one(reader, guidance) -> None:
     assert bounds["max_text_chars"] == SETTINGS.bounds.max_text_chars
     assert bounds["max_list_items"] == SETTINGS.bounds.max_list_items
     assert bounds["max_includes"] == SETTINGS.bounds.max_includes
-    assert bounds["max_functions"] == SETTINGS.bounds.max_functions == 2
+    assert bounds["max_functions"] == SETTINGS.bounds.max_functions == 4
     assert bounds["max_function_lines"] == SETTINGS.bounds.max_function_lines
     assert bounds["max_file_bytes"] == SETTINGS.bounds.max_file_bytes
     assert bounds["max_harness_bytes"] == SETTINGS.bounds.max_harness_bytes
@@ -427,7 +427,7 @@ def test_max_functions_bound_rejects_excess_functions_in_prebuild_and_check_answ
     assert with_bounds(max_functions=16, max_text_chars=16384, max_list_items=128).bounds.max_functions == 16
     legacy_table = deepcopy(poc_support.settings_table())
     legacy_table["bounds"].pop("max_functions", None)
-    assert PocGenerationSettings.from_mapping(legacy_table).bounds.max_functions == 2
+    assert PocGenerationSettings.from_mapping(legacy_table).bounds.max_functions == 4
     for invalid_count in (0, 17):
         with pytest.raises(ValueError, match=r"bounds\.max_functions"):
             with_bounds(max_functions=invalid_count)

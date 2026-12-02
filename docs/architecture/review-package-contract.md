@@ -549,8 +549,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.max_dependencies_per_package` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_entry_points_per_package` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_findings_per_package` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_entry_points_per_package` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_findings_per_package` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_guards_per_package` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_page_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_scopes` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |

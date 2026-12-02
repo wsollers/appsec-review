@@ -26,11 +26,11 @@ class OwaspSettings:
     max_turns: int
     max_queries: int
     min_requests_per_turn: int = 1
-    max_requests_per_turn: int = 12
-    max_text_chars: int = 4000
-    max_list_items: int = 20
-    max_citations: int = 12
-    max_hypotheses: int = 4
+    max_requests_per_turn: int = 24
+    max_text_chars: int = 8000
+    max_list_items: int = 40
+    max_citations: int = 24
+    max_hypotheses: int = 8
     max_obligations_per_batch: int = 48
     max_obligations_per_part: int = 12
     high_reasoning_tokens_per_subject: int = 1_250
@@ -55,10 +55,10 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     optional = {
         "min_requests_per_turn": defaults.min_requests_per_turn,
         "max_requests_per_turn": defaults.max_requests_per_turn,
-        "max_text_chars": 4000,
-        "max_list_items": 20,
-        "max_citations": 12,
-        "max_hypotheses": 4,
+        "max_text_chars": 8000,
+        "max_list_items": 40,
+        "max_citations": 24,
+        "max_hypotheses": 8,
         "max_obligations_per_batch": 48,
         "max_obligations_per_part": 12,
         "high_reasoning_tokens_per_subject": 1_250,

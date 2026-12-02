@@ -92,11 +92,11 @@ def test_central_config_matches_validator() -> None:
     assert dict(job_cfg.settings) == {
         "max_source_files": 20000,
         "max_source_file_bytes": 1048576,
-        "max_comments_per_file": 2000,
-        "max_comment_bytes": 16384,
-        "max_prose_records": 20000,
-        "max_prose_bytes": 16384,
-        "max_issue_records": 10000,
+        "max_comments_per_file": 4000,
+        "max_comment_bytes": 32768,
+        "max_prose_records": 40000,
+        "max_prose_bytes": 32768,
+        "max_issue_records": 40000,
     }
     _validate_config(SimpleNamespace(config=job_cfg), None)
 

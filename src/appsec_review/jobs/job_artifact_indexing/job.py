@@ -43,10 +43,10 @@ RELATION_NORMALIZER = "appsec-review/produced-artifact-relations/2"
 MAPPING_IDENTITY = "appsec-review/receipt-workspace-mapping/1"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _MAX_LINK_OBSERVATIONS = 500  # Retrieval payload sanitization keeps at most 500 list items.
-MAX_ARTIFACTS = 5000
-MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
-MAX_STRINGS_PER_ARTIFACT = 4000
-MAX_SYMBOLS_PER_ARTIFACT = 10_000
+MAX_ARTIFACTS = 10_000
+MAX_ARTIFACT_BYTES = 512 * 1024 * 1024
+MAX_STRINGS_PER_ARTIFACT = 8000
+MAX_SYMBOLS_PER_ARTIFACT = 20_000
 # Relations and member shards are persisted per build unit in deterministic bounded batches:
 # artifacts sorted by (workspace_path, sha256, kind) are packed greedily until either limit would be
 # exceeded. A single artifact over the row limit gets its own shard. Both limits are bound into

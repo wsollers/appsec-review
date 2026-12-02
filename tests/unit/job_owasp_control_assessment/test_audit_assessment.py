@@ -778,24 +778,24 @@ def test_twelve_query_retrieve_burst_succeeds_and_contract_discloses_turn_bound(
     package = assessment_package(evidence)
     settings_12 = replace(settings, max_queries=12, max_turns=4)
     max_requests = assessment._max_requests_per_turn(settings_12)
-    assert max_requests == 12
+    assert max_requests == 24
 
     with pytest.raises(ValueError, match='not nested under "retrieve"'):
         assessment._validate_retrieval(
             {"schema": assessment.TURN_SCHEMA, "action": "retrieve", "retrieve": {"requests": []}},
             max_requests=max_requests,
         )
-    with pytest.raises(ValueError, match="1..12 items, got 0"):
+    with pytest.raises(ValueError, match="1..24 items, got 0"):
         assessment._validate_retrieval(
             {"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": []},
             max_requests=max_requests,
         )
-    with pytest.raises(ValueError, match="length 13 exceeds per-turn limit 12"):
+    with pytest.raises(ValueError, match="length 25 exceeds per-turn limit 24"):
         assessment._validate_retrieval(
             {
                 "schema": assessment.TURN_SCHEMA,
                 "action": "retrieve",
-                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}] * 13,
+                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}] * 25,
             },
             max_requests=max_requests,
         )
@@ -820,10 +820,10 @@ def test_twelve_query_retrieve_burst_succeeds_and_contract_discloses_turn_bound(
     )
     assert result["status"] == "succeeded" and len(calls) == 2
     assert result["retrieval_requests"] == burst_size
-    assert calls[0].task_input["capability_limits"]["max_requests_per_turn"] == 12
-    assert calls[0].capability_artifact_card["limits"]["max_requests_per_turn"] == 12
+    assert calls[0].task_input["capability_limits"]["max_requests_per_turn"] == 24
+    assert calls[0].capability_artifact_card["limits"]["max_requests_per_turn"] == 24
     contract = calls[0].task_input["contract"]
-    assert contract["max_requests_per_turn"] == 12
+    assert contract["max_requests_per_turn"] == 24
     assert set(contract["retrieve"]) == {"schema", "action", "requests"}
     assert contract["retrieve"]["schema"] == assessment.TURN_SCHEMA
     assert contract["retrieve"]["action"] == "retrieve"
@@ -861,7 +861,7 @@ def test_malformed_turn_propagates_repair_errors_across_retries_and_resets_next_
             return ModelResult({
                 "schema": assessment.TURN_SCHEMA,
                 "action": "retrieve",
-                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}] * 13,
+                "requests": [{"source_identity": evidence["reference"]["source_identity"], "locator": None}] * 25,
             })
         if len(calls) == 3:
             return ModelResult({
@@ -881,7 +881,7 @@ def test_malformed_turn_propagates_repair_errors_across_retries_and_resets_next_
     assert len(calls[1].repair_errors) == 1
     assert 'not nested under "retrieve"' in calls[1].repair_errors[0]
     assert len(calls[2].repair_errors) == 2
-    assert "exceeds per-turn limit 12" in calls[2].repair_errors[1]
+    assert "exceeds per-turn limit 24" in calls[2].repair_errors[1]
     assert calls[3].repair_errors == ()
     assert len(calls[3].transcript) == 2
 

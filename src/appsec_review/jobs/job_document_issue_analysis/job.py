@@ -40,11 +40,11 @@ UNADJUDICATED_GAP = ("document issue candidates are not adjudicated: finding pub
                      "implemented, so an empty ledger says nothing about target security")
 PROJECTION_RULE = "appsec-review/document-navigation/1"
 
-MAX_COMMENTS_PER_FILE = 2000
-MAX_COMMENT_BYTES = 16_384
-MAX_PROSE_RECORDS = 20_000
-MAX_PROSE_BYTES = 16_384
-MAX_ISSUE_RECORDS = 10_000
+MAX_COMMENTS_PER_FILE = 4000
+MAX_COMMENT_BYTES = 32_768
+MAX_PROSE_RECORDS = 40_000
+MAX_PROSE_BYTES = 32_768
+MAX_ISSUE_RECORDS = 40_000
 
 _DOC_ISSUE_REQUIRED_KEYS = frozenset({"max_source_files", "max_source_file_bytes"})
 _DOC_ISSUE_ALLOWED_KEYS = frozenset(item.name for item in fields(DocumentIssueSettings))

@@ -22,8 +22,8 @@ _SOURCE_KINDS = frozenset({"generated-source", "generated-code", "generated-java
 _LANGUAGES = {**LANGUAGES, ".jsx": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript",
               ".mts": "TypeScript", ".cts": "TypeScript", ".kts": "Kotlin"}
 
-MAX_GENERATED_FILES = 2048
-MAX_GENERATED_TOTAL_BYTES = 67_108_864
+MAX_GENERATED_FILES = 4096
+MAX_GENERATED_TOTAL_BYTES = 134_217_728
 
 
 def load_generated_sources(

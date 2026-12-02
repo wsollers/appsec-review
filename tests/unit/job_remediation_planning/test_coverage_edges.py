@@ -399,7 +399,7 @@ def test_inputs_source_reader_and_retrieve_edges(tmp_path: Path, monkeypatch: py
         {"path": "native/src/parse.c", "start_line": True, "end_line": 1},
         {"path": "native/src/parse.c", "start_line": 0, "end_line": 1},
         {"path": "native/src/parse.c", "start_line": 3, "end_line": 2},
-        {"path": "native/src/parse.c", "start_line": 1, "end_line": 125},
+        {"path": "native/src/parse.c", "start_line": 1, "end_line": 245},
     ):
         with pytest.raises(ValueError, match="admitted source file"):
             reader.retrieve(bad_req)

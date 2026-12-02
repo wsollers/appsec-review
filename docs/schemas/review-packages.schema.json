@@ -2174,7 +2174,7 @@
                 "plan_id": {"type": "string", "pattern": "^plan-[0-9a-f]{64}$"},
                 "area_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$"},
                 "title": {"type": "string", "maxLength": 120},
-                "mission": {"type": "string", "maxLength": 1000},
+                "mission": {"type": "string", "maxLength": 4096},
                 "weakness_classes": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
                 "priority": {"type": "integer", "minimum": 1},
                 "agents": {"type": "integer", "minimum": 0},

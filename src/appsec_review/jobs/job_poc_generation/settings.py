@@ -27,12 +27,12 @@ _BOUNDS = frozenset({"max_function_lines", "max_file_bytes", "max_includes", "ma
                      "max_violations"})
 _OPTIONAL_BOUNDS: Mapping[str, tuple[int, int, int]] = {
     "min_requests_per_turn": (1, 1, 100),
-    "max_requests_per_turn": (8, 1, 100),
-    "max_window_lines": (120, 1, 2000),
-    "max_declaration_rows": (8, 1, 128),
-    "max_declaration_name_chars": (128, 1, 1024),
-    "max_harness_bytes": (24_576, 256, 1_048_576),
-    "max_functions": (2, 1, 16),
+    "max_requests_per_turn": (16, 1, 100),
+    "max_window_lines": (240, 1, 2000),
+    "max_declaration_rows": (16, 1, 128),
+    "max_declaration_name_chars": (256, 1, 1024),
+    "max_harness_bytes": (49_152, 256, 1_048_576),
+    "max_functions": (4, 1, 16),
 }
 _ALL_BOUNDS = _BOUNDS | frozenset(_OPTIONAL_BOUNDS)
 _POLICY = frozenset({"allowed_std_headers", "project_header_suffixes", "call_allowlist", "type_allowlist",
@@ -109,12 +109,12 @@ class Bounds:
     max_array_elements: int
     max_violations: int
     min_requests_per_turn: int = 1
-    max_requests_per_turn: int = 8
-    max_window_lines: int = 120
-    max_declaration_rows: int = 8
-    max_declaration_name_chars: int = 128
-    max_harness_bytes: int = 24_576
-    max_functions: int = 2
+    max_requests_per_turn: int = 16
+    max_window_lines: int = 240
+    max_declaration_rows: int = 16
+    max_declaration_name_chars: int = 256
+    max_harness_bytes: int = 49_152
+    max_functions: int = 4
 
     def __post_init__(self) -> None:
         for key in sorted(_BOUNDS):

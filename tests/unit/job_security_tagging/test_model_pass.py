@@ -140,7 +140,7 @@ def test_rejected_proposals_leave_the_deterministic_facets_and_record_a_gap(tmp_
         elif damage == "foreign-assignment":
             value["claims"][2]["citations"] = [{"assignment_id": "tag:" + "0" * 64}]
         elif damage == "long-purpose":
-            value["purpose"] = "x" * 601
+            value["purpose"] = "x" * 1201
         elif damage == "other-component":
             value["component_id"] = "component:other"
         else:

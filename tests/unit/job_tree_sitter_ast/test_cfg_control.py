@@ -225,9 +225,11 @@ def test_do_while_executes_body_before_condition_and_continue_tests_condition(tr
 
 
 def test_cfg_cap_reports_partial_without_inventing_exit_or_guard_proofs():
-    fn = lower(branch(call("first")), *(call(f"s{i}") for i in range(2050)))
+    assert cfg.MAX_CFG_NODES_PER_FUNCTION == 8192
+    with cfg.cfg_limits_context(max_blocks_per_function=64):
+        fn = lower(branch(call("first")), *(call(f"s{i}") for i in range(66)))
     summary = fn.to_summary()
-    assert len(fn.nodes) == cfg.MAX_CFG_NODES_PER_FUNCTION
+    assert len(fn.nodes) == 64
     assert summary["truncated"] is True
     assert summary["coverage_status"] == "partial"
     assert "cfg_node_limit_reached" in summary["gaps"]

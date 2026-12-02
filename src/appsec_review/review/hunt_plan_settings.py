@@ -55,7 +55,7 @@ class HuntingSettings:
     max_areas: int = 8
     planner_profile: str = "planner"
     brief_bounds: BriefBounds = BriefBounds()
-    max_mission_chars: int = 1000
+    max_mission_chars: int = 2000
     max_text_chars: int = 2400
 
     def __post_init__(self) -> None:

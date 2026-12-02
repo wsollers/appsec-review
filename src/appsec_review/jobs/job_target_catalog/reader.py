@@ -22,7 +22,13 @@ def read_artifact(run_root: Path, identity: Mapping[str, Any], *,
 def read_bounded(path: Path, identity: Mapping[str, Any], *, byte_limit: int = 16 * 1024 * 1024,
                  before_read: Callable[[], None] | None = None) -> Mapping[str, Any]:
     """Read the resolved file of a hash-bound document; ``identity`` describes those exact bytes."""
-    if byte_limit not in {16 * 1024 * 1024, 32 * 1024 * 1024}:
+    if byte_limit not in {
+        16 * 1024 * 1024,
+        32 * 1024 * 1024,
+        64 * 1024 * 1024,
+        128 * 1024 * 1024,
+        256 * 1024 * 1024,
+    }:
         raise ValueError("unsupported accepted-artifact byte limit")
     if not path.is_file():
         raise ValueError("accepted upstream artifact is unavailable or outside the run")

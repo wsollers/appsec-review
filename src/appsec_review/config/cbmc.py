@@ -27,7 +27,7 @@ class CbmcSettings:
     command_timeout_seconds: int = 45
     total_timeout_seconds: int = 300
     unwind_limits: tuple[int, ...] = (8, 32)
-    max_proof_runs: int = 64
+    max_proof_runs: int = 128
 
     def __post_init__(self) -> None:
         if type(self.enabled) is not bool:

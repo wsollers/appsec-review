@@ -149,7 +149,7 @@ discloses both `capability_limits` (`min_requests_per_turn`, `max_requests_per_t
 `max_declaration_rows`, `max_declaration_name_chars`, `max_harness_bytes`) and `bounds` (`max_text_chars`,
 `max_list_items`, `max_includes`, `max_functions`, `max_function_lines`, `max_file_bytes`). The application answers two
 retrieval requests in process from the hash-verified accepted workspace: `read_source` (a window of at most
-`bounds.max_window_lines` lines, default `120`, of a file the build compiled, under the sink's include path) and
+`bounds.max_window_lines` lines, default `240`, of a file the build compiled, under the sink's include path) and
 `find_declaration` (up to `bounds.max_declaration_rows` prototype and type rows in the project's headers). A denied
 request returns its code and the corrected shape and costs one query; the second identical denial ends the attempt.
 Both retrieval paths read bounded bytes from manifest-listed files and verify their accepted SHA-256
@@ -346,24 +346,24 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
-| `[global] turn_limits.max_window_lines` | `120` | coverage | 10..2000 |
+| `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.bounds.max_array_elements` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_declaration_name_chars` | `128` | coverage | 16..512; exact parser/cross-field bounds† |
-| `settings.bounds.max_declaration_rows` | `8` | coverage | 1..2000; exact parser/cross-field bounds† |
+| `settings.bounds.max_declaration_name_chars` | `256` | coverage | 16..512; exact parser/cross-field bounds† |
+| `settings.bounds.max_declaration_rows` | `16` | coverage | 1..2000; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `16384` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_function_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_functions` | `2` | coverage | 1..16; exact parser/cross-field bounds† |
-| `settings.bounds.max_harness_bytes` | `24576` | coverage | 4096..4194304; exact parser/cross-field bounds† |
+| `settings.bounds.max_functions` | `4` | coverage | 1..16; exact parser/cross-field bounds† |
+| `settings.bounds.max_harness_bytes` | `49152` | coverage | 4096..4194304; exact parser/cross-field bounds† |
 | `settings.bounds.max_includes` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_loop_iterations` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
+| `settings.bounds.max_requests_per_turn` | `16` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.bounds.max_string_literal_bytes` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_violations` | `50` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_window_lines` | `120` | coverage | 10..2000; exact parser/cross-field bounds† |
+| `settings.bounds.max_window_lines` | `240` | coverage | 10..2000; exact parser/cross-field bounds† |
 | `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.brief.declaration_lines` | `30` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.brief.max_brief_bytes` | `131072` | coverage | positive integer; exact parser/cross-field bounds† |

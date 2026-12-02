@@ -48,11 +48,11 @@ RECEIPT_SCHEMA = "appsec-review/poc-writer-receipt/1"
 GOVERNING = Path("pipeline") / "prompt-fragments" / "governing-rules.md"
 ROLE_FILE = Path("pipeline") / "prompt-fragments" / "roles" / "poc_writer.md"
 MIN_REQUESTS_PER_TURN = 1
-MAX_REQUESTS_PER_TURN = 8
-MAX_WINDOW_LINES = 120
-MAX_DECLARATION_ROWS = 8
-MAX_DECLARATION_NAME_CHARS = 128
-MAX_HARNESS_BYTES = 24_576
+MAX_REQUESTS_PER_TURN = 16
+MAX_WINDOW_LINES = 240
+MAX_DECLARATION_ROWS = 16
+MAX_DECLARATION_NAME_CHARS = 256
+MAX_HARNESS_BYTES = 49_152
 ANSWER_NAME = "writer-answer"
 
 

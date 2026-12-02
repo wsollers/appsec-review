@@ -70,9 +70,9 @@ _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_workspace_files": (100_000, 1, 1_000_000),
     "max_workspace_bytes": (2**30, 1, 2**40),
     "min_requests_per_turn": (1, 1, 100),
-    "max_requests_per_turn": (4, 1, 100),
-    "max_window_lines": (120, 1, 2000),
-    "max_id_items": (64, 1, 1000),
+    "max_requests_per_turn": (8, 1, 100),
+    "max_window_lines": (240, 1, 2000),
+    "max_id_items": (128, 1, 1000),
 }
 
 
@@ -91,9 +91,9 @@ class RemediationBounds:
     max_workspace_files: int = 100_000
     max_workspace_bytes: int = 2**30
     min_requests_per_turn: int = 1
-    max_requests_per_turn: int = 4
-    max_window_lines: int = 120
-    max_id_items: int = 64
+    max_requests_per_turn: int = 8
+    max_window_lines: int = 240
+    max_id_items: int = 128
 
     def __post_init__(self) -> None:
         for key in ("min_requests_per_turn", "max_requests_per_turn", "max_window_lines",
@@ -153,8 +153,8 @@ class RemediationValidationSettings:
     command_timeout_seconds: int
     output_bytes: int
     min_requests_per_turn: int = 1
-    max_requests_per_turn: int = 4
-    max_window_lines: int = 120
+    max_requests_per_turn: int = 8
+    max_window_lines: int = 240
     max_source_files: int = 32
 
     def __post_init__(self) -> None:

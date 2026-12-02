@@ -46,7 +46,7 @@
           "mission": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 1000,
+            "maxLength": 2000,
             "description": "What the hunters of this area look for and where; bounded text, never target text."
           },
           "weakness_classes": {
@@ -95,7 +95,7 @@
           "rationale": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 600
+            "maxLength": 2400
           }
         }
       }

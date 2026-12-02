@@ -165,22 +165,22 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
-| `[global] turn_limits.max_window_lines` | `120` | coverage | 10..2000 |
+| `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.bounds.max_candidates` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_edits` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_id_items` | `64` | coverage | 1..1000; exact parser/cross-field bounds† |
+| `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_patch_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_patch_files` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_requests_per_turn` | `4` | coverage | 1..100; >=min_requests_per_turn |
+| `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.bounds.max_source_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_source_files` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_window_lines` | `120` | coverage | 10..2000; exact parser/cross-field bounds† |
+| `settings.bounds.max_window_lines` | `240` | coverage | 10..2000; exact parser/cross-field bounds† |
 | `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.writer.max_input_tokens` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.writer.max_output_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -215,18 +215,18 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `[global] turn_limits.max_requests_per_turn` | `12` | coverage | 1..100; >=min_requests_per_turn |
-| `[global] turn_limits.max_window_lines` | `120` | coverage | 10..2000 |
+| `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
+| `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.bounds.max_candidates` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_id_items` | `64` | coverage | 1..1000; exact parser/cross-field bounds† |
+| `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_requests_per_turn` | `4` | coverage | 1..100; >=min_requests_per_turn |
+| `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.bounds.max_source_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_source_files` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_window_lines` | `120` | coverage | 10..2000; exact parser/cross-field bounds† |
+| `settings.bounds.max_window_lines` | `240` | coverage | 10..2000; exact parser/cross-field bounds† |
 | `settings.bounds.max_workspace_bytes` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_workspace_files` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |

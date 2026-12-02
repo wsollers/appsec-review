@@ -247,9 +247,9 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
     "max_input_tokens": 480000000,
     "max_model_turns": 12000,
     "max_output_tokens": 48000000,
-    "max_requests_per_turn": 16,
+    "max_requests_per_turn": 32,
     "max_retrieval_queries": 40000,
-    "max_window_lines": 120,
+    "max_window_lines": 240,
     "min_requests_per_turn": 1,
     "timeout_seconds": 28800
   },

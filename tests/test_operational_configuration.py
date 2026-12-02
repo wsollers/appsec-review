@@ -308,20 +308,43 @@ def test_new_tunables_are_operationally_compatible_with_legacy_snapshots():
     after = json.loads(loaded.resolved_json)
     before = deepcopy(after)
 
-    # Simulate an older run snapshot predating [turn_limits] and new job-level bounds.
+    # Simulate an older run snapshot predating [turn_limits] and new job-level bounds,
+    # compared against a persisted intermediate revision at the historical d26ca274 baseline.
     before.pop("turn_limits", None)
     before["jobs"]["job_owasp_control_assessment"]["settings"].pop("min_requests_per_turn", None)
     before["jobs"]["job_owasp_control_assessment"]["settings"].pop("max_requests_per_turn", None)
     before["jobs"]["job_project_build"]["settings"].pop("repair_bounds", None)
     before["jobs"]["job_artifact_indexing"]["settings"].pop("max_artifacts", None)
 
-    # Identical defaults must yield zero operational changes against legacy snapshot.
-    assert operational_changes(before, after) == []
+    d26_rev = deepcopy(before)
+    d26_rev["turn_limits"] = {
+        "min_requests_per_turn": 1,
+        "max_requests_per_turn": 12,
+        "max_window_lines": 120,
+    }
+    d26_rev["jobs"]["job_owasp_control_assessment"]["settings"]["min_requests_per_turn"] = 1
+    d26_rev["jobs"]["job_owasp_control_assessment"]["settings"]["max_requests_per_turn"] = 12
+    d26_rev["jobs"]["job_project_build"]["settings"]["repair_bounds"] = {
+        "max_system_packages": 64,
+        "max_environment_vars": 16,
+        "max_dependency_restores": 8,
+        "max_reason_bytes": 4096,
+        "max_change_chars": 128,
+    }
+    d26_rev["jobs"]["job_artifact_indexing"]["settings"]["max_artifacts"] = 5000
+
+    # Historical d26ca274 baseline must yield zero operational changes against legacy snapshot.
+    assert operational_changes(before, d26_rev) == []
+
+    # Widened shipped appsec-review.toml tunables must classify cleanly as coverage deltas.
+    widened = operational_changes(before, after)
+    assert len(widened) == 9
+    assert all(item["category"] == "coverage" for item in widened)
 
     # Legacy snapshots predating job_review_package_assembly bounds classify the widened
     # shipped bounds as coverage deltas while preserving persisted intermediate revisions.
-    legacy_pkg = deepcopy(before)
-    mid_rev = deepcopy(before)
+    legacy_pkg = deepcopy(after)
+    mid_rev = deepcopy(after)
     mid_defaults = {
         "max_scopes": 500,
         "max_units_per_scope": 24,
@@ -340,7 +363,7 @@ def test_new_tunables_are_operationally_compatible_with_legacy_snapshots():
     assert all(item["job_id"] == "job_review_package_assembly" and item["category"] == "coverage" for item in pkg_deltas)
 
     # Tuning the newly exposed limits must classify cleanly as coverage changes.
-    tuned = deepcopy(after)
+    tuned = deepcopy(d26_rev)
     tuned["turn_limits"]["max_requests_per_turn"] = 20
     tuned["jobs"]["job_owasp_control_assessment"]["settings"]["max_requests_per_turn"] = 20
     tuned["jobs"]["job_project_build"]["settings"]["repair_bounds"]["max_system_packages"] = 24
@@ -362,30 +385,31 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     loaded = load_config(repo_root / "appsec-review.toml")
 
     rem_plan = RemediationPlanningSettings.from_mapping(loaded.job("job_remediation_planning").settings)
-    assert (rem_plan.bounds.min_requests_per_turn, rem_plan.bounds.max_requests_per_turn) == (1, 4)
-    assert (rem_plan.bounds.max_window_lines, rem_plan.bounds.max_id_items) == (120, 64)
+    assert (rem_plan.bounds.min_requests_per_turn, rem_plan.bounds.max_requests_per_turn) == (1, 8)
+    assert (rem_plan.bounds.max_window_lines, rem_plan.bounds.max_id_items) == (240, 128)
     bad_rem = deepcopy(dict(loaded.job("job_remediation_planning").settings))
-    bad_rem["bounds"] = {**bad_rem["bounds"], "min_requests_per_turn": 5, "max_requests_per_turn": 4}
+    bad_rem["bounds"] = {**bad_rem["bounds"], "min_requests_per_turn": 9, "max_requests_per_turn": 8}
     with pytest.raises(ValueError, match="min_requests_per_turn"):
         RemediationPlanningSettings.from_mapping(bad_rem)
 
     rem_val = RemediationValidationSettings.from_mapping(loaded.job("job_remediation_validation").settings)
-    assert (rem_val.bounds.min_requests_per_turn, rem_val.bounds.max_requests_per_turn) == (1, 4)
+    assert (rem_val.bounds.min_requests_per_turn, rem_val.bounds.max_requests_per_turn) == (1, 8)
 
     mp = ModelPassSettings.from_mapping(loaded.job("job_security_tagging").settings["collation"]["model_pass"])
-    assert (mp.max_claims_per_component, mp.min_citations_per_claim, mp.max_citations_per_claim, mp.max_claim_chars) == (32, 1, 8, 512)
-    bad_mp = {**loaded.job("job_security_tagging").settings["collation"]["model_pass"], "min_citations_per_claim": 10, "max_citations_per_claim": 8}
+    assert (mp.max_claims_per_component, mp.min_citations_per_claim, mp.max_citations_per_claim, mp.max_claim_chars) == (64, 1, 16, 1200)
+    bad_mp = {**loaded.job("job_security_tagging").settings["collation"]["model_pass"], "min_citations_per_claim": 18, "max_citations_per_claim": 16}
     with pytest.raises(ValueError, match="min_citations_per_claim"):
         ModelPassSettings.from_mapping(bad_mp)
 
     pb_bounds = parse_post_build_bounds(loaded.job("job_post_build_security_assessment").settings["bounds"])
-    assert pb_bounds.max_observations == 64 and pb_bounds.max_prompt_actions == 200
+    assert pb_bounds.max_observations == 200 and pb_bounds.max_prompt_actions == 400
 
     repair_bounds = parse_build_repair_bounds(loaded.job("job_project_build").settings["repair_bounds"])
-    assert repair_bounds.max_system_packages == 64 and repair_bounds.max_change_chars == 128
+    assert repair_bounds.max_system_packages == 128 and repair_bounds.max_change_chars == 256
 
     poc_settings = loaded.job("job_poc_generation").settings["bounds"]
-    assert (poc_settings["max_text_chars"], poc_settings["max_list_items"], poc_settings["max_functions"]) == (4000, 24, 2)
+    assert (poc_settings["max_text_chars"], poc_settings["max_list_items"], poc_settings["max_functions"]) == (4000, 24, 4)
+    assert loaded.job("job_inference_security_review").settings["hunting"]["max_mission_chars"] == 2000
     assert loaded.job("job_inference_security_review").settings["hunting"]["max_text_chars"] == 2400
 
     from appsec_review.config.operational import OPERATIONAL_SETTINGS
@@ -403,12 +427,14 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     } <= poc_operational
 
     cbmc = CbmcSettings.from_mapping(loaded.job("job_cbmc_analysis").settings)
-    assert cbmc.max_proof_runs == 64
+    assert cbmc.max_proof_runs == 128
 
     assert loaded.job("job_target_analysis_plan").settings["feedback"]["min_documents"] == 1
-    assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 256
+    assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 512
     assert loaded.job("job_review_package_assembly").settings["max_scopes"] == 5000
+    assert loaded.job("job_review_package_assembly").settings["max_entry_points_per_package"] == 200
+    assert loaded.job("job_review_package_assembly").settings["max_findings_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_guards_per_package"] == 500
-    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 10000
-    assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 5000
-    assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 16384
+    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 40000
+    assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 10000
+    assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 32768

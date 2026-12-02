@@ -496,12 +496,12 @@ def request_card(request: Any) -> dict[str, Any]:
                     dataset("accepted_source", available=bool(body.get("source_files")), authority="direct")]
             if "retrieve" in task.get("protocol", {}).get("actions", ()):
                 rem_window = task.get("capability_limits", {}).get(
-                    "max_window_lines", task.get("protocol", {}).get("max_window_lines", 120))
+                    "max_window_lines", task.get("protocol", {}).get("max_window_lines", 240))
                 operations = [_operation("retrieve", {
                     "path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1},
                     "end_line": {"type": "integer", "minimum": 1}}, ("path", "start_line", "end_line"))]
                 operations[0]["constraints"] = {
-                    "max_window_lines": rem_window if type(rem_window) is int and rem_window >= 1 else 120,
+                    "max_window_lines": rem_window if type(rem_window) is int and rem_window >= 1 else 240,
                     "path_must_be_admitted": True,
                 }
             gaps = len(body.get("source_gaps", ()))
