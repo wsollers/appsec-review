@@ -279,22 +279,28 @@ def ingest_coverage_artifacts(
                               "sha256": candidate.get("sha256"), "format": format_name,
                               "source_row_count": len(document.files),
                               "artifact_origin": artifact_origin})
-        applicable = receipt.get("terminal_status") in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
-        if applicable and not candidates:
-            unit_gaps.append("missing_applicable_coverage: accepted build receipt has no coverage artifact")
+        status = str(receipt.get("terminal_status") or "UNKNOWN")
+        if not candidates:
+            if status in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
+                unit_gaps.append("missing_applicable_coverage: accepted build receipt has no coverage artifact")
+            else:
+                unit_gaps.append(f"upstream_build_unavailable: accepted build receipt status is {status}")
         bound_rows = [row for row in rows if row.get("path")]
+        if not bound_rows and not unit_gaps:
+            unit_gaps.append("empty_coverage_report: no catalog source files bound from coverage artifacts")
         totals = CoverageTotals()
         for row in bound_rows:
             value = row["totals"]
             totals += CoverageTotals(*(int(value[key]) for key in (
                 "lines_total", "lines_covered", "branches_total", "branches_covered",
                 "functions_total", "functions_covered")))
+        dedup_unit_gaps = list(dict.fromkeys(unit_gaps))
         units.append({"build_unit_id": build_unit_id, "family": family, "root": receipt.get("root", "."),
                       "artifacts": artifacts, "files": rows, "totals": totals.as_dict(),
-                      "gaps": list(dict.fromkeys(unit_gaps)),
+                      "gaps": dedup_unit_gaps,
                       "coverage_state": "unavailable" if not bound_rows else
-                                        "partial" if unit_gaps else "complete"})
-        global_gaps.extend(f"{build_unit_id}: {gap}" for gap in unit_gaps)
+                                        "partial" if dedup_unit_gaps else "complete"})
+        global_gaps.extend(f"{build_unit_id}: {gap}" for gap in dedup_unit_gaps)
     return {"units": units, "gaps": list(dict.fromkeys(global_gaps))}
 
 
