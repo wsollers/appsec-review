@@ -19,21 +19,26 @@ from typing import Any, Mapping
 from appsec_review.graph.contract import SinkClass, SourceClass
 from appsec_review.observability.findings.contracts import AttackerPosition
 from appsec_review.threat_model.contract import (
-    CROSSWALK_SCHEMA, INTERACTION_CATALOG_SCHEMA, THREAT_TEMPLATES_SCHEMA, BoundaryKind, Interaction, Stride,
+    CROSSWALK_SCHEMA, FUNCTIONAL_PIECES_SCHEMA, INTERACTION_CATALOG_SCHEMA, THREAT_TEMPLATES_SCHEMA,
+    BoundaryKind, ElementKind, Interaction, PieceKind, Stride, _SLUG,
 )
 
 REFERENCE_DIRECTORY = Path("data/reference/threat-model")
 INTERACTION_CATALOG_FILE = "interaction-catalog.json"
 THREAT_TEMPLATES_FILE = "threat-templates.json"
 CROSSWALK_FILE = "threat-crosswalk.json"
+FUNCTIONAL_PIECES_FILE = "functional-pieces.json"
 # The keys of ``contract.Origin.reference_data``, each with the file it hashes.
 SHA256_KEYS: Mapping[str, str] = MappingProxyType({
     "interaction_catalog_sha256": INTERACTION_CATALOG_FILE,
     "threat_templates_sha256": THREAT_TEMPLATES_FILE,
     "crosswalk_sha256": CROSSWALK_FILE,
+    "functional_pieces_sha256": FUNCTIONAL_PIECES_FILE,
 })
 
-DEPENDENCY_CATEGORIES = frozenset({"database", "tls", "compression", "scripting", "http_client", "serialization"})
+DEPENDENCY_CATEGORIES = frozenset({
+    "auth", "compression", "crypto", "database", "http_client", "scripting", "serialization", "tls",
+})
 MITIGATION_EVIDENCE_KINDS = frozenset({"graph_guard", "graph_sanitizer", "owasp_control_result",
                                        "configuration_observation", "declared_security_state"})
 DIRECTIONS = frozenset({"inbound", "outbound"})
@@ -83,6 +88,41 @@ class Template:
 
 
 @dataclass(frozen=True, slots=True)
+class ElementTemplate:
+    """One STRIDE question for a DFD element of ``element_kind`` or an untemplated internal flow."""
+    template_id: str
+    stride: Stride
+    element_kind: ElementKind
+    interaction: Interaction | None
+    title: str
+    question: str
+    obligations: tuple[str, ...]
+    mitigation_evidence: tuple[str, ...]
+
+    @property
+    def applies_to(self) -> Mapping[str, str | None]:
+        return MappingProxyType({
+            "element_kind": self.element_kind.value,
+            "interaction": None if self.interaction is None else self.interaction.value,
+        })
+
+
+@dataclass(frozen=True, slots=True)
+class PieceRule:
+    """Deterministic classification rule mapping evidence signals to a functional system piece."""
+    kind: PieceKind
+    slug: str
+    name: str
+    summary: str
+    priority: int
+    interactions: tuple[Interaction, ...]
+    boundary_kinds: tuple[BoundaryKind, ...]
+    dependency_categories: tuple[str, ...]
+    tag_keywords: tuple[str, ...]
+    path_keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Reference:
     sha256s: Mapping[str, str]
     versions: Mapping[str, int]
@@ -98,6 +138,8 @@ class Reference:
     untemplated: tuple[Interaction, ...]
     crosswalk: Mapping[str, Mapping[str, tuple[str, ...]]]
     unmapped: Mapping[str, tuple[str, ...]]
+    element_templates: tuple[ElementTemplate, ...] = ()
+    piece_rules: tuple[PieceRule, ...] = ()
 
     def interaction_for_source_class(self, source_class: str) -> Interaction | None:
         return self.source_classes.get(str(source_class))
@@ -141,6 +183,19 @@ class Reference:
         return tuple(item for item in self.templates
                      if item.interaction == interaction and item.boundary_kind == boundary_kind
                      and item.direction == direction)
+
+    def element_templates_for(self, element_kind: ElementKind,
+                              interaction: Interaction | None = None) -> tuple[ElementTemplate, ...]:
+        return tuple(
+            item for item in self.element_templates
+            if item.element_kind == element_kind and item.interaction == interaction
+        )
+
+    def piece_rule_for(self, kind: PieceKind) -> PieceRule:
+        for rule in self.piece_rules:
+            if rule.kind == kind:
+                return rule
+        raise KeyError(kind)
 
     def crosswalk_for(self, template_id: str) -> Mapping[str, tuple[str, ...]]:
         return self.crosswalk[template_id]
@@ -303,8 +358,8 @@ def _interaction_catalog(file: str, document: dict) -> dict[str, Any]:
 
 
 def _templates(file: str, document: dict, boundaries: Mapping[Interaction, BoundaryRule | None]
-               ) -> tuple[tuple[Template, ...], tuple[Interaction, ...]]:
-    _object(file, "file", document, {"schema", "version", "templates", "untemplated"})
+               ) -> tuple[tuple[Template, ...], tuple[ElementTemplate, ...], tuple[Interaction, ...]]:
+    _object(file, "file", document, {"schema", "version", "templates", "element_templates", "untemplated"})
     templates: dict[str, Template] = {}
     for index, row in enumerate(_array(file, "templates", document["templates"])):
         field = f"templates[{index}]"
@@ -337,7 +392,82 @@ def _templates(file: str, document: dict, boundaries: Mapping[Interaction, Bound
             _fail(file, "untemplated", f"{interaction.value} has templates")
         if interaction not in templated and interaction not in untemplated:
             _fail(file, "untemplated", f"{interaction.value} has no template and is not listed")
-    return tuple(templates[key] for key in sorted(templates)), tuple(sorted(untemplated))
+    untemplated_set = set(untemplated)
+    element_templates: dict[str, ElementTemplate] = {}
+    for index, row in enumerate(_array(file, "element_templates", document["element_templates"])):
+        field = f"element_templates[{index}]"
+        _object(file, field, row, {"template_id", "stride", "applies_to", "title", "question", "obligations",
+                                   "mitigation_evidence"})
+        template_id = _text(file, f"{field}.template_id", row["template_id"], _TEMPLATE_ID)
+        if template_id in templates or template_id in element_templates:
+            _fail(file, f"{field}.template_id", f"repeats the template {template_id!r}")
+        applies = _object(file, f"{field}.applies_to", row["applies_to"], {"element_kind", "interaction"})
+        element_kind = _member(file, f"{field}.applies_to.element_kind", applies["element_kind"], ElementKind)
+        raw_interaction = applies["interaction"]
+        interaction_opt = (
+            None
+            if raw_interaction is None
+            else _member(file, f"{field}.applies_to.interaction", raw_interaction, Interaction)
+        )
+        if interaction_opt is not None and interaction_opt not in untemplated_set:
+            _fail(file, f"{field}.applies_to.interaction",
+                  f"{interaction_opt.value} must be an untemplated internal interaction")
+        element_templates[template_id] = ElementTemplate(
+            template_id, _member(file, f"{field}.stride", row["stride"], Stride), element_kind, interaction_opt,
+            _text(file, f"{field}.title", row["title"]), _text(file, f"{field}.question", row["question"]),
+            _texts(file, f"{field}.obligations", row["obligations"], nonempty=True),
+            _texts(file, f"{field}.mitigation_evidence", row["mitigation_evidence"], allowed=MITIGATION_EVIDENCE_KINDS,
+                   nonempty=True))
+    return (
+        tuple(templates[key] for key in sorted(templates)),
+        tuple(element_templates[key] for key in sorted(element_templates)),
+        tuple(sorted(untemplated)),
+    )
+
+
+def _functional_pieces(file: str, document: dict) -> tuple[PieceRule, ...]:
+    _object(file, "file", document, {"schema", "version", "pieces"})
+    rules: dict[PieceKind, PieceRule] = {}
+    slugs: set[str] = set()
+    priorities: set[int] = set()
+    allowed_interactions = frozenset(item.value for item in Interaction)
+    allowed_boundaries = frozenset(item.value for item in BoundaryKind)
+    for index, row in enumerate(_array(file, "pieces", document["pieces"])):
+        field = f"pieces[{index}]"
+        _object(file, field, row, {"kind", "slug", "name", "summary", "priority", "interactions", "boundary_kinds",
+                                   "dependency_categories", "tag_keywords", "path_keywords"})
+        kind = _member(file, f"{field}.kind", row["kind"], PieceKind)
+        if kind in rules:
+            _fail(file, f"{field}.kind", f"repeats piece kind {kind.value!r}")
+        slug = _text(file, f"{field}.slug", row["slug"], _SLUG)
+        if slug in slugs:
+            _fail(file, f"{field}.slug", f"repeats slug {slug!r}")
+        slugs.add(slug)
+        priority = row["priority"]
+        if type(priority) is not int or not 1 <= priority <= 100:
+            _fail(file, f"{field}.priority", "must be an integer from 1 to 100")
+        if priority in priorities:
+            _fail(file, f"{field}.priority", f"repeats priority {priority}")
+        priorities.add(priority)
+        interactions = tuple(Interaction(item) for item in _texts(file, f"{field}.interactions", row["interactions"],
+                                                                  allowed=allowed_interactions))
+        boundary_kinds = tuple(BoundaryKind(item) for item in _texts(file, f"{field}.boundary_kinds",
+                                                                     row["boundary_kinds"],
+                                                                     allowed=allowed_boundaries))
+        dep_categories = _texts(file, f"{field}.dependency_categories", row["dependency_categories"],
+                                allowed=DEPENDENCY_CATEGORIES)
+        tag_keywords = _texts(file, f"{field}.tag_keywords", row["tag_keywords"], pattern=_KEY)
+        path_keywords = _texts(file, f"{field}.path_keywords", row["path_keywords"], pattern=_KEY)
+        rules[kind] = PieceRule(
+            kind=kind, slug=slug, name=_text(file, f"{field}.name", row["name"]),
+            summary=_text(file, f"{field}.summary", row["summary"]), priority=priority,
+            interactions=interactions, boundary_kinds=boundary_kinds,
+            dependency_categories=dep_categories, tag_keywords=tag_keywords, path_keywords=path_keywords,
+        )
+    missing = {item.value for item in PieceKind} - {item.value for item in rules}
+    if missing:
+        _fail(file, "pieces", f"missing piece kinds {sorted(missing)}")
+    return tuple(sorted(rules.values(), key=lambda item: (item.priority, item.kind.value)))
 
 
 def _crosswalk(file: str, document: dict, template_ids: frozenset[str]
@@ -376,23 +506,29 @@ def _crosswalk(file: str, document: dict, template_ids: frozenset[str]
 
 
 def load_reference_from(directory: Path) -> Reference:
-    """Load and validate the three files from ``directory``."""
+    """Load and validate the four files from ``directory``."""
     directory = Path(directory)
     catalog_document, catalog_sha256 = _read(directory, INTERACTION_CATALOG_FILE, INTERACTION_CATALOG_SCHEMA)
     templates_document, templates_sha256 = _read(directory, THREAT_TEMPLATES_FILE, THREAT_TEMPLATES_SCHEMA)
     crosswalk_document, crosswalk_sha256 = _read(directory, CROSSWALK_FILE, CROSSWALK_SCHEMA)
+    pieces_document, pieces_sha256 = _read(directory, FUNCTIONAL_PIECES_FILE, FUNCTIONAL_PIECES_SCHEMA)
     catalog = _interaction_catalog(INTERACTION_CATALOG_FILE, catalog_document)
-    templates, untemplated = _templates(THREAT_TEMPLATES_FILE, templates_document, catalog["boundaries"])
-    crosswalk, unmapped = _crosswalk(CROSSWALK_FILE, crosswalk_document,
-                                     frozenset(item.template_id for item in templates))
+    templates, element_templates, untemplated = _templates(THREAT_TEMPLATES_FILE, templates_document,
+                                                           catalog["boundaries"])
+    all_ids = frozenset(item.template_id for item in (*templates, *element_templates))
+    crosswalk, unmapped = _crosswalk(CROSSWALK_FILE, crosswalk_document, all_ids)
+    piece_rules = _functional_pieces(FUNCTIONAL_PIECES_FILE, pieces_document)
     return Reference(
         sha256s=MappingProxyType({"interaction_catalog_sha256": catalog_sha256,
                                   "threat_templates_sha256": templates_sha256,
-                                  "crosswalk_sha256": crosswalk_sha256}),
+                                  "crosswalk_sha256": crosswalk_sha256,
+                                  "functional_pieces_sha256": pieces_sha256}),
         versions=MappingProxyType({INTERACTION_CATALOG_FILE: catalog_document["version"],
                                    THREAT_TEMPLATES_FILE: templates_document["version"],
-                                   CROSSWALK_FILE: crosswalk_document["version"]}),
-        templates=templates, untemplated=untemplated, crosswalk=crosswalk, unmapped=unmapped, **catalog)
+                                   CROSSWALK_FILE: crosswalk_document["version"],
+                                   FUNCTIONAL_PIECES_FILE: pieces_document["version"]}),
+        templates=templates, element_templates=element_templates, untemplated=untemplated,
+        crosswalk=crosswalk, unmapped=unmapped, piece_rules=piece_rules, **catalog)
 
 
 def load_reference(repository_root: Path) -> Reference:

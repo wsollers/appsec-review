@@ -29,23 +29,23 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `audit` | `audit.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L565) |
-| `fts` | `fts.image_validation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L530) |
-| `links` | `links.cross_domain` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L417) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L350) |
-| `matrix` | `matrix.coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L610) |
-| `precompute` | `precompute.artifact_inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.build_provenance` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.ci_trust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.control_evidence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.dependency_advisories` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.document_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.history_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.reference_intelligence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.scanner_correlation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.symbol_links` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `precompute` | `precompute.threat_boundaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L438) |
-| `publish` | `publish.inventory_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L649) |
+| `audit` | `audit.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L567) |
+| `fts` | `fts.image_validation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L532) |
+| `links` | `links.cross_domain` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L419) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L352) |
+| `matrix` | `matrix.coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L612) |
+| `precompute` | `precompute.artifact_inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.build_provenance` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.ci_trust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.control_evidence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.dependency_advisories` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.document_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.history_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.reference_intelligence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.scanner_correlation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.symbol_links` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `precompute` | `precompute.threat_boundaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L440) |
+| `publish` | `publish.inventory_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L651) |
 
 ### Accepted input declarations
 
@@ -211,7 +211,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/1` | handoff | optional | gap |
 | `job_threat_model_generation` | `generated_model_evidence` | `appsec-review/generated-model-evidence/1` | handoff | optional | gap |
 | `job_threat_model_generation` | `generated_model_views` | `text/markdown` | handoff | optional | gap |
+| `job_threat_model_generation` | `generated_tm7` | `application/xml+tm7` | handoff | optional | gap |
+| `job_threat_model_generation` | `generated_otm` | `otm/0.2.0` | handoff | optional | gap |
+| `job_threat_model_generation` | `generated_sarif` | `application/sarif+json;version=2.1.0` | handoff | optional | gap |
 | `job_threat_model_generation` | `threat_model_documents` | `appsec-review/threat-model-generation/1` | handoff | optional | gap |
+| `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_tree_sitter_ast` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_tree_sitter_ast` | `tree_sitter_ast` | `appsec-review/tree-sitter-normalizer/1` | handoff | optional | gap |
 | `job_tree_sitter_ast` | `tree_sitter_coverage` | `appsec-review/tree-sitter-ast/1` | handoff | optional | gap |
@@ -226,6 +230,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_cbmc_analysis` | `cbmc_coverage` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_summary` | `appsec-review/cbmc-summary/1` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_raw` | `application/octet-stream` | handoff | optional | gap |
+| `job_threat_model_report` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_report` | `threat_model_reports` | `appsec-review/threat-model-report/1` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -259,7 +265,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_sanitizer_build`, `job_threat_model_generation`, `job_cbmc_analysis`.
+Declared predecessors: `job_sanitizer_build`, `job_threat_model_report`.
 
 ### Declared dataflow
 
@@ -1067,80 +1073,110 @@ flowchart LR
   producer159 --> input159 --> job
   input159 -. schema .-> input_schema159
   producer160["job_threat_model_generation"]
-  input160["threat_model_documents"]
-  input_schema160["appsec-review/threat-model-generation/1"]
+  input160["generated_tm7"]
+  input_schema160["application/xml+tm7"]
   producer160 --> input160 --> job
   input160 -. schema .-> input_schema160
-  producer161["job_tree_sitter_ast"]
-  input161["handoff"]
-  input_schema161["appsec-review/job-handoff/2"]
+  producer161["job_threat_model_generation"]
+  input161["generated_otm"]
+  input_schema161["otm/0.2.0"]
   producer161 --> input161 --> job
   input161 -. schema .-> input_schema161
-  producer162["job_tree_sitter_ast"]
-  input162["tree_sitter_ast"]
-  input_schema162["appsec-review/tree-sitter-normalizer/1"]
+  producer162["job_threat_model_generation"]
+  input162["generated_sarif"]
+  input_schema162["application/sarif+json;version=2.1.0"]
   producer162 --> input162 --> job
   input162 -. schema .-> input_schema162
-  producer163["job_tree_sitter_ast"]
-  input163["tree_sitter_coverage"]
-  input_schema163["appsec-review/tree-sitter-ast/1"]
+  producer163["job_threat_model_generation"]
+  input163["threat_model_documents"]
+  input_schema163["appsec-review/threat-model-generation/1"]
   producer163 --> input163 --> job
   input163 -. schema .-> input_schema163
-  producer164["job_tree_sitter_ast"]
-  input164["tree_sitter_node_shards"]
-  input_schema164["appsec-review/tree-sitter-normalizer/1"]
+  producer164["job_threat_model_generation"]
+  input164["threat_model_observations"]
+  input_schema164["appsec-review/retrieval-index/2"]
   producer164 --> input164 --> job
   input164 -. schema .-> input_schema164
   producer165["job_tree_sitter_ast"]
-  input165["generated_source_backing"]
-  input_schema165["appsec-review/generated-source-backing/1"]
+  input165["handoff"]
+  input_schema165["appsec-review/job-handoff/2"]
   producer165 --> input165 --> job
   input165 -. schema .-> input_schema165
   producer166["job_tree_sitter_ast"]
-  input166["tree_sitter_tool_io"]
-  input_schema166["appsec-review/container-execution/1"]
+  input166["tree_sitter_ast"]
+  input_schema166["appsec-review/tree-sitter-normalizer/1"]
   producer166 --> input166 --> job
   input166 -. schema .-> input_schema166
   producer167["job_tree_sitter_ast"]
-  input167["tree_sitter_cfg"]
-  input_schema167["appsec-review/tree-sitter-cfg/1"]
+  input167["tree_sitter_coverage"]
+  input_schema167["appsec-review/tree-sitter-ast/1"]
   producer167 --> input167 --> job
   input167 -. schema .-> input_schema167
-  producer168["job_third_party_data_sync"]
-  input168["feed_snapshot"]
-  input_schema168["appsec-review/public-feed-use/1"]
+  producer168["job_tree_sitter_ast"]
+  input168["tree_sitter_node_shards"]
+  input_schema168["appsec-review/tree-sitter-normalizer/1"]
   producer168 --> input168 --> job
   input168 -. schema .-> input_schema168
-  producer169["job_cbmc_analysis"]
-  input169["handoff"]
-  input_schema169["appsec-review/job-handoff/2"]
+  producer169["job_tree_sitter_ast"]
+  input169["generated_source_backing"]
+  input_schema169["appsec-review/generated-source-backing/1"]
   producer169 --> input169 --> job
   input169 -. schema .-> input_schema169
-  producer170["job_cbmc_analysis"]
-  input170["cbmc_plan"]
-  input_schema170["appsec-review/cbmc-plan/1"]
+  producer170["job_tree_sitter_ast"]
+  input170["tree_sitter_tool_io"]
+  input_schema170["appsec-review/container-execution/1"]
   producer170 --> input170 --> job
   input170 -. schema .-> input_schema170
-  producer171["job_cbmc_analysis"]
-  input171["cbmc_results"]
-  input_schema171["appsec-review/retrieval-index/2"]
+  producer171["job_tree_sitter_ast"]
+  input171["tree_sitter_cfg"]
+  input_schema171["appsec-review/tree-sitter-cfg/1"]
   producer171 --> input171 --> job
   input171 -. schema .-> input_schema171
-  producer172["job_cbmc_analysis"]
-  input172["cbmc_coverage"]
-  input_schema172["appsec-review/retrieval-index/2"]
+  producer172["job_third_party_data_sync"]
+  input172["feed_snapshot"]
+  input_schema172["appsec-review/public-feed-use/1"]
   producer172 --> input172 --> job
   input172 -. schema .-> input_schema172
   producer173["job_cbmc_analysis"]
-  input173["cbmc_summary"]
-  input_schema173["appsec-review/cbmc-summary/1"]
+  input173["handoff"]
+  input_schema173["appsec-review/job-handoff/2"]
   producer173 --> input173 --> job
   input173 -. schema .-> input_schema173
   producer174["job_cbmc_analysis"]
-  input174["cbmc_raw"]
-  input_schema174["application/octet-stream"]
+  input174["cbmc_plan"]
+  input_schema174["appsec-review/cbmc-plan/1"]
   producer174 --> input174 --> job
   input174 -. schema .-> input_schema174
+  producer175["job_cbmc_analysis"]
+  input175["cbmc_results"]
+  input_schema175["appsec-review/retrieval-index/2"]
+  producer175 --> input175 --> job
+  input175 -. schema .-> input_schema175
+  producer176["job_cbmc_analysis"]
+  input176["cbmc_coverage"]
+  input_schema176["appsec-review/retrieval-index/2"]
+  producer176 --> input176 --> job
+  input176 -. schema .-> input_schema176
+  producer177["job_cbmc_analysis"]
+  input177["cbmc_summary"]
+  input_schema177["appsec-review/cbmc-summary/1"]
+  producer177 --> input177 --> job
+  input177 -. schema .-> input_schema177
+  producer178["job_cbmc_analysis"]
+  input178["cbmc_raw"]
+  input_schema178["application/octet-stream"]
+  producer178 --> input178 --> job
+  input178 -. schema .-> input_schema178
+  producer179["job_threat_model_report"]
+  input179["handoff"]
+  input_schema179["appsec-review/job-handoff/2"]
+  producer179 --> input179 --> job
+  input179 -. schema .-> input_schema179
+  producer180["job_threat_model_report"]
+  input180["threat_model_reports"]
+  input_schema180["appsec-review/threat-model-report/1"]
+  producer180 --> input180 --> job
+  input180 -. schema .-> input_schema180
   output0["accepted_input_summary"]
   output_schema0["appsec-review/review-data-indexing-inputs/2"]
   job --> output0

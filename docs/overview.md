@@ -31,7 +31,7 @@ auditable; they do not prove every claim is correct or every relevant behavior w
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed contracts and actual read receipts govern consumption. The checked-in
-recipe registers 49 jobs: 47 review-graph declarations, of which 44 are enabled; maintenance
+recipe registers 50 jobs: 48 review-graph declarations, of which 46 are enabled; maintenance
 sync and internal build iteration have separate dispatch boundaries.
 
 ```mermaid
@@ -67,7 +67,11 @@ flowchart TB
     cbmc --> idx
     dep --> idx
     prio --> idx
-    owasp["job_owasp_control_assessment / job_threat_model_generation"] --> idx
+    owasp["job_owasp_control_assessment"] --> tm["job_threat_model_generation"]
+    tm --> tmr["job_threat_model_report: STRIDE + DFD report"]
+    owasp --> idx
+    tm --> idx
+    tmr --> idx
   end
   subgraph S5["Stage 5: Dual-Lane AI Review, Chains & Static Validation"]
     idx --> pkg["job_review_package_assembly"]

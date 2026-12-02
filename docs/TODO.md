@@ -3,7 +3,7 @@ title: "TODO registry"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # TODO registry
@@ -2084,19 +2084,23 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** in-progress
 - **Area:** review
-- **Why:** the original Freeciv walk had no generated threat model. The registered,
-  default-disabled deterministic first slice now publishes source-cited DFD/model/evidence/view
-  artifacts, but declaration/mitigation/asset enrichment and real-run usefulness remain unaccepted.
-- **Scope:** retain the implemented accepted-input ledger, citation validation and routing-only
-  outputs. Reconcile remaining design lanes against the merged source, not the former unmerged
-  branch description. T-146 owns the delivered optional package consumer; do not create another
-  operation map or consumer. T-108 owns static deployment publication.
+- **Why:** the original Freeciv walk had no generated threat model. Both `job_threat_model_generation`
+  (`/2` DFD, threat model, evidence, declarations/mitigations/assets/roles/assumptions/pieces,
+  SVG/TM7/OTM/SARIF exports, and `threat-model-stride` `observations` shard) and
+  `job_threat_model_report` (`threat-model-report/1` JSON/Markdown/HTML/TikZ PDF) are now merged
+  and enabled by default, awaiting real-run usefulness acceptance on Freeciv.
+- **Scope:** retain the implemented accepted-input ledger, citation validation, `observations`
+  indexing and routing-only authority. Verify real-run output quality on Freeciv without widening
+  evidence authority. T-146 owns the delivered optional package consumer; T-108 owns static
+  deployment publication.
 - **Done when:** the remaining approved scope is explicit and a separately requested real run
-  publishes useful, resolving DFD/threat-model products with honest actor/asset/mitigation and
-  deployment gaps. Existing code/unit coverage alone does not close real-run acceptance.
+  publishes useful, resolving DFD/threat-model and report products with honest actor/asset/mitigation
+  and deployment gaps. Existing code/unit coverage alone does not close real-run acceptance.
 - **Refs:** T-059 (F07), T-070, T-108, T-146,
   `src/appsec_review/jobs/job_threat_model_generation/`,
+  `src/appsec_review/jobs/job_threat_model_report/`,
   `docs/architecture/dfd-and-threat-model-generation.md`,
+  `docs/operations/job_threat_model_report.md`,
   [hunting review](reviews/2026-11-13-threat-driven-hunting-review.md),
   [hunting design](architecture/threat-driven-hunting-enhancement.md).
 

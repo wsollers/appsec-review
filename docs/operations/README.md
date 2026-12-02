@@ -136,6 +136,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [test_coverage](job_test_coverage.md) | scanners and evidence collection | current |
 | [third_party_data_sync](job_third_party_data_sync.md) | scanners and evidence collection | current |
 | [threat_model_generation](job_threat_model_generation.md) | review inference and guidance | current |
+| [threat_model_report](job_threat_model_report.md) | reporting and metrics | current |
 | [tree_sitter_ast](job_tree_sitter_ast.md) | code intelligence | current |
 | [Generic language-build operations](language-build.md) | target acquisition and build | current |
 | [Lead severity triage](lead-severity-triage.md) | review inference and guidance | current |

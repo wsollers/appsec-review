@@ -1,22 +1,16 @@
-"""job_threat_model_generation: a generated DFD and threat model from accepted evidence (T-107).
+"""job_threat_model_generation: generated system and per-piece STRIDE threat models (T-107).
 
-Design: docs/architecture/dfd-and-threat-model-generation.md sections 3, 4, 6, 7, 8 and 11. First
-slice: deterministic only. There is no model step, no declarations lane, and no consumer reads the
-output. The job reads accepted index shards through ``threat_model.index_view.IndexEvidenceView``
-and nothing else: no checkout, no target tree, no other job's ``latest.json``.
+Design: docs/architecture/dfd-and-threat-model-generation.md. Deterministic pipeline consuming
+accepted index shards and run-owned upstream artifacts exclusively through
+``threat_model.index_view.IndexEvidenceView``: no target tree, no model call, no direct read of
+another job's ``latest.json``.
 
 Units hand records to later units only through attempt-owned canonical files under
 ``artifacts/threat-model/work/`` (read back with ``threat_model.codec`` after their digest is
 checked against the reference in the producing unit's result) plus small JSON result values.
 
 Gaps: every gap is a ``producer-gap/1`` record and is reported by the one unit that created it.
-``publication.publish_handoff`` joins them into ``result.json`` and returns ``"gaps": []``. The
-deployment inventory producer is not registered (T-108), which is one gap of ``load.accepted_inputs``
-on every run, so the job always completes with gaps in this slice.
-
-The job fails (a unit raises) only when the reference data is invalid or changed during the attempt,
-an attempt-owned working file or an admitted input changed, or the documents violate their
-contract. An absent optional input never fails it.
+``publication.publish_handoff`` joins them into ``result.json`` and returns ``"gaps": []``.
 """
 from __future__ import annotations
 
@@ -37,39 +31,65 @@ from appsec_review.storage.validation import validation_scope
 from appsec_review.threat_model import codec
 from appsec_review.threat_model.assemble import Assembly, assemble
 from appsec_review.threat_model.contract import (
-    JOB_ID, RESULT_SCHEMA, InputLedgerRow, InputState, Origin, Threat, canonical,
+    JOB_ID, RESULT_SCHEMA, FactKind, InputLedgerRow, InputState, Origin, Threat, canonical,
 )
 from appsec_review.threat_model.documents import Documents, build_documents, plain
-from appsec_review.threat_model.index_view import DECLARED_INPUTS, IndexEvidenceView
-from appsec_review.threat_model.lanes import interactions as interaction_lane
-from appsec_review.threat_model.lanes import structure as structure_lane
+from appsec_review.threat_model.index_view import DECLARED_INPUTS, DECLARATION_INPUTS, IndexEvidenceView
+from appsec_review.reporting.sarif import canonical_sarif_bytes
+from appsec_review.threat_model.lanes.declarations import extract_declarations
+from appsec_review.threat_model.lanes.interactions import (
+    INTERACTION_INPUTS, interactions as run_interactions,
+)
+from appsec_review.threat_model.lanes.structure import INPUTS as STRUCTURE_INPUTS, structure as run_structure
+from appsec_review.threat_model.otm import render_otm
+from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats, project_piece_bundle
 from appsec_review.threat_model.reference import Reference, load_reference
-from appsec_review.threat_model.render import MARKDOWN_FILE, render_markdown, render_mermaid
-from appsec_review.threat_model.threats import enumerate_threats
+from appsec_review.threat_model.render import (
+    MARKDOWN_FILE, render_dot, render_markdown, render_mermaid, render_piece_markdown, render_piece_mermaid,
+)
+from appsec_review.threat_model.sarif import render_sarif
+from appsec_review.threat_model.svg import render_svg_views
+from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
+from appsec_review.threat_model.tm7 import render_tm7
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
 from appsec_review.threat_model.view import open_input, truncated_gap
 
 from .datasets import ARTIFACT_DIRECTORY, CONTRACT, DATASETS
+from .observations import publish_threat_model_observations
 
 NAME = "threat_model_generation"
 SCHEMA = RESULT_SCHEMA
-LOAD, STRUCTURE, INTERACTIONS = "load.accepted_inputs", "facts.structure", "facts.interactions"
-ASSEMBLY, THREATS, RESOLVE = "assembly.dfd", "threats.enumerate", "validation.resolve_citations"
+LOAD = "load.accepted_inputs"
+STRUCTURE, INTERACTIONS, DECLARATIONS = "facts.structure", "facts.interactions", "facts.declarations"
+ASSEMBLY, PIECES = "assembly.dfd", "assembly.pieces"
+THREATS, RESOLVE = "threats.enumerate", "validation.resolve_citations"
 RENDER, PUBLISH = "publication.render", "publication.publish_handoff"
+PRE_RENDER_UNITS = (LOAD, STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS, RESOLVE)
 TOPOLOGY: Mapping[str, tuple[str, ...]] = {
-    "load": ("accepted_inputs",), "facts": ("structure", "interactions"), "assembly": ("dfd",),
-    "threats": ("enumerate",), "validation": ("resolve_citations",), "publication": ("render", "publish_handoff"),
+    "load": ("accepted_inputs",),
+    "facts": ("structure", "interactions", "declarations"),
+    "assembly": ("dfd", "pieces"),
+    "threats": ("enumerate",),
+    "validation": ("resolve_citations",),
+    "publication": ("render", "publish_handoff"),
 }
 DEPLOYMENT_INPUT = ("job_deployment_inventory", "deployment_inventory")
 DEPLOYMENT_GAP = "job_deployment_inventory/deployment_inventory producer is not registered (T-108)"
 RENDER_BOUND = "publication.max_render_nodes"
-LANE_INPUTS = frozenset((*structure_lane.INPUTS, interaction_lane.GRAPH_INPUT, interaction_lane.SYNTAX_INPUT,
-                         interaction_lane.SIGNAL_INPUT))
-# Declared inputs no lane of this slice opens; ``load.accepted_inputs`` records their ledger rows.
+LANE_INPUTS = frozenset((
+    *STRUCTURE_INPUTS,
+    *INTERACTION_INPUTS,
+    *DECLARATION_INPUTS,
+))
 UNREAD_INPUTS = tuple(sorted(set(DECLARED_INPUTS) - LANE_INPUTS))
 DOCUMENT_FILES = {"dfd": "dfd.json", "threat_model": "threat-model.json", "evidence": "evidence.json"}
 RESULT_FILE = "result.json"
 VIEW_DIRECTORY = "views"
+EXPORT_DIRECTORY = "exports"
+PIECE_DIRECTORY = "pieces"
+TM7_FILE = "threat-model.tm7"
+OTM_FILE = "threat-model.otm.json"
+SARIF_FILE = "threat-model.sarif.json"
 
 
 class ThreatModelGenerationFailed(RuntimeError):
@@ -77,8 +97,9 @@ class ThreatModelGenerationFailed(RuntimeError):
 
     Raised by the units: invalid or changed reference data, a working file of this attempt that is
     missing or whose bytes changed, a missing evidence target snapshot, documents that violate
-    their contract, or views that do not re-render to the bytes ``publication.render`` wrote. An
-    integrity failure of an admitted input keeps its own class (``UpstreamIntegrityError``).
+    their contract, a core bundle exceeding ``max_core_bundle_kb``, or views/exports that do not
+    re-render to the bytes ``publication.render`` wrote. An integrity failure of an admitted input
+    keeps its own class (``UpstreamIntegrityError``).
     """
 
 
@@ -181,18 +202,108 @@ def _joined(unit: UnitContext, unit_ids: Sequence[str]) -> list[Mapping[str, Any
 def _documents(unit: UnitContext, gaps: Sequence[Mapping[str, Any]],
                artifacts: Mapping[str, Mapping[str, Any]] | None = None) -> Documents:
     origin, rows = _loaded(unit)
-    ledger = [*rows, *_lane(unit, STRUCTURE).ledger, *_lane(unit, INTERACTIONS).ledger]
+    ledger = [
+        *rows,
+        *_lane(unit, STRUCTURE).ledger,
+        *_lane(unit, INTERACTIONS).ledger,
+        *_lane(unit, DECLARATIONS).ledger,
+    ]
     assembly, threats = _validated(unit)
     return build_documents(origin, assembly, threats, ledger, gaps, artifacts=artifacts)
 
 
-def _views(documents: Documents, settings: ThreatModelSettings) -> tuple[dict[str, bytes], bool]:
-    """File name to bytes of every generated view, and whether the render bound was reached."""
+def _render_views_and_exports(
+    documents: Documents,
+    settings: ThreatModelSettings,
+) -> tuple[dict[str, bytes], dict[str, bytes], list[Mapping[str, Any]]]:
+    """Deterministic view bytes, industry-format export bytes, and render/export truncation gaps."""
     dfd = plain(documents.dfd)
+    tm = plain(documents.threat_model)
+    res = plain(documents.result)
+    gaps_by_id: dict[str, Mapping[str, Any]] = {}
+
     diagrams, truncated = render_mermaid(dfd, settings.limits)
-    views = {name: text.encode("utf-8") for name, text in diagrams.items()}
-    views[MARKDOWN_FILE] = render_markdown(dfd, plain(documents.threat_model), plain(documents.result)).encode("utf-8")
-    return dict(sorted(views.items())), truncated
+    views: dict[str, bytes] = {name: text.encode("utf-8") for name, text in diagrams.items()}
+    if truncated:
+        gap = truncated_gap(RENDER_BOUND, settings.limits.max_render_nodes, unit_id=RENDER)
+        gaps_by_id[str(gap["gap_id"])] = gap
+    if settings.emit_piece_models:
+        views.update({
+            name: text.encode("utf-8")
+            for name, text in render_piece_mermaid(dfd, tm, settings.limits).items()
+        })
+    views.update({
+        name: text.encode("utf-8")
+        for name, text in render_dot(dfd, tm, settings.limits).items()
+    })
+    if settings.emit_svg:
+        svg_views, svg_gaps = render_svg_views(dfd, tm, settings.limits, unit_id=RENDER)
+        views.update({name: text.encode("utf-8") for name, text in svg_views.items()})
+        for gap in svg_gaps:
+            gaps_by_id[str(gap["gap_id"])] = gap
+    views[MARKDOWN_FILE] = render_markdown(dfd, tm, res).encode("utf-8")
+    if settings.emit_piece_models:
+        views.update({
+            name: text.encode("utf-8")
+            for name, text in render_piece_markdown(dfd, tm, res).items()
+        })
+
+    exports: dict[str, bytes] = {}
+    if settings.emit_tm7:
+        tm7_xml, tm7_gaps = render_tm7(dfd, tm, res, settings.limits, unit_id=RENDER)
+        exports[TM7_FILE] = tm7_xml.encode("utf-8")
+        for gap in tm7_gaps:
+            gaps_by_id[str(gap["gap_id"])] = gap
+    if settings.emit_otm:
+        otm_doc, otm_gaps = render_otm(dfd, tm, res, settings.limits, unit_id=RENDER)
+        exports[OTM_FILE] = canonical(otm_doc)
+        for gap in otm_gaps:
+            gaps_by_id[str(gap["gap_id"])] = gap
+    if settings.emit_sarif:
+        ev = plain(documents.evidence)
+        sarif_doc, sarif_gaps = render_sarif(dfd, tm, ev, res, settings.limits, unit_id=RENDER)
+        exports[SARIF_FILE] = canonical_sarif_bytes(sarif_doc)
+        for gap in sarif_gaps:
+            gaps_by_id[str(gap["gap_id"])] = gap
+
+    ordered_gaps = [gaps_by_id[gid] for gid in sorted(gaps_by_id)]
+    return dict(sorted(views.items())), dict(sorted(exports.items())), ordered_gaps
+
+
+def _build_piece_bundles(
+    unit: UnitContext,
+    documents: Documents,
+    settings: ThreatModelSettings,
+    rendered_views: Mapping[str, Mapping[str, Any]],
+) -> dict[str, bytes]:
+    """Project and validate self-contained JSON bundles under ``pieces/<slug>/``."""
+    if not settings.emit_piece_models:
+        return {}
+    dfd_plain = plain(documents.dfd)
+    tm_plain = plain(documents.threat_model)
+    res_plain = plain(documents.result)
+    piece_files: dict[str, bytes] = {}
+    for piece in tm_plain["pieces"]:
+        pid = str(piece["id"])
+        slug = str(piece["slug"])
+        p_dfd, p_tm, p_ev, p_res_base = project_piece_bundle(pid, dfd_plain, tm_plain, result=res_plain)
+        p_core = {
+            f"{PIECE_DIRECTORY}/{slug}/dfd.json": canonical(p_dfd),
+            f"{PIECE_DIRECTORY}/{slug}/threat-model.json": canonical(p_tm),
+            f"{PIECE_DIRECTORY}/{slug}/evidence.json": canonical(p_ev),
+        }
+        p_artifacts = {rel: _identity(unit, rel, data) for rel, data in p_core.items()}
+        for view_name, view_id in rendered_views.items():
+            if view_name.startswith(f"pieces/{slug}."):
+                p_artifacts[f"{VIEW_DIRECTORY}/{view_name}"] = dict(view_id)
+        p_res = {**p_res_base, "artifacts": dict(sorted(p_artifacts.items()))}
+        try:
+            validate_documents(p_dfd, p_tm, p_ev, p_res)
+        except ValueError as error:
+            raise ThreatModelGenerationFailed(f"piece bundle {slug} is invalid: {error}") from error
+        piece_files.update(p_core)
+        piece_files[f"{PIECE_DIRECTORY}/{slug}/result.json"] = canonical(p_res)
+    return dict(sorted(piece_files.items()))
 
 
 def build_job() -> Job:
@@ -203,11 +314,18 @@ def build_job() -> Job:
         _settings(context)
 
     def load(unit: UnitContext) -> Mapping[str, Any]:
+        settings = _settings(unit.job)
         reference = _reference(unit)
         if not unit.job.evidence_target_snapshot:
             raise ThreatModelGenerationFailed("the attempt has no evidence target snapshot")
-        origin = Origin(unit.job.run_id, unit.job.attempt_id, unit.job.evidence_target_snapshot, reference.sha256s,
-                        model=None)
+        origin = Origin(
+            unit.job.run_id,
+            unit.job.attempt_id,
+            unit.job.evidence_target_snapshot,
+            reference.sha256s,
+            model=None,
+            settings_sha256=settings.settings_sha256,
+        )
         rows: list[InputLedgerRow] = []
         gaps: list[Mapping[str, Any]] = []
         view = _view(unit)
@@ -217,8 +335,9 @@ def build_job() -> Job:
                 rows.append(opened.row)
                 gaps.extend(opened.gaps)
         rows.append(InputLedgerRow(*DEPLOYMENT_INPUT, InputState.NOT_REGISTERED))
-        gaps.append(producer_gap(GapCode.INPUT_UNAVAILABLE, DEPLOYMENT_GAP, unit_id=unit.unit_id,
-                                 scope_id=DEPLOYMENT_INPUT[0]))
+        if settings.require_deployment_inventory:
+            gaps.append(producer_gap(GapCode.INPUT_UNAVAILABLE, DEPLOYMENT_GAP, unit_id=unit.unit_id,
+                                     scope_id=DEPLOYMENT_INPUT[0]))
         artifact = _write(unit, "work/inputs.json", canonical({"origin": origin, "ledger": rows}))
         return _result(artifact, gaps, reference_data=dict(reference.sha256s),
                        counts={"declared_inputs": len(DECLARED_INPUTS) + 1, "ledger_rows": len(rows)})
@@ -234,65 +353,156 @@ def build_job() -> Job:
                                "records_read": sum(row.records_read for row in result.ledger)})
 
     def structure(unit: UnitContext) -> Mapping[str, Any]:
-        return facts(unit, "structure", lambda view, settings: structure_lane.structure(
+        return facts(unit, "structure", lambda view, settings: run_structure(
             view, settings.limits, unit_id=unit.unit_id))
 
     def interactions(unit: UnitContext) -> Mapping[str, Any]:
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        return facts(unit, "interactions", lambda view, settings: interaction_lane.interactions(
+        return facts(unit, "interactions", lambda view, settings: run_interactions(
             view, reference, settings.limits, unit_id=unit.unit_id))
+
+    def declarations(unit: UnitContext) -> Mapping[str, Any]:
+        reference = _reference(unit, unit.output(LOAD)["reference_data"])
+        return facts(unit, "declarations", lambda view, settings: extract_declarations(
+            view, reference, settings.limits, unit_id=unit.unit_id, require_deployment_inventory=False))
 
     def assembly_dfd(unit: UnitContext) -> Mapping[str, Any]:
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        lanes = [_lane(unit, STRUCTURE), _lane(unit, INTERACTIONS)]
+        lanes = [_lane(unit, STRUCTURE), _lane(unit, INTERACTIONS), _lane(unit, DECLARATIONS)]
         assembly = assemble(lanes, reference, _settings(unit.job).limits, unit_id=unit.unit_id)
         artifact = _write(unit, "work/assembly.json", canonical(assembly))
         return _result(artifact, assembly.gaps, counts={
-            "elements": len(assembly.elements), "flows": len(assembly.flows), "boundaries": len(assembly.boundaries),
-            "entry_points": len(assembly.entry_points), "actors": len(assembly.actors),
-            "unknowns": len(assembly.unknowns)})
+            "elements": len(assembly.elements),
+            "flows": len(assembly.flows),
+            "boundaries": len(assembly.boundaries),
+            "roles": len(assembly.roles),
+            "assumptions": len(assembly.assumptions),
+            "assets": len(assembly.assets),
+            "entry_points": len(assembly.entry_points),
+            "actors": len(assembly.actors),
+            "unknowns": len(assembly.unknowns),
+        })
+
+    def assembly_pieces(unit: UnitContext) -> Mapping[str, Any]:
+        settings = _settings(unit.job)
+        reference = _reference(unit, unit.output(LOAD)["reference_data"])
+        base = _decoded(ASSEMBLY, codec.assembly_from_plain, _read(unit, ASSEMBLY))
+        pieced = assign_pieces(
+            base,
+            reference,
+            settings.limits,
+            emit_piece_models=settings.emit_piece_models,
+            unit_id=unit.unit_id,
+        )
+        new_gaps = pieced.gaps[len(base.gaps):]
+        artifact = _write(unit, "work/pieces.json", canonical(pieced))
+        return _result(artifact, new_gaps, counts={
+            "pieces": len(pieced.pieces),
+            "boundaries": len(pieced.boundaries),
+        })
 
     def threats_enumerate(unit: UnitContext) -> Mapping[str, Any]:
+        settings = _settings(unit.job)
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        assembly = _decoded(ASSEMBLY, codec.assembly_from_plain, _read(unit, ASSEMBLY))
-        threats, gaps = enumerate_threats(assembly, reference, _settings(unit.job).limits, unit_id=unit.unit_id)
-        artifact = _write(unit, "work/threats.json", canonical({"threats": threats}))
-        return _result(artifact, gaps, counts={"threats": len(threats)})
+        assembly = _decoded(PIECES, codec.assembly_from_plain, _read(unit, PIECES))
+        mitigation_facts = tuple(
+            fact
+            for lane_id in (INTERACTIONS, DECLARATIONS)
+            for fact in _lane(unit, lane_id).facts
+            if fact.kind is FactKind.MITIGATION_HINT
+        )
+        assembly = bind_boundary_controls(assembly, mitigation_facts, settings.limits)
+        raw_threats, threat_gaps = enumerate_threats(
+            assembly,
+            reference,
+            settings.limits,
+            unit_id=unit.unit_id,
+            emit_element_stride_threats=settings.emit_element_stride_threats,
+            mitigation_facts=mitigation_facts,
+        )
+        linked_assembly, linked_threats, piece_gaps = link_piece_threats(
+            assembly,
+            raw_threats,
+            settings.limits,
+            unit_id=unit.unit_id,
+        )
+        all_gaps = [*threat_gaps, *piece_gaps]
+        artifact = _write(unit, "work/threats.json", canonical({
+            "assembly": linked_assembly,
+            "threats": linked_threats,
+        }))
+        return _result(artifact, all_gaps, counts={
+            "threats": len(linked_threats),
+            "pieces": len(linked_assembly.pieces),
+        })
 
     def resolve(unit: UnitContext) -> Mapping[str, Any]:
-        assembly = _decoded(ASSEMBLY, codec.assembly_from_plain, _read(unit, ASSEMBLY))
-        threats = _decoded(THREATS, codec.threats_from_plain, _read(unit, THREATS).get("threats"))
-        cited = len({item.ref for record in (*assembly.elements, *assembly.flows, *assembly.boundaries,
-                                              *assembly.entry_points, *assembly.actors, *threats)
-                     for item in record.evidence})
+        threats_payload = _read(unit, THREATS)
+        assembly = _decoded(THREATS, codec.assembly_from_plain, threats_payload.get("assembly"))
+        threats = _decoded(THREATS, codec.threats_from_plain, threats_payload.get("threats"))
+        all_records = (
+            *assembly.elements,
+            *assembly.flows,
+            *assembly.boundaries,
+            *assembly.pieces,
+            *assembly.roles,
+            *assembly.assumptions,
+            *assembly.assets,
+            *assembly.entry_points,
+            *assembly.actors,
+            *threats,
+        )
+        cited_refs = {item.ref for record in all_records for item in record.evidence}
+        cited_refs.update(item.ref for threat in threats for item in threat.mitigation.evidence)
         view = _view(unit)
         with validation_scope(unit.job.run_root):
             kept, remaining, gaps = resolve_citations(assembly, threats, view.resolves, unit_id=unit.unit_id)
         artifact = _write(unit, "work/validated.json", canonical({"assembly": kept, "threats": remaining}))
         return _result(artifact, gaps, counts={
-            "citations": cited, "demoted": len(gaps), "elements": len(kept.elements), "flows": len(kept.flows),
-            "threats": len(remaining)})
+            "citations": len(cited_refs),
+            "demoted": len(gaps),
+            "elements": len(kept.elements),
+            "flows": len(kept.flows),
+            "pieces": len(kept.pieces),
+            "roles": len(kept.roles),
+            "assumptions": len(kept.assumptions),
+            "assets": len(kept.assets),
+            "threats": len(remaining),
+        })
 
     def render(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
-        earlier = _joined(unit, (LOAD, STRUCTURE, INTERACTIONS, ASSEMBLY, THREATS, RESOLVE))
-        views, truncated = _views(_documents(unit, earlier), settings)
-        gaps = [truncated_gap(RENDER_BOUND, settings.limits.max_render_nodes, unit_id=unit.unit_id)] if truncated else []
-        if gaps:  # the Markdown view lists every gap, this one included
-            views, _ = _views(_documents(unit, [*earlier, *gaps]), settings)
-        written = {name: _write(unit, f"{VIEW_DIRECTORY}/{name}", data) for name, data in views.items()}
-        return _result(written[MARKDOWN_FILE], gaps, views=written, counts={"views": len(written)})
+        earlier = _joined(unit, PRE_RENDER_UNITS)
+        views, exports, gaps = _render_views_and_exports(_documents(unit, earlier), settings)
+        if gaps:  # Markdown, TM7, and OTM reflect the final joined gap set, these included
+            views, exports, _ = _render_views_and_exports(_documents(unit, [*earlier, *gaps]), settings)
+        written_views = {name: _write(unit, f"{VIEW_DIRECTORY}/{name}", data) for name, data in views.items()}
+        written_exports = {name: _write(unit, f"{EXPORT_DIRECTORY}/{name}", data) for name, data in exports.items()}
+        return _result(
+            written_views[MARKDOWN_FILE],
+            gaps,
+            views=written_views,
+            exports=written_exports,
+            counts={"views": len(written_views), "exports": len(written_exports)},
+        )
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
-        gaps = _joined(unit, (LOAD, STRUCTURE, INTERACTIONS, ASSEMBLY, THREATS, RESOLVE, RENDER))
-        rendered = {name: dict(identity) for name, identity in unit.output(RENDER)["views"].items()}
+        gaps = _joined(unit, (*PRE_RENDER_UNITS, RENDER))
+        render_out = unit.output(RENDER)
+        rendered_views = {name: dict(identity) for name, identity in render_out["views"].items()}
+        rendered_exports = {name: dict(identity) for name, identity in render_out.get("exports", {}).items()}
         first = _documents(unit, gaps)
         payloads = {"dfd": canonical(first.dfd), "threat_model": canonical(first.threat_model),
                     "evidence": canonical(first.evidence)}
+        piece_payloads = _build_piece_bundles(unit, first, settings, rendered_views)
+
         artifacts = {DOCUMENT_FILES[name]: _identity(unit, DOCUMENT_FILES[name], data)
                      for name, data in payloads.items()}
-        artifacts.update({f"{VIEW_DIRECTORY}/{name}": identity for name, identity in rendered.items()})
+        artifacts.update({f"{VIEW_DIRECTORY}/{name}": identity for name, identity in rendered_views.items()})
+        artifacts.update({f"{EXPORT_DIRECTORY}/{name}": identity for name, identity in rendered_exports.items()})
+        artifacts.update({rel: _identity(unit, rel, data) for rel, data in piece_payloads.items()})
+
         documents = _documents(unit, gaps, artifacts)
         try:
             validate_documents(plain(documents.dfd), plain(documents.threat_model), plain(documents.evidence),
@@ -302,26 +512,64 @@ def build_job() -> Job:
         if (canonical(documents.dfd), canonical(documents.threat_model), canonical(documents.evidence)) != (
                 payloads["dfd"], payloads["threat_model"], payloads["evidence"]):
             raise ThreatModelGenerationFailed("published documents are not a pure function of the working records")
-        # The views are generated: re-render from what is about to be published and compare bytes.
-        views, _ = _views(documents, settings)
-        if set(views) != set(rendered) or any(_read_bytes(unit, rendered[name]) != data for name, data in views.items()):
+
+        result_bytes = canonical(documents.result)
+        core_bytes = len(payloads["dfd"]) + len(payloads["threat_model"]) + len(payloads["evidence"]) + len(result_bytes)
+        max_core_bytes = settings.limits.max_core_bundle_kb * 1024
+        if core_bytes > max_core_bytes:
+            raise ThreatModelGenerationFailed(
+                f"core threat-model bundle ({core_bytes} bytes) exceeds "
+                f"max_core_bundle_kb={settings.limits.max_core_bundle_kb} ({max_core_bytes} bytes)"
+            )
+
+        # Views and industry exports are deterministic projections: re-render and verify exact bytes.
+        fresh_views, fresh_exports, _ = _render_views_and_exports(documents, settings)
+        if set(fresh_views) != set(rendered_views) or any(
+            _read_bytes(unit, rendered_views[name]) != data for name, data in fresh_views.items()
+        ):
             raise ThreatModelGenerationFailed("generated views differ from a fresh render of the published documents")
+        if set(fresh_exports) != set(rendered_exports) or any(
+            _read_bytes(unit, rendered_exports[name]) != data for name, data in fresh_exports.items()
+        ):
+            raise ThreatModelGenerationFailed("generated exports differ from a fresh render of the published documents")
+
         for name, data in payloads.items():
             _write(unit, DOCUMENT_FILES[name], data)
-        result = _write(unit, RESULT_FILE, canonical(documents.result))
-        counts = dict(plain(documents.result)["counts"])
+        for rel, data in piece_payloads.items():
+            _write(unit, rel, data)
+        result = _write(unit, RESULT_FILE, result_bytes)
+        obs_identity, obs_shard_ref, obs_manifest_ref, obs_count = publish_threat_model_observations(
+            unit, documents, gaps,
+        )
+        counts = {**dict(plain(documents.result)["counts"]), "observations_indexed": obs_count}
         unit.job.events.write("THREAT_MODEL_PUBLISHED", unit_id=unit.unit_id, counts=counts, gap_count=len(gaps),
                               artifact=result)
         # The joined gaps are payload of result.json; the units that created them declared them.
-        return {"schema": SCHEMA, "artifact": result, "artifacts": {**artifacts, RESULT_FILE: result},
-                "counts": counts, "joined_gap_count": len(gaps), "gaps": [], "terminal_status": "SUCCEEDED"}
+        return {
+            "schema": SCHEMA,
+            "artifact": result,
+            "artifacts": {
+                **artifacts,
+                RESULT_FILE: result,
+                "observations_shard": obs_shard_ref,
+                "index_manifest": obs_manifest_ref,
+            },
+            "index_identity": obs_identity,
+            "index_manifest": obs_manifest_ref,
+            "counts": counts,
+            "joined_gap_count": len(gaps),
+            "gaps": [],
+            "terminal_status": "SUCCEEDED",
+        }
 
     units = (
         Unit(LOAD, load),
         Unit(STRUCTURE, structure, (LOAD,)),
         Unit(INTERACTIONS, interactions, (LOAD,)),
-        Unit(ASSEMBLY, assembly_dfd, (STRUCTURE, INTERACTIONS)),
-        Unit(THREATS, threats_enumerate, (ASSEMBLY,)),
+        Unit(DECLARATIONS, declarations, (LOAD,)),
+        Unit(ASSEMBLY, assembly_dfd, (STRUCTURE, INTERACTIONS, DECLARATIONS)),
+        Unit(PIECES, assembly_pieces, (ASSEMBLY,)),
+        Unit(THREATS, threats_enumerate, (PIECES,)),
         Unit(RESOLVE, resolve, (THREATS,)),
         Unit(RENDER, render, (RESOLVE,)),
         Unit(PUBLISH, publish, (RENDER,)),

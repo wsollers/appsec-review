@@ -53,7 +53,7 @@ of every private reader, enabled-job combination, race or live tool path.
 | `job_code_graph_index` | Accepted CodeQL exports and original catalog/AST/IR/clangd/SVF/analyzer/prioritization shards. |
 | `job_security_tagging` | Accepted original producer shards; tags remain routing context, not control proof. |
 | `job_owasp_control_assessment` | Declared original source/build/scanner/tag/graph context and selected reference inputs. |
-| `job_threat_model_generation` | Accepted catalog, artifact, build, graph, syntax and prioritization shards through bounded index queries; no checkout. Default disabled; when admitted, its output can supply bounded review-behavior routing context, not predicate proof. |
+| `job_threat_model_generation` | Accepted catalog, artifact, build, graph, syntax, declaration, dependency, tagging, OWASP, CI, static-tool and prioritization shards through bounded index queries; no checkout. Enabled by default; when admitted, its output supplies bounded review-behavior routing context, not predicate proof. |
 | `job_review_data_indexing` | Accepted original handoffs/shards, exact file ownership, feed pins, bound OWASP publication, generated threat context and sanitizer summary; protected payload references do not grant reads. |
 | `job_review_package_assembly` | Accepted inventory/indexing publication plus original source/evidence shards; a manifest does not re-own them. |
 | `job_document_issue_analysis` | Accepted packages and original declared document/source context. |

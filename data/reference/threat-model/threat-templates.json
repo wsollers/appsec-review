@@ -61,6 +61,86 @@
       ]
     },
     {
+      "template_id": "auth-verify-audit-event",
+      "stride": "repudiation",
+      "applies_to": {
+        "interaction": "auth_verify",
+        "boundary_kind": "privilege",
+        "direction": "inbound"
+      },
+      "title": "Audit recording of authentication outcomes",
+      "question": "Are both accepted and rejected authentication attempts recorded with caller context and without secret material?",
+      "obligations": [
+        "Locate logging around credential or token verification paths.",
+        "Confirm rejected attempts record actor context while omitting raw credentials or tokens."
+      ],
+      "mitigation_evidence": [
+        "owasp_control_result",
+        "configuration_observation",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "auth-verify-brute-force-limit",
+      "stride": "denial_of_service",
+      "applies_to": {
+        "interaction": "auth_verify",
+        "boundary_kind": "privilege",
+        "direction": "inbound"
+      },
+      "title": "Rate and work bounds on credential verification",
+      "question": "Are authentication attempts rate-limited and bounded in work per request?",
+      "obligations": [
+        "Check whether repeated verification attempts from a caller are throttled or locked out.",
+        "Check whether password hashing or key verification bounds input length and work factor."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "configuration_observation",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "auth-verify-claim-elevation",
+      "stride": "elevation_of_privilege",
+      "applies_to": {
+        "interaction": "auth_verify",
+        "boundary_kind": "privilege",
+        "direction": "inbound"
+      },
+      "title": "Role and scope binding after authentication",
+      "question": "Are principal roles and scopes derived from verified server-trusted claims rather than unverified caller fields?",
+      "obligations": [
+        "Trace how verified identity claims map to internal principal roles or permissions.",
+        "Confirm caller-supplied role or tenant attributes cannot override verified token or session state."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "owasp_control_result",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "auth-verify-credential-spoofing",
+      "stride": "spoofing",
+      "applies_to": {
+        "interaction": "auth_verify",
+        "boundary_kind": "privilege",
+        "direction": "inbound"
+      },
+      "title": "Verification of caller credentials and tokens",
+      "question": "Does credential or token verification enforce algorithm, issuer, audience, expiry and constant-time comparison?",
+      "obligations": [
+        "Inspect the token or credential verifier configuration and accepted algorithms.",
+        "Confirm unsigned, expired or audience-mismatched credentials are rejected before session binding."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "owasp_control_result",
+        "configuration_observation"
+      ]
+    },
+    {
       "template_id": "code-load-capabilities",
       "stride": "elevation_of_privilege",
       "applies_to": {
@@ -238,6 +318,66 @@
       ]
     },
     {
+      "template_id": "deserialize-gadget-execution",
+      "stride": "elevation_of_privilege",
+      "applies_to": {
+        "interaction": "deserialize",
+        "boundary_kind": "file_content",
+        "direction": "inbound"
+      },
+      "title": "Polymorphic type instantiation during deserialization",
+      "question": "Can untrusted serialized payloads instantiate arbitrary types or invoke side-effecting constructors?",
+      "obligations": [
+        "Identify the deserializer API and whether polymorphic type resolution is enabled.",
+        "Locate allowlists or schema bindings restricting instantiated classes."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "graph_guard",
+        "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "deserialize-resource-amplification",
+      "stride": "denial_of_service",
+      "applies_to": {
+        "interaction": "deserialize",
+        "boundary_kind": "file_content",
+        "direction": "inbound"
+      },
+      "title": "Depth, entity and allocation bounds during parsing",
+      "question": "Are nesting depth, entity expansion and allocation size bounded before deserializing untrusted payloads?",
+      "obligations": [
+        "Check parser settings for external entity resolution, recursion depth and payload byte caps.",
+        "Verify oversized or deeply nested payloads fail before exhausting process memory."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "configuration_observation",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "deserialize-type-control",
+      "stride": "tampering",
+      "applies_to": {
+        "interaction": "deserialize",
+        "boundary_kind": "file_content",
+        "direction": "inbound"
+      },
+      "title": "Schema and invariant validation on deserialized objects",
+      "question": "Are deserialized fields validated against domain invariants before driving state changes or queries?",
+      "obligations": [
+        "Trace fields produced by the deserializer to downstream state updates and sinks.",
+        "Verify structural and domain validation runs after decoding and before use."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "graph_guard",
+        "owasp_control_result"
+      ]
+    },
+    {
       "template_id": "environment-privileged-context",
       "stride": "elevation_of_privilege",
       "applies_to": {
@@ -371,6 +511,86 @@
       "mitigation_evidence": [
         "graph_guard",
         "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "http-request-audit-trail",
+      "stride": "repudiation",
+      "applies_to": {
+        "interaction": "http_request_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Audit attribution on state-changing HTTP routes",
+      "question": "Do state-changing HTTP handlers record authenticated principal, route and correlation identifiers without header injection?",
+      "obligations": [
+        "Inspect request logging middleware and route audit hooks on mutating endpoints.",
+        "Confirm caller-controlled values are sanitized before entering structured or line-oriented logs."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "owasp_control_result",
+        "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "http-request-authorization-check",
+      "stride": "elevation_of_privilege",
+      "applies_to": {
+        "interaction": "http_request_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Route and object-level authorization on HTTP handlers",
+      "question": "Does each HTTP route enforce both action-level role checks and object-level ownership checks?",
+      "obligations": [
+        "Identify route middleware and handler guards enforcing authentication and role membership.",
+        "Verify object identifiers in path, query or body are checked against the caller's authorized scope."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "owasp_control_result",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "http-request-caller-identity",
+      "stride": "spoofing",
+      "applies_to": {
+        "interaction": "http_request_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Caller identity and forwarding headers on HTTP ingress",
+      "question": "How is caller identity established on HTTP routes, and can untrusted forwarding headers spoof origin or session?",
+      "obligations": [
+        "Determine which routes accept unauthenticated requests versus session or bearer credentials.",
+        "Check whether proxy headers such as X-Forwarded-For or X-User are trusted without a verified proxy boundary."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "configuration_observation",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "http-request-input-tampering",
+      "stride": "tampering",
+      "applies_to": {
+        "interaction": "http_request_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Validation of HTTP path, query, header and body inputs",
+      "question": "Are HTTP request parameters, headers and bodies validated and encoded before reaching sinks or redirects?",
+      "obligations": [
+        "Trace route parameters, headers and body fields to downstream interpreters, templates and redirects.",
+        "Locate schema validation, allowlists and output encoding on each path."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "graph_guard",
+        "owasp_control_result"
       ]
     },
     {
@@ -526,6 +746,46 @@
         "configuration_observation",
         "owasp_control_result",
         "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "network-send-confidentiality",
+      "stride": "information_disclosure",
+      "applies_to": {
+        "interaction": "network_send",
+        "boundary_kind": "network",
+        "direction": "outbound"
+      },
+      "title": "Confidentiality and filtering of outbound network payloads",
+      "question": "Are outbound network responses and messages filtered for internal fields and sent over protected transport?",
+      "obligations": [
+        "Inspect response serialization and socket writes for secrets, stack traces or cross-tenant fields.",
+        "Confirm transport encryption covers sensitive outbound payloads."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "configuration_observation",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "network-send-header-framing",
+      "stride": "tampering",
+      "applies_to": {
+        "interaction": "network_send",
+        "boundary_kind": "network",
+        "direction": "outbound"
+      },
+      "title": "Framing and header integrity on outbound writes",
+      "question": "Can caller-influenced values alter protocol framing, headers or HTML output on outbound writes?",
+      "obligations": [
+        "Trace caller-controlled data into outbound headers, status lines and rendered payloads.",
+        "Verify newline stripping, framing bounds and context-specific output encoding."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "graph_guard",
+        "owasp_control_result"
       ]
     },
     {
@@ -701,6 +961,106 @@
       ]
     },
     {
+      "template_id": "rpc-caller-authentication",
+      "stride": "spoofing",
+      "applies_to": {
+        "interaction": "rpc_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Peer authentication on RPC endpoints",
+      "question": "How does the RPC server authenticate calling peers or service identities before dispatching methods?",
+      "obligations": [
+        "Inspect transport credentials (mTLS) and per-call interceptors on the RPC server.",
+        "Identify any methods exposed without peer authentication."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "graph_guard",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "rpc-message-validation",
+      "stride": "tampering",
+      "applies_to": {
+        "interaction": "rpc_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Message size and field validation on RPC handlers",
+      "question": "Are RPC request messages bounded in size and validated beyond wire-type decoding?",
+      "obligations": [
+        "Check maximum inbound message size and stream concurrency limits on the RPC server.",
+        "Locate interceptor or handler validation on decoded request fields."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "graph_sanitizer",
+        "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "rpc-method-authorization",
+      "stride": "elevation_of_privilege",
+      "applies_to": {
+        "interaction": "rpc_handle",
+        "boundary_kind": "network",
+        "direction": "inbound"
+      },
+      "title": "Per-method authorization on RPC services",
+      "question": "Does each RPC service method verify that the authenticated peer is authorized for the requested action and resource?",
+      "obligations": [
+        "Check authorization interceptors and per-method permission checks across registered RPC services.",
+        "Verify reflection or administrative services are restricted in production configurations."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "owasp_control_result",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "secret-read-material-disclosure",
+      "stride": "information_disclosure",
+      "applies_to": {
+        "interaction": "secret_read",
+        "boundary_kind": "storage",
+        "direction": "inbound"
+      },
+      "title": "Handling and exposure of loaded secret material",
+      "question": "Is loaded key or secret material kept out of logs, error messages, crash dumps and unencrypted caches?",
+      "obligations": [
+        "Trace secret values from retrieval calls to in-memory holders, outbound calls and logging sites.",
+        "Check whether hardcoded fallback secrets exist near the secret retrieval path."
+      ],
+      "mitigation_evidence": [
+        "owasp_control_result",
+        "configuration_observation",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "secret-read-source-integrity",
+      "stride": "tampering",
+      "applies_to": {
+        "interaction": "secret_read",
+        "boundary_kind": "storage",
+        "direction": "inbound"
+      },
+      "title": "Custody and write access to secret storage",
+      "question": "Who can modify the secret store, key file or vault entry from which cryptographic or credential material is read?",
+      "obligations": [
+        "Identify the backing store or filesystem path supplying the secret or private key.",
+        "Verify access controls and transport authentication on the secret retrieval channel."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "declared_security_state",
+        "owasp_control_result"
+      ]
+    },
+    {
       "template_id": "spawn-command-construction",
       "stride": "tampering",
       "applies_to": {
@@ -775,6 +1135,312 @@
       "mitigation_evidence": [
         "configuration_observation",
         "graph_guard"
+      ]
+    }
+  ],
+  "element_templates": [
+    {
+      "template_id": "datastore-at-rest-confidentiality",
+      "stride": "information_disclosure",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": null
+      },
+      "title": "Confidentiality and access scoping of stored records",
+      "question": "Are sensitive records in the data store protected at rest and scoped to authorized principals?",
+      "obligations": [
+        "Identify sensitive data classifications persisted in this store.",
+        "Verify encryption at rest, credential isolation and read-access scoping."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "declared_security_state",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "datastore-at-rest-integrity",
+      "stride": "tampering",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": null
+      },
+      "title": "Write custody and integrity of the data store",
+      "question": "Which processes or external accounts can modify records, schema or configuration in this data store?",
+      "obligations": [
+        "Enumerate all write paths and database roles that can mutate this store.",
+        "Check whether unprivileged components share write credentials with administrative paths."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "declared_security_state",
+        "graph_guard"
+      ]
+    },
+    {
+      "template_id": "datastore-capacity-availability",
+      "stride": "denial_of_service",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": null
+      },
+      "title": "Quota, query cost and retention bounds on the data store",
+      "question": "Can unbounded writes, unindexed queries or lock contention exhaust this data store?",
+      "obligations": [
+        "Check pagination, payload size bounds and connection pool timeouts reaching this store.",
+        "Identify retention or quota controls preventing unbounded storage growth."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "graph_guard",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "datastore-query-audit-trail",
+      "stride": "repudiation",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": "datastore_query"
+      },
+      "title": "Attribution of state-changing datastore queries",
+      "question": "Are security-relevant mutations through this datastore flow attributable to an authenticated actor?",
+      "obligations": [
+        "Trace whether principal context or audit records accompany mutating datastore operations.",
+        "Confirm audit trails cannot be overwritten by the same low-trust caller."
+      ],
+      "mitigation_evidence": [
+        "owasp_control_result",
+        "declared_security_state",
+        "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "datastore-query-parameterization",
+      "stride": "tampering",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": "datastore_query"
+      },
+      "title": "Parameterization and query construction on datastore access",
+      "question": "Are queries and commands sent on this datastore flow parameterized rather than concatenated from caller input?",
+      "obligations": [
+        "Inspect query builders, ORM calls and raw statement execution along this flow.",
+        "Verify dynamic identifiers such as table or sort columns use strict allowlists."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "graph_guard",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "datastore-query-record-disclosure",
+      "stride": "information_disclosure",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": "datastore_query"
+      },
+      "title": "Tenant and principal scoping on datastore reads",
+      "question": "Do read queries on this datastore flow enforce tenant or owner predicates and bound returned columns?",
+      "obligations": [
+        "Check query predicates for tenant or principal scoping on multi-user data.",
+        "Confirm secret columns or internal metadata are excluded from projections."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "owasp_control_result",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "datastore-state-change-repudiation",
+      "stride": "repudiation",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": null
+      },
+      "title": "Tamper-evident audit history for data store changes",
+      "question": "Are modifications or deletions of high-value records in this store logged independently of mutable application rows?",
+      "obligations": [
+        "Determine whether record updates or deletions leave an immutable audit trail.",
+        "Verify retention and write separation on audit storage."
+      ],
+      "mitigation_evidence": [
+        "declared_security_state",
+        "configuration_observation",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "external-entity-actor-repudiation",
+      "stride": "repudiation",
+      "applies_to": {
+        "element_kind": "external_entity",
+        "interaction": null
+      },
+      "title": "Non-repudiation of external actor actions",
+      "question": "Can actions initiated by this external entity be tied to an authenticated principal or signed request record?",
+      "obligations": [
+        "Identify how requests or artifacts from this external entity are authenticated.",
+        "Verify correlation identifiers and actor identities are preserved in audit logs."
+      ],
+      "mitigation_evidence": [
+        "owasp_control_result",
+        "configuration_observation",
+        "declared_security_state"
+      ]
+    },
+    {
+      "template_id": "file-write-path-and-content",
+      "stride": "tampering",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": "file_write"
+      },
+      "title": "Path confinement and atomic write handling on filesystem stores",
+      "question": "Are filesystem write paths canonicalized within an intended directory and protected against symlink or race overwrite?",
+      "obligations": [
+        "Trace the destination filename and directory components to their sources.",
+        "Check canonical path confinement, exclusive file creation flags and overwrite semantics."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "graph_guard",
+        "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "file-write-permission-disclosure",
+      "stride": "information_disclosure",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": "file_write"
+      },
+      "title": "Filesystem permissions and sensitive content written to disk",
+      "question": "Are files written on this flow created with restrictive permissions and free of unintended cleartext secrets?",
+      "obligations": [
+        "Inspect file mode or ACL settings at creation time and directory custody.",
+        "Check whether credentials, tokens or personal data are written in cleartext."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "declared_security_state",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "file-write-storage-exhaustion",
+      "stride": "denial_of_service",
+      "applies_to": {
+        "element_kind": "data_store",
+        "interaction": "file_write"
+      },
+      "title": "Byte and file-count quotas on filesystem writes",
+      "question": "Are byte sizes and file counts bounded on this filesystem write path so callers cannot fill disk or inodes?",
+      "obligations": [
+        "Locate stream size caps, upload quotas and temporary-file cleanup on this write path.",
+        "Verify failed or interrupted writes remove partial artifacts."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "configuration_observation",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "process-boundary-elevation",
+      "stride": "elevation_of_privilege",
+      "applies_to": {
+        "element_kind": "process",
+        "interaction": null
+      },
+      "title": "Least privilege and sandboxing of the application process",
+      "question": "Does this process run with the minimum OS, container and service permissions required for its role?",
+      "obligations": [
+        "Inspect service account privileges, OS capabilities and filesystem/network isolation for this process.",
+        "Check whether untrusted parsing runs in the same privilege domain as secret-holding logic."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "declared_security_state",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "process-compute-exhaustion",
+      "stride": "denial_of_service",
+      "applies_to": {
+        "element_kind": "process",
+        "interaction": null
+      },
+      "title": "Concurrency, memory and CPU bounds on the process",
+      "question": "Are request concurrency, memory allocation and expensive computations bounded within this process?",
+      "obligations": [
+        "Check worker pool bounds, request timeouts and regex or parsing complexity guards.",
+        "Verify resource exhaustion in one handler cannot starve unrelated security controls."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "graph_guard",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "process-identity-spoofing",
+      "stride": "spoofing",
+      "applies_to": {
+        "element_kind": "process",
+        "interaction": null
+      },
+      "title": "Service-to-service identity of the application process",
+      "question": "How is this process authenticated to peer services and protected from local or network impersonation?",
+      "obligations": [
+        "Identify credentials, certificates or workload identities held by this process.",
+        "Confirm listeners bind intended interfaces and verify peer identity where required."
+      ],
+      "mitigation_evidence": [
+        "configuration_observation",
+        "declared_security_state",
+        "owasp_control_result"
+      ]
+    },
+    {
+      "template_id": "process-security-event-repudiation",
+      "stride": "repudiation",
+      "applies_to": {
+        "element_kind": "process",
+        "interaction": null
+      },
+      "title": "Structured security event logging in the process",
+      "question": "Does this process emit tamper-resistant audit events for authentication, authorization and administrative actions?",
+      "obligations": [
+        "Locate security event logging hooks across entry points in this process.",
+        "Verify log entries sanitize control characters and exclude secret values."
+      ],
+      "mitigation_evidence": [
+        "graph_sanitizer",
+        "owasp_control_result",
+        "configuration_observation"
+      ]
+    },
+    {
+      "template_id": "process-state-tampering",
+      "stride": "tampering",
+      "applies_to": {
+        "element_kind": "process",
+        "interaction": null
+      },
+      "title": "Integrity of in-process configuration, code and shared state",
+      "question": "Can untrusted inputs or concurrent requests corrupt shared state, configuration or memory in this process?",
+      "obligations": [
+        "Check mutability of runtime configuration, global caches and unsafe memory buffers in this process.",
+        "Locate synchronization and bounds checks around shared state mutations."
+      ],
+      "mitigation_evidence": [
+        "graph_guard",
+        "graph_sanitizer",
+        "owasp_control_result"
       ]
     }
   ],

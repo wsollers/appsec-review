@@ -44,6 +44,92 @@
         "local"
       ]
     },
+    "auth-verify-audit-event": {
+      "asvs": [
+        "V16"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A09:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-117"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "auth-verify-brute-force-limit": {
+      "asvs": [
+        "V6"
+      ],
+      "masvs": [
+        "MASVS-AUTH"
+      ],
+      "top10_2025": [
+        "A07:2025"
+      ],
+      "api_top10_2023": [
+        "API2:2023",
+        "API4:2023"
+      ],
+      "cwe_families": [
+        "CWE-770"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "auth-verify-claim-elevation": {
+      "asvs": [
+        "V8",
+        "V9"
+      ],
+      "masvs": [
+        "MASVS-AUTH"
+      ],
+      "top10_2025": [
+        "A01:2025",
+        "A07:2025"
+      ],
+      "api_top10_2023": [
+        "API2:2023",
+        "API5:2023"
+      ],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "auth-verify-credential-spoofing": {
+      "asvs": [
+        "V6",
+        "V7",
+        "V9"
+      ],
+      "masvs": [
+        "MASVS-AUTH",
+        "MASVS-CRYPTO"
+      ],
+      "top10_2025": [
+        "A07:2025"
+      ],
+      "api_top10_2023": [
+        "API2:2023"
+      ],
+      "cwe_families": [
+        "CWE-328",
+        "CWE-798"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
     "code-load-capabilities": {
       "asvs": [
         "V15"
@@ -207,6 +293,206 @@
         "server_to_client"
       ]
     },
+    "datastore-at-rest-confidentiality": {
+      "asvs": [
+        "V11",
+        "V14"
+      ],
+      "masvs": [
+        "MASVS-CRYPTO",
+        "MASVS-STORAGE"
+      ],
+      "top10_2025": [
+        "A04:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-312"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "datastore-at-rest-integrity": {
+      "asvs": [
+        "V8",
+        "V14"
+      ],
+      "masvs": [
+        "MASVS-STORAGE"
+      ],
+      "top10_2025": [
+        "A01:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "datastore-capacity-availability": {
+      "asvs": [
+        "V2"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A10:2025"
+      ],
+      "api_top10_2023": [
+        "API4:2023"
+      ],
+      "cwe_families": [
+        "CWE-770"
+      ],
+      "attacker_positions": [
+        "client_to_server"
+      ]
+    },
+    "datastore-query-audit-trail": {
+      "asvs": [
+        "V16"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A09:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-117"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "datastore-query-parameterization": {
+      "asvs": [
+        "V1"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A05:2025"
+      ],
+      "api_top10_2023": [
+        "API8:2023"
+      ],
+      "cwe_families": [
+        "CWE-643",
+        "CWE-89",
+        "CWE-90"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "datastore-query-record-disclosure": {
+      "asvs": [
+        "V8",
+        "V14"
+      ],
+      "masvs": [
+        "MASVS-AUTH"
+      ],
+      "top10_2025": [
+        "A01:2025"
+      ],
+      "api_top10_2023": [
+        "API1:2023",
+        "API3:2023"
+      ],
+      "cwe_families": [
+        "CWE-200"
+      ],
+      "attacker_positions": [
+        "client_to_server"
+      ]
+    },
+    "datastore-state-change-repudiation": {
+      "asvs": [
+        "V16"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A09:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "deserialize-gadget-execution": {
+      "asvs": [
+        "V15"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A08:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-470",
+        "CWE-502",
+        "CWE-94"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "hostile_content"
+      ]
+    },
+    "deserialize-resource-amplification": {
+      "asvs": [
+        "V2"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A10:2025"
+      ],
+      "api_top10_2023": [
+        "API4:2023"
+      ],
+      "cwe_families": [
+        "CWE-611",
+        "CWE-770",
+        "CWE-789"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "hostile_content"
+      ]
+    },
+    "deserialize-type-control": {
+      "asvs": [
+        "V2"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A08:2025"
+      ],
+      "api_top10_2023": [
+        "API8:2023"
+      ],
+      "cwe_families": [
+        "CWE-502",
+        "CWE-611"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "hostile_content"
+      ]
+    },
     "environment-privileged-context": {
       "asvs": [],
       "masvs": [],
@@ -251,6 +537,21 @@
       ],
       "attacker_positions": [
         "local"
+      ]
+    },
+    "external-entity-actor-repudiation": {
+      "asvs": [
+        "V16"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A09:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
       ]
     },
     "file-read-content-validation": {
@@ -319,6 +620,148 @@
       ],
       "attacker_positions": [
         "hostile_content"
+      ]
+    },
+    "file-write-path-and-content": {
+      "asvs": [
+        "V5"
+      ],
+      "masvs": [
+        "MASVS-STORAGE"
+      ],
+      "top10_2025": [
+        "A01:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-22"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "hostile_content",
+        "local"
+      ]
+    },
+    "file-write-permission-disclosure": {
+      "asvs": [
+        "V5",
+        "V14"
+      ],
+      "masvs": [
+        "MASVS-STORAGE"
+      ],
+      "top10_2025": [
+        "A02:2025",
+        "A04:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-312"
+      ],
+      "attacker_positions": [
+        "local"
+      ]
+    },
+    "file-write-storage-exhaustion": {
+      "asvs": [
+        "V5"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A10:2025"
+      ],
+      "api_top10_2023": [
+        "API4:2023"
+      ],
+      "cwe_families": [
+        "CWE-770"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "hostile_content"
+      ]
+    },
+    "http-request-audit-trail": {
+      "asvs": [
+        "V16"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A09:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-117"
+      ],
+      "attacker_positions": [
+        "client_to_server"
+      ]
+    },
+    "http-request-authorization-check": {
+      "asvs": [
+        "V8"
+      ],
+      "masvs": [
+        "MASVS-AUTH"
+      ],
+      "top10_2025": [
+        "A01:2025"
+      ],
+      "api_top10_2023": [
+        "API1:2023",
+        "API3:2023",
+        "API5:2023"
+      ],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server"
+      ]
+    },
+    "http-request-caller-identity": {
+      "asvs": [
+        "V6",
+        "V7"
+      ],
+      "masvs": [
+        "MASVS-AUTH"
+      ],
+      "top10_2025": [
+        "A07:2025"
+      ],
+      "api_top10_2023": [
+        "API2:2023"
+      ],
+      "cwe_families": [
+        "CWE-295"
+      ],
+      "attacker_positions": [
+        "client_to_server"
+      ]
+    },
+    "http-request-input-tampering": {
+      "asvs": [
+        "V1",
+        "V2"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A05:2025"
+      ],
+      "api_top10_2023": [
+        "API8:2023"
+      ],
+      "cwe_families": [
+        "CWE-113",
+        "CWE-1336",
+        "CWE-601",
+        "CWE-79",
+        "CWE-89",
+        "CWE-918"
+      ],
+      "attacker_positions": [
+        "client_to_server"
       ]
     },
     "ipc-channel-access": {
@@ -453,6 +896,49 @@
         "peer_to_peer"
       ]
     },
+    "network-send-confidentiality": {
+      "asvs": [
+        "V12",
+        "V14"
+      ],
+      "masvs": [
+        "MASVS-NETWORK"
+      ],
+      "top10_2025": [
+        "A04:2025"
+      ],
+      "api_top10_2023": [
+        "API3:2023"
+      ],
+      "cwe_families": [
+        "CWE-200",
+        "CWE-312"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "network-send-header-framing": {
+      "asvs": [
+        "V1"
+      ],
+      "masvs": [
+        "MASVS-NETWORK"
+      ],
+      "top10_2025": [
+        "A05:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-113",
+        "CWE-79"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
     "privilege-change-completeness": {
       "asvs": [],
       "masvs": [],
@@ -486,6 +972,106 @@
       "api_top10_2023": [],
       "cwe_families": [],
       "attacker_positions": [
+        "local"
+      ]
+    },
+    "process-boundary-elevation": {
+      "asvs": [
+        "V13",
+        "V15"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A02:2025"
+      ],
+      "api_top10_2023": [
+        "API8:2023"
+      ],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "process-compute-exhaustion": {
+      "asvs": [
+        "V2"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A10:2025"
+      ],
+      "api_top10_2023": [
+        "API4:2023"
+      ],
+      "cwe_families": [
+        "CWE-730",
+        "CWE-770",
+        "CWE-789"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "process-identity-spoofing": {
+      "asvs": [
+        "V12",
+        "V13"
+      ],
+      "masvs": [
+        "MASVS-NETWORK"
+      ],
+      "top10_2025": [
+        "A07:2025"
+      ],
+      "api_top10_2023": [
+        "API2:2023"
+      ],
+      "cwe_families": [
+        "CWE-295"
+      ],
+      "attacker_positions": [
+        "local",
+        "peer_to_peer"
+      ]
+    },
+    "process-security-event-repudiation": {
+      "asvs": [
+        "V16"
+      ],
+      "masvs": [],
+      "top10_2025": [
+        "A09:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-117"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "process-state-tampering": {
+      "asvs": [
+        "V15"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A06:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-120",
+        "CWE-787",
+        "CWE-805",
+        "CWE-825"
+      ],
+      "attacker_positions": [
+        "client_to_server",
         "local"
       ]
     },
@@ -613,6 +1199,119 @@
         "server_to_client"
       ]
     },
+    "rpc-caller-authentication": {
+      "asvs": [
+        "V6",
+        "V12"
+      ],
+      "masvs": [
+        "MASVS-AUTH",
+        "MASVS-NETWORK"
+      ],
+      "top10_2025": [
+        "A07:2025"
+      ],
+      "api_top10_2023": [
+        "API2:2023"
+      ],
+      "cwe_families": [
+        "CWE-295"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "rpc-message-validation": {
+      "asvs": [
+        "V1",
+        "V2"
+      ],
+      "masvs": [
+        "MASVS-CODE"
+      ],
+      "top10_2025": [
+        "A05:2025"
+      ],
+      "api_top10_2023": [
+        "API4:2023",
+        "API8:2023"
+      ],
+      "cwe_families": [
+        "CWE-502",
+        "CWE-770",
+        "CWE-89"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "rpc-method-authorization": {
+      "asvs": [
+        "V8"
+      ],
+      "masvs": [
+        "MASVS-AUTH"
+      ],
+      "top10_2025": [
+        "A01:2025"
+      ],
+      "api_top10_2023": [
+        "API1:2023",
+        "API5:2023"
+      ],
+      "cwe_families": [],
+      "attacker_positions": [
+        "client_to_server",
+        "peer_to_peer"
+      ]
+    },
+    "secret-read-material-disclosure": {
+      "asvs": [
+        "V11",
+        "V13",
+        "V14"
+      ],
+      "masvs": [
+        "MASVS-CRYPTO",
+        "MASVS-STORAGE"
+      ],
+      "top10_2025": [
+        "A04:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-200",
+        "CWE-312",
+        "CWE-328",
+        "CWE-798"
+      ],
+      "attacker_positions": [
+        "client_to_server",
+        "local"
+      ]
+    },
+    "secret-read-source-integrity": {
+      "asvs": [
+        "V11",
+        "V13"
+      ],
+      "masvs": [
+        "MASVS-CRYPTO",
+        "MASVS-STORAGE"
+      ],
+      "top10_2025": [
+        "A02:2025"
+      ],
+      "api_top10_2023": [],
+      "cwe_families": [
+        "CWE-798"
+      ],
+      "attacker_positions": [
+        "local"
+      ]
+    },
     "spawn-command-construction": {
       "asvs": [
         "V1"
@@ -671,24 +1370,18 @@
   },
   "unmapped": {
     "asvs": [
-      "V3",
-      "V7",
-      "V9",
       "V10",
-      "V11",
-      "V17"
+      "V17",
+      "V3"
     ],
     "masvs": [
-      "MASVS-CRYPTO",
       "MASVS-PRIVACY",
       "MASVS-RESILIENCE"
     ],
     "top10_2025": [
-      "A03:2025",
-      "A06:2025"
+      "A03:2025"
     ],
     "api_top10_2023": [
-      "API3:2023",
       "API6:2023",
       "API9:2023"
     ]

@@ -40,6 +40,12 @@ class EvidenceView(Protocol):
     def search_calls(self, name: str, *, limit: int, languages: tuple[str, ...] | None = None) -> Page:
         """Exact written-name calls, optionally language-bounded; unknown languages remain diagnostic."""
 
+    def owasp_records(self, family: str, *, limit: int) -> Page:
+        """Records from ``job_owasp_control_assessment/owasp_workbench`` shards by family."""
+
+    def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
+        """Artifact-level records published by one producer output, in entity-id order."""
+
 
 @dataclass(frozen=True, slots=True)
 class OpenedInput:

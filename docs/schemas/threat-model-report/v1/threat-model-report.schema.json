@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/threat-model-report/1",
+  "title": "Threat Model Report",
+  "description": "Machine-readable STRIDE threat model report pairing generated DFD diagrams with structured candidate threat issue tables.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "renderer",
+    "run_id",
+    "target_snapshot_id",
+    "threats_are_questions",
+    "upstream",
+    "counts",
+    "stride_counts",
+    "system",
+    "pieces"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/threat-model-report/1"
+    },
+    "renderer": {
+      "const": "appsec-review-threat-model-report/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target_snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "threats_are_questions": {
+      "const": true
+    },
+    "upstream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "attempt_id",
+        "handoff_sha256",
+        "terminal_status"
+      ],
+      "properties": {
+        "job_id": {
+          "const": "job_threat_model_generation"
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handoff_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "terminal_status": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "elements",
+        "flows",
+        "boundary_crossings",
+        "system_threats",
+        "displayed_system_threats",
+        "pieces",
+        "roles",
+        "assumptions",
+        "upstream_gaps"
+      ],
+      "properties": {
+        "elements": { "type": "integer", "minimum": 0 },
+        "flows": { "type": "integer", "minimum": 0 },
+        "boundary_crossings": { "type": "integer", "minimum": 0 },
+        "system_threats": { "type": "integer", "minimum": 0 },
+        "displayed_system_threats": { "type": "integer", "minimum": 0 },
+        "pieces": { "type": "integer", "minimum": 0 },
+        "roles": { "type": "integer", "minimum": 0 },
+        "assumptions": { "type": "integer", "minimum": 0 },
+        "upstream_gaps": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stride_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spoofing",
+        "tampering",
+        "repudiation",
+        "information_disclosure",
+        "denial_of_service",
+        "elevation_of_privilege"
+      ],
+      "properties": {
+        "spoofing": { "type": "integer", "minimum": 0 },
+        "tampering": { "type": "integer", "minimum": 0 },
+        "repudiation": { "type": "integer", "minimum": 0 },
+        "information_disclosure": { "type": "integer", "minimum": 0 },
+        "denial_of_service": { "type": "integer", "minimum": 0 },
+        "elevation_of_privilege": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "diagram_svg_path",
+        "truncated_threats",
+        "issues"
+      ],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "diagram_svg_path": {
+          "type": ["string", "null"]
+        },
+        "truncated_threats": { "type": "integer", "minimum": 0 },
+        "issues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/issue_row" }
+        }
+      }
+    },
+    "pieces": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/piece_section" }
+    }
+  },
+  "$defs": {
+    "issue_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "stride_letter",
+        "stride_category",
+        "stride_display",
+        "priority",
+        "mitigation_state",
+        "control_name",
+        "subject",
+        "subject_display",
+        "primary_locator",
+        "description"
+      ],
+      "properties": {
+        "finding_id": { "type": "string", "minLength": 1 },
+        "stride_letter": {
+          "type": "string",
+          "enum": ["S", "T", "R", "I", "D", "E", "?"]
+        },
+        "stride_category": { "type": "string", "minLength": 1 },
+        "stride_display": { "type": "string", "minLength": 1 },
+        "priority": { "type": "string", "minLength": 1 },
+        "mitigation_state": { "type": "string", "minLength": 1 },
+        "control_name": { "type": "string", "minLength": 1 },
+        "subject": { "type": "string" },
+        "subject_display": { "type": "string" },
+        "primary_locator": { "type": "string" },
+        "description": { "type": "string", "minLength": 1 }
+      }
+    },
+    "piece_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "piece_id",
+        "slug",
+        "name",
+        "kind",
+        "summary",
+        "diagram_svg_path",
+        "element_count",
+        "flow_count",
+        "threat_count",
+        "truncated_threats",
+        "issues"
+      ],
+      "properties": {
+        "piece_id": { "type": "string", "minLength": 1 },
+        "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string" },
+        "diagram_svg_path": { "type": ["string", "null"] },
+        "element_count": { "type": "integer", "minimum": 0 },
+        "flow_count": { "type": "integer", "minimum": 0 },
+        "threat_count": { "type": "integer", "minimum": 0 },
+        "truncated_threats": { "type": "integer", "minimum": 0 },
+        "issues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/issue_row" }
+        }
+      }
+    }
+  }
+}

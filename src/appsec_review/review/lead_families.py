@@ -118,6 +118,8 @@ OBSERVATION_PRODUCERS: tuple[ProducerDecision, ...] = (
                      "post_build_hardening. Each row already is one check result at its own severity; admitting "
                      "catalog binaries as leads is a separate scoping decision"),
     ProducerDecision(_CLANG, "*", "source_sast", "Clang Static Analyzer and clang-tidy findings"),
+    ProducerDecision("job_threat_model_generation", "threat-model-stride", "source_sast",
+                     "STRIDE threat-model candidate issues (routing context; zero direct predicates)"),
     ProducerDecision(_CPP, "infer", "source_sast", "Infer findings (null dereference, leaks, buffer overrun)"),
     ProducerDecision(_CODEQL, "*", "codeql", "CodeQL results"),
     ProducerDecision(_ARTIFACT, "*", "artifact_scanner",

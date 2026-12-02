@@ -1552,8 +1552,12 @@ def _select_threat_boundaries(shards: ShardSet) -> tuple[Mapping[str, Any], ...]
     # Citation resolution depends on which admitted producer shards are available, not only
     # the generated document bytes. Include those identities in the derived-shard fingerprint.
     return shards.select(job=(
-        CATALOG, "job_artifact_indexing", "job_language_build", "job_cpp_compiled_analysis",
-        "job_code_graph_index", "job_tree_sitter_ast", "job_review_prioritization",
+        CATALOG, "job_artifact_indexing", "job_binary_evidence_indexing", "job_language_build",
+        "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_svf_alias_analysis",
+        "job_clang_static_analysis", "job_codeql_analysis", "job_code_graph_index",
+        "job_tree_sitter_ast", "job_review_prioritization", "job_dependency_intelligence",
+        "job_security_tagging", "job_ci_configuration_analysis", "job_evidence_collection",
+        "job_owasp_control_assessment", "job_threat_model_generation",
     ))
 
 
@@ -1747,13 +1751,17 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             if not isinstance(bid, str) or not bid:
                 continue
             b_entry = _ensure_boundary(bid)
+            mit_obj = threat.get("mitigation")
+            mit_state = (mit_obj.get("state") if isinstance(mit_obj, Mapping) else None) or threat.get("state") or "unassessed"
             _retain(b_entry, "threats", "threat_id", {
                     "threat_id": threat["id"],
                     "category": str(threat.get("category") or threat.get("stride") or "unspecified")[:64],
-                    "title": f"{threat.get('state', 'unassessed')}: {threat.get('title') or threat['id']}"[:240],
+                    "title": f"{mit_state}: {threat.get('title') or threat['id']}"[:240],
                     "severity": "unspecified",
             })
             _collect_evidence(threat.get("evidence"), b_entry)
+            if isinstance(mit_obj, Mapping):
+                _collect_evidence(mit_obj.get("evidence"), b_entry)
 
     for row in doc_rows:
         payload = row.get("payload") or {}

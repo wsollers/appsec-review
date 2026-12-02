@@ -95,6 +95,12 @@
         "network_listen",
         "network_receive",
         "network_connect",
+        "network_send",
+        "http_request_handle",
+        "rpc_handle",
+        "auth_verify",
+        "secret_read",
+        "deserialize",
         "file_read",
         "file_write",
         "datastore_query",
@@ -116,7 +122,10 @@
         "process",
         "deployment_exposure",
         "privilege",
-        "loaded_code"
+        "loaded_code",
+        "storage",
+        "subsystem",
+        "supply_chain"
       ]
     },
     "UnknownKind": {
@@ -134,7 +143,10 @@
         "uncited_model_inference",
         "evidence_request_unserved",
         "no_element_established",
-        "citation_unresolved"
+        "citation_unresolved",
+        "assumption_unverified",
+        "role_privilege_ambiguous",
+        "piece_assignment_heuristic"
       ]
     },
     "Origin": {
@@ -150,7 +162,8 @@
         "kind",
         "target_supplied",
         "producer",
-        "authority"
+        "authority",
+        "settings_sha256"
       ],
       "properties": {
         "run_id": {
@@ -174,6 +187,9 @@
               "$ref": "#/$defs/sha256"
             },
             "crosswalk_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "functional_pieces_sha256": {
               "$ref": "#/$defs/sha256"
             }
           }
@@ -213,6 +229,13 @@
         },
         "authority": {
           "const": "routing_context"
+        },
+        "settings_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
@@ -354,7 +377,8 @@
         "basis",
         "evidence",
         "attributes",
-        "component_ids"
+        "component_ids",
+        "piece_ids"
       ],
       "properties": {
         "id": {
@@ -390,6 +414,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "piece_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -406,7 +437,8 @@
         "evidence",
         "crosses",
         "data",
-        "attributes"
+        "attributes",
+        "piece_ids"
       ],
       "properties": {
         "id": {
@@ -449,6 +481,13 @@
           "description": "Open object by design: flow attributes depend on the interaction and the lane that established it.",
           "type": "object",
           "additionalProperties": true
+        },
+        "piece_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
         }
       }
     },
@@ -461,7 +500,8 @@
         "kind",
         "inside",
         "basis",
-        "evidence"
+        "evidence",
+        "name"
       ],
       "properties": {
         "id": {
@@ -487,6 +527,16 @@
           },
           "minItems": 1,
           "description": "At least one evidence reference: a record without evidence cannot be published."
+        },
+        "name": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     }

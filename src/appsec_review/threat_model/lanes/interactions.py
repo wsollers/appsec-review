@@ -51,16 +51,33 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
-    Limits, canonical, cite, merge_evidence, strongest,
+    Limits, MitigationState, Stride, canonical, cite, merge_evidence, strongest,
 )
 from appsec_review.threat_model.view import EvidenceView
 
 GRAPH_INPUT = ("job_code_graph_index", "code_graph_facts")
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNAL_INPUT = ("job_review_prioritization", "priority_items")
+CLANGD_SYMBOLS_INPUT = ("job_cpp_symbol_index", "clangd_symbols")
+SVF_ALIAS_INPUT = ("job_svf_alias_analysis", "svf_alias_sets")
+BINARY_FUNCTIONS_INPUT = ("job_binary_evidence_indexing", "binary_functions")
+INTERACTION_INPUTS = (
+    GRAPH_INPUT,
+    SYNTAX_INPUT,
+    SIGNAL_INPUT,
+    CLANGD_SYMBOLS_INPUT,
+    SVF_ALIAS_INPUT,
+    BINARY_FUNCTIONS_INPUT,
+)
 SEMANTIC_SIGNAL_BASIS = "verified_semantic_path"
 LANE = "interactions"
 ENTRY_POINT_BOUND = "interactions.max_entry_points"
+CALLEE_QUERY_BOUND = "interactions.max_callee_queries"
+MITIGATION_BOUND = "interactions.max_mitigation_hints"
+_INTERACTION_VALUES = frozenset(item.value for item in Interaction)
+_NON_GUARD_STATES = frozenset({"none", "post_dominating_only", "unguarded", "absent", "missing"})
+_FALLBACK_SINK_CLASSES = frozenset({"network_output", "crypto_misuse", "unclassified"})
+_EXTRA_GRAPH_KINDS = ("dataflow_path", "taint_flow", "flow_summary", "guard_fact", "guard", "sanitizer", "validator")
 
 
 class InteractionRules(Protocol):
@@ -127,24 +144,118 @@ def _candidate(record: EvidenceRecord, interaction: Interaction, basis: Basis, r
                       attributes, identity)
 
 
-def _graph_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules) -> _Candidate | None:
-    result, scope = _mapping(record.payload, "result"), _mapping(record.payload, "scope")
-    function = _mapping(result, "enclosing_function")
-    common = {"enclosing_symbol": _text(function.get("display")) or _text(function.get("symbol")),
-              "build_unit_id": _text(scope.get("build_unit_id")), "component_id": _text(scope.get("component_id"))}
-    if kind == "entry_point":
-        klass = _text(result.get("source_class"))
-        interaction = rules.interaction_for_source_class(klass) if klass else None
-        if interaction is None:
-            return None
-        return _candidate(record, Interaction(interaction), Basis.VERIFIED_SEMANTIC, f"graph.entry_point.{klass}",
-                          source_class=klass, callee=_text(_mapping(result, "api_or_parameter").get("api")), **common)
-    klass = _text(result.get("sink_class"))
-    interaction = rules.interaction_for_sink_class(klass) if klass else None
-    if interaction is None:
+def _callee_interaction(api_name: str | None, language: str | None,
+                        rules: InteractionRules) -> tuple[Interaction, str] | None:
+    if api_name is None:
         return None
-    return _candidate(record, Interaction(interaction), Basis.VERIFIED_SEMANTIC, f"graph.sink_site.{klass}",
-                      sink_class=klass, callee=_text(_mapping(result, "api").get("display")), **common)
+    stripped = api_name.split("(", 1)[0].strip()
+    if not stripped:
+        return None
+    short = stripped.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    seen: list[str] = []
+    for candidate in (api_name, stripped, short):
+        if candidate and candidate not in seen:
+            seen.append(candidate)
+    for candidate in seen:
+        found = rules.interaction_for_callee(candidate)
+        if found is None:
+            continue
+        allowed = rules.languages_for_callee(candidate)
+        if language is not None and allowed and language not in allowed:
+            continue
+        return Interaction(found), candidate
+    return None
+
+
+_REFINING_CALLEE_INTERACTIONS = frozenset({
+    Interaction.HTTP_REQUEST_HANDLE,
+    Interaction.RPC_HANDLE,
+    Interaction.AUTH_VERIFY,
+    Interaction.SECRET_READ,
+})
+
+
+def _resolve_source_interaction(klass: str | None, api_name: str | None, language: str | None,
+                                rules: InteractionRules) -> tuple[Interaction, str] | None:
+    via_callee = _callee_interaction(api_name, language, rules)
+    if via_callee is not None and via_callee[0] in _REFINING_CALLEE_INTERACTIONS:
+        return via_callee[0], f"graph.entry_point.api.{via_callee[1]}"
+    if klass:
+        mapped = rules.interaction_for_source_class(klass)
+        if mapped is not None:
+            return Interaction(mapped), f"graph.entry_point.{klass}"
+        if klass in _INTERACTION_VALUES:
+            return Interaction(klass), f"graph.entry_point.{klass}"
+    if klass in {None, "unclassified"} and via_callee is not None:
+        return via_callee[0], f"graph.entry_point.api.{via_callee[1]}"
+    return None
+
+
+def _resolve_sink_interaction(klass: str | None, api_name: str | None, language: str | None,
+                              rules: InteractionRules) -> tuple[Interaction, str] | None:
+    via_callee = _callee_interaction(api_name, language, rules)
+    if via_callee is not None and via_callee[0] in _REFINING_CALLEE_INTERACTIONS:
+        return via_callee[0], f"graph.sink_site.api.{via_callee[1]}"
+    if klass:
+        mapped = rules.interaction_for_sink_class(klass)
+        if mapped is not None:
+            return Interaction(mapped), f"graph.sink_site.{klass}"
+        if klass in _INTERACTION_VALUES:
+            return Interaction(klass), f"graph.sink_site.{klass}"
+    if klass in _FALLBACK_SINK_CLASSES or klass is None:
+        if via_callee is not None:
+            return via_callee[0], f"graph.sink_site.api.{via_callee[1]}"
+        if klass == "network_output":
+            return Interaction.NETWORK_SEND, "graph.sink_site.network_output"
+    return None
+
+
+def _graph_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules) -> _Candidate | None:
+    payload = record.payload
+    result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
+    language = _text(scope.get("language")) or _text(payload.get("language"))
+    function = _mapping(result, "enclosing_function")
+    enclosing = (_text(function.get("display")) or _text(function.get("symbol"))
+                 or _text(result.get("enclosing_symbol")) or _text(payload.get("enclosing_symbol")))
+    common = {"enclosing_symbol": enclosing,
+              "build_unit_id": _text(scope.get("build_unit_id")) or _text(payload.get("build_unit_id")),
+              "component_id": _text(scope.get("component_id")) or _text(payload.get("component_id"))}
+    if kind == "entry_point":
+        klass = _text(result.get("source_class")) or _text(payload.get("source_class"))
+        api_name = (_text(_mapping(result, "api_or_parameter").get("api"))
+                    or _text(result.get("callee")) or _text(payload.get("callee")))
+        resolved = _resolve_source_interaction(klass, api_name, language, rules)
+        if resolved is None:
+            return None
+        return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, resolved[1],
+                          source_class=klass, callee=api_name, **common)
+    if kind in {"dataflow_path", "taint_flow"}:
+        sink_block, source_block = _mapping(result, "sink"), _mapping(result, "source")
+        sink_klass = (_text(sink_block.get("sink_class")) or _text(result.get("sink_class"))
+                      or _text(payload.get("sink_class")) or _text(payload.get("interaction")))
+        api_name = (_text(sink_block.get("api")) or _text(_mapping(result, "api").get("display"))
+                    or _text(result.get("callee")) or _text(payload.get("callee")))
+        resolved = _resolve_sink_interaction(sink_klass, api_name, language, rules)
+        if resolved is not None:
+            flow_rule = resolved[1].replace("graph.sink_site.", f"graph.{kind}.")
+            return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, flow_rule,
+                              source_class=_text(source_block.get("source_class")) or _text(payload.get("source_class")),
+                              sink_class=sink_klass, callee=api_name, **common)
+        src_klass = _text(source_block.get("source_class")) or _text(payload.get("source_class"))
+        resolved_src = _resolve_source_interaction(src_klass, api_name, language, rules)
+        if resolved_src is None:
+            return None
+        flow_rule = resolved_src[1].replace("graph.entry_point.", f"graph.{kind}.")
+        return _candidate(record, resolved_src[0], Basis.VERIFIED_SEMANTIC, flow_rule,
+                          source_class=src_klass, callee=api_name, **common)
+    klass = _text(result.get("sink_class")) or _text(payload.get("sink_class")) or _text(payload.get("interaction"))
+    api_name = (_text(_mapping(result, "api").get("display"))
+                or _text(result.get("callee")) or _text(payload.get("callee")))
+    resolved = _resolve_sink_interaction(klass, api_name, language, rules)
+    if resolved is None:
+        return None
+    return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, resolved[1],
+                      sink_class=klass, callee=api_name, **common)
 
 
 def _syntax_candidate(record: EvidenceRecord, name: str, interaction: Interaction) -> _Candidate | None:
@@ -179,6 +290,298 @@ def _signal_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candi
                       enclosing_symbol=_signal_symbol(payload))
 
 
+def _clangd_symbol_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candidate | None:
+    payload = record.payload
+    raw_lang = (_text(payload.get("lang")) or "").lower()
+    lang = "cpp" if raw_lang in {"cpp", "c++", "cxx", "cc"} else ("c" if raw_lang == "c" else None)
+    symbol_name = _text(record.name) or _text(payload.get("name"))
+    resolved = _callee_interaction(symbol_name, lang, rules)
+    if resolved is None:
+        return None
+    scope = _text(payload.get("scope"))
+    enclosing = f"{scope}{symbol_name}" if scope and symbol_name and not symbol_name.startswith(scope) else symbol_name
+    return _candidate(
+        record,
+        resolved[0],
+        Basis.VERIFIED_SEMANTIC,
+        f"clangd.symbol.{resolved[1]}",
+        callee=resolved[1],
+        enclosing_symbol=enclosing,
+        build_unit_id=_text(payload.get("build_unit_id")),
+        component_id=_text(payload.get("component_id")),
+    )
+
+
+def _svf_candidates(record: EvidenceRecord, kind: str, rules: InteractionRules) -> tuple[_Candidate, ...]:
+    payload = record.payload
+    enclosing = _text(payload.get("function_demangled")) or _text(payload.get("function"))
+    if kind == "points_to_set":
+        callee_raw = _text(payload.get("callee"))
+        resolved = _callee_interaction(callee_raw, None, rules)
+        if resolved is None:
+            return ()
+        cand = _candidate(
+            record,
+            resolved[0],
+            Basis.VERIFIED_SEMANTIC,
+            f"svf.points_to.{resolved[1]}",
+            callee=resolved[1],
+            enclosing_symbol=enclosing,
+            build_unit_id=_text(payload.get("build_unit_id")),
+            component_id=_text(payload.get("component_id")),
+        )
+        return (cand,) if cand is not None else ()
+    raw_targets = payload.get("targets")
+    if not isinstance(raw_targets, (list, tuple)):
+        return ()
+    out: list[_Candidate] = []
+    seen_callees: set[str] = set()
+    for entry in raw_targets:
+        if isinstance(entry, Mapping):
+            target_name = _text(entry.get("demangled")) or _text(entry.get("name"))
+        elif isinstance(entry, str):
+            target_name = _text(entry)
+        else:
+            target_name = None
+        resolved = _callee_interaction(target_name, None, rules)
+        if resolved is None or resolved[1] in seen_callees:
+            continue
+        seen_callees.add(resolved[1])
+        cand = _candidate(
+            record,
+            resolved[0],
+            Basis.VERIFIED_SEMANTIC,
+            f"svf.indirect_call.{resolved[1]}",
+            callee=resolved[1],
+            enclosing_symbol=enclosing,
+            build_unit_id=_text(payload.get("build_unit_id")),
+            component_id=_text(payload.get("component_id")),
+        )
+        if cand is not None:
+            out.append(cand)
+    return tuple(out)
+
+
+def _binary_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules) -> _Candidate | None:
+    payload = record.payload
+    if kind == "binary_function":
+        if payload.get("is_export") is not True:
+            return None
+        fn_name = _text(payload.get("name")) or _text(record.name)
+        resolved = _callee_interaction(fn_name, None, rules)
+        if resolved is None:
+            return None
+        return _candidate(
+            record,
+            resolved[0],
+            Basis.OBSERVED_SYNTAX,
+            f"binary.export.{resolved[1]}",
+            callee=resolved[1],
+            enclosing_symbol=fn_name,
+            build_unit_id=_text(payload.get("build_unit_id")),
+            component_id=_text(payload.get("component_id")),
+        )
+    callee_name = _text(payload.get("resolved_name")) or _text(payload.get("callee_name")) or _text(record.name)
+    resolved = _callee_interaction(callee_name, None, rules)
+    if resolved is None:
+        return None
+    enclosing = _text(payload.get("caller_name")) or _text(payload.get("function"))
+    return _candidate(
+        record,
+        resolved[0],
+        Basis.OBSERVED_SYNTAX,
+        f"binary.call_site.{resolved[1]}",
+        callee=resolved[1],
+        enclosing_symbol=enclosing,
+        build_unit_id=_text(payload.get("build_unit_id")),
+        component_id=_text(payload.get("component_id")),
+    )
+
+
+def _stride_for_guard(mitigation_kind: str, sink_class: str | None = None) -> tuple[str, ...]:
+    lowered = f"{mitigation_kind} {sink_class or ''}".lower()
+    if "auth" in lowered or "token" in lowered or "password" in lowered or "jwt" in lowered:
+        return (Stride.SPOOFING.value, Stride.ELEVATION_OF_PRIVILEGE.value)
+    if "crypto" in lowered or "secret" in lowered or "tls" in lowered or "redact" in lowered:
+        return (Stride.INFORMATION_DISCLOSURE.value, Stride.TAMPERING.value)
+    if "rate" in lowered or "quota" in lowered or "timeout" in lowered:
+        return (Stride.DENIAL_OF_SERVICE.value,)
+    if "audit" in lowered or "log" in lowered:
+        return (Stride.REPUDIATION.value,)
+    return (Stride.TAMPERING.value, Stride.ELEVATION_OF_PRIVILEGE.value)
+
+
+@dataclass(frozen=True, slots=True)
+class _MitigationCandidate:
+    native_identity: tuple[str, ...]
+    name: st
+    reference: EvidenceRef
+    attributes: Mapping[str, Any]
+
+    @property
+    def rank(self) -> tuple[int, str, str]:
+        return (BASIS_PRECEDENCE.index(self.reference.basis), self.reference.rule, self.reference.ref)
+
+
+def _mitigation_fact(group: list[_MitigationCandidate], limits: Limits) -> Fact:
+    lead = min(group, key=lambda item: item.rank)
+    evidence = merge_evidence(tuple(item.reference for item in group), limit=limits.max_evidence_refs_per_element)
+    return Fact(FactKind.MITIGATION_HINT, list(lead.native_identity), lead.name,
+                strongest(*(item.reference.basis for item in group)), evidence, lead.attributes)
+
+
+def _string_items(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip())
+        elif isinstance(item, Mapping):
+            label = _text(item.get("api")) or _text(item.get("kind")) or _text(item.get("name")) or _text(item.get("id"))
+            if label:
+                out.append(label)
+    return tuple(out)
+
+
+def _summarize_guard_tokens(
+    sanitizers: tuple[str, ...],
+    guards: tuple[str, ...],
+    sink_class: str | None,
+    fallback: str,
+) -> str:
+    named_sans = tuple(s for s in sanitizers if not s.startswith("asr:"))
+    named_guards = tuple(g for g in guards if not g.startswith("asr:"))
+    opaque_sans = len(sanitizers) - len(named_sans)
+    opaque_guards = len(guards) - len(named_guards)
+    parts: list[str] = []
+    if named_sans:
+        parts.append(", ".join(named_sans[:3]))
+    elif opaque_sans:
+        parts.append(f"{opaque_sans} sanitizer(s)")
+    if named_guards:
+        parts.append(", ".join(named_guards[:3]))
+    elif opaque_guards:
+        parts.append(f"{opaque_guards} path guard(s)")
+    if parts:
+        suffix = f" before {sink_class}" if sink_class else ""
+        return f"{', '.join(parts)}{suffix}"
+    return sink_class or fallback
+
+
+def _graph_mitigation(record: EvidenceRecord, kind: str, basis: Basis) -> _MitigationCandidate | None:
+    payload = record.payload
+    result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
+    path = record.span.path if record.span is not None else (_text(payload.get("path")) or _text(result.get("path")))
+    if path and any(seg in {"third_party", "vendor", "node_modules", "external", "submodules"}
+                    for seg in path.replace("\\", "/").lower().split("/")[:-1]):
+        return None
+    component_id = _text(scope.get("component_id")) or _text(payload.get("component_id")) or _text(result.get("component_id"))
+    build_unit_id = _text(scope.get("build_unit_id")) or _text(payload.get("build_unit_id")) or _text(result.get("build_unit_id"))
+    function = _mapping(result, "enclosing_function")
+    symbol = (_text(function.get("display")) or _text(function.get("symbol"))
+              or _text(result.get("symbol")) or _text(payload.get("symbol")) or _text(record.name))
+    sink_class = (_text(_mapping(result, "sink").get("sink_class"))
+                  or _text(result.get("sink_class")) or _text(payload.get("sink_class")))
+    mitigation_kind: str | None = None
+    detail: str | None = None
+    guard_state_out: str | None = None
+    if kind in {"guard_fact", "guard", "sanitizer", "validator"}:
+        guard_state = (_text(result.get("guard_state")) or _text(payload.get("guard_state")) or "").lower()
+        if kind == "guard_fact" and guard_state in _NON_GUARD_STATES:
+            return None
+        if payload.get("verified") is False or result.get("verified") is False:
+            return None
+        guard_state_out = guard_state or None
+        mitigation_kind = (_text(payload.get("mitigation_kind")) or _text(result.get("mitigation_kind"))
+                           or _text(result.get("guard_kind")) or _text(payload.get("guard_kind"))
+                           or ("guard_condition" if kind == "guard_fact" else kind))
+        raw_detail = (_text(result.get("condition_display")) or _text(payload.get("callee"))
+                      or _text(result.get("callee")) or guard_state or mitigation_kind)
+        detail = raw_detail if not (raw_detail or "").startswith("asr:") else (guard_state or mitigation_kind)
+    elif kind == "flow_summary":
+        sanitizes = _string_items(result.get("sanitizes") or payload.get("sanitizes"))
+        if not sanitizes and payload.get("verified") is not True and result.get("verified") is not True:
+            return None
+        mitigation_kind = "sanitizer"
+        guard_state_out = "dominating"
+        named = tuple(s for s in sanitizes if not s.startswith("asr:"))
+        detail = ", ".join(named[:4]) if named else (symbol or "flow_sanitizer")
+    elif kind in {"dataflow_path", "taint_flow", "sink_site"}:
+        guards = _string_items(result.get("guards") or payload.get("guards"))
+        sanitizers = _string_items(result.get("sanitizers") or payload.get("sanitizers"))
+        dom_sanitizers = result.get("dominating_sanitizer_count")
+        has_dom_san = isinstance(dom_sanitizers, int) and not isinstance(dom_sanitizers, bool) and dom_sanitizers > 0
+        verified_flag = payload.get("verified") is True or result.get("verified") is True
+        if not (guards or sanitizers or has_dom_san or verified_flag):
+            return None
+        mitigation_kind = (_text(payload.get("mitigation_kind"))
+                           or ("sanitizer" if (sanitizers or has_dom_san) else "guard_condition"))
+        guard_state_out = "dominating" if (has_dom_san or sanitizers or verified_flag) else "path_guard"
+        detail = _summarize_guard_tokens(sanitizers, guards, sink_class, mitigation_kind)
+    if mitigation_kind is None:
+        return None
+    owner = component_id or path or record.entity_id
+    locator_or_id = record.span.locator if record.span is not None else record.entity_id
+    raw_strides = _string_items(payload.get("stride_hints") or result.get("stride_hints"))
+    valid_strides = tuple(item for item in raw_strides if item in {s.value for s in Stride})
+    stride_hints = valid_strides or _stride_for_guard(f"{mitigation_kind} {detail or ''}", sink_class)
+    summary = (_text(payload.get("summary")) or _text(result.get("summary"))
+               or f"Code-level {mitigation_kind} ({detail}) observed at {path or owner}")
+    native_identity = ("code_guard", owner, mitigation_kind, locator_or_id)
+    attributes = {
+        "source": "code_analysis",
+        "state_hint": (
+            MitigationState.PARTIALLY_MITIGATED.value
+            if guard_state_out == "non_dominating"
+            else MitigationState.EVIDENCE_FOUND.value
+        ),
+        "mitigation_kind": mitigation_kind,
+        "guard_state": guard_state_out,
+        "sink_class": sink_class,
+        "detail": detail,
+        "component_id": component_id,
+        "build_unit_id": build_unit_id,
+        "path": path,
+        "symbol": symbol,
+        "stride_hints": stride_hints,
+        "summary": summary,
+    }
+    return _MitigationCandidate(
+        native_identity=native_identity,
+        name=f"{mitigation_kind} {path or owner}",
+        reference=cite(record, basis, f"graph.mitigation.{kind}"),
+        attributes=attributes,
+    )
+
+
+def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
+    attrs = candidate.attributes
+    path = _text(attrs.get("path"))
+    component_id = _text(attrs.get("component_id"))
+    build_unit_id = _text(attrs.get("build_unit_id"))
+    callee = _text(attrs.get("callee")) or "auth_verify"
+    symbol = _text(attrs.get("enclosing_symbol")) or callee
+    owner = component_id or path or candidate.reference.entity_id
+    locator_or_id = candidate.reference.locator or candidate.reference.entity_id
+    return _MitigationCandidate(
+        native_identity=("code_guard", owner, callee, locator_or_id),
+        name=f"auth_verification {path or owner}:{candidate.start_line}",
+        reference=candidate.reference,
+        attributes={
+            "source": "code_analysis",
+            "state_hint": MitigationState.EVIDENCE_FOUND.value,
+            "mitigation_kind": "auth_verification",
+            "component_id": component_id,
+            "build_unit_id": build_unit_id,
+            "path": path,
+            "symbol": symbol,
+            "stride_hints": (Stride.SPOOFING.value, Stride.ELEVATION_OF_PRIVILEGE.value),
+            "summary": f"Authentication/token verification ({callee}) observed at {path or owner}:{candidate.start_line}",
+        },
+    )
+
+
 def _fact(group: list[_Candidate], limits: Limits) -> Fact:
     """Merge only observations with identical physical spans and ownership."""
     lead = min(group, key=lambda item: item.rank)
@@ -189,16 +592,14 @@ def _fact(group: list[_Candidate], limits: Limits) -> Fact:
 
 def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
                  unit_id: str = "facts.interactions") -> LaneResult:
-    """Interaction facts with their gaps and ledger rows, independent of the order records arrive in."""
+    """Interaction and code-guard mitigation facts with their gaps and ledger rows."""
     candidates: list[_Candidate] = []
+    mitigation_candidates: list[_MitigationCandidate] = []
     gaps: list[Mapping[str, Any]] = []
     ledger: list[InputLedgerRow] = []
     read_any = False
 
-    def graph(record: EvidenceRecord, kind: str) -> _Candidate | None:
-        candidate = _graph_candidate(record, kind, rules)
-        if candidate is None:
-            return None
+    def _qualify_graph_payload(record: EvidenceRecord, expected_family: str) -> list[str]:
         payload = record.payload
         reasons = list(ineligibility_reasons({**payload, "cross_check": _mapping(payload, "cross_check")}))
         producer = _mapping(payload, "producer").get("name")
@@ -206,15 +607,56 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
             reasons.append(f"non_semantic_producer:{producer or 'missing'}")
         if _mapping(payload, "admissibility").get("direct_eligible") is not True:
             reasons.append("not_direct_eligible")
-        if payload.get("family") != kind:
+        if payload.get("family") != expected_family:
             reasons.append("family_mismatch")
-        if reasons:
-            gaps.append(producer_gap(
-                GapCode.PRODUCER_REPORTED_GAP,
-                f"graph interaction from {producer or 'unknown producer'} was not established: {', '.join(reasons)}",
-                unit_id=unit_id, scope_id=record.entity_id))
-            return None
+        return reasons
+
+    def _has_normalizer_envelope(payload: Mapping[str, Any]) -> bool:
+        return any(key in payload for key in ("family", "admissibility", "cross_check", "producer"))
+
+    def graph(record: EvidenceRecord, kind: str) -> _Candidate | None:
+        payload = record.payload
+        is_enveloped = _has_normalizer_envelope(payload)
+        candidate = _graph_candidate(record, kind, rules)
+        if kind in {"entry_point", "sink_site"} or is_enveloped:
+            if candidate is None and kind in {"entry_point", "sink_site"}:
+                # Still inspect qualified sink_site sanitizer metadata if enveloped & eligible.
+                if kind == "sink_site" and not _qualify_graph_payload(record, kind):
+                    mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
+                    if mit is not None:
+                        mitigation_candidates.append(mit)
+                return None
+            reasons = _qualify_graph_payload(record, kind)
+            if reasons:
+                if candidate is not None:
+                    producer = _mapping(payload, "producer").get("name")
+                    gaps.append(producer_gap(
+                        GapCode.PRODUCER_REPORTED_GAP,
+                        f"graph interaction from {producer or 'unknown producer'} was not established: "
+                        f"{', '.join(reasons)}",
+                        unit_id=unit_id, scope_id=record.entity_id))
+                return None
+            mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
+            if mit is not None:
+                mitigation_candidates.append(mit)
+            return candidate
+        mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
+        if mit is not None:
+            mitigation_candidates.append(mit)
         return candidate
+
+    def graph_guard_only(record: EvidenceRecord, kind: str) -> None:
+        payload = record.payload
+        if _has_normalizer_envelope(payload):
+            expected = "guard_fact" if kind == "guard_fact" else str(payload.get("family") or kind)
+            if _qualify_graph_payload(record, expected):
+                return
+            basis = Basis.VERIFIED_SEMANTIC
+        else:
+            basis = Basis.VERIFIED_SEMANTIC
+        mit = _graph_mitigation(record, kind, basis)
+        if mit is not None:
+            mitigation_candidates.append(mit)
 
     def syntax(record: EvidenceRecord, name: str, interaction: Interaction) -> _Candidate | None:
         language = _text(record.payload.get("language"))
@@ -252,12 +694,19 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
     read = 0
     if opened.readable:
         read_any = True
-        for kind in ("entry_point", "sink_site"):
+        for kind in ("entry_point", "sink_site", "dataflow_path", "taint_flow"):
             page = view.entities(*GRAPH_INPUT, kind, limit=limits.max_query_rows)
             count, unlocated = take(f"graph.{kind}", page,
                                     lambda record, kind=kind: graph(record, kind))
             read += count
             unlocated_gap(f"graph.{kind}", unlocated)
+        for kind in ("flow_summary", "guard_fact", "guard", "sanitizer", "validator"):
+            page = view.entities(*GRAPH_INPUT, kind, limit=limits.max_query_rows)
+            if page.truncated:
+                gaps.append(views.truncated_gap(f"graph.{kind}", limits.max_query_rows, unit_id=unit_id))
+            read += len(page.records)
+            for record in page.records:
+                graph_guard_only(record, kind)
     ledger.append(views.with_count(opened.row, read))
 
     opened = views.open_input(view, *SYNTAX_INPUT, unit_id=unit_id)
@@ -266,10 +715,14 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
     if opened.readable:
         read_any = True
         unlocated = 0
-        for name in sorted(set(rules.callee_names())):
+        callee_list = [name for name in sorted(set(rules.callee_names()))
+                       if rules.interaction_for_callee(name) is not None]
+        if len(callee_list) > limits.max_callee_queries:
+            callee_list = callee_list[:limits.max_callee_queries]
+            gaps.append(views.truncated_gap(CALLEE_QUERY_BOUND, limits.max_callee_queries, unit_id=unit_id))
+        for name in callee_list:
             interaction = rules.interaction_for_callee(name)
-            if interaction is None:
-                continue
+            assert interaction is not None
             page = view.search_calls(name, languages=rules.languages_for_callee(name), limit=limits.max_query_rows)
             count, missing = take(f"syntax.call.{name}", page,
                                   lambda record, name=name, interaction=Interaction(interaction):
@@ -289,15 +742,84 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
         unlocated_gap("signal.review_signal", unlocated)
     ledger.append(views.with_count(opened.row, read))
 
+    opened = views.open_input(view, *CLANGD_SYMBOLS_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        page = view.entities(*CLANGD_SYMBOLS_INPUT, "symbol", limit=limits.max_query_rows)
+        read, unlocated = take("clangd.symbol", page, lambda record: _clangd_symbol_candidate(record, rules))
+        unlocated_gap("clangd.symbol", unlocated)
+    ledger.append(views.with_count(opened.row, read))
+
+    opened = views.open_input(view, *SVF_ALIAS_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        for svf_kind in ("indirect_call_targets", "points_to_set"):
+            page = view.entities(*SVF_ALIAS_INPUT, svf_kind, limit=limits.max_query_rows)
+            if page.truncated:
+                gaps.append(views.truncated_gap(f"svf.{svf_kind}", limits.max_query_rows, unit_id=unit_id))
+            read += len(page.records)
+            unlocated = 0
+            for record in page.records:
+                if record.span is None:
+                    unlocated += 1
+                    continue
+                candidates.extend(_svf_candidates(record, svf_kind, rules))
+            unlocated_gap(f"svf.{svf_kind}", unlocated)
+    ledger.append(views.with_count(opened.row, read))
+
+    opened = views.open_input(view, *BINARY_FUNCTIONS_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        for bin_kind in ("binary_call_site", "binary_function"):
+            page = view.entities(*BINARY_FUNCTIONS_INPUT, bin_kind, limit=limits.max_query_rows)
+            if page.truncated:
+                gaps.append(views.truncated_gap(f"binary.{bin_kind}", limits.max_query_rows, unit_id=unit_id))
+            read += len(page.records)
+            unlocated = 0
+            for record in page.records:
+                if record.span is None:
+                    if bin_kind == "binary_call_site" and record.payload.get("line_match") == "unique":
+                        unlocated += 1
+                    continue
+                found = _binary_candidate(record, bin_kind, rules)
+                if found is not None:
+                    candidates.append(found)
+            unlocated_gap(f"binary.{bin_kind}", unlocated)
+    ledger.append(views.with_count(opened.row, read))
+
+    for candidate in candidates:
+        if candidate.interaction is Interaction.AUTH_VERIFY:
+            mitigation_candidates.append(_auth_mitigation(candidate))
+
     groups: dict[bytes, list[_Candidate]] = {}
     for item in candidates:
         groups.setdefault(canonical(item.identity), []).append(item)
-    facts = [_fact(group, limits) for group in groups.values()]
-    if len(facts) > limits.max_entry_points:
-        facts.sort(key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact.native_identity)))
-        facts = facts[:limits.max_entry_points]
+    interaction_facts = [_fact(group, limits) for group in groups.values()]
+    if len(interaction_facts) > limits.max_entry_points:
+        interaction_facts.sort(key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact.native_identity)))
+        interaction_facts = interaction_facts[:limits.max_entry_points]
         gaps.append(views.truncated_gap(ENTRY_POINT_BOUND, limits.max_entry_points, unit_id=unit_id))
+
+    mit_groups: dict[bytes, list[_MitigationCandidate]] = {}
+    for item in mitigation_candidates:
+        mit_groups.setdefault(canonical(list(item.native_identity)), []).append(item)
+    mitigation_facts = [_mitigation_fact(group, limits) for group in mit_groups.values()]
+    if len(mitigation_facts) > limits.max_declaration_records:
+        mitigation_facts.sort(key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact.native_identity)))
+        mitigation_facts = mitigation_facts[:limits.max_declaration_records]
+        gaps.append(views.truncated_gap(MITIGATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
+
+    facts = [*interaction_facts, *mitigation_facts]
     facts.sort(key=lambda fact: canonical(fact.native_identity))
     if read_any and not facts:
         gaps.append(views.empty_gap(LANE, unit_id=unit_id))
     return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))
+
+
+extract_interactions = interactions

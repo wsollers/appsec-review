@@ -122,6 +122,8 @@ CONTRACT = JobContract(
               ("generated_dfd", "appsec-review/generated-dfd/1"),
               ("generated_threat_model", "appsec-review/generated-threat-model/1"),
               ("generated_model_evidence", "appsec-review/generated-model-evidence/1"),
+              ("generated_sarif", "application/sarif+json;version=2.1.0"),
+              ("threat_model_observations", "appsec-review/retrieval-index/2"),
               ("threat_model_documents", "appsec-review/threat-model-generation/1"),
           )),
         InputRequirement("job_artifact_indexing", "handoff", "appsec-review/job-handoff/2",

@@ -84,7 +84,8 @@ def test_canonical_handler_documents_survive_index_publication_and_retrieval(tmp
         assert result["element_ids"] == boundary["inside"]
         assert result["component_ids"] == ["component-root"]
         expected = {t["id"] for t in model["threats"] if boundary["id"] in t["boundary_ids"]}
-        assert {t["threat_id"] for t in result["threats"]} == expected
+        assert result["threat_count"] == len(expected)
+        assert [t["threat_id"] for t in result["threats"]] == sorted(expected)[:16]
         assert {e["entry_point_id"] for e in result["entry_points"]} == {
             e["id"] for e in model["entry_points"] if e["process"] in boundary["inside"]}
         assert result["authority"] == "routing_context"

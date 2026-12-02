@@ -15,10 +15,11 @@ from appsec_review.application_paths import application_asset
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import contract, schemas
 from appsec_review.threat_model.contract import (
-    Actor, Asset, Basis, Boundary, BoundaryKind, DFD_SCHEMA, EVIDENCE_SCHEMA, Element, ElementKind, EntryPoint,
-    EvidenceRef, Flow, InputLedgerRow, InputState, Interaction, Mitigation, MitigationState, NameBasis, Origin,
-    RESULT_SCHEMA, Stride, THREAT_MODEL_SCHEMA, Threat, ThreatState, Unknown, UnknownKind, canonical, cite,
-    element_id, sorted_records, unknown,
+    Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
+    BoundaryKind, DFD_SCHEMA, EVIDENCE_SCHEMA, Element, ElementKind, EntryPoint, EvidenceRef, Flow, InputLedgerRow,
+    InputState, Interaction, Mitigation, MitigationState, NameBasis, Origin, PieceKind, RESULT_SCHEMA, Role, RoleKind,
+    SecurityProperty, Stride, SystemPiece, THREAT_MODEL_SCHEMA, Threat, ThreatPriority, ThreatState, TrustLevel,
+    Unknown, UnknownKind, canonical, cite, element_id, sorted_records, unknown,
 )
 from appsec_review.threat_model.view import truncated_gap
 from tests.threat_model_support import SHA_A, SHA_B, record, span
@@ -31,8 +32,8 @@ VOCABULARIES = {name: item for name, item in vars(contract).items()
 # The document shapes of the design (section 6): top-level array -> the record it holds.
 DOCUMENT_ARRAYS = {
     DFD_SCHEMA: {"elements": Element, "flows": Flow, "boundaries": Boundary, "unknowns": Unknown},
-    THREAT_MODEL_SCHEMA: {"assets": Asset, "actors": Actor, "entry_points": EntryPoint, "threats": Threat,
-                          "unknowns": Unknown},
+    THREAT_MODEL_SCHEMA: {"pieces": SystemPiece, "roles": Role, "assumptions": Assumption, "assets": Asset,
+                          "actors": Actor, "entry_points": EntryPoint, "threats": Threat, "unknowns": Unknown},
     EVIDENCE_SCHEMA: {"references": EvidenceRef},
     RESULT_SCHEMA: {"input_ledger": InputLedgerRow},
 }
@@ -86,8 +87,9 @@ def _ref(entity_id: str = "artifact:server", basis: Basis = Basis.DECLARED, *, l
 
 def _origin(model: dict[str, str] | None = None) -> Origin:
     return Origin("run-1", "attempt_0001", "snapshot-1",
-                  {"interaction_catalog_sha256": SHA_A, "threat_templates_sha256": SHA_B, "crosswalk_sha256": SHA_A},
-                  model)
+                  {"interaction_catalog_sha256": SHA_A, "threat_templates_sha256": SHA_B,
+                   "crosswalk_sha256": SHA_A, "functional_pieces_sha256": SHA_B},
+                  model, settings_sha256=SHA_A)
 
 
 def _documents() -> dict[str, dict[str, Any]]:
@@ -117,13 +119,31 @@ def _documents() -> dict[str, dict[str, Any]]:
     argument = EntryPoint(element_id("ep", ["argument_read", None]), process.id, Interaction.ARGUMENT_READ, None, None,
                           Basis.OBSERVED_SYNTAX, (declared,))
     actor = Actor(element_id("actor", peer.id), peer.id, ("remote_unauthenticated",), (semantic,))
-    asset = Asset(element_id("asset", "db"), "orders store", (store.id,), Basis.DECLARED, (artifact,))
+    asset = Asset(element_id("asset", "db"), "orders store", (store.id,), Basis.DECLARED, (artifact,),
+                  AssetKind.APPLICATION_DATA, AssetSensitivity.CONFIDENTIAL,
+                  (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY))
+    role = Role(element_id("role", "unauth"), "Unauthenticated caller", RoleKind.UNAUTHENTICATED_EXTERNAL,
+                TrustLevel.UNTRUSTED, "External caller prior to authentication", (actor.id,), (entry.id,),
+                (boundary.id,), (), Basis.DERIVED, (semantic,))
+    assumption = Assumption(element_id("assumption", "tls"), AssumptionCategory.DEPLOYMENT_ENVIRONMENT,
+                            AssumptionState.UNVERIFIED_STATIC_SCOPE,
+                            "Ingress TLS termination is assumed at an upstream edge",
+                            "No TLS listener was observed in repository source",
+                            "Cleartext traffic exposes credentials and payloads",
+                            "Verify edge TLS configuration", (boundary.id, receive.id), (), Basis.DERIVED, (semantic,))
+    piece = SystemPiece(element_id("piece", "api-ingress"), "api-ingress", PieceKind.API_INGRESS,
+                        "API Ingress", "Network entry handlers", (process.id, peer.id), (receive.id,),
+                        (boundary.id,), (entry.id,), (asset.id,), (role.id,), (assumption.id,), (),
+                        Basis.DERIVED, (semantic,))
     candidate = Threat(
         element_id("threat", ["tampering", receive.id]), ThreatState.CANDIDATE, Stride.TAMPERING, "T-NET-001",
         "Tampering with received data", "Is received data validated before use?", (process.id, peer.id),
         (receive.id,), (boundary.id,), (semantic,), ("locate the validation of the received buffer",),
         Mitigation(MitigationState.EVIDENCE_FOUND, (declared,)), ({"family": "asvs", "id": "V5.1.3"},),
-        {"cwe": ["CWE-20"], "attacker_positions": ["remote_unauthenticated"]})
+        {"cwe": ["CWE-20"], "attacker_positions": ["remote_unauthenticated"]},
+        asset_ids=(asset.id,), role_ids=(role.id,), assumption_ids=(assumption.id,), piece_ids=(piece.id,),
+        priority=ThreatPriority.PRIORITY_2_ELEVATED, precondition="Caller reaches network ingress",
+        impact_summary="Unvalidated payload reaches server process")
     elaborated = Threat(
         element_id("threat", ["spoofing", peer.id]), ThreatState.ELABORATED, Stride.SPOOFING, None,
         "Spoofed peer", "Is the peer authenticated?", (peer.id,), (), (), (semantic,), (),
@@ -144,6 +164,7 @@ def _documents() -> dict[str, dict[str, Any]]:
         THREAT_MODEL_SCHEMA: {
             "schema": THREAT_MODEL_SCHEMA,
             "origin": _origin({"provider": "anthropic", "model": "model-1", "guidance_bundle_sha256": SHA_B}),
+            "pieces": [piece], "roles": [role], "assumptions": [assumption],
             "assets": [asset], "actors": [actor], "entry_points": sorted_records([entry, argument]),
             "threats": sorted_records([candidate, elaborated]), "supplied_documents": ["doc:threat-model.md"],
             "unknowns": sorted_records(unknowns)},
@@ -211,7 +232,8 @@ def test_schemas_are_closed_and_match_the_records(schema_id: str) -> None:
         for name, hint in get_type_hints(kind).items():
             found, entry = _classes(hint), body["properties"][name]
             for vocabulary in found & set(VOCABULARIES.values()):
-                assert entry == {"$ref": f"#/$defs/{vocabulary.__name__}"}
+                target = entry["items"] if get_origin(hint) is tuple else entry
+                assert target == {"$ref": f"#/$defs/{vocabulary.__name__}"}
                 used_vocabularies.add(vocabulary.__name__)
             for nested in found & set(RECORDS.values()):
                 target = entry["items"] if get_origin(hint) is tuple else entry
@@ -263,6 +285,7 @@ REFUSED = {
     "extra-actor": (THREAT_MODEL_SCHEMA, ("actors", 0, SURPLUS), 1, "$.actors[0]"),
     "extra-artifact": (RESULT_SCHEMA, ("artifacts", "dfd", SURPLUS), 1, "$.artifacts.dfd"),
     "extra-asset": (THREAT_MODEL_SCHEMA, ("assets", 0, SURPLUS), 1, "$.assets[0]"),
+    "extra-assumption": (THREAT_MODEL_SCHEMA, ("assumptions", 0, SURPLUS), 1, "$.assumptions[0]"),
     "extra-boundary": (DFD_SCHEMA, ("boundaries", 0, SURPLUS), 1, "$.boundaries[0]"),
     "extra-dfd": (DFD_SCHEMA, (SURPLUS,), 1, "$"),
     "extra-element": (DFD_SCHEMA, ("elements", 0, SURPLUS), 1, "$.elements[0]"),
@@ -276,14 +299,23 @@ REFUSED = {
     "extra-mitigation": (THREAT_MODEL_SCHEMA, ("threats", 0, "mitigation", SURPLUS), 1, "$.threats[0].mitigation"),
     "extra-model": (THREAT_MODEL_SCHEMA, ("origin", "model", SURPLUS), 1, "$.origin.model"),
     "extra-origin": (EVIDENCE_SCHEMA, ("origin", SURPLUS), 1, "$.origin"),
+    "extra-piece": (THREAT_MODEL_SCHEMA, ("pieces", 0, SURPLUS), 1, "$.pieces[0]"),
     "extra-publication": (EVIDENCE_SCHEMA, ("references", 0, "publication", SURPLUS), 1,
                           "$.references[0].publication"),
     "extra-reference": (EVIDENCE_SCHEMA, ("references", 0, SURPLUS), 1, "$.references[0]"),
     "extra-reference-data": (DFD_SCHEMA, ("origin", "reference_data", SURPLUS), SHA_A, "$.origin.reference_data"),
     "extra-result": (RESULT_SCHEMA, (SURPLUS,), 1, "$"),
+    "extra-role": (THREAT_MODEL_SCHEMA, ("roles", 0, SURPLUS), 1, "$.roles[0]"),
     "extra-threat": (THREAT_MODEL_SCHEMA, ("threats", 0, SURPLUS), 1, "$.threats[0]"),
     "extra-threat-model": (THREAT_MODEL_SCHEMA, (SURPLUS,), 1, "$"),
     "extra-unknown": (DFD_SCHEMA, ("unknowns", 0, SURPLUS), 1, "$.unknowns[0]"),
+    "value-asset-kind": (THREAT_MODEL_SCHEMA, ("assets", 0, "asset_kind"), "gold", "$.assets[0].asset_kind"),
+    "value-asset-sensitivity": (THREAT_MODEL_SCHEMA, ("assets", 0, "sensitivity"), "top_secret",
+                                "$.assets[0].sensitivity"),
+    "value-assumption-category": (THREAT_MODEL_SCHEMA, ("assumptions", 0, "category"), "wishful",
+                                  "$.assumptions[0].category"),
+    "value-assumption-state": (THREAT_MODEL_SCHEMA, ("assumptions", 0, "state"), "proven",
+                               "$.assumptions[0].state"),
     "value-basis": (DFD_SCHEMA, ("elements", 0, "basis"), "guessed", "$.elements[0].basis"),
     "value-boundary-kind": (DFD_SCHEMA, ("boundaries", 0, "kind"), "moat", "$.boundaries[0].kind"),
     "value-element-kind": (DFD_SCHEMA, ("elements", 0, "kind"), "trust_boundary", "$.elements[0].kind"),
@@ -295,8 +327,14 @@ REFUSED = {
     "value-mitigation-state": (THREAT_MODEL_SCHEMA, ("threats", 0, "mitigation", "state"), "absent",
                                "$.threats[0].mitigation.state"),
     "value-name-basis": (DFD_SCHEMA, ("elements", 0, "name_basis"), "invented", "$.elements[0].name_basis"),
+    "value-piece-kind": (THREAT_MODEL_SCHEMA, ("pieces", 0, "kind"), "billing", "$.pieces[0].kind"),
+    "value-role-kind": (THREAT_MODEL_SCHEMA, ("roles", 0, "kind"), "wizard", "$.roles[0].kind"),
+    "value-security-property": (THREAT_MODEL_SCHEMA, ("assets", 0, "cia_concerns", 0), "obscurity",
+                                "$.assets[0].cia_concerns[0]"),
     "value-stride": (THREAT_MODEL_SCHEMA, ("threats", 0, "stride"), "lateral_movement", "$.threats[0].stride"),
+    "value-threat-priority": (THREAT_MODEL_SCHEMA, ("threats", 0, "priority"), "p0", "$.threats[0].priority"),
     "value-threat-state": (THREAT_MODEL_SCHEMA, ("threats", 0, "state"), "confirmed", "$.threats[0].state"),
+    "value-trust-level": (THREAT_MODEL_SCHEMA, ("roles", 0, "trust_level"), "omnipotent", "$.roles[0].trust_level"),
     "value-unknown-kind": (THREAT_MODEL_SCHEMA, ("unknowns", 0, "kind"), "unknown_unknown", "$.unknowns[0].kind"),
 }
 
@@ -314,10 +352,13 @@ def test_an_extra_key_or_an_unknown_vocabulary_value_fails(case: str) -> None:
 EVIDENCED = {
     "actor": (THREAT_MODEL_SCHEMA, ("actors", 0)),
     "asset": (THREAT_MODEL_SCHEMA, ("assets", 0)),
+    "assumption": (THREAT_MODEL_SCHEMA, ("assumptions", 0)),
     "boundary": (DFD_SCHEMA, ("boundaries", 0)),
     "element": (DFD_SCHEMA, ("elements", 0)),
     "entry-point": (THREAT_MODEL_SCHEMA, ("entry_points", 0)),
     "flow": (DFD_SCHEMA, ("flows", 0)),
+    "piece": (THREAT_MODEL_SCHEMA, ("pieces", 0)),
+    "role": (THREAT_MODEL_SCHEMA, ("roles", 0)),
     "threat": (THREAT_MODEL_SCHEMA, ("threats", 0)),
 }
 

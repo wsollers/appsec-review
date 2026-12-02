@@ -318,7 +318,84 @@ class FlowDiagram:
         object.__setattr__(self, "edges", edges)
 
 
-Block = Union[Heading, Box, Stats, Note, Legend, PageBreak, BarChart, Timeline, RadarChart, FlowDiagram]
+@dataclass(frozen=True, slots=True)
+class DfdNode:
+    node_id: str
+    kind: str
+    label: str
+    x: float
+    y: float
+    width: float
+    height: float
+    stride_letters: tuple[str, ...] = ()
+    threat_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.node_id, str) or not self.node_id.strip():
+            raise ValueError("DFD node_id must be a non-empty string")
+        object.__setattr__(self, "stride_letters", tuple(self.stride_letters))
+
+
+@dataclass(frozen=True, slots=True)
+class DfdBoundary:
+    boundary_id: str
+    kind: str
+    label: str
+    x: float
+    y: float
+    width: float
+    height: float
+    header_lines: tuple[str, ...] = ()
+    header_height: float = 22.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.boundary_id, str) or not self.boundary_id.strip():
+            raise ValueError("DFD boundary_id must be a non-empty string")
+        object.__setattr__(self, "header_lines", tuple(self.header_lines))
+
+
+@dataclass(frozen=True, slots=True)
+class DfdEdge:
+    edge_id: str
+    source: str
+    sink: str
+    label: str
+    crosses_boundary: bool
+    points: tuple[tuple[float, float], ...]
+    label_x: float
+    label_y: float
+    stride_letters: tuple[str, ...] = ()
+    threat_count: int = 0
+    callout_width: float = 0.0
+    callout_height: float = 0.0
+
+    def __post_init__(self) -> None:
+        pts = tuple((float(px), float(py)) for px, py in self.points)
+        object.__setattr__(self, "points", pts)
+        object.__setattr__(self, "stride_letters", tuple(self.stride_letters))
+
+
+@dataclass(frozen=True, slots=True)
+class DfdDiagram:
+    """Deterministic Data-Flow Diagram block backed by Sugiyama LayoutGraph geometry and SVG."""
+
+    title: str
+    nodes: tuple[DfdNode, ...] = ()
+    boundaries: tuple[DfdBoundary, ...] = ()
+    edges: tuple[DfdEdge, ...] = ()
+    width: int = 640
+    height: int = 320
+    svg: str = ""
+    caption: str = ""
+    unit: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "nodes", tuple(self.nodes))
+        object.__setattr__(self, "boundaries", tuple(self.boundaries))
+        object.__setattr__(self, "edges", tuple(self.edges))
+
+
+Block = Union[Heading, Box, Stats, Note, Legend, PageBreak, BarChart, Timeline, RadarChart, FlowDiagram, DfdDiagram]
 
 
 @dataclass(frozen=True, slots=True)

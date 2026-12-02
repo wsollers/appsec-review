@@ -116,7 +116,7 @@ def _evidence_tool_in(tools: frozenset[str]) -> Callable[[Mapping[str, Any]], bo
 def _is_source_sast(shard: Mapping[str, Any]) -> bool:
     if shard["name"] != "observations":
         return False
-    if _job(shard) == "job_clang_static_analysis":
+    if _job(shard) in {"job_clang_static_analysis", "job_threat_model_generation"}:
         return True
     if _job(shard) == "job_cpp_compiled_analysis":          # Infer; the other branches publish no observations
         return (shard.get("producer") or {}).get("branch") == "infer"

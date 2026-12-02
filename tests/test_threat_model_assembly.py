@@ -13,8 +13,9 @@ from typing import Any
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly, assemble
 from appsec_review.threat_model.contract import (
-    Basis, BoundaryKind, ElementKind, Fact, FactKind, Interaction, LaneResult, Limits, NameBasis, UnknownKind,
-    canonical, cite, element_id,
+    AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, Fact, FactKind,
+    Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel, UnknownKind, canonical, cite,
+    element_id,
 )
 from appsec_review.threat_model.reference import Reference, load_reference
 from tests.threat_model_support import record, span
@@ -25,7 +26,7 @@ LIMITS = Limits()
 
 @lru_cache(maxsize=1)
 def reference() -> Reference:
-    return load_reference(ROOT)  # immutable reference data, read once per worker
+    return load_reference(ROOT)  # immutable reference data, read once per worke
 
 
 def _structure(kind: FactKind, name: str, unit: str | None, built: bool, paths: tuple[str, ...],
@@ -288,6 +289,48 @@ def test_datastore_interaction_yields_a_store_without_a_boundary_and_an_unknown(
     assert UnknownKind.BOUNDARY_NOT_ESTABLISHED in kinds_about(assembly, pid(server))
 
 
+def test_multi_module_binary_decomposes_into_high_level_subsystems_under_enclosing_process_boundary() -> None:
+    daemon = process(
+        "rsync",
+        paths=(
+            "clientserver.c",
+            "authenticate.c",
+            "receiver.c",
+            "generator.c",
+            "checksum.c",
+            "main.c",
+        ),
+        roots=(".",),
+    )
+    assembly = built(
+        daemon,
+        site(Interaction.NETWORK_LISTEN, "clientserver.c", 120),
+        site(Interaction.AUTH_VERIFY, "authenticate.c", 48),
+        site(Interaction.NETWORK_RECEIVE, "authenticate.c", 52, source_class="remote"),
+        site(Interaction.FILE_WRITE, "receiver.c", 210),
+        site(Interaction.FILE_READ, "generator.c", 90),
+    )
+
+    procs = [el for el in assembly.elements if el.kind is ElementKind.PROCESS]
+    proc_names = sorted(el.name for el in procs)
+    assert len(procs) >= 3
+    assert any("Network Ingress" in name for name in proc_names)
+    assert any("Authentication" in name for name in proc_names)
+    assert any("File Transfer" in name for name in proc_names)
+
+    from appsec_review.threat_model.contract import BoundaryKind
+    proc_boundaries = [b for b in assembly.boundaries if b.kind is BoundaryKind.PROCESS]
+    assert len(proc_boundaries) == 1
+    assert set(el.id for el in procs) <= set(proc_boundaries[0].inside)
+
+    peer_ext = [
+        el for el in assembly.elements
+        if el.kind is ElementKind.EXTERNAL_ENTITY and "network" in el.name.lower()
+    ]
+    assert len(peer_ext) == 1, "decomposed subsystems share one network peer instead of duplicating actors"
+
+
+
 def _rich_facts() -> list[Fact]:
     server = process("server", paths=("server/main.c",), roots=("server/",))
     client = process("client", unit="unit-b", roots=("client/",))
@@ -400,3 +443,264 @@ def test_flow_and_entry_point_limits_are_truncated_gaps() -> None:
     assert sorted((gap["code"], gap["scope_id"], gap["unit_id"]) for gap in assembly.gaps) == [
         (GapCode.TRUNCATED.value, "assembly.max_entry_points", "assembly.dfd"),
         (GapCode.TRUNCATED.value, "assembly.max_flows", "assembly.dfd")]
+
+
+def hint_fact(
+    kind: FactKind,
+    name: str,
+    *,
+    basis: Basis = Basis.DECLARED,
+    rule: str = "declarations.fixture",
+    path: str | None = None,
+    **attributes: Any,
+) -> Fact:
+    at = span(path, 1) if path else None
+    ev = cite(record("job_dependency_intelligence", "dependency_context", kind.value, f"ent:{kind.value}:{name}", at=at),
+              basis, rule)
+    attrs = dict(attributes)
+    if path is not None:
+        attrs.setdefault("path", path)
+    return Fact(kind, {"kind": kind.value, "name": name}, name, basis, (ev,), attrs)
+
+
+def test_named_data_stores_external_entities_storage_and_supply_chain_boundaries() -> None:
+    api = process("api", unit="u-api", roots=("api/",))
+    ci = process("builder", unit="u-ci", roots=("ci/",))
+    idle = process("idle", unit="u-idle", roots=("idle/",))
+    pg = hint_fact(
+        FactKind.DATA_STORE, "orders-postgres", basis=Basis.OBSERVED_SYNTAX, store_type="sql",
+        package="psycopg", build_unit_id="u-api", path="api/db.py",
+    )
+    vault = hint_fact(
+        FactKind.DATA_STORE, "app-vault", basis=Basis.DECLARED, store_type="secret",
+        build_unit_id="u-api", supplied_document="doc:arch-overview",
+    )
+    idp = hint_fact(
+        FactKind.EXTERNAL_ENTITY, "corp-oidc", basis=Basis.OBSERVED_SYNTAX, entity_type="idp",
+        build_unit_id="u-api", path="api/auth.py",
+    )
+    runner = hint_fact(
+        FactKind.EXTERNAL_ENTITY, "github-runner", basis=Basis.DECLARED, entity_type="ci_runner",
+        build_unit_id="u-ci", supplied_document="doc:ci-spec",
+    )
+    unused_hint_boundary = hint_fact(
+        FactKind.BOUNDARY_HINT, "Unused deployment boundary",
+        boundary_kind="deployment_exposure", build_unit_id="u-idle",
+    )
+    used_hint_boundary = hint_fact(
+        FactKind.BOUNDARY_HINT, "API Edge DMZ", boundary_kind="network", build_unit_id="u-api",
+    )
+
+    assembly = built(
+        api, ci, idle, pg, vault, idp, runner, unused_hint_boundary, used_hint_boundary,
+        site(Interaction.HTTP_REQUEST_HANDLE, "api/routes.py", 12),
+        site(Interaction.AUTH_VERIFY, "api/auth.py", 20),
+        site(Interaction.DATASTORE_QUERY, "api/db.py", 35),
+        site(Interaction.SECRET_READ, "api/secrets.py", 8),
+        site(Interaction.NETWORK_SEND, "api/webhook.py", 44),
+        site(Interaction.NETWORK_CONNECT, "ci/fetch.py", 15),
+    )
+
+    stores = {e.name: e for e in assembly.elements if e.kind is ElementKind.DATA_STORE}
+    assert {"orders-postgres", "app-vault"} <= set(stores)
+    pg_id, vault_id = stores["orders-postgres"].id, stores["app-vault"].id
+    assert any(f.interaction is Interaction.DATASTORE_QUERY and f.target == pg_id for f in assembly.flows)
+    assert any(f.interaction is Interaction.SECRET_READ and f.source == vault_id for f in assembly.flows)
+
+    exts = {e.name: e for e in assembly.elements if e.kind is ElementKind.EXTERNAL_ENTITY}
+    assert {"corp-oidc", "github-runner"} <= set(exts)
+    assert any(f.interaction is Interaction.AUTH_VERIFY and f.source == exts["corp-oidc"].id for f in assembly.flows)
+    send_flow = next(f for f in assembly.flows if f.interaction is Interaction.NETWORK_SEND)
+    assert send_flow.target in {e.id for e in exts.values()} and send_flow.crosses
+    ci_flow = next(f for f in assembly.flows if f.source == pid(ci) and f.interaction is Interaction.NETWORK_CONNECT)
+    assert ci_flow.target == exts["github-runner"].id
+
+    b_by_kind: dict[BoundaryKind, list[Any]] = {}
+    for b in assembly.boundaries:
+        assert b.name
+        b_by_kind.setdefault(b.kind, []).append(b)
+    assert BoundaryKind.STORAGE in b_by_kind
+    storage_inside = {sid for b in b_by_kind[BoundaryKind.STORAGE] for sid in b.inside}
+    assert {pg_id, vault_id} <= storage_inside
+    assert BoundaryKind.SUPPLY_CHAIN in b_by_kind
+    assert b_by_kind[BoundaryKind.SUPPLY_CHAIN][0].id in ci_flow.crosses
+    # Uncrossed non-STORAGE/non-SUBSYSTEM boundary hint is dropped cleanly.
+    assert BoundaryKind.DEPLOYMENT_EXPOSURE not in b_by_kind
+    assert assembly.supplied_documents == ("doc:arch-overview", "doc:ci-spec")
+
+
+def test_secret_read_synthesizes_secret_store_when_unconfigured() -> None:
+    api = process("api")
+    assembly = built(api, site(Interaction.SECRET_READ, "api/config.py", 9))
+
+    (store,) = [e for e in assembly.elements if e.kind is ElementKind.DATA_STORE]
+    assert "Secret store" in store.name
+    (storage_b,) = [b for b in assembly.boundaries if b.kind is BoundaryKind.STORAGE]
+    assert storage_b.inside == (store.id,)
+    (flow,) = assembly.flows
+    assert flow.source == store.id and flow.target == pid(api) and storage_b.id in flow.crosses
+
+
+def test_assets_preserve_declared_basis_and_synthesize_baseline_assets() -> None:
+    api = process("api")
+    declared_asset = hint_fact(
+        FactKind.ASSET_HINT, "Customer PII Records", basis=Basis.DECLARED,
+        asset_kind="application_data", sensitivity="restricted_secret",
+        cia_concerns=["confidentiality", "integrity"], holder_hint="api",
+    )
+    observed_asset = hint_fact(
+        FactKind.ASSET_HINT, "JWT Signing Key", basis=Basis.VERIFIED_SEMANTIC,
+        asset_kind="cryptographic_material", sensitivity="restricted_secret",
+        cia_concerns=["confidentiality", "integrity"], holder_hint="api",
+    )
+    assembly = built(
+        api, declared_asset, observed_asset,
+        site(Interaction.AUTH_VERIFY, "api/auth.py", 10),
+        site(Interaction.PROCESS_SPAWN, "api/exec.py", 22),
+    )
+
+    by_name = {a.name: a for a in assembly.assets}
+    assert by_name["Customer PII Records"].basis is Basis.DECLARED
+    assert by_name["JWT Signing Key"].basis is Basis.VERIFIED_SEMANTIC
+    assert any(a.asset_kind is AssetKind.CREDENTIAL_SECRET and a.basis is Basis.DERIVED for a in assembly.assets)
+    assert any(
+        a.asset_kind is AssetKind.CODE_EXECUTION_INTEGRITY
+        and set(a.cia_concerns) == {SecurityProperty.INTEGRITY, SecurityProperty.AVAILABILITY}
+        for a in assembly.assets
+    )
+    element_ids = {e.id for e in assembly.elements}
+    assert all(set(a.held_by) <= element_ids and a.held_by for a in assembly.assets)
+
+
+def test_roles_and_role_privilege_ambiguous_unknowns() -> None:
+    api = process("api")
+    declared_role = hint_fact(
+        FactKind.ROLE_HINT, "Billing Admin", basis=Basis.DECLARED,
+        role_kind="administrator", trust_level="privileged",
+        description="Manages tenant invoices.", component_id="api",
+    )
+    assembly = built(
+        api, declared_role,
+        site(Interaction.HTTP_REQUEST_HANDLE, "api/public.py", 10),
+        site(Interaction.RPC_HANDLE, "api/internal_rpc.py", 20),
+        site(Interaction.ARGUMENT_READ, "api/main.py", 5),
+        site(Interaction.AUTH_VERIFY, "api/auth.py", 30),
+    )
+
+    kinds = {r.kind for r in assembly.roles}
+    assert {
+        RoleKind.PRIVILEGED_ADMINISTRATOR,
+        RoleKind.AUTHENTICATED_USER,
+        RoleKind.SERVICE_IDENTITY,
+        RoleKind.LOCAL_OPERATOR,
+    } <= kinds
+    by_name = {r.name: r for r in assembly.roles}
+    assert by_name["Billing Admin"].basis is Basis.DECLARED
+    actor_ids = {a.id for a in assembly.actors}
+    ep_ids = {ep.id for ep in assembly.entry_points}
+    b_ids = {b.id for b in assembly.boundaries}
+    for role in assembly.roles:
+        assert set(role.actor_ids) <= actor_ids
+        assert set(role.allowed_entry_point_ids) <= ep_ids
+        assert set(role.boundary_ids) <= b_ids
+    ambiguous = [u for u in assembly.unknowns if u.kind is UnknownKind.ROLE_PRIVILEGE_AMBIGUOUS]
+    assert ambiguous
+
+
+def test_assumptions_never_promote_declared_only_to_verified() -> None:
+    api = process("api")
+    declared_claiming_verified = hint_fact(
+        FactKind.ASSUMPTION_HINT, "mTLS enforced at ingress", basis=Basis.DECLARED,
+        category="cryptography", state="verified",
+        statement="Ingress proxy terminates mTLS and strips spoofed client headers.",
+        rationale="Declared in architecture doc.",
+        impact_if_false="Callers can spoof tenant identities.",
+        validation_guidance="Inspect Envoy config.",
+        subject_hint="api",
+    )
+    evidenced_assumption = hint_fact(
+        FactKind.ASSUMPTION_HINT, "Pinned TLS 1.3 cipher config", basis=Basis.VERIFIED_SEMANTIC,
+        category="cryptography", state="evidence_supported",
+        statement="TLS listener enforces TLS 1.3 only.",
+        subject_hint="api",
+    )
+    assembly = built(
+        api, declared_claiming_verified, evidenced_assumption,
+        site(Interaction.HTTP_REQUEST_HANDLE, "api/http.py", 12),
+        site(Interaction.SECRET_READ, "api/keys.py", 4),
+    )
+
+    decl = next(a for a in assembly.assumptions if "Ingress proxy terminates mTLS" in a.statement)
+    assert decl.basis is Basis.DECLARED
+    assert decl.state is AssumptionState.UNVERIFIED_STATIC_SCOPE
+
+    evid = next(a for a in assembly.assumptions if "TLS listener enforces TLS 1.3" in a.statement)
+    assert evid.basis is Basis.VERIFIED_SEMANTIC
+    assert evid.state is AssumptionState.EVIDENCE_SUPPORTED
+
+    categories = {a.category for a in assembly.assumptions}
+    assert {
+        AssumptionCategory.TRUST_BOUNDARY,
+        AssumptionCategory.DATA_PROTECTION,
+        AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+        AssumptionCategory.IDENTITY_AUTHENTICATION,
+    } <= categories
+    valid_subjects = (
+        {e.id for e in assembly.elements}
+        | {f.id for f in assembly.flows}
+        | {b.id for b in assembly.boundaries}
+        | {ep.id for ep in assembly.entry_points}
+        | {ac.id for ac in assembly.actors}
+        | {asst.id for asst in assembly.assets}
+        | {r.id for r in assembly.roles}
+    )
+    assert all(set(a.subject_ids) <= valid_subjects for a in assembly.assumptions)
+    assert any(u.kind is UnknownKind.ASSUMPTION_UNVERIFIED for u in assembly.unknowns)
+
+
+def test_new_collection_limits_emit_truncated_gaps() -> None:
+    api = process("api")
+    facts: list[Fact] = [
+        api,
+        hint_fact(FactKind.DATA_STORE, "store-1", store_type="sql"),
+        hint_fact(FactKind.DATA_STORE, "store-2", store_type="cache"),
+        hint_fact(FactKind.DATA_STORE, "store-3", store_type="nosql"),
+        hint_fact(FactKind.EXTERNAL_ENTITY, "ext-1", entity_type="idp"),
+        hint_fact(FactKind.EXTERNAL_ENTITY, "ext-2", entity_type="http_peer"),
+        hint_fact(FactKind.EXTERNAL_ENTITY, "ext-3", entity_type="third_party_api"),
+        hint_fact(FactKind.ASSET_HINT, "asset-1", holder_hint="api"),
+        hint_fact(FactKind.ASSET_HINT, "asset-2", holder_hint="api"),
+        hint_fact(FactKind.ROLE_HINT, "role-1", component_id="api"),
+        hint_fact(FactKind.ROLE_HINT, "role-2", component_id="api"),
+        hint_fact(FactKind.ASSUMPTION_HINT, "assump-1", statement="Assumption one.", subject_hint="api"),
+        hint_fact(FactKind.ASSUMPTION_HINT, "assump-2", statement="Assumption two.", subject_hint="api"),
+        site(Interaction.HTTP_REQUEST_HANDLE, "api/http.py", 1),
+        site(Interaction.ARGUMENT_READ, "api/cli.py", 2),
+        site(Interaction.FILE_READ, "api/cfg.py", 3),
+        site(Interaction.DATASTORE_QUERY, "api/db.py", 4),
+    ]
+    tight = Limits(
+        max_data_stores=2,
+        max_external_entities=2,
+        max_boundaries=1,
+        max_assets=1,
+        max_roles=1,
+        max_assumptions=1,
+    )
+    assembly = built(*facts, limits=tight)
+
+    assert len([e for e in assembly.elements if e.kind is ElementKind.DATA_STORE]) == 2
+    assert len([e for e in assembly.elements if e.kind is ElementKind.EXTERNAL_ENTITY]) <= 2
+    assert len(assembly.boundaries) == 1
+    assert len(assembly.assets) == 1
+    assert len(assembly.roles) == 1
+    assert len(assembly.assumptions) == 1
+    scopes = {gap["scope_id"] for gap in assembly.gaps}
+    assert {
+        "assembly.max_data_stores",
+        "assembly.max_external_entities",
+        "assembly.max_boundaries",
+        "assembly.max_assets",
+        "assembly.max_roles",
+        "assembly.max_assumptions",
+    } <= scopes

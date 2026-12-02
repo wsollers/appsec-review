@@ -8,6 +8,9 @@
   "required": [
     "schema",
     "origin",
+    "pieces",
+    "roles",
+    "assumptions",
     "assets",
     "actors",
     "entry_points",
@@ -21,6 +24,24 @@
     },
     "origin": {
       "$ref": "#/$defs/Origin"
+    },
+    "pieces": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SystemPiece"
+      }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Role"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Assumption"
+      }
     },
     "assets": {
       "type": "array",
@@ -66,6 +87,11 @@
       "type": "string",
       "pattern": "^[a-z]+:[0-9a-f]{16}$"
     },
+    "slug": {
+      "description": "Lowercase hyphenated slug identifying a functional system piece.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
     "sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
@@ -93,6 +119,12 @@
         "network_listen",
         "network_receive",
         "network_connect",
+        "network_send",
+        "http_request_handle",
+        "rpc_handle",
+        "auth_verify",
+        "secret_read",
+        "deserialize",
         "file_read",
         "file_write",
         "datastore_query",
@@ -126,8 +158,105 @@
       "description": "contract.MitigationState (closed vocabulary).",
       "enum": [
         "evidence_found",
+        "partially_mitigated",
+        "gap_identified",
         "not_found_in_evidence",
         "not_examined"
+      ]
+    },
+    "ThreatPriority": {
+      "description": "contract.ThreatPriority (closed vocabulary).",
+      "enum": [
+        "priority_1_immediate",
+        "priority_2_elevated",
+        "priority_3_standard",
+        "priority_4_background"
+      ]
+    },
+    "PieceKind": {
+      "description": "contract.PieceKind (closed vocabulary).",
+      "enum": [
+        "authentication",
+        "authorization",
+        "api_ingress",
+        "data_persistence",
+        "cryptography_secrets",
+        "external_integration",
+        "execution_plugins",
+        "administration_operations",
+        "background_processing",
+        "supply_chain_build",
+        "core_application"
+      ]
+    },
+    "RoleKind": {
+      "description": "contract.RoleKind (closed vocabulary).",
+      "enum": [
+        "unauthenticated_external",
+        "authenticated_user",
+        "privileged_administrator",
+        "service_identity",
+        "local_operator",
+        "build_automation",
+        "third_party_system"
+      ]
+    },
+    "TrustLevel": {
+      "description": "contract.TrustLevel (closed vocabulary).",
+      "enum": [
+        "untrusted",
+        "authenticated",
+        "privileged",
+        "system_internal"
+      ]
+    },
+    "AssumptionCategory": {
+      "description": "contract.AssumptionCategory (closed vocabulary).",
+      "enum": [
+        "trust_boundary",
+        "deployment_environment",
+        "cryptography_key_management",
+        "identity_authentication",
+        "data_protection",
+        "external_dependency",
+        "observability_audit"
+      ]
+    },
+    "AssumptionState": {
+      "description": "contract.AssumptionState (closed vocabulary).",
+      "enum": [
+        "evidence_supported",
+        "unverified_static_scope",
+        "contradicted_by_evidence"
+      ]
+    },
+    "AssetKind": {
+      "description": "contract.AssetKind (closed vocabulary).",
+      "enum": [
+        "credential_secret",
+        "cryptographic_material",
+        "session_token",
+        "application_data",
+        "configuration_policy",
+        "code_execution_integrity",
+        "audit_telemetry"
+      ]
+    },
+    "AssetSensitivity": {
+      "description": "contract.AssetSensitivity (closed vocabulary).",
+      "enum": [
+        "restricted_secret",
+        "confidential",
+        "internal",
+        "unclassified"
+      ]
+    },
+    "SecurityProperty": {
+      "description": "contract.SecurityProperty (closed vocabulary).",
+      "enum": [
+        "confidentiality",
+        "integrity",
+        "availability"
       ]
     },
     "UnknownKind": {
@@ -145,7 +274,10 @@
         "uncited_model_inference",
         "evidence_request_unserved",
         "no_element_established",
-        "citation_unresolved"
+        "citation_unresolved",
+        "assumption_unverified",
+        "role_privilege_ambiguous",
+        "piece_assignment_heuristic"
       ]
     },
     "Origin": {
@@ -161,7 +293,8 @@
         "kind",
         "target_supplied",
         "producer",
-        "authority"
+        "authority",
+        "settings_sha256"
       ],
       "properties": {
         "run_id": {
@@ -185,6 +318,9 @@
               "$ref": "#/$defs/sha256"
             },
             "crosswalk_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "functional_pieces_sha256": {
               "$ref": "#/$defs/sha256"
             }
           }
@@ -224,6 +360,13 @@
         },
         "authority": {
           "const": "routing_context"
+        },
+        "settings_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
@@ -443,7 +586,10 @@
         "name",
         "held_by",
         "basis",
-        "evidence"
+        "evidence",
+        "asset_kind",
+        "sensitivity",
+        "cia_concerns"
       ],
       "properties": {
         "id": {
@@ -469,11 +615,272 @@
           },
           "minItems": 1,
           "description": "At least one evidence reference: a record without evidence cannot be published."
+        },
+        "asset_kind": {
+          "$ref": "#/$defs/AssetKind"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/AssetSensitivity"
+        },
+        "cia_concerns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SecurityProperty"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "Role": {
+      "description": "contract.Role",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "trust_level",
+        "description",
+        "actor_ids",
+        "allowed_entry_point_ids",
+        "boundary_ids",
+        "piece_ids",
+        "basis",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "kind": {
+          "$ref": "#/$defs/RoleKind"
+        },
+        "trust_level": {
+          "$ref": "#/$defs/TrustLevel"
+        },
+        "description": {
+          "$ref": "#/$defs/text"
+        },
+        "actor_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "allowed_entry_point_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "boundary_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "piece_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          },
+          "minItems": 1,
+          "description": "At least one evidence reference: a record without evidence cannot be published."
+        }
+      }
+    },
+    "Assumption": {
+      "description": "contract.Assumption",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "category",
+        "state",
+        "statement",
+        "rationale",
+        "impact_if_false",
+        "validation_guidance",
+        "subject_ids",
+        "piece_ids",
+        "basis",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "category": {
+          "$ref": "#/$defs/AssumptionCategory"
+        },
+        "state": {
+          "$ref": "#/$defs/AssumptionState"
+        },
+        "statement": {
+          "$ref": "#/$defs/text"
+        },
+        "rationale": {
+          "$ref": "#/$defs/text"
+        },
+        "impact_if_false": {
+          "$ref": "#/$defs/text"
+        },
+        "validation_guidance": {
+          "$ref": "#/$defs/text"
+        },
+        "subject_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "piece_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          },
+          "minItems": 1,
+          "description": "At least one evidence reference: a record without evidence cannot be published."
+        }
+      }
+    },
+    "SystemPiece": {
+      "description": "contract.SystemPiece",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "slug",
+        "kind",
+        "name",
+        "summary",
+        "element_ids",
+        "flow_ids",
+        "boundary_ids",
+        "entry_point_ids",
+        "asset_ids",
+        "role_ids",
+        "assumption_ids",
+        "threat_ids",
+        "basis",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "slug": {
+          "$ref": "#/$defs/slug"
+        },
+        "kind": {
+          "$ref": "#/$defs/PieceKind"
+        },
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "summary": {
+          "$ref": "#/$defs/text"
+        },
+        "element_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "flow_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "boundary_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "entry_point_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "asset_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "role_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "assumption_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "threat_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          },
+          "minItems": 1,
+          "description": "At least one evidence reference: a record without evidence cannot be published."
         }
       }
     },
     "Mitigation": {
-      "description": "contract.Mitigation: evidence is present exactly when the state is evidence_found.",
+      "description": "contract.Mitigation: evidence is present exactly when the state carries mitigation or gap evidence.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -494,7 +901,17 @@
       "if": {
         "properties": {
           "state": {
-            "const": "evidence_found"
+            "anyOf": [
+              {
+                "const": "evidence_found"
+              },
+              {
+                "const": "partially_mitigated"
+              },
+              {
+                "const": "gap_identified"
+              }
+            ]
           }
         }
       },
@@ -531,7 +948,14 @@
         "obligations",
         "mitigation",
         "related_controls",
-        "crosswalk"
+        "crosswalk",
+        "asset_ids",
+        "role_ids",
+        "assumption_ids",
+        "piece_ids",
+        "priority",
+        "precondition",
+        "impact_summary"
       ],
       "properties": {
         "id": {
@@ -605,6 +1029,57 @@
           "description": "Open object by design: crosswalk context comes from the reference data and is not fixed here.",
           "type": "object",
           "additionalProperties": true
+        },
+        "asset_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "role_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "assumption_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "piece_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "priority": {
+          "$ref": "#/$defs/ThreatPriority"
+        },
+        "precondition": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "impact_summary": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "if": {

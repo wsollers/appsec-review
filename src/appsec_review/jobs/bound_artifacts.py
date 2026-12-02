@@ -78,6 +78,7 @@ def source_context_datasets() -> dict[str, tuple[DatasetDeclaration, ...]]:
     from appsec_review.jobs.job_dependency_intelligence import datasets as _job_dependency_intelligence
     from appsec_review.jobs.job_review_prioritization import datasets as _job_review_prioritization
     from appsec_review.jobs.job_security_tagging import datasets as _job_security_tagging
+    from appsec_review.jobs.job_threat_model_generation import datasets as _job_threat_model_generation
     from appsec_review.jobs.job_review_data_indexing import datasets as _job_review_data_indexing
     tables = {
         "job_target_catalog": _job_target_catalog.DATASETS,
@@ -97,6 +98,7 @@ def source_context_datasets() -> dict[str, tuple[DatasetDeclaration, ...]]:
         "job_dependency_intelligence": _job_dependency_intelligence.DATASETS,
         "job_review_prioritization": _job_review_prioritization.DATASETS,
         "job_security_tagging": _job_security_tagging.DATASETS,
+        "job_threat_model_generation": _job_threat_model_generation.DATASETS,
         "job_review_data_indexing": _job_review_data_indexing.DATASETS,
     }
     selections = (
@@ -118,6 +120,7 @@ def source_context_datasets() -> dict[str, tuple[DatasetDeclaration, ...]]:
         ("job_dependency_intelligence", ("dependency_context",)),
         ("job_review_prioritization", ("priority_items",)),
         ("job_security_tagging", ("tag_assignments",)),
+        ("job_threat_model_generation", ("threat_model_observations",)),
         ("job_review_data_indexing", ("cross_domain_links", "precomputed_products")),
     )
     result: dict[str, tuple[DatasetDeclaration, ...]] = {}

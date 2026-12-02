@@ -10,9 +10,10 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import codec
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Actor, Asset, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, Fact, FactKind, Flow,
-    InputLedgerRow, InputState, Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, Stride,
-    Threat, ThreatState, UnknownKind, canonical, cite, element_id, unknown,
+    Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
+    BoundaryKind, Element, ElementKind, EntryPoint, Fact, FactKind, Flow, InputLedgerRow, InputState, Interaction,
+    LaneResult, Mitigation, MitigationState, NameBasis, Origin, PieceKind, Role, RoleKind, SecurityProperty, Stride,
+    SystemPiece, Threat, ThreatPriority, ThreatState, TrustLevel, UnknownKind, canonical, cite, element_id, unknown,
 )
 from tests.threat_model_support import SHA_A, SHA_B, record, span
 
@@ -51,25 +52,43 @@ BOUNDARY_RECORD = Boundary(BOUNDARY, BoundaryKind.NETWORK, (PROCESS,), Basis.DER
 ENTRY = EntryPoint(element_id("ep", "receive"), PROCESS, Interaction.NETWORK_RECEIVE, None, "serve",
                    Basis.OBSERVED_SYNTAX, (LOCATED,))
 ACTOR = Actor(element_id("actor", PEER), PEER, ("client_to_server", "peer_to_peer"), (LOCATED,))
-ASSET = Asset(element_id("asset", "store"), "Session store", (PROCESS,), Basis.DECLARED, (PLAIN,))
+ASSET = Asset(element_id("asset", "store"), "Session store", (PROCESS,), Basis.DECLARED, (PLAIN,),
+              AssetKind.SESSION_TOKEN, AssetSensitivity.CONFIDENTIAL,
+              (SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY))
+ROLE = Role(element_id("role", "caller"), "Remote caller", RoleKind.UNAUTHENTICATED_EXTERNAL, TrustLevel.UNTRUSTED,
+            "Network caller before authentication", (ACTOR.id,), (ENTRY.id,), (BOUNDARY,), (),
+            Basis.DERIVED, (LOCATED,))
+ASSUMPTION = Assumption(element_id("assumption", "net"), AssumptionCategory.TRUST_BOUNDARY,
+                        AssumptionState.EVIDENCE_SUPPORTED, "Peer inputs cross an untrusted network socket",
+                        "Observed socket receive site", "Unvalidated remote input bypasses trust boundary",
+                        "Confirm socket binding exposure", (BOUNDARY, FLOW), (), Basis.OBSERVED_SYNTAX, (LOCATED,))
+PIECE = SystemPiece(element_id("piece", "api-ingress"), "api-ingress", PieceKind.API_INGRESS,
+                    "API Ingress", "Socket entry handling", (PROCESS, PEER), (FLOW,), (BOUNDARY,), (ENTRY.id,),
+                    (ASSET.id,), (ROLE.id,), (ASSUMPTION.id,), (), Basis.DERIVED, (LOCATED,))
 THREAT = Threat(element_id("threat", "tampering"), ThreatState.CANDIDATE, Stride.TAMPERING, "network-receive-tampering",
                 "Tampered input to server", "Is every length checked before use?", (PEER, PROCESS), (FLOW,),
                 (BOUNDARY,), (LOCATED,), ("bounds are checked",), Mitigation(MitigationState.EVIDENCE_FOUND, (PLAIN,)),
                 ({"catalog": "asvs", "id": "V1", "weights": [1, 2]},),
-                {"attacker_positions": ["client_to_server"], "cwe": ["CWE-20"]})
+                {"attacker_positions": ["client_to_server"], "cwe": ["CWE-20"]},
+                asset_ids=(ASSET.id,), role_ids=(ROLE.id,), assumption_ids=(ASSUMPTION.id,), piece_ids=(PIECE.id,),
+                priority=ThreatPriority.PRIORITY_2_ELEVATED, precondition="Caller reaches socket",
+                impact_summary="Corrupted buffer reaches server")
 ELABORATED = Threat(element_id("threat", "elaborated"), ThreatState.ELABORATED, Stride.SPOOFING, None, "t", "q", (), (),
                     (), (LOCATED,), (), Mitigation(MitigationState.NOT_EXAMINED))
 ORIGIN = Origin("2026-11-12-0001", "attempt_0001", "target-sha256:" + "7" * 64,
-                {"interaction_catalog_sha256": SHA_A, "threat_templates_sha256": SHA_B, "crosswalk_sha256": SHA_A})
+                {"interaction_catalog_sha256": SHA_A, "threat_templates_sha256": SHA_B, "crosswalk_sha256": SHA_A},
+                settings_sha256=SHA_B)
 ELABORATED_ORIGIN = Origin("r", "a", "s", {}, {"provider": "p", "model": "m", "guidance_bundle_sha256": SHA_B})
 LANE = LaneResult((FACT, INTERACTION, LINK), (GAP,), (ROW,), (UNKNOWN,))
-ASSEMBLY = Assembly((ELEMENT, EXTERNAL), (FLOW_RECORD,), (BOUNDARY_RECORD,), (ENTRY,), (ACTOR,), (UNKNOWN,), (GAP,))
+ASSEMBLY = Assembly((ELEMENT, EXTERNAL), (FLOW_RECORD,), (BOUNDARY_RECORD,), (ENTRY,), (ACTOR,), (UNKNOWN,), (GAP,),
+                    (ASSET,), (ROLE,), (ASSUMPTION,), (PIECE,), ("doc:architecture.md",))
 
 RECORDS: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "actor": (ACTOR, codec.actor_from_plain),
     "assembly": (ASSEMBLY, codec.assembly_from_plain),
     "assembly-empty": (Assembly(), codec.assembly_from_plain),
     "asset": (ASSET, codec.asset_from_plain),
+    "assumption": (ASSUMPTION, codec.assumption_from_plain),
     "boundary": (BOUNDARY_RECORD, codec.boundary_from_plain),
     "element": (ELEMENT, codec.element_from_plain),
     "element-external": (EXTERNAL, codec.element_from_plain),
@@ -85,9 +104,12 @@ RECORDS: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "ledger-row": (ROW, codec.ledger_row_from_plain),
     "ledger-row-absent": (InputLedgerRow("job_x", "kind", InputState.NOT_REGISTERED), codec.ledger_row_from_plain),
     "mitigation": (Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE), codec.mitigation_from_plain),
+    "mitigation-partial": (Mitigation(MitigationState.PARTIALLY_MITIGATED, (PLAIN,)), codec.mitigation_from_plain),
     "origin": (ORIGIN, codec.origin_from_plain),
     "origin-elaborated": (ELABORATED_ORIGIN, codec.origin_from_plain),
+    "piece": (PIECE, codec.piece_from_plain),
     "publication": (LOCATED.publication, codec.publication_from_plain),
+    "role": (ROLE, codec.role_from_plain),
     "threat": (THREAT, codec.threat_from_plain),
     "threat-elaborated": (ELABORATED, codec.threat_from_plain),
     "threats": ((THREAT, ELABORATED), codec.threats_from_plain),

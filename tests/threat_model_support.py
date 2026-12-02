@@ -31,6 +31,8 @@ class FakeEvidenceView:
         self._records: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self._status: dict[tuple[str, str], InputStatus] = {}
         self._calls: dict[str, list[EvidenceRecord]] = {}
+        self._owasp: dict[str, list[EvidenceRecord]] = {}
+        self._artifacts: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self.queries: list[tuple[Any, ...]] = []
 
     def add(self, *records: EvidenceRecord) -> "FakeEvidenceView":
@@ -44,6 +46,20 @@ class FakeEvidenceView:
         self._calls.setdefault(name, []).extend(records)
         for item in records:
             key = (item.publication.job, item.publication.output_kind)
+            self._status.setdefault(key, InputStatus(InputState.READ, item.publication.sha256, "complete"))
+        return self
+
+    def add_owasp(self, family: str, *records: EvidenceRecord) -> "FakeEvidenceView":
+        self._owasp.setdefault(family, []).extend(records)
+        for item in records:
+            key = (item.publication.job, item.publication.output_kind)
+            self._status.setdefault(key, InputStatus(InputState.READ, item.publication.sha256, "complete"))
+        return self
+
+    def add_artifact(self, *records: EvidenceRecord) -> "FakeEvidenceView":
+        for item in records:
+            key = (item.publication.job, item.publication.output_kind)
+            self._artifacts.setdefault(key, []).append(item)
             self._status.setdefault(key, InputStatus(InputState.READ, item.publication.sha256, "complete"))
         return self
 
@@ -69,4 +85,14 @@ class FakeEvidenceView:
                         if languages is None or not isinstance(item.payload.get("language"), str)
                         or not item.payload["language"].strip() or item.payload["language"] in languages),
                        key=lambda item: item.entity_id)
+        return Page(tuple(found[:limit]), len(found) > limit)
+
+    def owasp_records(self, family: str, *, limit: int) -> Page:
+        self.queries.append(("owasp_records", family, limit))
+        found = sorted(self._owasp.get(family, []), key=lambda item: item.entity_id)
+        return Page(tuple(found[:limit]), len(found) > limit)
+
+    def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
+        self.queries.append(("artifacts", producer, output_kind, limit))
+        found = sorted(self._artifacts.get((producer, output_kind), []), key=lambda item: item.entity_id)
         return Page(tuple(found[:limit]), len(found) > limit)

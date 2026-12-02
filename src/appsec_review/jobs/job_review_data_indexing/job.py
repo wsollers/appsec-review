@@ -208,7 +208,8 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
     named_artifacts = dict(pub_out.get("artifacts") or {})
     top_artifacts = {Path(str(ref.get("path", ""))).name: ref
                      for ref in (accepted.handoff.get("artifacts") or ())
-                     if isinstance(ref, Mapping) and isinstance(ref.get("path"), str)}
+                     if isinstance(ref, Mapping) and isinstance(ref.get("path"), str)
+                     and "/pieces/" not in str(ref.get("path", ""))}
     from appsec_review.runtime.inputs import observe_output
     loaded: dict[str, Any] = {}
     kind_map = {
@@ -228,7 +229,8 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
         return {"status": "unavailable", "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json"}
     raw_gaps = (loaded.get("result") or {}).get("gaps") or ()
     gap_summaries = [
-        str(g.get("summary") or g.get("detail") or g.get("code") or g) if isinstance(g, Mapping) else str(g)
+        str(g.get("summary") or g.get("detail") or g.get("reason") or g.get("code") or g)
+        if isinstance(g, Mapping) else str(g)
         for g in raw_gaps
     ]
     return {

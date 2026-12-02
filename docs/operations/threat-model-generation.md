@@ -3,200 +3,172 @@ title: "Generated DFD and threat model"
 kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_artifact_indexing", "job_code_graph_index", "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_language_build", "job_owasp_control_assessment", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_target_catalog", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_ci_configuration_analysis", "job_code_graph_index", "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_owasp_control_assessment", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_target_catalog", "job_threat_model_generation", "job_tree_sitter_ast"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Generated DFD and threat model
 
-`job_threat_model_generation` (T-107) builds a data-flow diagram and a candidate threat list from
-evidence other jobs already accepted. The design is
+`job_threat_model_generation` (T-107) builds an overall system-level data-flow diagram (DFD),
+per-functional-piece subsystem models, documented roles and security assumptions, STRIDE candidate
+threats with deterministic mitigation corroboration, deterministic SVG/Graphviz/Mermaid/Markdown
+views, and industry-standard exports (Microsoft Threat Modeling Tool `.tm7` XML and Open Threat
+Model `otm.json`) from evidence other jobs already accepted. The original design record is
 [dfd-and-threat-model-generation](../architecture/dfd-and-threat-model-generation.md); this page
-describes the first slice that is implemented.
+describes the current implementation.
 
 The output is **generated**. It is not the target owner's document, it is never counted as a
 supplied `dfd` or `threat_model`, and it is not direct claim evidence: its authority is
-`routing_context`, which may guide where a reviewer looks and never satisfies an obligation.
+`routing_context`, which guides where a reviewer looks and never satisfies an obligation.
 
-## Disabled by default
+## Enabled in the review graph
 
-`[jobs.job_threat_model_generation.settings] enabled = false` in `appsec-review.toml`. The job is
-registered and configured so its contract, datasets and tests are in place, and it stays out of
-`wave1_review` until the owner enables it. Enabling it is a configuration decision that has not been
-made; nothing in this page authorizes it. A frozen run keeps its configuration, so enabling the job
-later does not add it to an existing run.
+`[jobs.job_threat_model_generation.settings] enabled = true` in `appsec-review.toml`. A frozen run
+keeps its resolved configuration snapshot, so existing runs retain their original job graph unless
+explicitly recreated.
 
-When enabled, the job runs after `job_owasp_control_assessment`, `job_dependency_intelligence` and
-`job_security_tagging` (scheduling edges only) and before `job_review_data_indexing`, which schedules
-after it so the dataset inventory sees its files. The inference job now optionally reads an
+When enabled, the job runs after `job_owasp_control_assessment`, `job_dependency_intelligence`,
+`job_security_tagging`, `job_ci_configuration_analysis` and `job_evidence_collection` (scheduling
+edges) and before `job_review_data_indexing`, which schedules after it so dataset inventory and
+precomputed projection see its published files. `job_inference_security_review` optionally reads an
 admitted handoff through `review/behavior.py::load_model`, revalidates the origin, source
-references and hashes, and attaches bounded routing context to operation packages. It retrieves
-original evidence to establish predicates; the generated model does not satisfy them. See the
+references and hashes, and attaches bounded routing context to operation packages while always
+retrieving original evidence to establish claim predicates. See the
 [current job page](job_threat_model_generation.md) and
 [review subsystem](../architecture/review-inference-and-guidance.md).
 
-Indexing also projects the admitted canonical documents into `threat_boundaries`. Boundary
-`inside` membership, process `component_ids`, entry-point `process`, and threat `boundary_ids`
-are retained, including multiple boundaries for a process or threat. Locators retain source
-paths; source ownership links require matching file digests, and citation links require the
-hash-pinned producing shard to be present in the admitted index set. Citation mapping metadata
-and basis remain provenance, not proof of a semantic interaction. Generated threat titles retain
-their candidate state; severity is `unspecified`, never an invented assessed severity.
+`job_review_data_indexing` projects the admitted root `dfd.json` and `threat-model.json` documents
+(distinct from `pieces/*/dfd.json`) into `threat_boundaries`. Boundary `inside` membership, process
+`component_ids`, entry-point `process`, threat `boundary_ids`, mitigation states and resolved
+`mitigation.evidence` references are retained. Source ownership links require matching file digests, and citation
+links require the hash-pinned producing shard in the admitted index set. Severity remains
+`unspecified`, never an invented assessed severity.
 
 ## What it reads
 
 Accepted evidence only (`TargetAccess.ACCEPTED_EVIDENCE`): no checkout, no target tree, no model, no
-network. Every read is a bounded query of an index shard bound in a handoff the attempt admitted.
+network. Every read is a bounded query of an artifact or index shard bound in an admitted handoff.
 
 | Producer | Output kinds | Required |
 | --- | --- | --- |
-| `job_target_catalog` | `build_units`, `components`, `source_files` | envelope required |
+| `job_target_catalog` | `build_units`, `components`, `source_files`, `declaration_symbols`, `target_documents` | envelope required; outputs optional |
 | `job_artifact_indexing` | `artifact_catalog`, `artifact_relationships` | optional |
 | `job_language_build` | `build_actions` | optional |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | optional |
 | `job_code_graph_index` | `code_graph_facts` | optional |
 | `job_tree_sitter_ast` | `tree_sitter_ast` | optional |
+| `job_dependency_intelligence` | `dependency_context`, `native_spdx` | optional |
+| `job_security_tagging` | `tag_assignments` | optional |
+| `job_owasp_control_assessment` | `owasp_workbench`, `owasp_control_gaps` | optional |
+| `job_ci_configuration_analysis` | `ci_observations`, `ci_findings` | optional |
+| `job_evidence_collection` | `static_tool_observations` | optional |
 | `job_review_prioritization` | `priority_items` | optional |
 
-An absent, disabled, empty or partial optional input never fails the job: it becomes a ledger row
-and a gap. Reference data comes from `data/reference/threat-model/` (interaction catalog, threat
-templates, crosswalk); its three SHA-256 digests are recorded in every document's `origin`.
+An absent, disabled, empty or partial optional input never fails the job: it becomes an input-ledger
+row and a `producer-gap/1` record. Reference data comes from `data/reference/threat-model/`
+(`interaction-catalog.json`, `threat-templates.json`, `crosswalk.json`, `piece-taxonomy.json`);
+all four SHA-256 digests plus `settings_sha256` are recorded in every document's `origin`.
 
-Graph interactions require a CodeQL-export origin and the existing graph admissibility
-conditions (exact location, complete coverage, and an agreeing or uncovered cross-check).
-Analyzer-only, partial, disagreeing or otherwise ineligible graph records are excluded with a
-record-specific gap, not relabeled as verified semantics. This qualification does not make a
-generated threat a verified vulnerability.
+Graph interactions require a CodeQL-export origin and the existing graph admissibility conditions
+(exact location, complete coverage, and an agreeing or uncovered cross-check). Analyzer-only,
+partial, disagreeing or otherwise ineligible graph records are excluded with a record-specific gap.
+Written-name calls are restricted to catalogued languages and capped by `max_callee_queries` and
+`max_query_rows`.
 
-Written-name calls are restricted to the callee's catalogued languages before the index query
-bound is applied. Missing language remains a diagnostic gap; the catalog is not extended by a
-matching name. Interaction deduplication requires the same source digest, full span, enclosing
-symbol, build unit, component and producer scope. Line-only records remain distinct observations.
-This deliberately avoids guessing cross-producer equivalence when ownership or spans differ.
+## Roles, assumptions, STRIDE and subsystem pieces
+
+- **Roles and assumptions**: `dfd.json` and `threat-model.json` carry explicit `roles` (`RoleKind`:
+  `unauthenticated_external`, `authenticated_user`, `privileged_administrator`, `service_identity`,
+  `local_operator`, `build_automation`, `third_party_system` with trust level and bound
+  actors/components/entry points) and security `assumptions` (`AssumptionCategory`:
+  `trust_boundary`, `deployment_environment`, `cryptography_key_management`,
+  `identity_authentication`, `data_protection`, `external_dependency`, `observability_audit` with
+  `AssumptionState` and `impact_if_false`). Every role and assumption cites resolving evidence;
+  uncorroborated exposure stays in `unknowns`.
+- **STRIDE and mitigations**: `threats.enumerate` evaluates all six STRIDE categories across trust
+  boundary crossings and (when `emit_element_stride_threats = true`) processes, data stores and
+  external entities. Mitigation state is derived deterministically from CodeQL `guard_fact`/sanitizer
+  counts, OWASP `control-result`/gap records and tool observations (`evidence_found`,
+  `partially_mitigated`, `gap_identified`, `not_found_in_evidence`, `not_examined`), with bounded
+  `mitigation.evidence` references and structured `related_controls`.
+- **Overall and per-piece models**: When `emit_piece_models = true`, `assembly.pieces` partitions
+  processes, data stores, flows, boundaries, roles, assumptions and threats into higher-level
+  functional pieces (such as authentication, API ingress, persistence, outbound integration,
+  scripting or build/CI) governed by `piece-taxonomy.json`, `max_pieces`, `min_piece_elements` and
+  `max_threats_per_piece`.
 
 ## What it writes
 
 Everything is under `data/jobs/job_threat_model_generation/attempts/<attempt>/artifacts/threat-model/`
-and is hash-bound by the handoff. Nothing is written to any index, and never to `documents`.
+and is hash-bound by the handoff. Nothing is written to any retrieval index or to `documents`.
 
 | File | Dataset | Content |
 | --- | --- | --- |
-| `dfd.json` | `generated_dfd` | Elements, flows, trust boundaries, unknowns |
-| `threat-model.json` | `generated_threat_model` | Actors, entry points, candidate threats, unknowns |
-| `evidence.json` | `generated_model_evidence` | Every evidence reference the two documents cite, once |
-| `views/dfd.mmd`, `views/dfd-proc-*.mmd`, `views/threat-model.md` | `generated_model_views` | Mermaid diagrams and the Markdown view, rendered from the JSON |
-| `result.json` | `threat_model_documents` | Input ledger, counts, joined gaps, artifact references |
-| `work/*.json` | `threat_model_documents` | Canonical working records the units hand to each other |
+| `dfd.json`, `pieces/<slug>/dfd.json` | `generated_dfd` | System-level and per-piece elements, flows, boundaries, roles, assumptions, pieces, unknowns |
+| `threat-model.json`, `pieces/<slug>/threat-model.json` | `generated_threat_model` | System-level and per-piece actors, assets, roles, assumptions, entry points, STRIDE threats, unknowns |
+| `evidence.json` | `generated_model_evidence` | Deduplicated resolving evidence catalog cited by all root and piece models |
+| `views/dfd.svg`, `views/dfd-proc-*.svg`, `views/dfd.dot`, `views/dfd.mmd`, `views/dfd-proc-*.mmd`, `views/threat-model.md`, `views/pieces/<slug>/*` | `generated_model_views` | Deterministic layered SVG diagrams, Graphviz DOT, Mermaid diagrams and Markdown reports for overall and piece models |
+| `exports/threat-model.tm7`, `exports/pieces/<slug>.tm7` | `generated_tm7` | Microsoft Threat Modeling Tool v7.x `.tm7` XML exports (overall + per-piece) |
+| `exports/threat-model.otm.json`, `exports/pieces/<slug>.otm.json` | `generated_otm` | Open Threat Model (`otm/0.2.0`) JSON exports with trust zones, components, dataflows, threats and mitigations |
+| `result.json`, `work/*.json` | `threat_model_documents` | Input ledger, piece manifest, counts, joined gaps, artifact references and canonical working records |
 
-All five datasets are `artifact_only`, sensitivity `internal`, authority `routing_context`. The
-handoff's `publication.publish_handoff` output names `result.json`; `result.json` names every other
-published file with its hash. JSON Schemas are in `docs/schemas/threat-model/`.
-
-A candidate threat is a question the evidence raises, not a finding. Every threat has mitigation
-state `not_examined` in this slice; the job never states that a control is absent.
+All seven datasets are `artifact_only`, sensitivity `internal`, authority `routing_context`. JSON
+Schemas live in `docs/schemas/threat-model/`.
 
 ## Steps
 
-`load.accepted_inputs`, `facts.structure`, `facts.interactions`, `assembly.dfd`,
-`threats.enumerate`, `validation.resolve_citations`, `publication.render`,
-`publication.publish_handoff`. All are deterministic. Before publication the four documents are
-validated against their schemas and cross-references, and the views are re-rendered and compared
-byte for byte with what `publication.render` wrote; a violation fails the attempt and publishes
-nothing.
+`load.accepted_inputs`, `facts.structure`, `facts.interactions`, `facts.declarations`,
+`assembly.dfd`, `assembly.pieces`, `threats.enumerate`, `validation.resolve_citations`,
+`publication.render`, `publication.publish_handoff`. All ten units are deterministic. Before
+publication all root and per-piece JSON documents are validated against their Draft 2020-12 schemas
+and cross-reference rules, `max_core_bundle_kb` is enforced, `.tm7` XML and OTM JSON structure is
+verified, and every emitted view/export is re-rendered and compared byte for byte with
+`publication.render`.
 
-## Configuration
+## Configuration and deployment-inventory policy
 
-`[jobs.job_threat_model_generation.settings]` is a closed key set. An unknown, missing or mistyped
-key, or a value out of range, is refused when the configuration is loaded.
+`[jobs.job_threat_model_generation.settings]` is a closed key set of `enabled`, 28 bounded integer
+limits (`max_*`, `min_piece_elements`, `svg_canvas_max_*`), 6 boolean feature/policy switches
+(`emit_element_stride_threats`, `emit_piece_models`, `emit_tm7`, `emit_otm`, `emit_svg`,
+`require_deployment_inventory`), and `[...settings.reservation]`.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `enabled` | `false` | Whether the job is in the review graph |
-| `max_processes` | 200 | Processes kept; more is a `truncated` gap |
-| `max_entry_points` | 4000 | Entry points kept |
-| `max_flows` | 8000 | Flows kept |
-| `max_threats` | 4000 | Candidate threats kept |
-| `max_query_rows` | 2000 | Rows per index query; a query that reaches it is a `truncated` gap naming the query |
-| `max_evidence_refs_per_element` | 8 | Citations kept per record |
-| `max_render_nodes` | 120 | Nodes per diagram; over it the model renders an overview plus one diagram per process |
+Until deployment inventory ([T-108](../TODO.md)) is registered, `input_ledger` always records its
+`not_registered` state and `dfd.json` / `threat-model.json` retain explicit exposure `unknowns`.
+When `require_deployment_inventory = false` (base default), that unregistered future producer does
+not force `COMPLETED_WITH_GAPS` when all registered inputs succeed completely; setting
+`require_deployment_inventory = true` restores a strict `input_unavailable` gap on every run.
 
-Each bound is an integer from 1 to 100000. `[...settings.reservation]` (`cpu`, `memory_mb`,
-`io_slots`, `admission_timeout_seconds`) is the admission-ledger reservation the two `facts.*` units
-hold while they read index shards. There is no `model` table in this slice.
+## Reuse, reading the result and manual execution
 
-## Every run completes with gaps
+An accepted attempt is reused when its upstream handoff digests, resolved configuration (including
+`settings_sha256`), dataset contract and release identities are unchanged. Operational coverage or
+reservation edits follow whole-job recovery rules below.
 
-In this slice the job's status is `COMPLETED_WITH_GAPS` on every run. The deployment inventory
-producer (`job_deployment_inventory`, T-108) is not registered, so `load.accepted_inputs` always
-reports one `input_unavailable` gap for it and the ledger always has one `not_registered` row.
-`SUCCEEDED` is not reachable until that producer exists and every optional input is accepted
-complete.
+- **Input ledger** (`result.json` `input_ledger`, and `views/threat-model.md`): one row per declared
+  input with `state`, handoff digest, upstream coverage/gap counts and records read.
+- **Pieces manifest** (`result.json` `pieces`): slug, kind, element/flow/threat counts and artifact
+  paths for each functional subsystem model.
+- **Unknowns and gaps**: `unknowns` name missing architectural context and `would_resolve` inputs;
+  `result.json` `gaps` joins strict `producer-gap/1` records across units without duplication.
 
-## Reuse and resume
-
-An accepted attempt is reused when its upstream handoff digests, the resolved configuration, the
-dataset contract and the release identities are unchanged. A new
-accepted handoff of any declared producer (a repaired upstream) changes a pinned digest, so the job
-runs again and nothing upstream of it does.
-
-No input gap is retryable, so a run with absent, empty, partial or disabled producers is still
-reused on resume. The gap closes when that producer publishes an accepted handoff: the new pinned
-digest reruns this job.
-
-## Reading the result
-
-- **Input ledger** (`result.json` `input_ledger`, and the first table of `threat-model.md`): one row
-  per declared input with `state` (`read`, `absent`, `disabled`, `not_registered`, `partial`,
-  `empty`), the admitted handoff digest, the producer's coverage and gap count, and how many records
-  were read. It says what was supplied and read; `evidence.json` says what was cited.
-  `job_target_catalog/source_files` is declared and admitted but no lane of this slice queries it, so
-  its row shows zero records.
-- **Unknowns** (`dfd.json` and `threat-model.json` `unknowns`): statements about the model, each
-  with `would_resolve` naming the input that would turn it into an element. This is the work list.
-- **Gaps** (`result.json` `gaps`): `producer-gap/1` records about inputs and bounds. Each gap is
-  declared once, by the unit that found it, in that unit's result; `result.json` carries the join and
-  the publishing unit declares none. A gap with scope `structure.redacted` means the index had
-  withheld names or paths (`<redacted>`, `<truncated>`); the affected processes are named
-  `redacted-name` and identified by record.
-
-The job fails only when the reference data is invalid, an admitted input or a working file changed,
-or the documents violate their contract. The failure class in the task receipt is
-`ThreatModelGenerationFailed`, or the runtime's integrity error for a changed input. The publishing
-unit writes one event, `THREAT_MODEL_PUBLISHED`, with the counts, the gap count and the identity of
-`result.json`.
-
-## Running it by hand
-
-This is a **manual live operation**. It requires the owner's explicit authorization, an existing
-application run with an accepted `job_target_catalog`, and the job enabled in that run's
-configuration (a disabled job is refused):
+Running by hand remains a **manual live operation** requiring explicit owner authorization and an
+existing run with an accepted `job_target_catalog`:
 
 ```text
 appsec-review --config appsec-review.toml run job_threat_model_generation --run-id RUN_ID --upstream-from-run
 ```
 
-The job reads accepted evidence only, so no `--target` is given. `--upstream-from-run` binds the
-accepted handoffs the graph would pass; it is not a path to input files.
-
 ## Not implemented
 
-- Model elaboration (`elaboration.model_review`), its guidance, receipts and the `model` settings.
-- The declarations lane (`facts.declarations`): declared operations, dependencies, component roles,
-  tags, tool observations, OWASP control results.
-- The deployment inventory (T-108): listeners, services and service relationships. Every exposure
-  statement is an unknown until it exists.
-- Mitigation evidence: every candidate threat is `not_examined`.
-- Assets: `assets` is empty, and each data store has an `asset_sensitivity_unknown`.
-- General indexing and public model rendering: the model remains artifact-only and is not
-  independently rendered by the final report. The implemented inference routing-context consumer
-  described above is not a new evidence grant or a deployment-proof consumer.
+- Model elaboration (`elaboration.model_review`), its runtime guidance, receipts and `model` settings.
+- Registered deployment inventory producer ([T-108](../TODO.md)) for live listener/service topology.
+- Direct inclusion of generated SVGs/tables inside final LaTeX/HTML report publication (outputs
+  remain `artifact_only` routing context).
 
 ## Verification boundary
 
-Unit tests cover the job through the real runner with fixture upstream handoffs
-(`tests/test_threat_model_generation_job.py`). The integration and acceptance scenarios
-(`tests/integration/test_threat_model_generation.py`,
-`tests/acceptance/test_threat_model_generation.py`) are written and have not been run; they and any
-live run are manual validation owned by the user.
+Unit tests cover all lanes, assembly, piece partitioning, STRIDE/mitigation rules, SVG/DOT/Mermaid/MD
+views, `.tm7`/OTM exporters, downstream indexing projection and the 10-unit job through `JobRunner`
+with fixture handoffs. Integration, acceptance and live runs remain manual validation owned by the user.
 
 
 ## Tuning and whole-job recovery: `job_threat_model_generation`
@@ -206,17 +178,38 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `settings.max_assets` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_assumptions` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_boundaries` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_callee_queries` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_core_bundle_kb` | `6144` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_data_stores` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_declaration_records` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_entry_points` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_evidence_refs_per_element` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_evidence_refs_per_threat` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_external_entities` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_flows` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_link_depth` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_mitigation_refs_per_threat` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_owasp_records` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_pieces` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_processes` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_query_rows` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_render_nodes` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_roles` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_svg_edges` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_svg_nodes` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_threats` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_threats_per_piece` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_tm7_threats` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.min_piece_elements` | `1` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.reservation.admission_timeout_seconds` | `600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.reservation.cpu` | `2` | execution | 1..256; cross-field checks apply |
 | `settings.reservation.io_slots` | `1` | execution | 0..256; cross-field checks apply |
 | `settings.reservation.memory_mb` | `1024` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.svg_canvas_max_height` | `2400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.svg_canvas_max_width` | `3200` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_threat_model_generation/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -228,6 +221,12 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | --- | --- |
 | `workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `settings.enabled` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
+| `settings.emit_element_stride_threats` | Changes selected threat-enumeration rule semantics, not a numeric coverage or execution ceiling. |
+| `settings.emit_piece_models` | Changes published per-piece artifact structure and model decomposition, not an operational bound. |
+| `settings.emit_tm7` | Changes whether `.tm7` dataset files are emitted in the published artifact contract. |
+| `settings.emit_otm` | Changes whether Open Threat Model dataset files are emitted in the published artifact contract. |
+| `settings.emit_svg` | Changes whether SVG diagram views are emitted in `generated_model_views`. |
+| `settings.require_deployment_inventory` | Changes missing-producer gap policy for deployment inventory ([T-108](../TODO.md)). |
 | `steps.load.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `steps.facts.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `steps.assembly.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |

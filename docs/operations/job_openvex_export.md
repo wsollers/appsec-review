@@ -73,6 +73,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_post_build_security_assessment` | `build_security` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -290,6 +292,16 @@ flowchart LR
   input_schema35["appsec-review/retrieval-index/2"]
   producer35 --> input35 --> job
   input35 -. schema .-> input_schema35
+  producer36["job_threat_model_generation"]
+  input36["handoff"]
+  input_schema36["appsec-review/job-handoff/2"]
+  producer36 --> input36 --> job
+  input36 -. schema .-> input_schema36
+  producer37["job_threat_model_generation"]
+  input37["threat_model_observations"]
+  input_schema37["appsec-review/retrieval-index/2"]
+  producer37 --> input37 --> job
+  input37 -. schema .-> input_schema37
   output0["openvex_dependency_accounting"]
   output_schema0["appsec-review/openvex-dependencies/1"]
   job --> output0

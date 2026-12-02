@@ -43,6 +43,9 @@ TUNINGS = (
     ("job_threat_model_generation", ("settings", "reservation", "cpu"), 1, 2, "execution"),
     ("job_threat_model_generation", ("settings", "reservation", "memory_mb"), 128, 256, "execution"),
     ("job_threat_model_generation", ("settings", "reservation", "admission_timeout_seconds"), 5, 10, "execution"),
+    ("job_threat_model_generation", ("settings", "max_query_rows"), 1000, 4000, "coverage"),
+    ("job_threat_model_generation", ("settings", "max_threats"), 200, 400, "coverage"),
+    ("job_threat_model_generation", ("settings", "max_pieces"), 8, 16, "coverage"),
 )
 
 

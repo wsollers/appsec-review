@@ -17,6 +17,9 @@ from appsec_review.runtime.contracts import (
 )
 
 from appsec_review.jobs.job_cbmc_analysis.datasets import DATASETS as CBMC_DATASETS
+from appsec_review.jobs.job_threat_model_generation.datasets import (
+    DATASETS as THREAT_MODEL_GENERATION_DATASETS,
+)
 from appsec_review.runtime.contracts import accepted_inputs
 
 CONTRACT = JobContract(
@@ -312,6 +315,9 @@ CONTRACT = JobContract(
                          "appsec-review/container-execution/1", authority=EvidenceAuthority.PRODUCER_EVIDENCE),
         *accepted_inputs("job_cbmc_analysis", CBMC_DATASETS,
                          output_kinds=("cbmc_results", "cbmc_coverage", "cbmc_summary")),
+        *accepted_inputs("job_threat_model_generation", THREAT_MODEL_GENERATION_DATASETS,
+                         output_kinds=("threat_model_observations",),
+                         authority=EvidenceAuthority.ROUTING_CONTEXT),
     ),
     schedule_after=('job_review_data_indexing',),
     dispatch=DispatchClass.REVIEW_GRAPH,

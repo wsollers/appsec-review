@@ -29,16 +29,22 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import schemas
 from appsec_review.threat_model.assemble import Assembly, bounded_evidence
 from appsec_review.threat_model.contract import (
-    ElementKind, EvidenceRef, Mitigation, MitigationState, Threat, UnknownKind, unknown,
+    Basis, BoundaryKind, ElementKind, EvidenceRef, Mitigation, MitigationState, Threat, UnknownKind, unknown,
 )
+
+_EVIDENCED_STATES = frozenset({
+    MitigationState.EVIDENCE_FOUND, MitigationState.PARTIALLY_MITIGATED, MitigationState.GAP_IDENTIFIED,
+})
 
 
 def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: Callable[[EvidenceRef], bool], *,
                       unit_id: str = "validation.resolve_citations"
                       ) -> tuple[Assembly, tuple[Threat, ...], tuple[Mapping[str, Any], ...]]:
     """The assembly and threats with only resolving citations, and the gaps of the demoted records."""
-    records = (*assembly.elements, *assembly.flows, *assembly.boundaries, *assembly.entry_points, *assembly.actors,
-               *threats)
+    records = (
+        *assembly.elements, *assembly.flows, *assembly.boundaries, *assembly.entry_points, *assembly.actors,
+        *assembly.assets, *assembly.roles, *assembly.assumptions, *assembly.pieces, *threats,
+    )
     cited: dict[str, EvidenceRef] = {}
     for record in records:
         mitigation = record.mitigation.evidence if isinstance(record, Threat) else ()
@@ -49,11 +55,23 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
     def kept(record: Any) -> tuple[EvidenceRef, ...]:
         return tuple(item for item in record.evidence if item.ref in resolved)
 
-    # Direct demotions: records whose own citations all failed. ``cause`` maps a removed id to the
-    # demoted id that caused it (itself for a direct demotion).
+    had_crossing = {bid for flow in assembly.flows for bid in flow.crosses}
+
+    # Direct demotions: primary records (and explicitly evidenced/flow records) whose own citations all
+    # failed. Derived projections (crossing boundaries, derived assets/roles/assumptions, pieces and
+    # element-only STRIDE threats) cascade from removed parents first and demote directly only if their
+    # parents survived while their own citations all failed.
     cause: dict[str, str] = {}
     citations: dict[str, int] = {}
-    for record in (*assembly.elements, *assembly.flows, *assembly.entry_points, *assembly.actors, *threats):
+    non_derived_boundaries = tuple(b for b in assembly.boundaries if b.id not in had_crossing and b.inside)
+    non_derived_extras = tuple(
+        r for r in (*assembly.assets, *assembly.roles, *assembly.assumptions) if r.basis is not Basis.DERIVED
+    )
+    flow_threats_all = tuple(t for t in threats if t.flow_ids)
+    for record in (
+        *assembly.elements, *assembly.flows, *non_derived_boundaries, *assembly.entry_points, *assembly.actors,
+        *non_derived_extras, *flow_threats_all,
+    ):
         if not kept(record):
             cause[record.id], citations[record.id] = record.id, len(record.evidence)
 
@@ -70,42 +88,162 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
             cascade(element.id, touching)
     for boundary in assembly.boundaries:
         crossing = [flow.id for flow in assembly.flows if boundary.id in flow.crosses]
-        if all(item in cause for item in crossing):
-            cascade(boundary.id, crossing)
+        if boundary.id in had_crossing:
+            if all(item in cause for item in crossing):
+                cascade(boundary.id, crossing)
+        elif boundary.inside and all(item in cause for item in boundary.inside):
+            cascade(boundary.id, boundary.inside)
     for entry_point in assembly.entry_points:
         cascade(entry_point.id, (entry_point.process,))
     for actor in assembly.actors:
         cascade(actor.id, (actor.external_entity,))
+    for asset in assembly.assets:
+        if asset.held_by and all(item in cause for item in asset.held_by):
+            cascade(asset.id, asset.held_by)
+    for role in assembly.roles:
+        links = (*role.actor_ids, *role.allowed_entry_point_ids, *role.boundary_ids)
+        if links and all(item in cause for item in links):
+            cascade(role.id, links)
+    for assumption in assembly.assumptions:
+        if assumption.subject_ids and all(item in cause for item in assumption.subject_ids):
+            cascade(assumption.id, assumption.subject_ids)
     for threat in threats:
-        cascade(threat.id, threat.flow_ids)
+        if threat.flow_ids:
+            cascade(threat.id, threat.flow_ids)
+        else:
+            cascade(threat.id, threat.element_ids)
+    for piece in assembly.pieces:
+        if piece.element_ids and all(item in cause for item in piece.element_ids):
+            cascade(piece.id, piece.element_ids)
 
-    elements = tuple(replace(item, evidence=kept(item)) for item in assembly.elements if item.id not in cause)
-    existing = {item.id for item in elements}
-    flows = tuple(replace(item, evidence=kept(item)) for item in assembly.flows if item.id not in cause)
+    # Safety net: any remaining derived record whose parents survived but whose own citations all failed
+    # is demoted directly so no published record ever carries empty evidence_refs.
+    for record in (
+        *assembly.assets, *assembly.roles, *assembly.assumptions,
+        *(t for t in threats if not t.flow_ids), *assembly.pieces,
+    ):
+        if record.id not in cause and not kept(record):
+            cause[record.id], citations[record.id] = record.id, len(record.evidence)
+    for threat in threats:
+        if not threat.flow_ids:
+            cascade(threat.id, threat.element_ids)
+    for piece in assembly.pieces:
+        if piece.element_ids and all(item in cause for item in piece.element_ids):
+            cascade(piece.id, piece.element_ids)
+
+    elements_raw = [replace(item, evidence=kept(item)) for item in assembly.elements if item.id not in cause]
+    existing = {item.id for item in elements_raw}
+    flows_raw = [replace(item, evidence=kept(item)) for item in assembly.flows if item.id not in cause]
     boundaries = []
     for boundary in assembly.boundaries:
-        crossing = [flow for flow in flows if boundary.id in flow.crosses]
-        if boundary.id in cause or not crossing:
-            cause.setdefault(boundary.id, "")  # never crossed: removed, caused by no demotion
-            continue
-        surviving = {item.ref for flow in crossing for item in flow.evidence}
-        evidence = tuple(item for item in kept(boundary) if item.ref in surviving) or bounded_evidence(
-            (item for flow in crossing for item in flow.evidence), len(boundary.evidence))
-        boundaries.append(replace(boundary, evidence=evidence,
-                                  inside=tuple(item for item in boundary.inside if item in existing)))
+        if boundary.id in had_crossing:
+            crossing = [flow for flow in flows_raw if boundary.id in flow.crosses]
+            if boundary.id in cause or not crossing:
+                cause.setdefault(boundary.id, "")  # never crossed: removed, caused by no demotion
+                continue
+            surviving = {item.ref for flow in crossing for item in flow.evidence}
+            evidence = tuple(item for item in kept(boundary) if item.ref in surviving) or bounded_evidence(
+                (item for flow in crossing for item in flow.evidence), len(boundary.evidence))
+            boundaries.append(replace(boundary, evidence=evidence,
+                                      inside=tuple(item for item in boundary.inside if item in existing)))
+        else:
+            inside = tuple(item for item in boundary.inside if item in existing)
+            if boundary.id in cause or not inside:
+                cause.setdefault(boundary.id, "")
+                continue
+            boundaries.append(replace(boundary, evidence=kept(boundary), inside=inside))
     present = {item.id for item in boundaries}
-    flows = tuple(replace(flow, crosses=tuple(item for item in flow.crosses if item in present)) for flow in flows)
+    flows_raw = [replace(flow, crosses=tuple(item for item in flow.crosses if item in present)) for flow in flows_raw]
+    flow_ids = {item.id for item in flows_raw}
     entry_points = tuple(replace(item, evidence=kept(item)) for item in assembly.entry_points if item.id not in cause)
+    entry_point_ids = {item.id for item in entry_points}
     actors = tuple(replace(item, evidence=kept(item)) for item in assembly.actors if item.id not in cause)
-    remaining = []
+    actor_ids = {item.id for item in actors}
+    assets = tuple(
+        replace(item, evidence=kept(item), held_by=tuple(member for member in item.held_by if member in existing))
+        for item in assembly.assets if item.id not in cause
+    )
+    asset_ids = {item.id for item in assets}
+    roles_raw = [
+        replace(
+            item, evidence=kept(item),
+            actor_ids=tuple(aid for aid in item.actor_ids if aid in actor_ids),
+            allowed_entry_point_ids=tuple(eid for eid in item.allowed_entry_point_ids if eid in entry_point_ids),
+            boundary_ids=tuple(bid for bid in item.boundary_ids if bid in present),
+        )
+        for item in assembly.roles if item.id not in cause
+    ]
+    role_ids = {item.id for item in roles_raw}
+    known_subjects = existing | flow_ids | present | entry_point_ids | actor_ids | asset_ids | role_ids
+    assumptions_raw = [
+        replace(item, evidence=kept(item),
+                subject_ids=tuple(sid for sid in item.subject_ids if sid in known_subjects))
+        for item in assembly.assumptions if item.id not in cause
+    ]
+    assumption_ids = {item.id for item in assumptions_raw}
+
+    remaining_raw = []
     for threat in threats:
         if threat.id in cause:
             continue
         found = tuple(item for item in threat.mitigation.evidence if item.ref in resolved)
-        mitigation = threat.mitigation if found == threat.mitigation.evidence else (
-            Mitigation(MitigationState.EVIDENCE_FOUND, found) if found else Mitigation(MitigationState.NOT_EXAMINED))
-        remaining.append(replace(threat, evidence=kept(threat), mitigation=mitigation,
-                                 boundary_ids=tuple(item for item in threat.boundary_ids if item in present)))
+        if found == threat.mitigation.evidence:
+            mitigation = threat.mitigation
+        elif found:
+            state = threat.mitigation.state if threat.mitigation.state in _EVIDENCED_STATES else MitigationState.EVIDENCE_FOUND
+            mitigation = Mitigation(state, found)
+        else:
+            mitigation = Mitigation(MitigationState.NOT_EXAMINED)
+        remaining_raw.append(replace(
+            threat, evidence=kept(threat), mitigation=mitigation,
+            boundary_ids=tuple(item for item in threat.boundary_ids if item in present),
+            asset_ids=tuple(item for item in threat.asset_ids if item in asset_ids),
+            role_ids=tuple(item for item in threat.role_ids if item in role_ids),
+            assumption_ids=tuple(item for item in threat.assumption_ids if item in assumption_ids),
+        ))
+    threat_ids = {item.id for item in remaining_raw}
+
+    pieces = tuple(
+        replace(
+            item, evidence=kept(item),
+            element_ids=tuple(eid for eid in item.element_ids if eid in existing),
+            flow_ids=tuple(fid for fid in item.flow_ids if fid in flow_ids),
+            boundary_ids=tuple(bid for bid in item.boundary_ids if bid in present),
+            entry_point_ids=tuple(eid for eid in item.entry_point_ids if eid in entry_point_ids),
+            asset_ids=tuple(aid for aid in item.asset_ids if aid in asset_ids),
+            role_ids=tuple(rid for rid in item.role_ids if rid in role_ids),
+            assumption_ids=tuple(aid for aid in item.assumption_ids if aid in assumption_ids),
+            threat_ids=tuple(tid for tid in item.threat_ids if tid in threat_ids),
+        )
+        for item in assembly.pieces if item.id not in cause
+    )
+    piece_ids = {item.id for item in pieces}
+
+    elements = tuple(
+        item if all(pid in piece_ids for pid in item.piece_ids)
+        else replace(item, piece_ids=tuple(pid for pid in item.piece_ids if pid in piece_ids))
+        for item in elements_raw
+    )
+    flows = tuple(
+        item if all(pid in piece_ids for pid in item.piece_ids)
+        else replace(item, piece_ids=tuple(pid for pid in item.piece_ids if pid in piece_ids))
+        for item in flows_raw
+    )
+    roles = tuple(
+        item if all(pid in piece_ids for pid in item.piece_ids)
+        else replace(item, piece_ids=tuple(pid for pid in item.piece_ids if pid in piece_ids))
+        for item in roles_raw
+    )
+    assumptions = tuple(
+        item if all(pid in piece_ids for pid in item.piece_ids)
+        else replace(item, piece_ids=tuple(pid for pid in item.piece_ids if pid in piece_ids))
+        for item in assumptions_raw
+    )
+    remaining = tuple(
+        item if all(pid in piece_ids for pid in item.piece_ids)
+        else replace(item, piece_ids=tuple(pid for pid in item.piece_ids if pid in piece_ids))
+        for item in remaining_raw
+    )
 
     unknowns = {item.id: item for item in assembly.unknowns if not any(subject in cause for subject in item.subject_ids)}
     gaps = []
@@ -120,9 +258,11 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
             reason += f" and {cascaded} records that depend on it were removed with it"
         gaps.append(producer_gap(GapCode.LOCATION_UNRESOLVED, reason, unit_id=unit_id, scope_id=identity))
 
-    return (Assembly(elements, flows, tuple(boundaries), entry_points, actors,
-                     tuple(unknowns[identity] for identity in sorted(unknowns)), assembly.gaps),
-            tuple(remaining), tuple(gaps))
+    return (Assembly(
+        elements, flows, tuple(boundaries), entry_points, actors,
+        tuple(unknowns[identity] for identity in sorted(unknowns)), assembly.gaps,
+        assets, roles, assumptions, pieces, assembly.supplied_documents,
+    ), remaining, tuple(gaps))
 
 
 def _fail(message: str) -> None:
@@ -159,11 +299,18 @@ def validate_documents(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], 
             _fail(f"the origin of the {name} document differs from the DFD's")
 
     dfd_arrays = {key: list(dfd[key]) for key in ("elements", "flows", "boundaries", "unknowns")}
-    model_arrays = {key: list(threat_model[key]) for key in ("assets", "actors", "entry_points", "threats", "unknowns")}
+    model_arrays = {
+        key: list(threat_model[key])
+        for key in ("pieces", "roles", "assumptions", "assets", "actors", "entry_points", "threats", "unknowns")
+    }
     for label, arrays in (("dfd", dfd_arrays), ("threat model", model_arrays)):
         for key, records in arrays.items():
             _sorted(f"{label} {key}", [record["id"] for record in records])
         _unique(f"the {label} document", arrays)
+    slugs = [piece["slug"] for piece in model_arrays["pieces"]]
+    if len(slugs) != len(set(slugs)):
+        dup = min(slug for slug in set(slugs) if slugs.count(slug) > 1)
+        _fail(f"the threat model document repeats the slug {dup}")
     references = [item["ref"] for item in evidence["references"]]
     _sorted("evidence references", references)
     _sorted("result input_ledger", [(row["producer"], row["output_kind"]) for row in result["input_ledger"]])
@@ -171,14 +318,36 @@ def validate_documents(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], 
     kinds = {item["id"]: item["kind"] for item in dfd_arrays["elements"]}
     flows = {item["id"] for item in dfd_arrays["flows"]}
     boundaries = {item["id"] for item in dfd_arrays["boundaries"]}
+    pieces = {item["id"] for item in model_arrays["pieces"]}
+    roles = {item["id"] for item in model_arrays["roles"]}
+    assumptions = {item["id"] for item in model_arrays["assumptions"]}
+    assets = {item["id"] for item in model_arrays["assets"]}
+    actors = {item["id"] for item in model_arrays["actors"]}
+    entry_points = {item["id"] for item in model_arrays["entry_points"]}
+    threats = {item["id"] for item in model_arrays["threats"]}
+    all_subjects = (set(kinds) | flows | boundaries | pieces | roles | assumptions | assets | actors
+                    | entry_points | threats)
+
+    for element in dfd_arrays["elements"]:
+        for pid in element["piece_ids"]:
+            _exists(f"element {element['id']} piece_ids", pid, pieces, "a system piece")
+    crossed_boundaries: set[str] = set()
     for flow in dfd_arrays["flows"]:
         for end in ("source", "target"):
             _exists(f"flow {flow['id']} {end}", flow[end], kinds, "an element")
         for crossed in flow["crosses"]:
             _exists(f"flow {flow['id']} crosses", crossed, boundaries, "a boundary")
+            crossed_boundaries.add(crossed)
+        for pid in flow["piece_ids"]:
+            _exists(f"flow {flow['id']} piece_ids", pid, pieces, "a system piece")
     for boundary in dfd_arrays["boundaries"]:
         for member in boundary["inside"]:
             _exists(f"boundary {boundary['id']} inside", member, kinds, "an element")
+        if boundary["kind"] in {BoundaryKind.STORAGE.value, BoundaryKind.SUBSYSTEM.value}:
+            if not boundary["inside"] and boundary["id"] not in crossed_boundaries:
+                _fail(f"boundary {boundary['id']} ({boundary['kind']}) encloses no element and no flow crosses it")
+        elif boundary["id"] not in crossed_boundaries:
+            _fail(f"no flow crosses boundary {boundary['id']} ({boundary['kind']})")
     processes = {identity for identity, kind in kinds.items() if kind == ElementKind.PROCESS.value}
     externals = {identity for identity, kind in kinds.items() if kind == ElementKind.EXTERNAL_ENTITY.value}
     for entry_point in model_arrays["entry_points"]:
@@ -188,11 +357,38 @@ def validate_documents(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], 
     for asset in model_arrays["assets"]:
         for holder in asset["held_by"]:
             _exists(f"asset {asset['id']} held_by", holder, kinds, "an element")
+    for role in model_arrays["roles"]:
+        for aid in role["actor_ids"]:
+            _exists(f"role {role['id']} actor_ids", aid, actors, "an actor")
+        for eid in role["allowed_entry_point_ids"]:
+            _exists(f"role {role['id']} allowed_entry_point_ids", eid, entry_points, "an entry point")
+        for bid in role["boundary_ids"]:
+            _exists(f"role {role['id']} boundary_ids", bid, boundaries, "a boundary")
+        for pid in role["piece_ids"]:
+            _exists(f"role {role['id']} piece_ids", pid, pieces, "a system piece")
+    for assumption in model_arrays["assumptions"]:
+        for sid in assumption["subject_ids"]:
+            _exists(f"assumption {assumption['id']} subject_ids", sid, all_subjects, "a model subject")
+        for pid in assumption["piece_ids"]:
+            _exists(f"assumption {assumption['id']} piece_ids", pid, pieces, "a system piece")
     for threat in model_arrays["threats"]:
-        for key, known, what in (("element_ids", kinds, "an element"), ("flow_ids", flows, "a flow"),
-                                 ("boundary_ids", boundaries, "a boundary")):
+        for key, known, what in (
+            ("element_ids", kinds, "an element"), ("flow_ids", flows, "a flow"),
+            ("boundary_ids", boundaries, "a boundary"), ("asset_ids", assets, "an asset"),
+            ("role_ids", roles, "a role"), ("assumption_ids", assumptions, "an assumption"),
+            ("piece_ids", pieces, "a system piece"),
+        ):
             for identity in threat[key]:
                 _exists(f"threat {threat['id']} {key}", identity, known, what)
+    for piece in model_arrays["pieces"]:
+        for key, known, what in (
+            ("element_ids", kinds, "an element"), ("flow_ids", flows, "a flow"),
+            ("boundary_ids", boundaries, "a boundary"), ("entry_point_ids", entry_points, "an entry point"),
+            ("asset_ids", assets, "an asset"), ("role_ids", roles, "a role"),
+            ("assumption_ids", assumptions, "an assumption"), ("threat_ids", threats, "a threat"),
+        ):
+            for identity in piece[key]:
+                _exists(f"piece {piece['id']} {key}", identity, known, what)
 
     listed = set(references)
     if len(references) != len(listed):

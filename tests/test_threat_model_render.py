@@ -8,12 +8,14 @@ from typing import Any
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import contract
 from appsec_review.threat_model.contract import (
-    Actor, Asset, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, Flow, InputLedgerRow, InputState,
-    Interaction, Limits, Mitigation, MitigationState, NameBasis, Origin, Stride, Threat, ThreatState, UnknownKind,
-    cite, element_id, sorted_records, unknown,
+    Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
+    BoundaryKind, Element, ElementKind, EntryPoint, Flow, InputLedgerRow, InputState, Interaction, Limits, Mitigation,
+    MitigationState, NameBasis, Origin, PieceKind, Role, RoleKind, SecurityProperty, Stride, SystemPiece, Threat,
+    ThreatPriority, ThreatState, TrustLevel, UnknownKind, cite, element_id, sorted_records, unknown,
 )
 from appsec_review.threat_model.render import (
-    BANNER, SOURCE_HASH_PREFIX, THREATS_ARE_QUESTIONS, render_markdown, render_mermaid, sanitize_label, sanitize_text,
+    BANNER, SOURCE_HASH_PREFIX, SUPPLIED_DOCUMENTS_NOTICE, THREATS_ARE_QUESTIONS, render_dot, render_markdown,
+    render_mermaid, render_piece_markdown, render_piece_mermaid, sanitize_label, sanitize_text,
 )
 from tests.threat_model_support import SHA_A, record, span
 
@@ -35,8 +37,21 @@ MERMAID_LINE = re.compile(
        |\ +%%\ [A-Za-z0-9 _./:#(),-]+)""", re.VERBOSE)
 # Names keep the label set; titles, questions, statements and reasons may also hold ``? ( )``.
 TABLE_CELL = re.compile(r"[A-Za-z0-9 _./:#,?()-]+")
-SECTIONS = ("Input ledger", "Elements", "Trust boundaries", "Flows", "Entry points", "Candidate threats", "Unknowns",
-            "Gaps")
+SECTIONS = (
+    "Input ledger",
+    "Elements",
+    "Trust boundaries",
+    "Flows",
+    "Entry points",
+    "Roles and trust levels",
+    "Security assumptions",
+    "Assets and security properties",
+    "Functional system pieces",
+    "Candidate threats",
+    "STRIDE threat catalog",
+    "Unknowns",
+    "Gaps",
+)
 
 
 def _ref(entity_id: str, basis: Basis = Basis.DECLARED, *, path: str = "server/main.c", line: int = 3):
@@ -374,3 +389,200 @@ def test_empty_model_renders_valid_views_with_none_sections() -> None:
         assert body[-1] == "None." and "|" not in "".join(body), title
     assert THREATS_ARE_QUESTIONS in _section(markdown, "Candidate threats")
     assert markdown.endswith("None.\n")
+
+
+def _enriched_model():
+    dfd, tm, result = _model()
+    proc_id = next(e["id"] for e in dfd["elements"] if e["kind"] == "process")
+    ext_id = next(e["id"] for e in dfd["elements"] if e["kind"] == "external_entity")
+    store_id = next(e["id"] for e in dfd["elements"] if e["kind"] == "data_store")
+    tb_id = dfd["boundaries"][0]["id"]
+    ep_id = tm["entry_points"][0]["id"]
+    actor_id = tm["actors"][0]["id"]
+    flow_ids = tuple(f["id"] for f in dfd["flows"])
+    piece_id = element_id("piece", "core")
+
+    role = Role(
+        id=element_id("role", "client"),
+        name="Remote API client",
+        kind=RoleKind.UNAUTHENTICATED_EXTERNAL,
+        trust_level=TrustLevel.UNTRUSTED,
+        description="Internet client calling server",
+        actor_ids=(actor_id,),
+        allowed_entry_point_ids=(ep_id,),
+        boundary_ids=(tb_id,),
+        piece_ids=(piece_id,),
+        basis=Basis.DERIVED,
+        evidence=(_ref("entity:role", line=30),),
+    )
+    a_unverified = Assumption(
+        id=element_id("assump", "tls"),
+        category=AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT,
+        state=AssumptionState.UNVERIFIED_STATIC_SCOPE,
+        statement="TLS terminates upstream at proxy.",
+        rationale="Declared in deployment diagram.",
+        impact_if_false="Cleartext credentials on wire.",
+        validation_guidance="Inspect proxy TLS config.",
+        subject_ids=(proc_id,),
+        piece_ids=(piece_id,),
+        basis=Basis.DECLARED,
+        evidence=(_ref("entity:a1", line=31),),
+    )
+    a_violated = Assumption(
+        id=element_id("assump", "authz"),
+        category=AssumptionCategory.IDENTITY_AUTHENTICATION,
+        state=AssumptionState.CONTRADICTED_BY_EVIDENCE,
+        statement="Every endpoint checks bearer token.",
+        rationale="Accept handler omits auth verification.",
+        impact_if_false="Unauthenticated access to server.",
+        validation_guidance="Add auth middleware to accept handler.",
+        subject_ids=(proc_id,),
+        piece_ids=(piece_id,),
+        basis=Basis.VERIFIED_SEMANTIC,
+        evidence=(_ref("entity:a2", line=32),),
+    )
+    asset = Asset(
+        id=element_id("asset", "accounts"),
+        name="Account credentials",
+        held_by=(store_id, proc_id),
+        basis=Basis.DERIVED,
+        evidence=(_ref("entity:asset", line=33),),
+        asset_kind=AssetKind.CREDENTIAL_SECRET,
+        sensitivity=AssetSensitivity.RESTRICTED_SECRET,
+        cia_concerns=(SecurityProperty.CONFIDENTIALITY, SecurityProperty.INTEGRITY),
+    )
+    threat = Threat(
+        id=element_id("threat", "elev"),
+        state=ThreatState.CANDIDATE,
+        stride=Stride.ELEVATION_OF_PRIVILEGE,
+        template_id="tpl.eop",
+        title="Unauthenticated admin action",
+        question="Can an unauthenticated peer invoke privileged handlers?",
+        element_ids=(proc_id,),
+        flow_ids=(flow_ids[0],),
+        boundary_ids=(tb_id,),
+        evidence=(_ref("entity:threat", line=40),),
+        obligations=("rbac-guard",),
+        mitigation=Mitigation(MitigationState.GAP_IDENTIFIED, (_ref("entity:mit", line=41),)),
+        related_controls=({"id": "ASVS-V4.1"},),
+        priority=ThreatPriority.PRIORITY_1_IMMEDIATE,
+        precondition="Remote network reachability",
+        impact_summary="Full account compromise",
+        role_ids=(role.id,),
+        assumption_ids=(a_violated.id,),
+        asset_ids=(asset.id,),
+        piece_ids=(piece_id,),
+        crosswalk={"cwe_families": ["CWE-306"], "asvs": ["V4.1"]},
+    )
+    piece = SystemPiece(
+        id=piece_id,
+        slug="accounts-api",
+        kind=PieceKind.AUTHENTICATION,
+        name="Accounts API",
+        summary="Public ingress and account store",
+        element_ids=(proc_id, store_id),
+        flow_ids=flow_ids,
+        boundary_ids=(tb_id,),
+        entry_point_ids=(ep_id,),
+        asset_ids=(asset.id,),
+        role_ids=(role.id,),
+        assumption_ids=(a_unverified.id, a_violated.id),
+        threat_ids=(threat.id,),
+        basis=Basis.DERIVED,
+        evidence=(_ref("entity:piece", line=50),),
+    )
+
+    tm_rich = _plain({
+        **tm,
+        "roles": [role],
+        "assumptions": sorted_records((a_unverified, a_violated)),
+        "assets": [asset],
+        "pieces": [piece],
+        "threats": [threat],
+        "supplied_documents": [f"docs/security.md {HOSTILE[1]}"],
+    })
+    _ = ext_id
+    return dfd, tm_rich, result
+
+
+def test_upgraded_markdown_renders_roles_assumptions_assets_pieces_and_stride_catalog() -> None:
+    dfd, tm, result = _enriched_model()
+    md = render_markdown(dfd, tm, result)
+
+    # All cells and lines still obey strict Markdown sanitization invariants
+    rows = _rows(md)
+    assert rows and all(TABLE_CELL.fullmatch(cell) and len(cell) <= 300 for row in rows for cell in row)
+    for line in md.splitlines():
+        assert not set(line.removeprefix(">")) & set('`<>[]{}"\\%\'')
+
+    roles_sec = _rows(_section(md, "Roles and trust levels"))
+    assert roles_sec[0][:5] == ["Id", "Name", "Kind", "Trust level", "Basis"]
+    assert roles_sec[1][1:5] == ["Remote API client", "unauthenticated_external", "untrusted", "derived"]
+
+    assump_text = _section(md, "Security assumptions")
+    assert SUPPLIED_DOCUMENTS_NOTICE in assump_text
+    assump_rows = _rows(assump_text)
+    flags = {row[3] for row in assump_rows if row[0].startswith("assump:")}
+    assert "UNVERIFIED / DECLARED" in flags
+    assert "VIOLATED" in flags
+
+    assets_sec = _rows(_section(md, "Assets and security properties"))
+    assert assets_sec[1][1:5] == ["Account credentials", "credential_secret", "restricted_secret", "confidentiality, integrity"]
+
+    pieces_sec = _rows(_section(md, "Functional system pieces"))
+    assert pieces_sec[1][1:7] == ["accounts-api", "authentication", "Accounts API", "2", "2", "1"]
+
+    catalog = _rows(_section(md, "STRIDE threat catalog"))
+    assert catalog[0][:8] == [
+        "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary", "Mitigation state", "Mitigation summary"
+    ]
+    assert catalog[1][1:7] == [
+        "elevation_of_privilege",
+        "priority_1_immediate",
+        "Unauthenticated admin action",
+        "Remote network reachability",
+        "Full account compromise",
+        "gap_identified",
+    ]
+    assert "ASVS-V4.1" in catalog[1][7] and "rbac-guard" in catalog[1][7]
+    assert "CWE-306" in catalog[1][8] and "V4.1" in catalog[1][8]
+
+
+def test_render_piece_markdown_piece_mermaid_and_dot_views() -> None:
+    dfd, tm, result = _enriched_model()
+
+    piece_mds = render_piece_markdown(dfd, tm, result)
+    assert list(piece_mds) == ["pieces/accounts-api.md"]
+    pmd = piece_mds["pieces/accounts-api.md"]
+    assert pmd.startswith("# Functional piece accounts-api\n")
+    for heading in (
+        "Piece summary", "Elements", "Trust boundaries", "Flows", "Entry points",
+        "Roles and trust levels", "Security assumptions", "Assets and security properties", "STRIDE threats",
+    ):
+        assert f"\n## {heading}\n" in pmd
+
+    piece_mmds = render_piece_mermaid(dfd, tm, Limits())
+    assert list(piece_mmds) == ["pieces/accounts-api.mmd"]
+    assert "flowchart LR" in piece_mmds["pieces/accounts-api.mmd"]
+    assert piece_mmds["pieces/accounts-api.mmd"].count("-->") == 2
+
+    # Bounded piece mermaid notes omitted elements cleanly
+    bounded_mmd = render_piece_mermaid(dfd, tm, Limits(max_render_nodes=2))["pieces/accounts-api.mmd"]
+    assert "1 elements are not rendered: max_render_nodes 2 was reached" in bounded_mmd
+
+    # Graphviz DOT system + piece views with distinct shapes and adversarial escaping
+    dots = render_dot(dfd, tm, Limits())
+    assert sorted(dots) == ["dfd.dot", "pieces/accounts-api.dot"]
+    sys_dot = dots["dfd.dot"]
+    assert "digraph G {" in sys_dot
+    assert "subgraph cluster_tb_" in sys_dot
+    assert 'shape="box", style="rounded"' in sys_dot
+    assert 'shape="cylinder"' in sys_dot
+    assert 'shape="rect"' in sys_dot
+
+    hostile_dfd, hostile_tm, _ = _model(HOSTILE)
+    hostile_dot = render_dot(hostile_dfd, hostile_tm, Limits(max_render_nodes=2))["dfd.dot"]
+    assert "<script>" not in hostile_dot and "click A" in hostile_dot
+    assert "1 elements are not rendered: max_render_nodes 2 was reached" in hostile_dot
+    for line in hostile_dot.splitlines():
+        assert "\r" not in line and '"];' not in line.split('label="')[-1][:-2]

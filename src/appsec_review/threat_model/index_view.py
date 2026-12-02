@@ -66,17 +66,19 @@ import sqlite3
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
+from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.store import accepted_handoff, handoff_manifests, open_shard
 from appsec_review.runtime.consume import UpstreamIntegrityError
 from appsec_review.runtime.datasets import shard_owner
-from appsec_review.runtime.inputs import producer_contract
+from appsec_review.runtime.inputs import input_file, producer_contract
 from appsec_review.runtime.selection import resolved_job_is_enabled
+from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
 from appsec_review.threat_model.view import InputStatus, Page
 
-DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
+BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
     ("job_target_catalog", "source_files"),
@@ -87,8 +89,29 @@ DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_code_graph_index", "code_graph_facts"),
     ("job_tree_sitter_ast", "tree_sitter_ast"),
     ("job_review_prioritization", "priority_items"),
+    ("job_cpp_symbol_index", "clangd_symbols"),
+    ("job_svf_alias_analysis", "svf_alias_sets"),
+    ("job_binary_evidence_indexing", "binary_functions"),
 )
+DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
+    ("job_target_catalog", "declaration_symbols"),
+    ("job_target_catalog", "target_documents"),
+    ("job_dependency_intelligence", "dependency_context"),
+    ("job_dependency_intelligence", "native_spdx"),
+    ("job_security_tagging", "tag_assignments"),
+    ("job_ci_configuration_analysis", "ci_observations"),
+    ("job_ci_configuration_analysis", "ci_findings"),
+    ("job_evidence_collection", "static_tool_observations"),
+    ("job_codeql_analysis", "codeql_observations"),
+    ("job_clang_static_analysis", "clang_static_observations"),
+    ("job_cpp_compiled_analysis", "infer_observations"),
+    ("job_owasp_control_assessment", "owasp_workbench"),
+    ("job_owasp_control_assessment", "owasp_control_gaps"),
+)
+DECLARED_INPUTS: tuple[tuple[str, str], ...] = BASE_DECLARED_INPUTS + DECLARATION_INPUTS
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
+OWASP_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
+OWASP_SHARD_SCHEMA = "appsec-review/owasp-index-shard/1"
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _ASCII_TOKEN = re.compile(r"[A-Za-z0-9]")
@@ -107,12 +130,20 @@ _CALLS_SCAN = f"{_ENTITIES} WHERE {_CALL} ORDER BY e.identity LIMIT ?"
 
 @dataclass(frozen=True, slots=True)
 class _Producer:
-    """One admitted handoff with the shards its pinned dataset contract assigns to each output kind."""
+    """One admitted handoff with the shards and artifacts its pinned dataset contract owns."""
     sha256: str
     coverage_disposition: str
     gap_count: int
     artifacts: Mapping[str, str]
     owned: Mapping[str, tuple[Mapping[str, Any], ...]]
+    owned_artifacts: Mapping[str, tuple[Mapping[str, Any], ...]] = MappingProxyType({})
+
+
+def _matches_owasp_shard(path: str) -> bool:
+    if not path.startswith("data/indexes/owasp/") or not path.endswith(".json"):
+        return False
+    parts = path.split("/")
+    return len(parts) >= 5 and parts[3] not in {"manifests", "receipts"} and parts[-1] != "manifest.json"
 
 
 def _shard_id(shard: Mapping[str, Any]) -> str:
@@ -198,11 +229,31 @@ class IndexEvidenceView:
             for key in sorted(shards):
                 owner = shard_owner(declarations, key[0], key[1])
                 owned.setdefault(owner.output_kind, []).append(shards[key])
+            dedup_artifacts: list[Mapping[str, Any]] = []
+            seen_paths: set[str] = set()
+            for item in sorted(handoff["artifacts"], key=lambda raw: str(raw["path"])):
+                rel_path = str(item["path"])
+                if rel_path not in seen_paths:
+                    seen_paths.add(rel_path)
+                    dedup_artifacts.append(MappingProxyType({"path": rel_path, "sha256": str(item["sha256"])}))
+            owned_artifacts: dict[str, tuple[Mapping[str, Any], ...]] = {}
+            for decl in declarations:
+                if getattr(decl, "store", None) == "owasp":
+                    matched = tuple(item for item in dedup_artifacts if _matches_owasp_shard(str(item["path"])))
+                elif decl.artifacts:
+                    patterns = tuple(compile_glob(pattern) for pattern in decl.artifacts)
+                    matched = tuple(item for item in dedup_artifacts
+                                    if any(rx.fullmatch(str(item["path"])) for rx in patterns))
+                else:
+                    matched = ()
+                if matched:
+                    owned_artifacts[decl.output_kind] = matched
             coverage = handoff["coverage"]
             found = _Producer(
                 accepted.sha256, str(coverage["disposition"]), int(coverage["gap_count"]),
                 MappingProxyType({str(item["path"]): str(item["sha256"]) for item in handoff["artifacts"]}),
-                MappingProxyType({kind: tuple(items) for kind, items in owned.items()}))
+                MappingProxyType({kind: tuple(items) for kind, items in owned.items()}),
+                MappingProxyType(owned_artifacts))
         self._producers[producer] = found
         return found
 
@@ -246,26 +297,47 @@ class IndexEvidenceView:
         database.execute("PRAGMA query_only=ON")
         return database
 
+    def _read_artifact_json(self, found: _Producer, producer: str, output_kind: str,
+                            ref: Mapping[str, Any]) -> Any:
+        relative, digest = str(ref["path"]), str(ref["sha256"])
+        if found.artifacts.get(relative) != digest:
+            raise UpstreamIntegrityError(f"artifact is not bound to its admitted handoff: {relative}")
+        with validation_scope(self.run_root):
+            raw_path = safe_path(self.run_root, relative)
+            if not raw_path.is_file() or raw_path.is_symlink() \
+                    or observed_digest(self.run_root, raw_path) != digest:
+                raise UpstreamIntegrityError(f"artifact bytes changed after acceptance: {relative}")
+            opened = input_file(self.run_root, producer, output_kind, ref)
+            expected = str(opened.identity["sha256"])
+            actual = file_sha256(opened.path) if opened.replaced else observed_digest(self.run_root, opened.path)
+            if not opened.path.is_file() or opened.path.is_symlink() or actual != expected:
+                raise UpstreamIntegrityError(f"artifact bytes changed after acceptance: {relative}")
+            try:
+                text = opened.path.read_text(encoding="utf-8")
+                return _clean(json.loads(text, parse_constant=lambda _name: None))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise UpstreamIntegrityError(f"malformed JSON artifact {relative}: {exc}") from exc
+
     # -- EvidenceView ----------------------------------------------------------------------------
 
     def input_status(self, producer: str, output_kind: str) -> InputStatus:
         """State of one declared input.
 
         ``absent``: the attempt admitted no handoff of the producer. ``disabled``: no handoff, or a
-        handoff that published no shard of the output kind, and the run's frozen
+        handoff that published no shard or owned artifact of the output kind, and the run's frozen
         ``data/configuration/resolved.json`` sets the producer's ``settings.enabled`` to false (the
         rule of ``runtime.selection.resolved_job_is_enabled``); when that file is missing or
         unreadable the answer is ``absent``/``empty``, never a guess. ``empty``: handoff admitted,
-        no shard owned by the output kind. ``partial``: the handoff's ``coverage.disposition`` is
-        not ``complete`` or its ``coverage.gap_count`` (the count joined from its outcomes) is not
-        zero. ``not_registered`` is never returned: a handler cannot tell an unregistered producer
-        from an unsupplied one without the job registry.
+        no shard or artifact owned by the output kind. ``partial``: the handoff's
+        ``coverage.disposition`` is not ``complete`` or its ``coverage.gap_count`` (the count joined
+        from its outcomes) is not zero. ``not_registered`` is never returned: a handler cannot tell
+        an unregistered producer from an unsupplied one without the job registry.
         """
         self._declared(producer, output_kind)
         found = self._producer(producer)
         if found is None:
             return InputStatus(InputState.DISABLED if self._disabled(producer) else InputState.ABSENT)
-        if not found.owned.get(output_kind):
+        if not (found.owned.get(output_kind) or found.owned_artifacts.get(output_kind)):
             state = InputState.DISABLED if self._disabled(producer) else InputState.EMPTY
         elif found.coverage_disposition != "complete" or found.gap_count:
             state = InputState.PARTIAL
@@ -334,6 +406,71 @@ class IndexEvidenceView:
                     records.append(record)
         page = self._page(records, bound)
         return Page(page.records, page.truncated or overflow)
+
+    def owasp_records(self, family: str, *, limit: int) -> Page:
+        """Records from ``job_owasp_control_assessment/owasp_workbench`` shards of ``family``."""
+        self._declared(*OWASP_INPUT)
+        bound = self._limit(limit)
+        if not isinstance(family, str) or not family:
+            return Page()
+        found = self._producer(OWASP_INPUT[0])
+        if found is None:
+            return Page()
+        prefix = f"data/indexes/owasp/{family}/"
+        refs = [ref for ref in found.owned_artifacts.get(OWASP_INPUT[1], ())
+                if str(ref["path"]).startswith(prefix) and str(ref["path"]).endswith(".json")]
+        records: list[EvidenceRecord] = []
+        for ref in refs:
+            doc = self._read_artifact_json(found, *OWASP_INPUT, ref)
+            raw_records = doc.get("records") if isinstance(doc, Mapping) else None
+            if not isinstance(doc, Mapping) or doc.get("schema") != OWASP_SHARD_SCHEMA \
+                    or doc.get("family") != family or (raw_records is not None and not isinstance(raw_records, list)):
+                raise UpstreamIntegrityError(
+                    f"malformed OWASP index shard {ref['path']}: expected {OWASP_SHARD_SCHEMA} family={family}")
+            publication = Publication(OWASP_INPUT[0], OWASP_INPUT[1], "owasp", family, str(ref["sha256"]))
+            for idx, item in enumerate(raw_records or ()):
+                if not isinstance(item, Mapping):
+                    continue
+                rec_name = str(
+                    item.get("id") or item.get("control_id") or item.get("work_item_id")
+                    or item.get("component_id") or item.get("row_id") or item.get("package_id")
+                    or item.get("control_identity") or f"{ref['path']}#{idx}"
+                )
+                records.append(EvidenceRecord(
+                    entity_id=str(ref["path"]),
+                    entity_kind=f"owasp_{family}",
+                    name=rec_name,
+                    payload=item,
+                    publication=publication,
+                ))
+        ordered = sorted(records, key=lambda item: (item.entity_id, item.name, item.publication.sha256))
+        return Page(tuple(ordered[:bound]), len(ordered) > bound)
+
+    def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
+        """Artifact-level JSON records owned by ``(producer, output_kind)`` in ``entity_id`` order."""
+        self._declared(producer, output_kind)
+        bound = self._limit(limit)
+        found = self._producer(producer)
+        if found is None:
+            return Page()
+        records: list[EvidenceRecord] = []
+        for ref in found.owned_artifacts.get(output_kind, ()):
+            decoded = self._read_artifact_json(found, producer, output_kind, ref)
+            if isinstance(decoded, Mapping):
+                payload: dict[str, Any] = dict(decoded)
+            elif isinstance(decoded, list):
+                payload = {"items": decoded}
+            else:
+                payload = {"value": decoded}
+            rel_path = str(ref["path"])
+            records.append(EvidenceRecord(
+                entity_id=rel_path,
+                entity_kind=output_kind,
+                name=Path(rel_path).name,
+                payload=payload,
+                publication=Publication(producer, output_kind, None, None, str(ref["sha256"])),
+            ))
+        return self._page(records, bound)
 
     # -- citation resolver -----------------------------------------------------------------------
 

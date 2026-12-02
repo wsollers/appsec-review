@@ -34,20 +34,34 @@ from .html import render_html
 from .latex import render_latex
 from .loader import Selection, load_document
 from .model import Document
+from .threat_model_report import (
+    BuiltThreatModelReport,
+    ISSUE_TABLE_HEADERS,
+    PieceReportView,
+    build_threat_model_report,
+    render_threat_model_html,
+    render_threat_model_latex,
+    render_threat_model_markdown,
+    write_threat_model_diagram_files,
+)
 from .tokens import Limits
 
 __all__ = [
+    "BuiltThreatModelReport",
     "CANDIDATE_IDS",
     "CANDIDATE_LABELS",
     "CANDIDATE_SUBTITLES",
     "CANDIDATE_TITLES",
     "Document",
+    "ISSUE_TABLE_HEADERS",
     "Limits",
+    "PieceReportView",
     "RenderedExecutiveCandidate",
     "ReportDocument",
     "Selection",
     "build_detailed_finding_report",
     "build_executive_candidate_document",
+    "build_threat_model_report",
     "load_document",
     "normalize_candidate_id",
     "render_executive_candidate_html",
@@ -59,5 +73,9 @@ __all__ = [
     "render_executive_candidates",
     "render_html",
     "render_latex",
+    "render_threat_model_html",
+    "render_threat_model_latex",
+    "render_threat_model_markdown",
     "write_defect_diagram_files",
+    "write_threat_model_diagram_files",
 ]

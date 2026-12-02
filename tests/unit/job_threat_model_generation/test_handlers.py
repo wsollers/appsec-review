@@ -19,8 +19,8 @@ from appsec_review.jobs.job_threat_model_generation import JOB_ID, build_job
 from appsec_review.jobs.job_threat_model_generation.datasets import ARTIFACT_DIRECTORY, CONTRACT, PRODUCER_DATASETS
 from appsec_review.jobs.job_threat_model_generation import job as tm_job
 from appsec_review.jobs.job_threat_model_generation.job import (
-    ASSEMBLY, DEPLOYMENT_GAP, INTERACTIONS, LOAD, PUBLISH, RENDER, RESOLVE, STRUCTURE, THREATS,
-    ThreatModelGenerationFailed,
+    ASSEMBLY, DECLARATIONS, DEPLOYMENT_GAP, EXPORT_DIRECTORY, INTERACTIONS, LOAD, PIECES, PUBLISH, RENDER, RESOLVE,
+    STRUCTURE, THREATS, ThreatModelGenerationFailed,
 )
 from appsec_review.observability import EventLog
 from appsec_review.retrieval import (
@@ -66,13 +66,18 @@ def _no_disk_flush(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "fsync", lambda descriptor: None)
 
 
-def _job_config(*, max_render_nodes: int | None = None) -> JobConfig:
+def _job_config(*, max_render_nodes: int | None = None, overrides: Mapping[str, Any] | None = None) -> JobConfig:
+    from appsec_review.config.loader import parse_threat_model_settings
+
     base = load_config(ROOT / "appsec-review.toml").jobs[JOB_ID]
     settings = dict(base.settings)
     settings["enabled"] = True
     if max_render_nodes is not None:
         settings["max_render_nodes"] = max_render_nodes
-    return replace(base, settings=settings)
+    if overrides:
+        settings.update(overrides)
+    typed = parse_threat_model_settings(settings)
+    return replace(base, settings=settings, typed_settings=typed)
 
 
 def _entity(kind: EntityKind, key: str, payload: Mapping[str, Any] | None = None, *, name: str | None = None,
@@ -119,7 +124,7 @@ class SyntheticAttempt:
     """Minimal synthetic run directory + JobContext with zero JobRunner involvement."""
 
     def __init__(self, tmp_path: Path, *, repo_root: Path = ROOT, snapshot: str | None = SNAPSHOT,
-                 max_render_nodes: int | None = None) -> None:
+                 max_render_nodes: int | None = None, overrides: Mapping[str, Any] | None = None) -> None:
         self.repo_root = repo_root
         self.run_root = tmp_path / "runs" / RUN_ID
         self.attempt_root = self.run_root / "data" / "jobs" / JOB_ID / "attempts" / ATTEMPT_ID
@@ -127,7 +132,7 @@ class SyntheticAttempt:
         self.pins: dict[str, str] = {}
         self._shard_seq = 0
         self._snapshot = snapshot
-        self._job_config = _job_config(max_render_nodes=max_render_nodes)
+        self._job_config = _job_config(max_render_nodes=max_render_nodes, overrides=overrides)
 
     def shard(self, producer: str, index: str, shard_id: str, entities: Sequence[EntityRecord] = ()) -> IndexIdentity:
         self._shard_seq += 1
@@ -161,6 +166,32 @@ class SyntheticAttempt:
             "source_fingerprint": SNAPSHOT,
             "outputs": outputs,
             "artifacts": [artifact_ref(self.run_root, self.run_root / item.relative_path) for item in shards],
+        })
+        digest = file_sha256(handoff)
+        atomic_json(self.run_root / "data" / "jobs" / producer / "latest.json", {
+            "handoff_path": handoff.relative_to(self.run_root).as_posix(),
+            "handoff_sha256": digest,
+        })
+        self.pins[producer] = digest
+        return digest
+
+    def accept_artifacts(self, producer: str, paths: Sequence[Path], *, unit: str = "publication.publish",
+                         attempt_id: str = "attempt_0001") -> str:
+        from appsec_review.runtime.registry import builtin_registry
+        datasets = builtin_registry().build(producer).datasets
+        attempt = self.run_root / "data" / "jobs" / producer / "attempts" / attempt_id
+        atomic_json(attempt / "claim.json", {
+            "worker_protocol": WORKER_PROTOCOL,
+            "dataset_contract": dataset_contract(
+                producer, sorted({*(item.step for item in datasets), unit.split(".")[0]}), datasets,
+            ),
+        })
+        handoff = attempt / "handoff.json"
+        write_fixture_handoff(self.run_root, handoff, {
+            "job_id": producer,
+            "source_fingerprint": SNAPSHOT,
+            "outputs": {unit: {"terminal_status": "SUCCEEDED"}},
+            "artifacts": [artifact_ref(self.run_root, item) for item in paths],
         })
         digest = file_sha256(handoff)
         atomic_json(self.run_root / "data" / "jobs" / producer / "latest.json", {
@@ -227,15 +258,15 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     }
 
     job = build_job()
-    execution = job.handler(attempt.job_context())
+    ctx = attempt.job_context()
+    execution = job.handler(ctx)
     outputs = execution["outputs"]
-    assert set(outputs) == {LOAD, STRUCTURE, INTERACTIONS, ASSEMBLY, THREATS, RESOLVE, RENDER, PUBLISH}
+    assert set(outputs) == {
+        LOAD, STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS, RESOLVE, RENDER, PUBLISH,
+    }
     assert outputs[PUBLISH]["terminal_status"] == "SUCCEEDED" and outputs[PUBLISH]["gaps"] == []
     assert outputs[RENDER]["terminal_status"] == "SUCCEEDED" and outputs[RENDER]["gaps"] == []
-    assert outputs[LOAD]["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert [gap["reason"] for gap in outputs[LOAD]["gaps"] if gap["scope_id"] == "job_deployment_inventory"] == [
-        DEPLOYMENT_GAP
-    ]
+    assert outputs[LOAD]["terminal_status"] == "SUCCEEDED" and outputs[LOAD]["gaps"] == []
 
     all_unit_gaps = [gap for uid, out in outputs.items() for gap in out["gaps"]]
     assert all(gap["schema"] == GAP_SCHEMA for gap in all_unit_gaps)
@@ -254,6 +285,37 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         JOB_ID, AUTHORITY, False,
     )
     assert dfd["origin"]["reference_data"] == dict(load_reference(ROOT).sha256s)
+    assert dfd["origin"]["settings_sha256"] == ctx.config.typed_settings.settings_sha256
+    assert len(model["roles"]) >= 2 and len(model["assumptions"]) >= 3
+    assert any(not t["flow_ids"] for t in model["threats"])
+
+    tm7_path = base / EXPORT_DIRECTORY / "threat-model.tm7"
+    otm_path = base / EXPORT_DIRECTORY / "threat-model.otm.json"
+    sarif_path = base / EXPORT_DIRECTORY / "threat-model.sarif.json"
+    svg_path = base / "views" / "dfd.svg"
+    dot_path = base / "views" / "dfd.dot"
+    assert tm7_path.is_file() and "<ThreatModel" in tm7_path.read_text(encoding="utf-8")
+    otm_doc = json.loads(otm_path.read_bytes())
+    assert otm_doc["otmVersion"] == "0.2.0" and otm_doc["threats"]
+    sarif_doc = json.loads(sarif_path.read_bytes())
+    assert sarif_doc["version"] == "2.1.0" and len(sarif_doc["runs"][0]["results"]) == len(model["threats"])
+    assert svg_path.is_file() and "<svg" in svg_path.read_text(encoding="utf-8")
+    assert dot_path.is_file() and "digraph" in dot_path.read_text(encoding="utf-8")
+    assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.tm7"]["sha256"] == file_sha256(tm7_path)
+    assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.otm.json"]["sha256"] == file_sha256(otm_path)
+    assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.sarif.json"]["sha256"] == file_sha256(sarif_path)
+
+    assert model["pieces"] and result["counts"]["pieces"] == len(model["pieces"])
+    for piece_summary in model["pieces"]:
+        slug = piece_summary["slug"]
+        p_dir = base / "pieces" / slug
+        p_dfd = json.loads((p_dir / "dfd.json").read_bytes())
+        p_model = json.loads((p_dir / "threat-model.json").read_bytes())
+        p_ev = json.loads((p_dir / "evidence.json").read_bytes())
+        p_res = json.loads((p_dir / "result.json").read_bytes())
+        validate_documents(p_dfd, p_model, p_ev, p_res)
+        assert (base / "views" / "pieces" / f"{slug}.svg").is_file()
+        assert (base / "views" / "pieces" / f"{slug}.md").is_file()
 
     ledger = {(row["producer"], row["output_kind"]): row["state"] for row in result["input_ledger"]}
     assert set(ledger) == set(DECLARED_INPUTS) | {("job_deployment_inventory", "deployment_inventory")}
@@ -280,7 +342,34 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         p.relative_to(attempt.run_root).as_posix(): file_sha256(p)
         for p in sorted((attempt.run_root / "data" / "indices").rglob("*")) if p.is_file()
     }
-    assert after_indices == before_indices
+    added_indices = sorted(set(after_indices) - set(before_indices))
+    assert all(after_indices[k] == v for k, v in before_indices.items())
+    manifest_ref = outputs[PUBLISH]["index_manifest"]
+    shard_identity = outputs[PUBLISH]["index_identity"]
+    assert added_indices == sorted([manifest_ref["path"], shard_identity["relative_path"]])
+    assert shard_identity["shard_id"] == "threat-model-stride"
+    assert shard_identity["name"] == "observations"
+    assert shard_owner(job.datasets, "observations", shard_identity["shard_id"]).output_kind == "threat_model_observations"
+
+    import sqlite3
+    from appsec_review.retrieval.index import load_verified_manifest
+    verified_doc, _ = load_verified_manifest(
+        attempt.run_root,
+        attempt.run_root / manifest_ref["path"],
+        manifest_ref["sha256"],
+    )
+    assert any(item["shard_id"] == "threat-model-stride" for item in verified_doc["indexes"])
+    with sqlite3.connect(attempt.run_root / shard_identity["relative_path"]) as conn:
+        obs_rows = conn.execute(
+            "SELECT payload_json FROM entities WHERE kind = ?",
+            (EntityKind.TOOL_OBSERVATION.value,),
+        ).fetchall()
+    assert len(obs_rows) == len(model["threats"]) == outputs[PUBLISH]["counts"]["observations_indexed"]
+    for (raw_payload,) in obs_rows:
+        parsed_payload = json.loads(raw_payload)
+        assert parsed_payload["scanner"] == "threat-model-stride"
+        assert parsed_payload["authority"] == "routing_context"
+        assert parsed_payload["common"]["payload_schema"] == "appsec-review/threat-model-observation/1"
 
 
 def test_render_truncation_and_redacted_build_points_report_structured_gaps(tmp_path: Path) -> None:
@@ -346,6 +435,7 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
     load_out = handlers[LOAD](attempt.unit_context(LOAD))
     structure_out = handlers[STRUCTURE](attempt.unit_context(STRUCTURE, {LOAD: load_out}))
     interactions_out = handlers[INTERACTIONS](attempt.unit_context(INTERACTIONS, {LOAD: load_out}))
+    declarations_out = handlers[DECLARATIONS](attempt.unit_context(DECLARATIONS, {LOAD: load_out}))
 
     outside = attempt.run_root / "outside.json"
     outside.write_bytes(b"{}")
@@ -356,7 +446,7 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
     }}
     with pytest.raises(ThreatModelGenerationFailed, match="not owned by this attempt"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
-            LOAD: load_out, STRUCTURE: foreign_out, INTERACTIONS: interactions_out,
+            LOAD: load_out, STRUCTURE: foreign_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
         }))
 
     work_path = attempt.run_root / structure_out["artifact"]["path"]
@@ -364,7 +454,7 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
     work_path.write_bytes(original_bytes + b" ")
     with pytest.raises(ThreatModelGenerationFailed, match="changed after it was written"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
-            LOAD: load_out, STRUCTURE: structure_out, INTERACTIONS: interactions_out,
+            LOAD: load_out, STRUCTURE: structure_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
         }))
 
     bad_json_bytes = b"{not-json"
@@ -376,7 +466,7 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
     }}
     with pytest.raises(ThreatModelGenerationFailed, match="not valid JSON"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
-            LOAD: load_out, STRUCTURE: bad_json_out, INTERACTIONS: interactions_out,
+            LOAD: load_out, STRUCTURE: bad_json_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
         }))
 
     bad_schema_bytes = b'{"unexpected": 1}'
@@ -388,7 +478,7 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
     }}
     with pytest.raises(ThreatModelGenerationFailed, match="working record of facts.structure is invalid"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
-            LOAD: load_out, STRUCTURE: bad_schema_out, INTERACTIONS: interactions_out,
+            LOAD: load_out, STRUCTURE: bad_schema_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
         }))
 
     work_path.write_bytes(original_bytes)
@@ -401,7 +491,7 @@ def test_publish_and_upstream_integrity_guards_fail_closed(tmp_path: Path, monke
     shard = attempt.accept_syntax()
 
     outputs: dict[str, Mapping[str, Any]] = {}
-    for unit_id in (LOAD, STRUCTURE, INTERACTIONS, ASSEMBLY, THREATS, RESOLVE, RENDER):
+    for unit_id in (LOAD, STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS, RESOLVE, RENDER):
         outputs[unit_id] = handlers[unit_id](attempt.unit_context(unit_id, outputs))
 
     mmd_identity = dict(outputs[RENDER]["views"]["dfd.mmd"])
@@ -423,6 +513,26 @@ def test_publish_and_upstream_integrity_guards_fail_closed(tmp_path: Path, monke
     with pytest.raises(ThreatModelGenerationFailed, match="generated views differ from a fresh render"):
         handlers[PUBLISH](attempt.unit_context(PUBLISH, {**outputs, RENDER: drifted_render}))
     mmd_path.write_bytes(original_mmd)
+
+    tm7_identity = dict(outputs[RENDER]["exports"]["threat-model.tm7"])
+    tm7_path = attempt.run_root / tm7_identity["path"]
+    original_tm7 = tm7_path.read_bytes()
+    tampered_tm7 = original_tm7 + b"<!-- drift -->\n"
+    tm7_path.write_bytes(tampered_tm7)
+    drifted_exports = {
+        **outputs[RENDER],
+        "exports": {
+            **outputs[RENDER]["exports"],
+            "threat-model.tm7": {
+                "path": tm7_identity["path"],
+                "sha256": hashlib.sha256(tampered_tm7).hexdigest(),
+                "size_bytes": len(tampered_tm7),
+            },
+        },
+    }
+    with pytest.raises(ThreatModelGenerationFailed, match="generated exports differ from a fresh render"):
+        handlers[PUBLISH](attempt.unit_context(PUBLISH, {**outputs, RENDER: drifted_exports}))
+    tm7_path.write_bytes(original_tm7)
 
     real_documents = tm_job._documents
     calls = 0
@@ -458,3 +568,77 @@ def test_publish_and_upstream_integrity_guards_fail_closed(tmp_path: Path, monke
     shard_path.write_bytes(shard_path.read_bytes() + b"\0")
     with pytest.raises(ValueError, match="integrity"):
         handlers[INTERACTIONS](attempt.unit_context(INTERACTIONS, {LOAD: outputs[LOAD]}))
+
+
+def test_tunable_switches_deployment_requirement_and_declarations_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    req_attempt = SyntheticAttempt(
+        tmp_path / "req_deploy",
+        overrides={
+            "require_deployment_inventory": True,
+            "emit_tm7": False,
+            "emit_otm": False,
+            "emit_sarif": False,
+            "emit_svg": False,
+            "emit_piece_models": False,
+            "emit_element_stride_threats": False,
+        },
+    )
+    digest = hashlib.sha256(SERVER_C).hexdigest()
+    loc = SourceLocation(SNAPSHOT, "server.c", digest, 0, 10, 1, 1, 1, 11, {}, "unit", 1.0)
+    secret_entity = _entity(
+        EntityKind.SYMBOL,
+        "sym:admin_token",
+        {"symbol": "verify_admin_session_token"},
+        name="verify_admin_session_token",
+        location=loc,
+    )
+    req_attempt.accept(CATALOG, [
+        req_attempt.shard(CATALOG, "analysis", "default", [secret_entity]),
+        req_attempt.shard(CATALOG, "build", "default", [_build_unit()]),
+        req_attempt.shard(CATALOG, "components", "default", ()),
+        req_attempt.shard(CATALOG, "documents", "default", ()),
+        req_attempt.shard(CATALOG, "source", "default", ()),
+    ])
+    req_attempt.accept_syntax()
+    owasp_shard_path = req_attempt.run_root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(owasp_shard_path, {
+        "schema": "appsec-review/owasp-index-shard/1",
+        "family": "control-result",
+        "target_snapshot": SNAPSHOT,
+        "records": [{
+            "id": "cr-v2",
+            "control_id": "ASVS-V2.1.1",
+            "outcome": "pass",
+            "summary": "Authentication enforced on network ingress",
+        }],
+    })
+    req_attempt.accept_artifacts("job_owasp_control_assessment", [owasp_shard_path])
+
+    job = build_job()
+    outputs = job.handler(req_attempt.job_context())["outputs"]
+    assert outputs[LOAD]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert [gap["reason"] for gap in outputs[LOAD]["gaps"] if gap["scope_id"] == "job_deployment_inventory"] == [
+        DEPLOYMENT_GAP,
+    ]
+    base = req_attempt.attempt_root / ARTIFACT_DIRECTORY
+    dfd = json.loads((base / "dfd.json").read_bytes())
+    model = json.loads((base / "threat-model.json").read_bytes())
+    result = json.loads((base / "result.json").read_bytes())
+    assert model["pieces"] == [] and result["counts"]["pieces"] == 0
+    assert not any(key.startswith(f"{EXPORT_DIRECTORY}/") for key in result["artifacts"])
+    assert "views/dfd.svg" not in result["artifacts"]
+    assert all(t["flow_ids"] for t in model["threats"])
+    assert any(a["asset_kind"] == "session_token" for a in model["assets"])
+    assert any(r["kind"] == "privileged_administrator" for r in model["roles"])
+    assert any(t["mitigation"]["state"] in {"evidence_found", "partially_mitigated"} for t in model["threats"])
+
+    handlers = {u.unit_id: u.handler for u in job.units}
+    tiny_unit_ctx = req_attempt.unit_context(PUBLISH, outputs)
+    tiny_limits = replace(tiny_unit_ctx.job.config.typed_settings.limits, max_core_bundle_kb=64)
+    object.__setattr__(tiny_limits, "max_core_bundle_kb", 1)
+    with monkeypatch.context() as mp:
+        mp.setattr(type(tiny_unit_ctx.job.config.typed_settings), "limits", property(lambda _self: tiny_limits))
+        with pytest.raises(ThreatModelGenerationFailed, match="exceeds max_core_bundle_kb"):
+            handlers[PUBLISH](tiny_unit_ctx)

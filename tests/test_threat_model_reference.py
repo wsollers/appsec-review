@@ -13,14 +13,14 @@ from appsec_review.graph.contract import ATTACKER_REACHABLE_SOURCES, SinkClass, 
 from appsec_review.jobs.job_review_prioritization import rules, scoring
 from appsec_review.observability.findings.contracts import AttackerPosition
 from appsec_review.threat_model import contract
-from appsec_review.threat_model.contract import BoundaryKind, Interaction, Origin, Stride
+from appsec_review.threat_model.contract import BoundaryKind, ElementKind, Interaction, Origin, PieceKind, Stride
 from appsec_review.threat_model.reference import (
-    CROSSWALK_FILE, INTERACTION_CATALOG_FILE, REFERENCE_DIRECTORY, SHA256_KEYS, THREAT_TEMPLATES_FILE, BoundaryRule,
-    Reference, Template, load_reference, load_reference_from,
+    CROSSWALK_FILE, ElementTemplate, FUNCTIONAL_PIECES_FILE, INTERACTION_CATALOG_FILE, PieceRule, REFERENCE_DIRECTORY,
+    SHA256_KEYS, THREAT_TEMPLATES_FILE, BoundaryRule, Reference, Template, load_reference, load_reference_from,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = (INTERACTION_CATALOG_FILE, THREAT_TEMPLATES_FILE, CROSSWALK_FILE)
+FILES = (INTERACTION_CATALOG_FILE, THREAT_TEMPLATES_FILE, CROSSWALK_FILE, FUNCTIONAL_PIECES_FILE)
 TARGET_WORDS = ("appsec-multi-vuln", "civ", "ddnet", "freeciv", "multivuln", "northwinds")
 ASSERTING_PHRASES = ("critical", "high risk", "is vulnerable", "severity")
 OWASP_CATALOGS = {  # crosswalk key -> (pinned catalog file, record id -> chapter, group or entry id)
@@ -50,8 +50,8 @@ def _copy(tmp_path: Path) -> Path:
 def test_reference_files_validate_and_hash_deterministically() -> None:
     first, again = _reference(), _reference()
     assert first == again
-    assert set(first.sha256s) == set(SHA256_KEYS) == {"interaction_catalog_sha256", "threat_templates_sha256",
-                                                      "crosswalk_sha256"}
+    assert set(first.sha256s) == set(SHA256_KEYS) == {
+        "interaction_catalog_sha256", "threat_templates_sha256", "crosswalk_sha256", "functional_pieces_sha256"}
     for key, name in SHA256_KEYS.items():
         assert first.sha256s[key] == hashlib.sha256((ROOT / REFERENCE_DIRECTORY / name).read_bytes()).hexdigest()
     origin = Origin("run", "attempt", "snapshot", first.sha256s)
@@ -59,6 +59,7 @@ def test_reference_files_validate_and_hash_deterministically() -> None:
     assert _document(INTERACTION_CATALOG_FILE)["schema"] == contract.INTERACTION_CATALOG_SCHEMA
     assert _document(THREAT_TEMPLATES_FILE)["schema"] == contract.THREAT_TEMPLATES_SCHEMA
     assert _document(CROSSWALK_FILE)["schema"] == contract.CROSSWALK_SCHEMA
+    assert _document(FUNCTIONAL_PIECES_FILE)["schema"] == contract.FUNCTIONAL_PIECES_SCHEMA
     assert set(first.versions) == set(FILES) and all(value >= 1 for value in first.versions.values())
 
 
@@ -71,6 +72,7 @@ def test_a_modified_copy_loads_and_changes_only_its_own_digest(tmp_path: Path) -
     assert changed["crosswalk_sha256"] != original["crosswalk_sha256"]
     assert changed["interaction_catalog_sha256"] == original["interaction_catalog_sha256"]
     assert changed["threat_templates_sha256"] == original["threat_templates_sha256"]
+    assert changed["functional_pieces_sha256"] == original["functional_pieces_sha256"]
 
 
 def _set(path: tuple[Any, ...], value: Any) -> Callable[[dict], None]:
@@ -97,7 +99,7 @@ def _repeat(key: str) -> Callable[[dict], None]:
     return mutate
 
 
-C, T, X = INTERACTION_CATALOG_FILE, THREAT_TEMPLATES_FILE, CROSSWALK_FILE
+C, T, X, P = INTERACTION_CATALOG_FILE, THREAT_TEMPLATES_FILE, CROSSWALK_FILE, FUNCTIONAL_PIECES_FILE
 REJECTED: dict[str, tuple[str, Callable[[dict], None], str]] = {
     "catalog-boundary-kind": (C, _set(("boundary_for", "file_read", "boundary_kind"), "moat"), "boundary_kind"),
     "catalog-callee-key": (C, _set(("callees", 0, "note"), "x"), r"callees\[0\]"),
@@ -123,7 +125,14 @@ REJECTED: dict[str, tuple[str, Callable[[dict], None], str]] = {
     "crosswalk-row-missing": (X, _drop(("templates", "code-load-origin")), "without a crosswalk row"),
     "crosswalk-template": (X, _set(("templates", "no-such-template"), {}), "unknown template ids"),
     "crosswalk-top-key": (X, _set(("extra",), 1), "unknown keys"),
+    "pieces-dup-slug": (P, _set(("pieces", 1, "slug"), "authentication"), "repeats slug"),
+    "pieces-missing-kind": (P, _drop(("pieces", 0)), "missing piece kinds"),
+    "pieces-schema": (P, _set(("schema",), "appsec-review/functional-pieces/2"), "schema"),
+    "pieces-slug-form": (P, _set(("pieces", 0, "slug"), "Not_Kebab"), "slug"),
+    "pieces-unknown-kind": (P, _set(("pieces", 0, "kind"), "billing"), "kind"),
     "templates-boundary": (T, _set(("templates", 0, "applies_to", "boundary_kind"), "deployment_exposure"), "applies_to"),
+    "templates-element-kind": (T, _set(("element_templates", 0, "applies_to", "element_kind"), "boundary"),
+                               "element_kind"),
     "templates-evidence-kind": (T, _set(("templates", 0, "mitigation_evidence"), ["hearsay"]), "mitigation_evidence"),
     "templates-id-form": (T, _set(("templates", 0, "template_id"), "Not_Kebab"), "template_id"),
     "templates-id-repeat": (T, _repeat("templates"), "repeats the template"),
@@ -180,7 +189,14 @@ def test_every_interaction_has_at_least_one_template_or_is_listed_as_untemplated
         assert reference.templates_for(interaction, rule.boundary_kind, other) == ()
     assert sum(len(reference.templates_for(item, rule.boundary_kind, rule.direction))
                for item in Interaction if (rule := reference.boundary_for(item)) is not None) == len(reference.templates)
-    assert 25 <= len(reference.templates) <= 40
+    assert 25 <= len(reference.templates) <= 80
+    assert 12 <= len(reference.element_templates) <= 40
+    for element_kind in ElementKind:
+        found_elem = reference.element_templates_for(element_kind)
+        assert found_elem and all(isinstance(item, ElementTemplate) for item in found_elem)
+    for untemplated in reference.untemplated:
+        found_flow = reference.element_templates_for(ElementKind.DATA_STORE, untemplated)
+        assert found_flow, f"untemplated interaction {untemplated.value} has datastore element templates"
 
 
 def test_every_graph_source_and_sink_class_is_mapped() -> None:
@@ -221,11 +237,12 @@ def test_every_pinned_owasp_chapter_is_mapped_or_explicitly_unmapped() -> None:
 
 def test_crosswalk_rows_use_the_upstream_vocabularies() -> None:
     reference = _reference()
-    assert set(reference.crosswalk) == {item.template_id for item in reference.templates}
+    all_templates = (*reference.templates, *reference.element_templates)
+    assert set(reference.crosswalk) == {item.template_id for item in all_templates}
     catalog = json.loads((ROOT / "rules/codeql-graph-export/catalog.json").read_text(encoding="utf-8"))
     graph_families = {sink["cwe_family"] for language in catalog["languages"].values() for sink in language["sinks"]}
     positions = {item.value for item in AttackerPosition}
-    for template in reference.templates:
+    for template in all_templates:
         row = reference.crosswalk_for(template.template_id)
         assert set(row["cwe_families"]) <= graph_families, template.template_id
         assert row["attacker_positions"] and set(row["attacker_positions"]) <= positions
@@ -301,8 +318,20 @@ def test_dependency_names_resolve_to_the_closed_categories() -> None:
     expected = {"sqlite3": "database", "libpq": "database", "OpenSSL": "tls", "libssl-dev": "tls", "zlib": "compression",
                 "z": "compression", "liblua5.4": "scripting", "lua": "scripting", "libcurl4": "http_client",
                 "curl": "http_client", "protobuf-c": "serialization", "com.google.code.gson:gson": "serialization",
-                "axios": "http_client", "zebra": None, "luac-wrapper": None, "": None}
+                "axios": "http_client", "bcrypt": "auth", "pyjwt": "auth", "libsodium": "crypto",
+                "cryptography": "crypto", "zebra": None, "luac-wrapper": None, "": None}
     for name in sorted(expected):
         assert reference.dependency_category(name) == expected[name], name
     assert {row["category"] for row in _document(INTERACTION_CATALOG_FILE)["dependency_categories"]} == {
-        "compression", "database", "http_client", "scripting", "serialization", "tls"}
+        "auth", "compression", "crypto", "database", "http_client", "scripting", "serialization", "tls"}
+
+
+def test_functional_piece_rules_cover_all_piece_kinds_deterministically() -> None:
+    reference = _reference()
+    assert len(reference.piece_rules) == len(PieceKind)
+    assert {rule.kind for rule in reference.piece_rules} == set(PieceKind)
+    assert [rule.priority for rule in reference.piece_rules] == sorted(
+        {rule.priority for rule in reference.piece_rules})
+    for kind in PieceKind:
+        rule = reference.piece_rule_for(kind)
+        assert isinstance(rule, PieceRule) and rule.kind is kind and rule.slug and rule.name and rule.summary

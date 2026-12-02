@@ -68,7 +68,8 @@ values can differ from the base defaults; immutable revisions retain their exact
 | `job_target_catalog` | 8 | [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog) |
 | `job_test_coverage` | 5 | [test-coverage-ingestion](test-coverage-ingestion.md#tuning-and-whole-job-recovery-job_test_coverage) |
 | `job_third_party_data_sync` | 16 | [third-party-data-sync](third-party-data-sync.md#tuning-and-whole-job-recovery-job_third_party_data_sync) |
-| `job_threat_model_generation` | 11 | [threat-model-generation](threat-model-generation.md#tuning-and-whole-job-recovery-job_threat_model_generation) |
+| `job_threat_model_generation` | 32 | [threat-model-generation](threat-model-generation.md#tuning-and-whole-job-recovery-job_threat_model_generation) |
+| `job_threat_model_report` | 4 | [job_threat_model_report](job_threat_model_report.md) |
 | `job_tree_sitter_ast` | 11 | [tree-sitter-ast](tree-sitter-ast.md#tuning-and-whole-job-recovery-job_tree_sitter_ast) |
 
 ## Global controls
