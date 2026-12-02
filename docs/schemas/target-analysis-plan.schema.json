@@ -39,6 +39,9 @@
                    "availability", "artifact", "evidence"],
       "properties": {
         "schema": {"const": "appsec-review/build-environment-availability/1"},
+        "windows_msvc": {"$ref": "build-topology-refinement.schema.json#/$defs/windowsProfile",
+                         "properties": {"enabled": {"const": true}}, "required": ["enabled"],
+                         "unevaluatedProperties": false},
         "workflow": {"type": "string", "minLength": 1},
         "expected_producer": {"enum": [null, "job_build_environment_analysis"]},
         "mode": {"enum": ["EXPECTED_CURRENT", "OPTIONAL_PRIOR", "DISABLED", "NOT_RUN"]},

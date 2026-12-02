@@ -198,6 +198,23 @@ def _guard_recipe(run_root: Path, action: Mapping[str, Any], *, graph=None,
         if settings is not None and refinement["policy"] != settings:
             raise ValueError("execution selection differs from the accepted refinement")
     bound = refinement_unit(accepted_graph, refinement, action["build_unit_id"], action.get("recipe"))
+    if action.get("windows_msvc") != bound.get("windows_msvc"):
+        raise ValueError("Windows dispatch differs from its accepted project and toolchain binding")
+    if "windows_msvc" in bound:
+        settings = (configuration or {}).get("settings", configuration or {})
+        if "windows_msvc" in settings or "build_selection" in settings:
+            from dataclasses import asdict
+            from appsec_review.config.windows_msvc import parse_windows_msvc
+            from appsec_review.jobs.windows_msvc_admission import supported_variant
+            profile = parse_windows_msvc(settings.get("windows_msvc"))
+            variants = settings.get("variants", {})
+            if (profile is None or asdict(profile) != bound["windows_msvc"]["profile"] or
+                    not all(supported_variant(variants.get(key, {})) for key in ("native", action["build_unit_id"]))):
+                raise ValueError("Windows dispatch differs from the active project-build configuration")
+        if action.get("build_dependencies") or action.get("execution_owner", "job_language_build") != "job_language_build":
+            raise ValueError("Windows dispatch requires an independent language-owned build")
+        if action.get("capabilities", ["build", "binary"]) != ["build", "binary"]:
+            raise ValueError("Windows dispatch is compile-only")
     source = next(item for item in plan["build_topology"]["build_actions"]
                   if item["build_unit_id"] == action["build_unit_id"])
     for key in _SOURCE_KEYS:
@@ -231,6 +248,14 @@ def guard_action(run_root: Path, action: Mapping[str, Any], *, graph=None,
         raise ValueError("native image admission requires an immutable image identity")
     if bound["enforcement"] and image is None:
         raise ValueError("native admission requires a bound prospective or recorded immutable image")
+    if "windows_msvc" in bound:
+        from appsec_review.jobs.windows_msvc_admission import windows_image
+        expected = windows_image(bound["windows_msvc"], action["recipe"])
+        if (image != expected["image_id"] or image_value is not None and image_value != expected
+                or action.get("recipe_identity", expected["recipe_identity"]) != expected["recipe_identity"]):
+            raise ValueError("Windows executor or operational recipe differs from the accepted binding")
+    elif image_value is not None and image_value.get("executor_kind") == "windows-container":
+        raise ValueError("Windows executor lacks a matching accepted project and toolchain binding")
     metadata = refinement["profiles"]
     # A supplied immutable profile may not be rebound to another image. Missing static
     # target metadata is not a refusal: the running image is measured after capture.
@@ -249,7 +274,7 @@ def _guard_planning_action(run_root: Path, action: Mapping[str, Any], *,
     allowed = {*_SOURCE_KEYS, "action", "descriptor_package", "required_image_profile",
                "recipe", "requires_inference", "executable", "package_hints",
                "recipe_provenance", "build_dependencies", "topology_refinement",
-               "processing_facts", "build_capture_decision"}
+               "processing_facts", "build_capture_decision", "windows_msvc"}
     if set(action) - allowed:
         raise ValueError("planning action contains execution or unsupported fields")
     _guard_recipe(run_root, action, configuration=configuration, releases=releases)

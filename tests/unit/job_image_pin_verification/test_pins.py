@@ -50,6 +50,24 @@ def test_configured_pins_include_step_list_and_image_tag_pairs():
     ]
 
 
+def test_windows_image_cannot_match_a_tag_observed_on_the_linux_daemon():
+    tag = "fixture/native:local"
+    document = {"jobs": {"job_project_build": {"settings": {"windows_msvc": {
+        "enabled": True, "docker_context": "msvc-worker", "image_tag": tag, "image_id": PIN_A}}}}}
+    windows, = configured_pins([], document)
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(tuple(argv))
+        observed = PIN_B if "--context" in argv else PIN_A
+        return 0, observed.encode(), b"", False
+
+    rows = verify_pins([pin("linux", tag, PIN_A), windows], runner)
+    assert [row["status"] for row in rows] == ["matched", "mismatched"]
+    assert rows[1]["docker_context"] == "msvc-worker"
+    assert calls[1][:5] == ("docker", "--context", "msvc-worker", "image", "inspect")
+
+
 @pytest.mark.parametrize("enabled", [False, True], ids=["disabled", "enabled"])
 def test_only_enabled_codeql_selects_declared_ids_and_deduplicates_inspection(enabled):
     declaration = fixture_preinstalled()[0]

@@ -13,7 +13,7 @@ import sqlite3
 import time
 from typing import Any
 
-from appsec_review.jobs.job_language_build import load_accepted_language_build
+from appsec_review.jobs.job_language_build import load_accepted_language_build, windows
 from appsec_review.jobs.build_outcome import build_succeeded
 from appsec_review.observability.spans import count_work, expect_work, operation_phase
 from appsec_review.retrieval import (
@@ -536,7 +536,13 @@ def _validate_receipts(
             raise ArtifactIndexIntegrityError("build receipt publishes enforcement-rejected artifacts")
         native_proof = None
         native_bindings: dict[tuple[str, str], list[Mapping[str, Any]]] | None = None
-        if artifacts and status != "SUCCEEDED" and receipt.get("family", receipt.get("source_family")) == "native":
+        if artifacts and windows.is_windows(receipt):
+            # A product-only attestation admits a specific PE/PDB pair, not native TU execution.
+            try:
+                windows.validate_products(run_root, receipt, source_fingerprint)
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise ArtifactIndexIntegrityError("Windows build products lack a verified x64 PE/PDB pair") from exc
+        elif artifacts and status != "SUCCEEDED" and receipt.get("family", receipt.get("source_family")) == "native":
             from jsonschema.exceptions import ValidationError
             from appsec_review.jobs.job_project_build.enforcement import validate_enforcement
             proofs = receipt.get("enforcement")

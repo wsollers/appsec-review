@@ -30,6 +30,10 @@ The updater inspects each distinct recipe tag once. By default it includes enabl
 catalog images and configured job/reporting image references. Unreferenced manual images (such as
 retired Joern/SVF tools) are not prerequisites. A manual image explicitly referenced by configuration
 is still required; `--include-manual` also selects all enabled manual catalog images for inspection.
+The Windows-only MSVC image is an exception to manual **Linux** catalog selection:
+only an enabled [Windows profile](windows-msvc-build.md) supplies its daemon. Give its tag a
+distinct name in the shared host-pin table. Pin verification and signing all pinned images use
+the configured Windows context for that tag.
 That opt-in does not waive missing-image checks or candidate validation. Missing or uninspectable
 images refuse the entire update. The complete candidate configuration must pass the real typed loader before the host file
 is atomically replaced; configuration/catalog bytes never change. An unchanged update is idempotent.

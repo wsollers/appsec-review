@@ -146,14 +146,16 @@ def sign_image(openssl: OpenSSL, private_key_path: str | os.PathLike[str], image
     return path
 
 
-def inspect_image_id(reference: str, *, docker: str = "docker",
+def inspect_image_id(reference: str, *, docker: str = "docker", docker_context: str | None = None,
                      runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
                      timeout: float = DEFAULT_INSPECT_TIMEOUT_SECONDS) -> str:
     """Return the ``sha256:`` image ID the Docker daemon reports for ``reference``."""
     if (not isinstance(reference, str) or not reference or reference.startswith("-")
             or _REFERENCE_FORBIDDEN.search(reference)):
         raise SignatureVerificationError(f"invalid container image reference: {reference!r}")
-    command = [docker, "image", "inspect", "--format", "{{.Id}}", "--", reference]
+    from appsec_review.config.windows_msvc import windows_context
+    context = ["--context", windows_context(docker_context)] if docker_context is not None else []
+    command = [docker, *context, "image", "inspect", "--format", "{{.Id}}", "--", reference]
     try:
         completed = runner(command, stdin=subprocess.DEVNULL, capture_output=True, check=False,
                            timeout=timeout)

@@ -22,6 +22,16 @@
         "properties": {
           "build_unit_id": {"type": "string", "minLength": 1},
           "selection": {"type": "object"},
+          "windows_msvc": {
+            "type": "object", "additionalProperties": false,
+            "required": ["project", "project_sha256", "configuration", "platform", "profile"],
+            "properties": {
+              "project": {"type": "string", "minLength": 1},
+              "project_sha256": {"$ref": "#/$defs/hash"},
+              "configuration": {"const": "Release"}, "platform": {"const": "x64"},
+              "profile": {"$ref": "#/$defs/windowsProfile", "unevaluatedProperties": false}
+            }
+          },
           "recipe_digest": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
           "operations": {"type": "array", "items": {"type": "object"}},
           "enforcement": {"type": "array", "items": {"$ref": "native-target-enforcement.schema.json"}},
@@ -32,5 +42,19 @@
     "refinement_id": {"$ref": "#/$defs/hash"}
   },
   "$comment": "Runtime additionally requires exact one-to-one whole-graph coverage, source resolving facts, selected-operation equality, recipe digest equality and complete rederivation before accepted indexing.",
-  "$defs": {"hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "windowsProfile": {
+      "type": "object",
+      "required": ["docker_context", "image_tag", "image_id", "sdk_version", "toolset_version", "cl_sha256", "link_sha256"],
+      "properties": {
+        "docker_context": {"type": "string", "minLength": 1},
+        "image_tag": {"type": "string", "minLength": 1},
+        "image_id": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "sdk_version": {"type": "string", "minLength": 1},
+        "toolset_version": {"type": "string", "minLength": 1},
+        "cl_sha256": {"$ref": "#/$defs/hash"}, "link_sha256": {"$ref": "#/$defs/hash"}
+      }
+    }
+  }
 }

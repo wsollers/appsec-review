@@ -143,7 +143,7 @@ def build_job(*, runner: Runner | None = None) -> Job:
                                   failures=failures, record=identity["path"])
             message = "\n".join([
                 f"image pin verification failed: {len(failures)} of {len(results)} image pins do not "
-                "resolve on the local daemon to their pinned image; rebuild and re-pin on the host "
+                "resolve on the selected daemon to their pinned image; rebuild and re-pin on the host "
                 "(docs/operations/image-pin-verification.md) before the review can continue",
                 *lines, f"verification record: {unit.unit_root / RECORD_NAME}"])
             LOGGER.error("%s", message)
@@ -152,7 +152,8 @@ def build_job(*, runner: Runner | None = None) -> Job:
                               pin_count=len(results))
         return {"schema": VERIFICATION_SCHEMA, "artifact": identity, "pin_count": len(results),
                 "images": [{key: item[key] for key in ("source", "tag", "image_id", "resolved_image_id",
-                                                       "status")} for item in results]}
+                                                       "status", "docker_context") if key in item}
+                           for item in results]}
 
     def publish_handoff(unit: UnitContext) -> Mapping[str, Any]:
         verified = unit.output("verification.inspect_images")

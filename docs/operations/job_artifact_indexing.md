@@ -29,11 +29,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1256) |
-| `index` | `index.catalogs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L744) |
-| `index` | `index.members` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L990) |
-| `index` | `index.relationships` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1126) |
-| `load` | `load.accepted_builds` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1215) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1262) |
+| `index` | `index.catalogs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L750) |
+| `index` | `index.members` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L996) |
+| `index` | `index.relationships` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1132) |
+| `load` | `load.accepted_builds` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1221) |
 
 ### Accepted input declarations
 
@@ -194,7 +194,9 @@ member manifests; it does not unpack archives or invoke a scanner. Generated too
    without that field retain the legacy `SUCCEEDED` test. Failed/not-run receipts retain
    reasons but must publish no artifacts. Verify the workspace manifest, every admitted
    artifact's canonical workspace path, bytes, size and membership, including shared objects.
-   A partial native receipt additionally needs exactly one proven, dispatch-bound enforcement
+   A [Windows MSVC receipt](windows-msvc-build.md) instead binds the exact verified x64 PE/PDB
+   pair, private binlog, request and image; this is product evidence, not compiler-command evidence.
+   A partial Linux native receipt additionally needs exactly one proven, dispatch-bound enforcement
    record: every admitted native product's path/hash/role must occur in its closure manifest
    without a rejection. Rejected products cannot be republished as admitted artifacts.
 3. Validate Node-specific build-unit, exact-mapping, origin and package-integrity metadata. Reject

@@ -170,7 +170,11 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
     pins = Path(environ.get(HOST_PINS_ENV) or repository / HOST_PINS_PATH)
     environment[HOST_PINS_ENV] = str(pins if pins.is_absolute() else repository / pins)
     environment["APPSEC_REVIEW_PROFILE"] = profile
-    result = runner(compose_base(platform, profile) + commands[action], cwd=repository, env=environment,
+    compose = compose_base(platform, profile)
+    recorded = read_environment(environment_file) if environment_file.is_file() else {}
+    if environment.get("APPSEC_MSVC_CONTEXTS_DIR", recorded.get("APPSEC_MSVC_CONTEXTS_DIR")):
+        compose += ["-f", str(deployment / "compose.msvc.yaml")]
+    result = runner(compose + commands[action], cwd=repository, env=environment,
                     check=False).returncode
     if action in LAUNCHING and result == OK:
         record_image(environment_file, image_id)

@@ -17,6 +17,7 @@ from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest,
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
 from appsec_review.jobs.build_outcome import build_succeeded
+from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_language_build.native_components import (
     compile_commands as native_component_compile_commands,
@@ -1614,7 +1615,8 @@ def native_analysis_actions(accepted: Mapping[str, Any], target_root: Path) -> l
                  build_succeeded(receipt))
         if receipt.get("family") != "native" and not mixed:
             continue
-        if receipt.get("family") == "native" and receipt.get("workspace") and not isinstance(component_database, Mapping):
+        if (receipt.get("family") == "native" and receipt.get("workspace")
+                and not uses_windows_container(receipt) and not isinstance(component_database, Mapping)):
             raise ValueError("accepted native build lacks a capture-backed compile database")
         root = PurePosixPath(str(receipt.get("root", "")))
         if root.is_absolute() or ".." in root.parts:
@@ -1641,6 +1643,9 @@ def native_analysis_actions(accepted: Mapping[str, Any], target_root: Path) -> l
 
 def unbuilt_native_gap(receipt: Mapping[str, Any], root: str) -> str:
     """Name a planned C/C++ unit that has no build: the unit, the upstream failure, the failing job."""
+    if uses_windows_container(receipt) and build_succeeded(receipt):
+        return (f"{receipt.get('build_unit_id')} ({root}): Windows build products are available, "
+                "but Linux compiled analysis cannot replay an MSBuild binary log")
     upstream = receipt.get("upstream_failure")
     if isinstance(upstream, Mapping):
         job_id, status = upstream.get("job_id"), upstream.get("terminal_status")
@@ -1726,7 +1731,8 @@ def build_job(*, executor_factory=None) -> Job:
             for name in ("source", "build", "analysis", "checkpoints"):
                 if (case_root / name).exists():
                     shutil.rmtree(case_root / name)
-            if receipt.get("terminal_status") != "SUCCEEDED" and not receipt.get("workspace"):
+            if (uses_windows_container(receipt)
+                    or (receipt.get("terminal_status") != "SUCCEEDED" and not receipt.get("workspace"))):
                 # The unit was planned but never built (upstream project build or language build
                 # failed before a workspace existed): keep it as a named, blocked project.
                 projects[project_key] = _unbuilt_project(unit, action)

@@ -84,6 +84,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/buildenv/msvc/README.md",
+      "reason": "Private Windows worker provisioning, offline layout custody, toolchain measurements and licensing.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/buildenv/native-toolchain/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"
@@ -2190,6 +2198,22 @@
       "kind": "history",
       "path": "docs/plans/build-discovery-test-program-2026-11-08.md",
       "reason": "Preserve Build discovery: contract and test program as a planning and decision record linked from the current subsystem view.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/plans/windows-msvc-build.md",
+      "reason": "Record the isolated Windows build contract, first milestone and evidence boundaries.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/windows-msvc-build.md",
+      "reason": "Document private provisioning, frozen host binding, selection and acceptance for native MSVC.",
       "subsystem": "target acquisition and build"
     },
     {

@@ -21,6 +21,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [ubuntu base image](../../containers/bases/ubuntu/README.md) | images and deployment | current |
 | [Build assets](../../containers/build-assets/README.md) | images and deployment | current |
 | [Build environments](../../containers/buildenv/README.md) | images and deployment | current |
+| [Private MSVC x64 build image](../../containers/buildenv/msvc/README.md) | images and deployment | current |
 | [Shared native toolchain](../../containers/buildenv/native-toolchain/README.md) | images and deployment | current |
 | [Rust and WebAssembly build image](../../containers/buildenv/rust-wasm/README.md) | images and deployment | current |
 | [Node/TypeScript build image](../../containers/buildenv/typescript/README.md) | images and deployment | current |
@@ -183,5 +184,6 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Unity discovery, inventory and builds](unity-build.md) | target acquisition and build | current |
 | [WebAssembly output-family build operations](wasm-build.md) | target acquisition and build | current |
 | [Wave 1 review operations](wave1-review.md) | testing and operations | current |
+| [Build a native Windows x64 project with MSVC](windows-msvc-build.md) | target acquisition and build | current |
 | [Native WSL Docker: migration lessons](wsl-native-docker.md) | images and deployment | current |
 | [Scripts](../../scripts/README.md) | testing and operations | current |

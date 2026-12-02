@@ -505,6 +505,8 @@
     "job_language_build": {
       "unit": [
         "tests/unit/job_language_build/test_audit_correctness.py",
+        "tests/test_windows_msvc_transport.py",
+        "tests/unit/job_language_build/test_windows_publication.py",
         "tests/unit/job_language_build/test_jvm_acceptance.py",
         "tests/unit/job_build_iteration/test_diagnostic_tail.py",
         "tests/unit/job_language_build/test_contract.py",
@@ -685,6 +687,8 @@
     "job_project_build": {
       "unit": [
         "tests/unit/job_project_build/test_planning_semantics.py",
+        "tests/unit/job_project_build/test_windows_msvc_admission.py",
+        "tests/unit/job_project_build/test_windows_msvc_image_inputs.py",
         "tests/test_build_topology_refinement.py",
         "tests/unit/job_project_build/test_job_graph.py",
         "tests/unit/job_project_build/test_contract.py",

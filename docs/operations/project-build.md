@@ -190,6 +190,8 @@ name in that profile's `_PROFILE_COMMANDS` allowlist (for example `go` only for 
 secret-like environment names are rejected.
 
 Native Visual C++ authority (`.vcxproj`/`.vcproj`) is not cross-platform .NET/MSBuild.
+An explicitly enabled [Windows MSVC profile](windows-msvc-build.md) is a separate choice for
+an admitted standalone `Release|x64` `.vcxproj`, not permission to run arbitrary Windows recipes.
 Accepted Win32, MSVC toolset, compiler or Windows SDK evidence produces an explicit unavailable
 toolchain gap on the Linux native profile; a `make` placeholder or compiler-version probe is not
 a Windows build recipe. Generic .NET projects are not excluded by this rule.

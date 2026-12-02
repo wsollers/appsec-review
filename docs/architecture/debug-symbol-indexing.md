@@ -60,7 +60,8 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
    accepted build receipt, in a fresh restricted container, with only the
    accepted input and package-owned launcher mounted read-only. Managed compiler
    images provision both LLVM readers. A pinned managed LLVM compatibility image
-   handles prebuilt artifacts, unavailable/incompatible build environments, and
+   handles prebuilt artifacts, [Windows MSVC products](../operations/windows-msvc-build.md),
+   unavailable/incompatible build environments, and
    older images missing readers. This is measured environment selection, not a
    change of format lane or a retry after parser failure. Host executable paths
    are not production configuration.

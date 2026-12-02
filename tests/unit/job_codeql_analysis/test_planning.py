@@ -96,6 +96,14 @@ def test_compiled_files_without_matching_receipts_have_explicit_decisions(
     assert empty.decisions[0]["disposition"] == decision.disposition.value
 
 
+def test_windows_build_does_not_authorize_a_linux_codeql_replay():
+    receipt = {**_receipt("app", "native"), "image": {"image_id": IMAGE, "executor_kind": "windows-container"}}
+    plan = build_codeql_plan(source_fingerprint="fp", files=(_file("main.cpp"),), receipts=(receipt,),
+                             supported_extractors=("cpp",), source_image_id=IMAGE, language_modes={"cpp": "build"})
+    assert not plan.scopes
+    assert "app/cpp: Windows MSVC CodeQL extraction is not commissioned" in plan.gaps
+
+
 def test_failed_native_addon_is_decided_once_and_gradle_scripts_are_not_java_sources() -> None:
     plan = build_codeql_plan(
         source_fingerprint="fp",

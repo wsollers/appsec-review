@@ -132,12 +132,16 @@ def validate(catalog: dict[str, Any]) -> list[str]:
             errors.append(f"{image_id}: remote script execution is prohibited")
         if re.search(r"(?m)^FROM\s+\S+:latest(?:\s|$)", text):
             errors.append(f"{image_id}: moving latest base is prohibited")
-        if not re.search(r"(?m)^USER\s+10001(?::10001)?\s*$", text):
+        windows = item.get("architectures") == ["windows/amd64"]
+        if windows and (item.get("manual") is not True or item.get("kind") != "buildenv"
+                        or re.findall(r"(?im)^USER\s+(\S+)\s*$", text)[-1:] != ["ContainerUser"]):
+            errors.append(f"{image_id}: Windows builds require a manual buildenv ending in USER ContainerUser")
+        if not windows and not re.search(r"(?m)^USER\s+10001(?::10001)?\s*$", text):
             errors.append(f"{image_id}: final non-root USER 10001 is required")
         build_network = item.get("build_network", "none")
         if build_network not in {"none", "default"}:
             errors.append(f"{image_id}: build_network must be none or default")
-        if item.get("kind") == "buildenv" and (
+        if not windows and item.get("kind") == "buildenv" and (
                 not isinstance(item.get("probe_argv"), list) or
                 not isinstance(item.get("probe_expect"), list)):
             errors.append(f"{image_id}: buildenv probe contract is required")
@@ -197,6 +201,7 @@ def selected_ids(args: argparse.Namespace, catalog: dict[str, Any]) -> list[str]
             item["id"]
             for item in catalog["images"]
             if item.get("state") == "enabled" and (include_manual or not item.get("manual"))
+            and item.get("architectures") != ["windows/amd64"]
         ]
     ids = list(getattr(args, "ids", []) or [])
     if not ids:
@@ -207,6 +212,8 @@ def selected_ids(args: argparse.Namespace, catalog: dict[str, Any]) -> list[str]
             raise ValueError(f"unknown image: {image_id}")
         if item.get("state") != "enabled":
             raise ValueError(f"{image_id} is {item.get('state')}, not enabled")
+        if item.get("architectures") == ["windows/amd64"]:
+            raise ValueError(f"{image_id} requires Windows provisioning; see {item['context']}/README.md")
     return ids
 
 

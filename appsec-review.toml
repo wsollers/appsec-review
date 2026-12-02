@@ -1367,6 +1367,10 @@ rules = [
   { selectors = { declared_platform = "ios" }, axes = { os = "ios" }, provenance = "confirmed-project-declared-mobile-scope" },
 ]
 
+[jobs.job_project_build.settings.windows_msvc]
+# No Windows daemon is contacted unless this operator profile is configured.
+enabled = false
+
 [jobs.job_project_build.settings.unity]
 enabled = false
 

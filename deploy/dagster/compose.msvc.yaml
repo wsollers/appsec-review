@@ -1,0 +1,11 @@
+services:
+  code-location:
+    environment:
+      DOCKER_CONFIG: /opt/appsec-msvc-docker
+    volumes:
+      - type: bind
+        source: ${APPSEC_MSVC_CONTEXTS_DIR:?Supply the dedicated Windows worker contexts directory}
+        target: /opt/appsec-msvc-docker/contexts
+        read_only: true
+        bind:
+          create_host_path: false

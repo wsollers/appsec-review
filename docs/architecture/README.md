@@ -84,3 +84,4 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Effective worker prompt contracts](worker-prompt-contracts.md) | review inference and guidance | current |
 | [Bounded static deployment inventory](../deployment-inventory.md) | scanners and evidence collection | current |
 | [How an appsec-review run works](../overview.md) | overview | current |
+| [Deliver native Windows/MSVC builds](../plans/windows-msvc-build.md) | target acquisition and build | current |

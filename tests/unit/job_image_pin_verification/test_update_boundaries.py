@@ -92,6 +92,17 @@ def test_identical_bindings_report_written_without_rewriting_host_file(tmp_path,
     publish.assert_not_called()
 
 
+def test_update_will_not_relabel_a_linux_binding_as_a_windows_binding(tmp_path):
+    config, catalog, host = inputs(tmp_path)
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write('[jobs.job_project_build.settings.windows_msvc]\nenabled = true\n'
+                     'docker_context = "windows-worker"\nimage_tag = "fixture/config"\n')
+    with pytest.raises(PinUpdateError, match="more than one Docker daemon"):
+        update_pins(config_path=config, catalog_path=catalog, host_path=host, write=True,
+                    runner=Mock(side_effect=AssertionError("conflict must precede inspection")))
+    assert not host.exists()
+
+
 def test_update_refuses_all_writes_when_any_tag_is_missing_or_uninspectable(tmp_path, monkeypatch):
     config, catalog, host = inputs(tmp_path, existing=True)
     before = tuple(path.read_bytes() for path in (config, catalog, host))

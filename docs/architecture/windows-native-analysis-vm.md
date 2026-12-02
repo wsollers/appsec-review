@@ -8,7 +8,8 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Future Windows native-analysis project
 
-Status: design only; no VM, image, installer, orchestration, or runtime implementation exists.
+Status: historical VM design, not the implementation of the
+[isolated Windows build lane](../plans/windows-msvc-build.md).
 
 For this deployment the owner chose to build on the Windows host directly instead of in a VM: see
 [`windows-host-runner.md`](windows-host-runner.md). This document remains the reference for the interface,

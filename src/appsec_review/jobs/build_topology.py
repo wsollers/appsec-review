@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import copy
+from dataclasses import asdict
 import hashlib
 import heapq
 import json
@@ -16,6 +17,8 @@ from typing import Any
 from appsec_review.jobs.build_discovery import (
     make_default_build_commands, native_build_capability_gap, recipe_execution_cwd, validate_build_recipe,
 )
+from appsec_review.config.windows_msvc import parse_windows_msvc
+from appsec_review.jobs.windows_msvc_admission import windows_recipe, windows_selections
 from appsec_review.storage import canonical_json
 
 
@@ -136,7 +139,8 @@ def _is_cmake_builtin_threads_find_package(args: Sequence[str]) -> bool:
 
 
 def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerprint: str,
-                           component_relationships: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                           component_relationships: Sequence[Mapping[str, Any]] = (),
+                           windows_bindings=None, windows_refusals=None) -> dict[str, Any]:
     """Compile conservative descriptor declarations, preserving every discovered disposition."""
     nodes: dict[str, dict[str, Any]] = {}
     calls: dict[str, list[Any]] = {}
@@ -186,8 +190,9 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
             "recipe_revision": _digest(unit["recipe"]) if unit.get("recipe") is not None else None,
             "evidence": _ordered([_evidence(item, "build_descriptor") for item in markers]),
         }
-        capability_gap = native_build_capability_gap(unit)
-        if capability_gap:
+        if uid in (windows_bindings or {}):
+            node.update(disposition="independent", owner_build_unit_id=uid)
+        elif capability_gap := (windows_refusals or {}).get(uid) or native_build_capability_gap(unit):
             node["disposition"] = "unsupported"
             gap("unsupported_build_unit", [uid], capability_gap)
         elif any(name == "project" and literal for name, _args, literal, _ev in calls[uid]):
@@ -961,7 +966,9 @@ def compile_build_topology(units, *, source_fingerprint, component_relationships
                                       environment=environment, profiles=profiles)
     sources = bundle_units(bundle)
     legacy_inputs = [{**unit, "recipe": None} for unit in sources]
-    legacy = _compile_graph1(legacy_inputs, source_fingerprint=source_fingerprint)
+    windows, refusals = windows_selections(sources, parse_windows_msvc((environment or {}).get("windows_msvc")))
+    legacy = _compile_graph1(legacy_inputs, source_fingerprint=source_fingerprint,
+                             windows_bindings=windows, windows_refusals=refusals)
     nodes = copy.deepcopy(legacy["nodes"])
     facts, bindings, declarations, relations = [], [], [], []
     seen_facts = set()
@@ -1028,7 +1035,7 @@ def compile_build_topology(units, *, source_fingerprint, component_relationships
                                  "origin": "source_declaration", "declared_path": None,
                                  "evidence": copy.deepcopy(node["evidence"])})
         descriptor = any(fact["predicate"] == "project_descriptor" for fact in own_facts)
-        if descriptor and node["disposition"] == "unsupported":
+        if descriptor and node["disposition"] == "unsupported" and uid not in refusals:
             node.update(disposition="independent", owner_build_unit_id=uid)
         for fact in own_facts:
             if fact["predicate"] in {"ProjectReference", "gradle:project"}:
@@ -1530,7 +1537,7 @@ def _compiler_axes(target):
     return axes
 
 
-def _native_enforcement(unit, graph, recipe, selection, operation, facts, profiles, policy):
+def _native_enforcement(unit, graph, recipe, selection, operation, facts, profiles, policy, windows=None):
     facts = [fact for fact in facts if not fact["predicate"].startswith(("container:", "unity:"))
              and not (fact["predicate"] == "coverage_gap"
                       and fact["value"] == "unity_platform_plugin_semantics_partial")]
@@ -1656,16 +1663,19 @@ def _native_enforcement(unit, graph, recipe, selection, operation, facts, profil
             platforms = platforms or platform_args
             axes = {"os": "windows", "isa": "x86_64" if set(platforms) == {"x64"} else "x86"
                     if any(value.lower() == "win32" for value in platforms) else None}
-        if not profiles or not isinstance(profiles, Mapping) or profiles.get("windows_capability") is not True:
+        if windows is not None:
+            closure["windows_msvc"] = windows
+            unresolved.append("windows_toolchain_measurement_pending")
+        elif not profiles or not isinstance(profiles, Mapping) or profiles.get("windows_capability") is not True:
             unresolved.append("windows_native_capability_unavailable")
-        if (not isinstance(profiles, Mapping)
+        if windows is None and (not isinstance(profiles, Mapping)
                 or profiles.get("schema") != "appsec-review/static-compiler-profile/1"
                 or profiles.get("driver_semantics") != "msbuild-mapping/1"
                 or not _hash(profiles.get("compiler_sha256"))
                 or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(profiles.get("image_digest")))
                 or profiles.get("wrapper_closure") != [] or not profiles.get("provenance")):
             unresolved.append("msbuild_compiler_metadata_unverified")
-        else:
+        elif windows is None:
             axes.update({key: value for key, value in profiles.get("target_axes", {}).items()
                          if key not in {"os", "isa"}})
             if profiles.get("target_axes", {}).get("os") != "windows":
@@ -1822,6 +1832,7 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
         raise ValueError("refinement inputs differ from the complete accepted source bundle")
     policy = parse_build_selection(policy)
     values = []
+    windows, refusals = windows_selections(units, parse_windows_msvc((environment or {}).get("windows_msvc")))
     for unit in sorted(units, key=lambda item: item["build_unit_id"]):
         fact_ids = {item["fact_id"] for item in graph["bindings"]
                     if item["build_unit_id"] == unit["build_unit_id"]}
@@ -1842,9 +1853,11 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
             selection["selection_id"] = _digest({key: value for key, value in selection.items()
                                                 if key != "selection_id"})
         recipe = unit.get("recipe")
+        uid = unit["build_unit_id"]
+        binding = windows.get(uid)
         operations, facts = _selected_operations(unit, graph, recipe, selection)
         enforcement = [_native_enforcement(unit, graph, recipe, selection, operation, facts, profiles,
-                                           policy)
+                                           policy, binding)
                        for operation in operations if operation["kind"] in {
                            "native_compile", "native_link", "native_aot"}]
         requires_native = any(operation["kind"] in {"native_compile", "native_link", "native_aot"}
@@ -1853,6 +1866,9 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
                     if reason != "selection_unbound" or requires_native]
         if recipe is None:
             blockers.append("recipe_missing")
+        elif binding is not None:
+            if recipe != windows_recipe(unit, binding):
+                blockers.append("windows_msvc_recipe_not_deterministic")
         elif errors := validate_build_recipe(recipe, unit):
             blockers.extend("invalid_recipe:" + error for error in errors)
         for operation in operations:
@@ -1878,10 +1894,20 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
         for gap in graph["coverage_gaps"]:
             if gap["blocking"] and unit["build_unit_id"] in gap["build_unit_ids"]:
                 blockers.append("active_coverage_gap:" + gap["code"])
-        capability = native_build_capability_gap(unit)
+        if binding:
+            axes = selection["required_axes"]
+            supported = {"os": "windows", "isa": "x86_64", "sdk": binding["profile"]["sdk_version"]}
+            if (axes["os"] != "windows" or axes["isa"] != "x86_64" or
+                    any(value is not None and value != supported.get(key) for key, value in axes.items())):
+                blockers.append("windows_msvc_selection_requires_supported_windows_x64_axes")
+            if any(uid in (edge["producer_build_unit_id"], edge["consumer_build_unit_id"])
+                   for edge in [*graph["edges"], *graph["relations"]]):
+                blockers.append("windows_msvc_connected_build_not_supported")
+        capability = None if binding else refusals.get(uid) or native_build_capability_gap(unit)
         if capability:
             blockers.append(capability)
         values.append({"build_unit_id": unit["build_unit_id"], "selection": selection,
+                       **({"windows_msvc": binding} if binding is not None else {}),
                        "recipe_digest": _digest(recipe) if recipe else None,
                        "operations": operations, "enforcement": enforcement,
                        "blockers": sorted(set(blockers))})
@@ -1947,8 +1973,20 @@ def validate_refinement(graph, refinement):
     native_kinds = {"native_compile", "native_link", "native_aot"}
     from appsec_review.config.build_selection import AXES
     for unit in refinement["units"]:
-        if set(unit) != {"build_unit_id", "selection", "recipe_digest", "operations", "enforcement", "blockers"}:
+        fields = {"build_unit_id", "selection", "recipe_digest", "operations", "enforcement", "blockers"}
+        if set(unit) - {"windows_msvc"} != fields:
             raise ValueError("unsupported refinement unit shape")
+        if "windows_msvc" in unit:
+            binding = unit["windows_msvc"]
+            profile = parse_windows_msvc((refinement["environment"] or {}).get("windows_msvc"))
+            node = next(row for row in graph["nodes"] if row["build_unit_id"] == unit["build_unit_id"])
+            if (not isinstance(binding, Mapping) or profile is None or
+                    set(binding) != {"project", "project_sha256", "profile", "configuration", "platform"}
+                    or binding["profile"] != asdict(profile) or binding["configuration"] != "Release"
+                    or binding["platform"] != "x64" or (node["family"], node["build_system"]) != ("native", "msbuild")
+                    or not any(ref["path"] == binding["project"] and ref["sha256"] == binding["project_sha256"]
+                               and ref["relationship"] == "build_descriptor" for ref in node["evidence"])):
+                raise ValueError("Windows refinement requires the selected operator profile and captured project")
         operations = {operation["operation_id"]: operation for operation in unit["operations"]}
         if len(operations) != len(unit["operations"]):
             raise ValueError("duplicate selected operation")
