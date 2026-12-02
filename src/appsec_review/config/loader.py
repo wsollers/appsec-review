@@ -542,6 +542,21 @@ class PlanningFeedbackSettings:
     deadline_seconds: int = 300
 
 
+_PLANNING_FEEDBACK_LIMITS: dict[str, tuple[int, int]] = {
+    "max_scopes": (1, 4096),
+    "units_per_scope": (1, 128),
+    "max_calls": (1, 16),
+    "max_evidence_rounds": (1, 12),
+    "min_documents": (1, 64),
+    "max_documents": (1, 64),
+    "max_document_bytes": (1, 2_097_152),
+    "max_evidence_bytes": (1, 8_388_608),
+    "max_request_bytes": (1, 8_388_608),
+    "max_response_bytes": (1, 1_048_576),
+    "deadline_seconds": (1, 3600),
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ProposalBoundsSettings:
     max_proposals: int = 512
@@ -590,10 +605,13 @@ def parse_bounded_settings(value, kind):
     values = {}
     for item in fields(kind):
         default_value = getattr(defaults, item.name)
-        bound = getattr(defaults, "max_documents") if (kind is PlanningFeedbackSettings and item.name == "min_documents") else default_value
+        if kind is PlanningFeedbackSettings:
+            low, bound = _PLANNING_FEEDBACK_LIMITS[item.name]
+        else:
+            low, bound = 1, default_value
         actual = value.get(item.name, default_value)
-        if type(actual) is not int or not 1 <= actual <= bound:
-            raise ValueError(f"{kind.__name__}.{item.name} must be between 1 and {bound}")
+        if type(actual) is not int or not low <= actual <= bound:
+            raise ValueError(f"{kind.__name__}.{item.name} must be between {low} and {bound}")
         values[item.name] = actual
     if kind is PlanningFeedbackSettings and values["min_documents"] > values["max_documents"]:
         raise ValueError("PlanningFeedbackSettings.min_documents cannot exceed max_documents")
