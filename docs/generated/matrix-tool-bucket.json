@@ -257,7 +257,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "binary_hardening.blint_scan"
         }
@@ -383,15 +383,15 @@
           "suffixes": []
         },
         {
-          "any_input": true,
-          "description": "any cataloged file",
+          "any_input": false,
+          "description": "Terraform/HCL, CloudFormation, Kubernetes, CI workflow, YAML, JSON, Bicep, and Dockerfile configurations",
           "excluded_description": "",
           "excluded_formats": [],
           "formats": [],
           "interpreters": [],
           "key": "tool-checkov",
           "names": [],
-          "predicate": null,
+          "predicate": "appsec_review.tool_inputs.<lambda>",
           "suffixes": []
         }
       ],
@@ -443,7 +443,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.checkov_scan"
         }
@@ -582,7 +582,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.cppcheck_scan"
         }
@@ -754,7 +754,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "secrets.gitleaks_scan"
         }
@@ -809,7 +809,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.gosec_scan"
         }
@@ -878,6 +878,7 @@
             "image-webp",
             "image-xpm",
             "model-3ds",
+            "model-ac3d",
             "model-blender",
             "model-blitz3d",
             "model-collada",
@@ -942,7 +943,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "vulnerability_matching.grype_scan"
         }
@@ -997,7 +998,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.hadolint_scan"
         }
@@ -1126,7 +1127,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.mobsfscan_scan"
         }
@@ -1227,7 +1228,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.opengrep_scan"
         }
@@ -1294,7 +1295,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "vulnerability_matching.osv_scanner_scan"
         }
@@ -1349,7 +1350,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.phpcs_scan"
         }
@@ -1404,7 +1405,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.phpstan_scan"
         }
@@ -1459,7 +1460,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.pmd_scan"
         }
@@ -1514,7 +1515,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.psalm_scan"
         }
@@ -1643,7 +1644,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.semgrep_scan"
         }
@@ -1704,7 +1705,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.shellcheck_scan"
         }
@@ -1779,7 +1780,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.spotbugs_scan"
         }
@@ -1918,6 +1919,7 @@
             "image-webp",
             "image-xpm",
             "model-3ds",
+            "model-ac3d",
             "model-blender",
             "model-blitz3d",
             "model-collada",
@@ -1982,7 +1984,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "software_inventory.syft_scan"
         }
@@ -2072,7 +2074,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.trivy_scan"
         }
@@ -2147,7 +2149,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1357,
+          "line": 1424,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.zizmor_scan"
         }
