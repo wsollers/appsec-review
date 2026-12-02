@@ -443,3 +443,186 @@ def test_jvm_wrapper_records_argfile_contents_beside_the_invocation(tmp_path: Pa
     assert fields[4:8] == [b"@argfile", b"cmd-1", b"3", str(argfile).encode()]
     assert fields[8] == str(workspace / "module").encode()
     assert fields[9] == argfile.read_bytes()
+
+
+# --- Meson & Autotools configure probes and Meson compile_commands.json correlation -----------
+
+def test_meson_and_autotools_configure_probes_are_excluded_without_hiding_real_sources_or_targets(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    probe_exe = _elf(3, interpreter=True)
+    probe_obj = _elf(1)
+
+    # Meson configure-time probes inside <build_dir>/meson-private/
+    _write(workspace, "build/meson-private/tmpabcd1234/testfile.c", "int main(void) { return 0; }\n")
+    _write(workspace, "build/meson-private/tmpabcd1234/output.obj", probe_obj)
+    _write(workspace, "build/meson-private/sanitycheckc.c", "int main(void) { return 0; }\n")
+    _write(workspace, "build/meson-private/sanitycheckc.exe", probe_exe)
+    _write(workspace, "build/meson-private/sanitycheckcpp.cc", "int main() { return 0; }\n")
+    _write(workspace, "build/meson-private/sanitycheckcpp.exe", probe_exe)
+
+    # Autotools configure-time probes outside source/test directories
+    _write(workspace, "conftest.c", "int main(void) { return 0; }\n")
+    _write(workspace, "conftest.o", probe_obj)
+    _write(workspace, "conftest", probe_exe)
+    _write(workspace, "confdefs.h", "#define PACKAGE_NAME \"freeciv\"\n")
+
+    # Real target outputs and source/test files that must never be excluded
+    _write(workspace, "conftest.py", "import pytest\n")
+    _write(workspace, "src/conftest.c", "int helper(void) { return 1; }\n")
+    _write(workspace, "tests/conftest.o", probe_obj)
+    _write(workspace, "build/common/libfreeciv.a.p/combat.c.o", probe_obj)
+    _write(workspace, "build/common/libfreeciv.a", b"!<arch>\nmember")
+    _write(workspace, "build/freeciv-server", probe_exe)
+
+    assert bookkeeping_reason("conftest.py") is None
+    assert bookkeeping_reason("src/conftest.c") is None
+    assert bookkeeping_reason("tests/conftest.o") is None
+    assert bookkeeping_reason("build/common/libfreeciv.a.p/combat.c.o") is None
+    assert bookkeeping_reason("build/meson-info/intro-targets.json") is None
+    assert bookkeeping_reason("build/meson-private/tmpabcd1234/testfile.c") is BookkeepingReason.MESON_CONFIGURE_PROBE
+    assert bookkeeping_reason("build/meson-private/sanitycheckc.exe") is BookkeepingReason.MESON_CONFIGURE_PROBE
+    assert bookkeeping_reason("conftest.c") is BookkeepingReason.AUTOTOOLS_CONFIGURE_PROBE
+    assert bookkeeping_reason("confdefs.h") is BookkeepingReason.AUTOTOOLS_CONFIGURE_PROBE
+
+    exclusions = BookkeepingExclusions()
+    artifacts, gaps = _catalog(tmp_path, workspace, {}, 100, "unit", "native", exclusions)
+    kinds = {item["workspace_path"]: item["kind"] for item in artifacts}
+    assert kinds == {
+        "src/conftest.c": "generated-source",
+        "tests/conftest.o": "object",
+        "build/common/libfreeciv.a.p/combat.c.o": "object",
+        "build/common/libfreeciv.a": "static-library",
+        "build/freeciv-server": "executable",
+    }
+    doc = exclusions.document()
+    assert doc["counts"] == {
+        "meson-configure-probe": 6,
+        "autotools-configure-probe": 4,
+    }
+    assert not any("meson-private" in gap or "sanitycheck" in gap for gap in gaps)
+
+
+def test_meson_compile_commands_correlation_succeeds_and_handles_missing_db_on_setup_failure(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    # 1. Successful Meson + Ninja build emitting <build_dir>/compile_commands.json
+    run_ok = tmp_path / "run-ok"
+    ws_ok = run_ok / "workspace"
+    out_ok = run_ok / "data" / "build" / "native" / "u-meson"
+    out_ok.mkdir(parents=True)
+    _write(ws_ok, "common/combat.c", "int unit_attack(void) { return 42; }\n")
+    _write(
+        ws_ok,
+        "build/compile_commands.json",
+        json.dumps([
+            {
+                "directory": "/workspace/build",
+                "command": (
+                    "/usr/bin/clang -Icommon/libfreeciv.a.p -MD -MQ common/libfreeciv.a.p/combat.c.o "
+                    "-MF common/libfreeciv.a.p/combat.c.o.d -o common/libfreeciv.a.p/combat.c.o -c ../common/combat.c"
+                ),
+                "file": "../common/combat.c",
+                "output": "common/libfreeciv.a.p/combat.c.o",
+            }
+        ]),
+    )
+    cap_ok = Capture([
+        _exec(
+            1,
+            "/usr/bin/clang",
+            [
+                "clang",
+                "/workspace/build/meson-private/tmp999/testfile.c",
+                "-o",
+                "/workspace/build/meson-private/tmp999/output.obj",
+                "-c",
+            ],
+        ),
+        _chdir(2, "/workspace/build"),
+        _exec(
+            3,
+            "/usr/bin/clang",
+            [
+                "clang",
+                "-Icommon/libfreeciv.a.p",
+                "-o",
+                "common/libfreeciv.a.p/combat.c.o",
+                "-c",
+                "../common/combat.c",
+            ],
+        ),
+    ])
+    db_ok, gaps_ok = native_components.publish(
+        out_ok,
+        run_ok,
+        dispatch={
+            "build_unit_id": "u-meson",
+            "family": "native",
+            "build_system": "meson",
+            "root": ".",
+            "recipe": {"source_dir": ".", "build_dir": "build"},
+            "native_components": [],
+        },
+        workspace=ws_ok,
+        captures=[(1, cap_ok)],
+    )
+    assert db_ok is not None and db_ok["entry_count"] == 1
+    assert gaps_ok == []
+    published_ok = json.loads((run_ok / db_ok["path"]).read_text(encoding="utf-8"))
+    assert published_ok["declared_compile_database"] is not None
+    assert published_ok["excluded_bookkeeping"]["counts"] == {"meson-configure-probe": 1}
+    projected = native_components.compile_commands(published_ok)
+    assert len(projected) == 1 and projected[0]["file"] == "/workspace/common/combat.c"
+
+    # 2. Failed meson setup before <build_dir>/compile_commands.json is written
+    run_fail = tmp_path / "run-fail"
+    ws_fail = run_fail / "workspace"
+    out_fail = run_fail / "data" / "build" / "native" / "u-meson-fail"
+    out_fail.mkdir(parents=True)
+    ws_fail.mkdir(parents=True)
+    cap_fail = Capture([
+        _exec(
+            1,
+            "/usr/bin/clang",
+            [
+                "clang",
+                "/workspace/build/meson-private/sanitycheckc.c",
+                "-o",
+                "/workspace/build/meson-private/sanitycheckc.exe",
+            ],
+        ),
+        _exec(
+            2,
+            "/usr/bin/clang",
+            [
+                "clang",
+                "/workspace/build/meson-private/tmp001/testfile.c",
+                "-o",
+                "/workspace/build/meson-private/tmp001/output.obj",
+                "-c",
+            ],
+        ),
+    ])
+    db_fail, gaps_fail = native_components.publish(
+        out_fail,
+        run_fail,
+        dispatch={
+            "build_unit_id": "u-meson-fail",
+            "family": "native",
+            "build_system": "meson",
+            "root": ".",
+            "recipe": {"source_dir": ".", "build_dir": "build"},
+            "native_components": [],
+        },
+        workspace=ws_fail,
+        captures=[(1, cap_fail)],
+    )
+    assert db_fail is not None and db_fail["entry_count"] == 0
+    assert any("compile database was not emitted" in g for g in gaps_fail)
+    published_fail = json.loads((run_fail / db_fail["path"]).read_text(encoding="utf-8"))
+    assert published_fail["declared_compile_database"] is None
+    assert published_fail["excluded_bookkeeping"]["counts"] == {"meson-configure-probe": 2}

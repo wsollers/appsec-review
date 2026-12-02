@@ -1,7 +1,8 @@
 """Build-system bookkeeping that a workspace diff must not report as a produced artifact.
 
-CMake compiles probe programs while it configures (compiler identification, ABI detection,
-``try_compile`` checks), and Cargo keeps fingerprints, incremental caches, dependency-info and
+CMake, Meson, and Autotools compile probe programs while they configure (compiler
+identification, ABI detection, ``try_compile`` / ``meson-private`` sanity and feature checks,
+``conftest`` probes), and Cargo keeps fingerprints, incremental caches, dependency-info and
 build-script records beside its real outputs. Those files change during a build, so a
 before/after workspace diff sees them, but no review question is about them and no captured
 tool invocation names most of them as an output. Cataloguing them as produced artifacts only
@@ -9,8 +10,8 @@ creates producer mappings that can never resolve.
 
 Every exclusion is counted under a typed reason so the receipt states what was left out and
 why. A file is never excluded silently, and real outputs are never matched: a target's objects
-live in ``CMakeFiles/<target>.dir/`` and a crate's outputs in ``<profile>/deps/`` (other than
-dependency-info) or the profile directory itself.
+live in ``CMakeFiles/<target>.dir/`` or ``<target>.p/`` and a crate's outputs in
+``<profile>/deps/`` (other than dependency-info) or the profile directory itself.
 """
 
 from __future__ import annotations
@@ -28,6 +29,14 @@ _CMAKE_COMPILER_ID = re.compile(r"CompilerId[A-Za-z0-9_]*")
 _CMAKE_FIND_PROBE = re.compile(r"Find[A-Za-z0-9_]+")
 _CARGO_UNIT_DIRECTORY = re.compile(r"[A-Za-z0-9_.+-]+-[0-9a-f]{16}")
 _CARGO_BUILD_SCRIPT_RECORDS = frozenset({"output", "root-output", "stderr", "invoked.timestamp"})
+_AUTOTOOLS_CONFTEST_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".s", ".S",
+    ".o", ".obj", ".lo", ".la", ".a", ".so", ".dylib", ".dll", ".exe",
+    ".out", ".err", ".val",
+})
+_SOURCE_OR_TEST_DIRS = frozenset({
+    "src", "source", "sources", "include", "lib", "test", "tests", "spec", "specs",
+})
 
 
 class BookkeepingReason(str, Enum):
@@ -36,6 +45,8 @@ class BookkeepingReason(str, Enum):
     CMAKE_COMPILER_IDENTIFICATION = "cmake-compiler-identification"
     CMAKE_TRY_COMPILE = "cmake-try-compile"
     CMAKE_FIND_MODULE_PROBE = "cmake-find-module-probe"
+    MESON_CONFIGURE_PROBE = "meson-configure-probe"
+    AUTOTOOLS_CONFIGURE_PROBE = "autotools-configure-probe"
     CARGO_FINGERPRINT = "cargo-fingerprint"
     CARGO_INCREMENTAL = "cargo-incremental-cache"
     CARGO_DEPENDENCY_INFO = "cargo-dependency-info"
@@ -63,6 +74,25 @@ def _cmake_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
     return None
 
 
+def _meson_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
+    if "meson-private" in parts[:-1]:
+        return BookkeepingReason.MESON_CONFIGURE_PROBE
+    return None
+
+
+def _autotools_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
+    directories = parts[:-1]
+    if any(part.lower() in _SOURCE_OR_TEST_DIRS for part in directories):
+        return None
+    name = parts[-1]
+    if name == "confdefs.h" or name == "conftest":
+        return BookkeepingReason.AUTOTOOLS_CONFIGURE_PROBE
+    if name.startswith("conftest.") and "." not in name[len("conftest."):]:
+        if PurePosixPath(name).suffix in _AUTOTOOLS_CONFTEST_SUFFIXES:
+            return BookkeepingReason.AUTOTOOLS_CONFIGURE_PROBE
+    return None
+
+
 def _cargo_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
     name = parts[-1]
     directories = parts[:-1]
@@ -83,15 +113,16 @@ def bookkeeping_reason(relative: str | PurePosixPath, *, cargo: bool = False,
                        cargo_profile_directories: frozenset[str] = frozenset()) -> BookkeepingReason | None:
     """Return why a workspace-relative path is build bookkeeping, or ``None`` when it is not.
 
-    CMake probe trees are recognised in every family, because Cargo build scripts and Python,
-    PHP, and Node native extensions also drive CMake. Cargo rules apply only when ``cargo`` is
-    true. ``cargo_profile_directories`` names the profile directories (those holding a
-    ``.fingerprint`` directory) whose top-level ``*.d`` files are Cargo's dependency-info copies.
+    CMake, Meson, and Autotools probe trees are recognised in every family, because Cargo build
+    scripts and Python, PHP, and Node native extensions also drive native configure systems.
+    Cargo rules apply only when ``cargo`` is true. ``cargo_profile_directories`` names the
+    profile directories (those holding a ``.fingerprint`` directory) whose top-level ``*.d``
+    files are Cargo's dependency-info copies.
     """
     parts = PurePosixPath(str(relative).replace("\\", "/")).parts
     if not parts:
         return None
-    reason = _cmake_reason(parts)
+    reason = _cmake_reason(parts) or _meson_reason(parts) or _autotools_reason(parts)
     if reason is None and cargo:
         reason = _cargo_reason(parts)
         if (reason is None and PurePosixPath(parts[-1]).suffix == ".d" and

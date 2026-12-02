@@ -85,6 +85,19 @@ _PACKAGE = re.compile(
     r"^[a-z0-9][a-z0-9+.-]*(?::[a-z0-9][a-z0-9-]*)?(?:=[A-Za-z0-9.+:~_-]+)?$")
 
 
+def validated_system_packages(raw: object, *, bounds: BuildRepairBounds | None = None) -> list[str]:
+    """Return sorted deduplicated valid apt package names within ``bounds``, or ``[]``."""
+    effective = BuildRepairBounds() if bounds is None else bounds
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or not raw:
+        return []
+    if any(not isinstance(item, str) or len(item) > effective.max_change_chars or not _PACKAGE.fullmatch(item)
+           for item in raw):
+        return []
+    deduped = sorted(set(raw))
+    limit = min(effective.max_system_packages, 256)
+    return deduped if len(deduped) <= limit else []
+
+
 class FailureKind(StrEnum):
     IMAGE_ENVIRONMENT = "IMAGE_ENVIRONMENT"
     COMMAND_RECIPE = "COMMAND_RECIPE"
