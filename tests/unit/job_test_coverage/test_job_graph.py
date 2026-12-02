@@ -691,3 +691,73 @@ def test_lcov_fn_accounting_reaches_real_index(tmp_path, definition, name):
     assert file_cell["path"] == "src/a.c" and file_cell["file_sha256"] == "1" * 64
     assert (root / file_cell["artifact_path"]).read_bytes() == payload
     assert file_sha256(root / file_cell["artifact_path"]) == file_cell["artifact_sha256"]
+
+
+def test_blocked_and_empty_coverage_units_publish_completed_with_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    snapshot = "snap-blocked"
+    cat_sha, _ = _write_catalog(tmp_path, snapshot=snapshot)
+    config = load_config("appsec-review.toml").job("job_test_coverage")
+    job = build_job()
+    by_id = {u.unit_id: u.handler for u in job.units}
+
+    art_manifest = tmp_path / "data/indices/manifests/art-blocked.json"
+    write_manifest(art_manifest, run_id=tmp_path.name, target_snapshot=snapshot, target_root=tmp_path, indexes=())
+    art_ref = _identity(tmp_path, art_manifest)
+    empty_lcov = tmp_path / "data/build/u-empty/cov.info"
+    empty_lcov.parent.mkdir(parents=True, exist_ok=True)
+    empty_lcov.write_bytes(b"TN:\nend_of_record\n")
+    empty_ref = {**_identity(tmp_path, empty_lcov), "workspace_path": "cov.info", "kind": "test-coverage"}
+
+    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, _p: True)
+    monkeypatch.setattr(
+        job_module,
+        "load_accepted_artifact_index",
+        lambda _r: {"source_fingerprint": snapshot, "handoff_sha256": "3" * 64, "index_manifest": art_ref},
+    )
+    monkeypatch.setattr(
+        job_module,
+        "load_accepted_language_build",
+        lambda _r: {
+            "source_fingerprint": snapshot,
+            "language_build_handoff_sha256": "2" * 64,
+            "receipts": [
+                {"build_unit_id": "u-blocked", "family": "native", "root": ".", "terminal_status": "BLOCKED",
+                 "artifacts": []},
+                {"build_unit_id": "u-empty", "family": "native", "root": ".", "terminal_status": "SUCCEEDED",
+                 "artifacts": [empty_ref]},
+            ],
+        },
+    )
+    ctx = SimpleNamespace(
+        run_root=tmp_path,
+        run_id=tmp_path.name,
+        attempt_id="attempt_0001",
+        attempt_root=tmp_path / "data/jobs/job_test_coverage/attempts/attempt_0001",
+        source_fingerprint=snapshot,
+        target_root=tmp_path,
+        repository_root=tmp_path,
+        config=config,
+        input_manifest_path=None,
+        input_manifest_sha256=None,
+    )
+    outputs: dict[str, object] = {}
+    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+        for uid in ("load.accepted_inputs", "normalize.coverage", "index.coverage", "acceptance.publish_handoff"):
+            outputs[uid] = by_id[uid](_uctx(ctx, uid, outputs))
+
+    pub = outputs["acceptance.publish_handoff"]
+    assert pub["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert any("u-blocked: upstream_build_unavailable: accepted build receipt status is BLOCKED" in gap
+               for gap in pub["gaps"])
+    assert any("u-empty: empty_coverage_report:" in gap for gap in pub["gaps"])
+
+    for shard in outputs["index.coverage"]["indexes"]:
+        assert shard["gaps"]
+        with sqlite3.connect(f"file:{(tmp_path / shard['relative_path']).as_posix()}?mode=ro", uri=True) as db:
+            rows = db.execute("SELECT scope, state, notes FROM coverage").fetchall()
+        assert len(rows) == 1
+        assert rows[0][1] == "unavailable" and rows[0][2]

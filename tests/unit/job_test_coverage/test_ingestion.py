@@ -155,6 +155,13 @@ def test_ingestion_aggregates_bounds_truncation_overlap_and_family_filtering(tmp
             "artifacts": [],
         },
         {
+            "build_unit_id": "blocked-upstream",
+            "family": "native",
+            "root": ".",
+            "terminal_status": "BLOCKED",
+            "artifacts": [],
+        },
+        {
             "build_unit_id": "filtered-family",
             "family": "python",
             "root": ".",
@@ -176,7 +183,7 @@ def test_ingestion_aggregates_bounds_truncation_overlap_and_family_filtering(tmp
         applicable_families=("native",),
     )
     by_unit = {item["build_unit_id"]: item for item in output["units"]}
-    assert set(by_unit) == {"empty-applicable", "failed-non-applicable", "u"}
+    assert set(by_unit) == {"blocked-upstream", "empty-applicable", "failed-non-applicable", "u"}
     unit = by_unit["u"]
     assert unit["coverage_state"] == "partial"
     assert unit["totals"]["lines_total"] == 3 and unit["totals"]["lines_covered"] == 2
@@ -195,7 +202,12 @@ def test_ingestion_aggregates_bounds_truncation_overlap_and_family_filtering(tmp
         assert expected in gap_text
     assert by_unit["empty-applicable"]["coverage_state"] == "unavailable"
     assert any("missing_applicable_coverage" in gap for gap in by_unit["empty-applicable"]["gaps"])
-    assert by_unit["failed-non-applicable"]["gaps"] == []
+    assert by_unit["failed-non-applicable"]["coverage_state"] == "unavailable"
+    assert any("upstream_build_unavailable: accepted build receipt status is FAILED" in gap
+               for gap in by_unit["failed-non-applicable"]["gaps"])
+    assert by_unit["blocked-upstream"]["coverage_state"] == "unavailable"
+    assert any("upstream_build_unavailable: accepted build receipt status is BLOCKED" in gap
+               for gap in by_unit["blocked-upstream"]["gaps"])
 
 
 def test_ingestion_enforces_artifact_origin_and_custody(tmp_path: Path) -> None:
