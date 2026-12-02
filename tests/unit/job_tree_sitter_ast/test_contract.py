@@ -222,11 +222,14 @@ def test_validator_enforces_topology_step_order_and_numeric_bounds() -> None:
         ("max_files_per_scope", 1025, "exceed the production ceiling"),
         ("max_source_bytes_per_scope", 128 * 1024 * 1024 + 1, "exceed the production ceiling"),
         ("max_nodes_per_file", 500_001, "exceed the production ceiling"),
-        ("max_nodes_per_scope", 500_001, "exceed the production ceiling"),
+        ("max_nodes_per_scope", 1_000_001, "exceed the production ceiling"),
     ):
         mutated = replace(job_cfg, settings={**job_cfg.settings, key: bad_value})
         with pytest.raises(ValueError, match=match):
             _validate(SimpleNamespace(config=mutated), None)
+    assert job_cfg.settings["max_nodes_per_scope"] >= 3 * job_cfg.settings["max_nodes_per_file"]
+    assert job_cfg.settings["max_files_per_scope"] <= 32
+    assert job_cfg.settings["max_source_bytes_per_scope"] == job_cfg.settings["max_file_bytes"]
 
 
 def test_grammar_locks_and_read_verified_enforce_invariants(tmp_path: Path) -> None:

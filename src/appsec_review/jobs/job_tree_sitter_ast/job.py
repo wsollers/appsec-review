@@ -127,7 +127,7 @@ def _validate(context, _result) -> None:
     if (settings["workers"] > 32 or settings["max_file_bytes"] > 16 * 1024 * 1024 or
         settings["max_files_per_scope"] > 1024 or
         settings["max_source_bytes_per_scope"] > 128 * 1024 * 1024 or
-        settings["max_nodes_per_file"] > 500_000 or settings["max_nodes_per_scope"] > 500_000):
+        settings["max_nodes_per_file"] > 500_000 or settings["max_nodes_per_scope"] > 1_000_000):
         raise ValueError("Tree-sitter bounds exceed the production ceiling")
     optional_bounds: dict[str, tuple[int, int]] = {
         "max_generated_files": (1, 100_000),
