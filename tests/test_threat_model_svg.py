@@ -292,3 +292,137 @@ def test_svg_adversarial_labels_and_comment_dashes_parse_cleanly() -> None:
         assert "--" not in comment_body
         root = ET.fromstring(svg_text)
         assert root.tag == f"{{{SVG_NS}}}svg"
+
+
+def test_layout_coextensive_and_partial_boundaries_have_zero_overlaps() -> None:
+    ext_a = Element(element_id("ext", "caller_a"), ElementKind.EXTERNAL_ENTITY, "remote caller alpha", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:ea"),))
+    ext_b = Element(element_id("ext", "caller_b"), ElementKind.EXTERNAL_ENTITY, "local cli operator", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:eb"),))
+    ing = Element(element_id("proc", "ingress"), ElementKind.PROCESS, "ingress router", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:ing"),))
+    wrk_a = Element(element_id("proc", "worker_a"), ElementKind.PROCESS, "token validator", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:wa"),))
+    wrk_b = Element(element_id("proc", "worker_b"), ElementKind.PROCESS, "audit dispatcher", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:wb"),))
+    db_a = Element(element_id("store", "session_db"), ElementKind.DATA_STORE, "session store", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:dba"),))
+    db_b = Element(element_id("store", "audit_log"), ElementKind.DATA_STORE, "audit ledger", NameBasis.ARTIFACT_NAME, Basis.DECLARED, (_ref("e:dbb"),))
+
+    boundaries = (
+        Boundary(element_id("tb", "b_proc"), BoundaryKind.PROCESS, (ing.id,), Basis.DERIVED, (_ref("e:b1"),), name="Process isolation compartment for ingress router service"),
+        Boundary(element_id("tb", "b_net"), BoundaryKind.NETWORK, (ing.id,), Basis.DERIVED, (_ref("e:b2"),), name="External TLS termination perimeter and listener"),
+        Boundary(element_id("tb", "b_user"), BoundaryKind.LOCAL_USER, (ing.id,), Basis.DERIVED, (_ref("e:b3"),), name="Unprivileged service principal execution boundary"),
+        Boundary(element_id("tb", "b_remote_path"), BoundaryKind.NETWORK, (ext_a.id, ing.id), Basis.DERIVED, (_ref("e:b4"),), name="Untrusted internet ingress channel"),
+        Boundary(element_id("tb", "b_partial_1"), BoundaryKind.PRIVILEGE, (ing.id, wrk_a.id), Basis.DERIVED, (_ref("e:b5"),), name="Authentication token verification zone"),
+        Boundary(element_id("tb", "b_partial_2"), BoundaryKind.FILE_CONTENT, (ing.id, wrk_b.id), Basis.DERIVED, (_ref("e:b6"),), name="Structured audit pipeline zone"),
+    )
+    flows = (
+        Flow(element_id("flow", "fa"), ext_a.id, ing.id, Interaction.NETWORK_RECEIVE, Basis.OBSERVED_SYNTAX, (_ref("e:fa"),), (boundaries[1].id,)),
+        Flow(element_id("flow", "fb"), ext_b.id, ing.id, Interaction.ARGUMENT_READ, Basis.OBSERVED_SYNTAX, (_ref("e:fb"),), (boundaries[2].id,)),
+        Flow(element_id("flow", "fc"), ing.id, wrk_a.id, Interaction.LOCAL_IPC, Basis.OBSERVED_SYNTAX, (_ref("e:fc"),), (boundaries[4].id,)),
+        Flow(element_id("flow", "fd"), ing.id, wrk_b.id, Interaction.LOCAL_IPC, Basis.OBSERVED_SYNTAX, (_ref("e:fd"),), (boundaries[5].id,)),
+        Flow(element_id("flow", "fe"), wrk_a.id, db_a.id, Interaction.DATASTORE_QUERY, Basis.OBSERVED_SYNTAX, (_ref("e:fe"),), ()),
+        Flow(element_id("flow", "ff"), ing.id, db_b.id, Interaction.FILE_WRITE, Basis.OBSERVED_SYNTAX, (_ref("e:ff"),), (boundaries[0].id,)),
+    )
+    origin = Origin("run-geo", "att-1", "snap-geo-1234", {"interaction_catalog_sha256": SHA_A})
+    dfd = _plain({
+        "schema": contract.DFD_SCHEMA,
+        "origin": origin,
+        "elements": sorted_records((ext_a, ext_b, ing, wrk_a, wrk_b, db_a, db_b)),
+        "boundaries": sorted_records(boundaries),
+        "flows": sorted_records(flows),
+        "unknowns": [],
+    })
+    threats = tuple(
+        Threat(
+            id=element_id("threat", f"t_{idx}"),
+            state=ThreatState.CANDIDATE,
+            stride=Stride.TAMPERING if idx % 2 == 0 else Stride.SPOOFING,
+            template_id=f"tpl.f{idx}",
+            title=f"Flow threat {idx}",
+            question=f"Is flow {idx} protected?",
+            element_ids=(fl.source, fl.target),
+            flow_ids=(fl.id,),
+            boundary_ids=fl.crosses,
+            evidence=(_ref(f"e:t{idx}"),),
+            obligations=("auth",),
+            mitigation=Mitigation(MitigationState.GAP_IDENTIFIED, (_ref(f"e:g{idx}"),)),
+            related_controls=(),
+            priority=ThreatPriority.PRIORITY_1_IMMEDIATE,
+        )
+        for idx, fl in enumerate(flows)
+    )
+    tm = _plain({"schema": contract.THREAT_MODEL_SCHEMA, "origin": origin, "threats": sorted_records(threats), "pieces": ()})
+
+    lg = layout_dfd(dfd, tm, Limits())
+    nodes_by_id = {n.id: n for n in lg.nodes}
+
+    seen_rects = {(round(b.x, 1), round(b.y, 1), round(b.width, 1), round(b.height, 1)) for b in lg.boundaries}
+    assert len(seen_rects) == len(lg.boundaries)
+    assert any(len(b.header_lines) == 2 for b in lg.boundaries)
+    for i, b1 in enumerate(lg.boundaries):
+        for b2 in lg.boundaries[i + 1 :]:
+            x_ov = min(b1.x + b1.width, b2.x + b2.width) - max(b1.x, b2.x)
+            y_ov = min(b1.y + b1.header_height, b2.y + b2.header_height) - max(b1.y, b2.y)
+            assert not (x_ov > 1.0 and y_ov > 1.0), (b1.id, b2.id)
+
+    for b in lg.boundaries:
+        members = set(b.member_ids)
+        for nid, n in nodes_by_id.items():
+            if nid in members:
+                assert n.x >= b.x - 0.5 and n.x + n.width <= b.x + b.width + 0.5
+                assert n.y >= b.y + b.header_height - 0.5 and n.y + n.height <= b.y + b.height + 0.5
+            else:
+                inside_x = min(n.x + n.width, b.x + b.width) - max(n.x, b.x) > 0.5
+                inside_y = min(n.y + n.height, b.y + b.height) - max(n.y, b.y) > 0.5
+                assert not (inside_x and inside_y), (b.id, nid)
+
+    vert_segs: list[tuple[str, float, float, float]] = []
+    for e in lg.edges:
+        for (x1, y1), (x2, y2) in zip(e.points, e.points[1:]):
+            assert abs(x1 - x2) < 0.05 or abs(y1 - y2) < 0.05, e.id
+            if abs(x1 - x2) < 0.05 and abs(y2 - y1) > 1.0:
+                vert_segs.append((e.id, x1, min(y1, y2), max(y1, y2)))
+    for i, (e1, x1, a1, b1) in enumerate(vert_segs):
+        for e2, x2, a2, b2 in vert_segs[i + 1 :]:
+            if e1 != e2 and abs(x1 - x2) < 2.0:
+                assert min(b1, b2) - max(a1, a2) <= 1.0, (e1, e2)
+
+    for i, e1 in enumerate(lg.edges):
+        for e2 in lg.edges[i + 1 :]:
+            dx = abs(e1.label_x - e2.label_x) - (e1.callout_width + e2.callout_width) / 2.0
+            dy = abs(e1.label_y - e2.label_y) - (e1.callout_height + e2.callout_height) / 2.0
+            assert dx >= -0.5 or dy >= -0.5, (e1.id, e2.id)
+
+
+def test_svg_scale_invariant_typography_and_system_subsystem_decluttering() -> None:
+    dfd, tm = _rich_fixture()
+    piece_id = tm["pieces"][0]["id"]
+    piece_slug = tm["pieces"][0]["slug"]
+    sub_tb = _plain(
+        Boundary(
+            element_id("tb", {"subsystem": piece_slug, "kind": "subsystem"}),
+            BoundaryKind.SUBSYSTEM,
+            tuple(tm["pieces"][0]["element_ids"]),
+            Basis.DERIVED,
+            (_ref("e:subtb"),),
+            name="Auth subsystem",
+        )
+    )
+    dfd_with_sub = {
+        **dfd,
+        "boundaries": sorted([*dfd["boundaries"], sub_tb], key=lambda item: item["id"]),
+    }
+    tm_with_sub = {
+        **tm,
+        "pieces": [{**tm["pieces"][0], "boundary_ids": sorted([*tm["pieces"][0]["boundary_ids"], sub_tb["id"]])} ],
+    }
+
+    sys_layout = layout_dfd(dfd_with_sub, tm_with_sub, Limits())
+    piece_layout = layout_dfd(dfd_with_sub, tm_with_sub, Limits(), piece_id=piece_id)
+    assert all(b.kind != "subsystem" for b in sys_layout.boundaries)
+    assert any(b.kind == "subsystem" for b in piece_layout.boundaries)
+
+    compact_limits = Limits(svg_canvas_max_width=520, svg_canvas_max_height=340)
+    compact_layout = layout_dfd(dfd_with_sub, tm_with_sub, compact_limits)
+    assert compact_layout.scale < 1.0
+    views, _ = render_svg_views(dfd_with_sub, tm_with_sub, compact_limits)
+    scaled_title_px = f"{11.5 * compact_layout.scale:.2f}".rstrip("0").rstrip(".")
+    assert f"font-size: {scaled_title_px}px" in views["threat-model.svg"]
+    for svg_text in views.values():
+        ET.fromstring(svg_text)

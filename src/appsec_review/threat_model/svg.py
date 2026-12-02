@@ -72,69 +72,157 @@ def _sorted_records(doc: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]
     return sorted(items, key=lambda item: _text(item.get("id")))
 
 
-def _render_boundary(box: BoundaryBox) -> list[str]:
+def _rounded_orthogonal_path(points: tuple[tuple[float, float], ...], radius: float = 7.0) -> str:
+    if not points:
+        return ""
+    if len(points) == 1:
+        x, y = points[0]
+        return f"M {_fmt(x)} {_fmt(y)}"
+    if len(points) == 2:
+        (x0, y0), (x1, y1) = points
+        return f"M {_fmt(x0)} {_fmt(y0)} L {_fmt(x1)} {_fmt(y1)}"
+
+    cmds: list[str] = [f"M {_fmt(points[0][0])} {_fmt(points[0][1])}"]
+    for i in range(1, len(points) - 1):
+        px, py = points[i - 1]
+        cx, cy = points[i]
+        nx, ny = points[i + 1]
+        dx1, dy1 = cx - px, cy - py
+        dx2, dy2 = nx - cx, ny - cy
+        len1 = (dx1 * dx1 + dy1 * dy1) ** 0.5
+        len2 = (dx2 * dx2 + dy2 * dy2) ** 0.5
+        if len1 < 1.0 or len2 < 1.0:
+            cmds.append(f"L {_fmt(cx)} {_fmt(cy)}")
+            continue
+        r = min(radius, len1 * 0.42, len2 * 0.42)
+        in_x = cx - (dx1 / len1) * r
+        in_y = cy - (dy1 / len1) * r
+        out_x = cx + (dx2 / len2) * r
+        out_y = cy + (dy2 / len2) * r
+        cmds.append(f"L {_fmt(in_x)} {_fmt(in_y)}")
+        cmds.append(f"Q {_fmt(cx)} {_fmt(cy)} {_fmt(out_x)} {_fmt(out_y)}")
+    cmds.append(f"L {_fmt(points[-1][0])} {_fmt(points[-1][1])}")
+    return " ".join(cmds)
+
+
+def _render_boundary(box: BoundaryBox, *, scale: float = 1.0) -> list[str]:
+    s = max(0.15, min(1.0, float(scale)))
     bid = _esc(box.id, max_len=64)
-    label = _esc(f"{box.label} [{box.kind}]", max_len=72)
-    tx = box.x + 8.0
-    ty = box.y + min(15.0, max(10.0, box.height * 0.25))
-    return [
+    h_lines = box.header_lines if box.header_lines else (f"{box.label} [{box.kind}]",)
+    max_chars = max(12, int((box.width - 16.0 * s) / max(2.2, 6.4 * s)))
+    tx = box.x + 10.0 * s
+    line_step = min(13.5 * s, max(9.5 * s, box.header_height * 0.42))
+    base_y = box.y + min(14.5 * s, max(9.5 * s, box.header_height * (0.66 if len(h_lines) == 1 else 0.40)))
+    rx = _fmt(8.0 * s)
+
+    out = [
         f'  <g class="trust-boundary" data-boundary-id="{bid}">',
         f'    <rect x="{_fmt(box.x)}" y="{_fmt(box.y)}" width="{_fmt(box.width)}" height="{_fmt(box.height)}" '
-        'rx="6" ry="6" class="boundary-rect" stroke-dasharray="8,5" />',
-        f'    <text x="{_fmt(tx)}" y="{_fmt(ty)}" class="boundary-label">{label}</text>',
+        f'rx="{rx}" ry="{rx}" class="boundary-rect" stroke-dasharray="8,5" />',
+    ]
+    for idx, raw_line in enumerate(h_lines):
+        ly = base_y + idx * line_step
+        out.append(
+            f'    <text x="{_fmt(tx)}" y="{_fmt(ly)}" class="boundary-label">'
+            f"{_esc(raw_line, max_len=max_chars)}</text>"
+        )
+    out.append("  </g>")
+    return out
+
+
+def _render_edge_path(edge: EdgeRoute, *, scale: float = 1.0) -> list[str]:
+    s = max(0.15, min(1.0, float(scale)))
+    eid = _esc(edge.id, max_len=64)
+    cls = "edge-cross" if edge.crosses_boundary else "edge-flow"
+    marker = "url(#arrow-cross)" if edge.crosses_boundary else "url(#arrow-flow)"
+    path_d = _rounded_orthogonal_path(edge.points, radius=8.0 * s)
+    return [
+        f'  <g class="data-flow" data-flow-id="{eid}">',
+        f'    <path d="{path_d}" class="{cls}" marker-end="{marker}" />',
         "  </g>",
     ]
 
 
-def _render_edge(edge: EdgeRoute, *, show_threats: bool) -> list[str]:
+def _render_edge_callout(edge: EdgeRoute, *, show_threats: bool, scale: float = 1.0) -> list[str]:
+    s = max(0.15, min(1.0, float(scale)))
     eid = _esc(edge.id, max_len=64)
-    pts = " ".join(f"{_fmt(px)},{_fmt(py)}" for px, py in edge.points)
-    cls = "edge-cross" if edge.crosses_boundary else "edge-flow"
-    marker = "url(#arrow-cross)" if edge.crosses_boundary else "url(#arrow-flow)"
-    label = _esc(edge.label, max_len=48)
-    lines = [
-        f'  <g class="data-flow" data-flow-id="{eid}">',
-        f'    <polyline points="{pts}" class="{cls}" marker-end="{marker}" />',
-        f'    <text x="{_fmt(edge.label_x)}" y="{_fmt(edge.label_y)}" text-anchor="middle" class="edge-label">{label}</text>',
-    ]
-    if show_threats and edge.threat_count > 0:
+    has_pill = show_threats and edge.threat_count > 0
+    label_txt = _esc(edge.label, max_len=46)
+    raw_label_len = len(" ".join(_strip_xml_illegal(_text(edge.label)).split())[:46])
+    txt_w = (raw_label_len * 5.9 + 14.0) * s
+
+    if has_pill:
         letters = "".join(edge.stride_letters)
-        pill_txt = _esc(f"{edge.threat_count}T {letters}".strip(), max_len=20)
-        pw = max(36.0, len(pill_txt) * 6.4 + 10.0)
-        px = edge.label_x - pw / 2.0
-        py = edge.label_y + 3.0
+        pill_raw = f"{edge.threat_count}T {letters}".strip()[:20]
+        pill_txt = _esc(pill_raw, max_len=20)
+        pill_w = max(36.0, len(pill_raw) * 6.0 + 10.0) * s
+        natural_w = txt_w + pill_w + 10.0 * s
+    else:
+        pill_txt = ""
+        pill_w = 0.0
+        natural_w = txt_w + 6.0 * s
+
+    cw = edge.callout_width if (has_pill and edge.callout_width > 0.0) else min(
+        edge.callout_width if edge.callout_width > 0.0 else natural_w,
+        natural_w,
+    )
+    ch = edge.callout_height if edge.callout_height > 0.0 else 22.0 * s
+    cx0 = edge.label_x - cw / 2.0
+    cy0 = edge.label_y - ch / 2.0
+    card_cls = "edge-callout-cross" if edge.crosses_boundary else "edge-callout-box"
+    crx = _fmt(6.0 * s)
+
+    lines = [
+        f'  <g class="edge-callout" data-flow-id="{eid}">',
+        f'    <rect x="{_fmt(cx0)}" y="{_fmt(cy0)}" width="{_fmt(cw)}" height="{_fmt(ch)}" rx="{crx}" ry="{crx}" class="{card_cls}" />',
+    ]
+    if has_pill:
+        tx = cx0 + 8.0 * s
+        ty = edge.label_y + 3.5 * s
+        lines.append(f'    <text x="{_fmt(tx)}" y="{_fmt(ty)}" class="edge-label">{label_txt}</text>')
+        ph = min(16.0 * s, max(10.0 * s, ch - 5.0 * s))
+        pw = min(pill_w, max(24.0 * s, cw * 0.46))
+        px = cx0 + cw - pw - 5.0 * s
+        py = edge.label_y - ph / 2.0
+        prx = _fmt(5.0 * s)
         lines.append(
-            f'    <rect x="{_fmt(px)}" y="{_fmt(py)}" width="{_fmt(pw)}" height="15" rx="7" ry="7" class="flow-threat-pill" />'
+            f'    <rect x="{_fmt(px)}" y="{_fmt(py)}" width="{_fmt(pw)}" height="{_fmt(ph)}" rx="{prx}" ry="{prx}" class="flow-threat-pill" />'
         )
         lines.append(
-            f'    <text x="{_fmt(edge.label_x)}" y="{_fmt(py + 10.5)}" text-anchor="middle" class="flow-threat-text">{pill_txt}</text>'
+            f'    <text x="{_fmt(px + pw / 2.0)}" y="{_fmt(edge.label_y + 3.0 * s)}" text-anchor="middle" class="flow-threat-text">{pill_txt}</text>'
+        )
+    else:
+        lines.append(
+            f'    <text x="{_fmt(edge.label_x)}" y="{_fmt(edge.label_y + 3.5 * s)}" text-anchor="middle" class="edge-label">{label_txt}</text>'
         )
     lines.append("  </g>")
     return lines
 
 
-def _render_node(node: NodeBox, *, show_threats: bool) -> list[str]:
+def _render_node(node: NodeBox, *, show_threats: bool, scale: float = 1.0) -> list[str]:
+    s = max(0.15, min(1.0, float(scale)))
     nid = _esc(node.id, max_len=64)
     short_id = _esc(node.id.split(":", 1)[-1][:8], max_len=16)
-    max_chars = max(10, int(node.width / 7.2))
+    max_chars = max(10, int((node.width - 24.0 * s) / max(2.4, 7.0 * s)))
     title = _esc(node.label, max_len=max_chars)
-    kind_caption = _esc(f"{node.kind} · {short_id}", max_len=max_chars + 4)
+    kind_caption = _esc(f"{node.kind} · {short_id}", max_len=max_chars + 6)
 
     prio_tag, prio_color = PRIORITY_STYLE.get(node.max_priority or "", ("", ""))
-    stroke_attr = f' style="stroke:{prio_color};stroke-width:2.4"' if (show_threats and prio_color) else ""
+    stroke_attr = f' style="stroke:{prio_color};stroke-width:{_fmt(2.4 * s)}"' if (show_threats and prio_color) else ""
 
     lines = [f'  <g class="dfd-node" data-element-id="{nid}" data-kind="{_esc(node.kind, max_len=24)}">']
     x, y, w, h = node.x, node.y, node.width, node.height
 
     if node.kind == "external_entity":
+        erx = _fmt(4.0 * s)
         lines.append(
-            f'    <rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" class="node-ext"{stroke_attr} />'
+            f'    <rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" rx="{erx}" ry="{erx}" class="node-ext"{stroke_attr} />'
         )
     elif node.kind == "data_store":
         lines.append(
             f'    <rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" class="node-store-fill" />'
         )
-        line_style = f' style="stroke:{prio_color};stroke-width:2.4"' if (show_threats and prio_color) else ""
+        line_style = f' style="stroke:{prio_color};stroke-width:{_fmt(2.4 * s)}"' if (show_threats and prio_color) else ""
         lines.append(
             f'    <line x1="{_fmt(x)}" y1="{_fmt(y)}" x2="{_fmt(x + w)}" y2="{_fmt(y)}" class="node-store-line"{line_style} />'
         )
@@ -142,14 +230,14 @@ def _render_node(node: NodeBox, *, show_threats: bool) -> list[str]:
             f'    <line x1="{_fmt(x)}" y1="{_fmt(y + h)}" x2="{_fmt(x + w)}" y2="{_fmt(y + h)}" class="node-store-line"{line_style} />'
         )
     else:
-        rx = min(18.0, h * 0.35, w * 0.25)
+        rx = min(18.0 * s, h * 0.35, w * 0.25)
         lines.append(
             f'    <rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(w)}" height="{_fmt(h)}" '
             f'rx="{_fmt(rx)}" ry="{_fmt(rx)}" class="node-proc"{stroke_attr} />'
         )
-        if w >= 24.0 and h >= 18.0:
-            inset = min(3.5, h * 0.08)
-            irx = max(2.0, rx - inset)
+        if w >= 24.0 * s and h >= 18.0 * s:
+            inset = min(3.5 * s, h * 0.08)
+            irx = max(2.0 * s, rx - inset)
             lines.append(
                 f'    <rect x="{_fmt(x + inset)}" y="{_fmt(y + inset)}" '
                 f'width="{_fmt(w - 2 * inset)}" height="{_fmt(h - 2 * inset)}" '
@@ -157,43 +245,51 @@ def _render_node(node: NodeBox, *, show_threats: bool) -> list[str]:
             )
 
     cx = x + w / 2.0
-    title_y = y + h * (0.38 if show_threats and node.threat_count > 0 else 0.46)
-    sub_y = y + h * (0.58 if show_threats and node.threat_count > 0 else 0.72)
-    if h >= 16.0:
+    mid_y = y + h / 2.0
+    if show_threats and node.threat_count > 0:
+        title_y = mid_y - 3.0 * s
+        sub_y = mid_y + 13.0 * s
+    else:
+        title_y = mid_y - 4.0 * s
+        sub_y = mid_y + 13.0 * s
+
+    if h >= 16.0 * s:
         lines.append(f'    <text x="{_fmt(cx)}" y="{_fmt(title_y)}" text-anchor="middle" class="node-title">{title}</text>')
-    if h >= 32.0:
+    if h >= 36.0 * s:
         lines.append(f'    <text x="{_fmt(cx)}" y="{_fmt(sub_y)}" text-anchor="middle" class="node-subtitle">{kind_caption}</text>')
 
-    if show_threats and node.threat_count > 0 and h >= 22.0 and w >= 56.0:
-        # Priority + Threat count pill in top-right corner of the node
+    if show_threats and node.threat_count > 0 and h >= 44.0 * s and w >= 56.0 * s:
         pill_label = f"{prio_tag} · {node.threat_count}" if prio_tag else str(node.threat_count)
         pill_fill = prio_color or "#475569"
-        pw = min(w * 0.48, max(28.0, len(pill_label) * 6.2 + 10.0))
-        px = x + w - pw - 4.0
-        py = y + 3.0
+        pw = min(w * 0.46, max(30.0 * s, (len(pill_label) * 6.2 + 12.0) * s))
+        ph = 15.0 * s
+        px = x + w - pw - 6.0 * s
+        py = y + 5.0 * s
+        prx = _fmt(ph / 2.0)
         lines.append(
-            f'    <rect x="{_fmt(px)}" y="{_fmt(py)}" width="{_fmt(pw)}" height="14" rx="7" ry="7" fill="{pill_fill}" />'
+            f'    <rect x="{_fmt(px)}" y="{_fmt(py)}" width="{_fmt(pw)}" height="{_fmt(ph)}" rx="{prx}" ry="{prx}" fill="{pill_fill}" />'
         )
         lines.append(
-            f'    <text x="{_fmt(px + pw / 2.0)}" y="{_fmt(py + 10.0)}" text-anchor="middle" class="pill-text">{_esc(pill_label)}</text>'
+            f'    <text x="{_fmt(px + pw / 2.0)}" y="{_fmt(py + 10.5 * s)}" text-anchor="middle" class="pill-text">{_esc(pill_label)}</text>'
         )
 
-        # STRIDE category badges along the bottom of the node
-        if node.stride_letters and h >= 42.0:
-            badge_size = min(13.0, (w - 12.0) / max(1, len(node.stride_letters)) - 2.0)
-            if badge_size >= 7.0:
-                total_bw = len(node.stride_letters) * badge_size + (len(node.stride_letters) - 1) * 2.5
+        if node.stride_letters and h >= 58.0 * s:
+            badge_size = min(13.5 * s, (w - 16.0 * s) / max(1, len(node.stride_letters)) - 3.0 * s)
+            if badge_size >= 6.0 * s:
+                gap_b = 3.0 * s
+                total_bw = len(node.stride_letters) * badge_size + (len(node.stride_letters) - 1) * gap_b
                 bx_start = cx - total_bw / 2.0
-                by = y + h - badge_size - 4.0
+                by = y + h - badge_size - 6.0 * s
+                brx = _fmt(3.0 * s)
                 for idx, letter in enumerate(node.stride_letters):
-                    bx = bx_start + idx * (badge_size + 2.5)
+                    bx = bx_start + idx * (badge_size + gap_b)
                     bcolor = STRIDE_COLORS.get(letter, "#334155")
                     lines.append(
                         f'    <rect x="{_fmt(bx)}" y="{_fmt(by)}" width="{_fmt(badge_size)}" height="{_fmt(badge_size)}" '
-                        f'rx="2.5" ry="2.5" fill="{bcolor}" class="stride-badge" />'
+                        f'rx="{brx}" ry="{brx}" fill="{bcolor}" class="stride-badge" />'
                     )
                     lines.append(
-                        f'    <text x="{_fmt(bx + badge_size / 2.0)}" y="{_fmt(by + badge_size * 0.76)}" '
+                        f'    <text x="{_fmt(bx + badge_size / 2.0)}" y="{_fmt(by + badge_size * 0.75)}" '
                         f'text-anchor="middle" class="stride-badge-text">{_esc(letter)}</text>'
                     )
 
@@ -229,6 +325,7 @@ def _build_svg(
     show_threats: bool,
 ) -> str:
     w, h = layout.width, layout.height
+    s = max(0.15, min(1.0, float(layout.scale)))
     run_id = _esc(origin.get("run_id") or "unknown", max_len=48)
     snapshot = _esc((_text(origin.get("target_snapshot")) or "unknown")[:28], max_len=32)
     truncated = layout.truncated_nodes > 0 or layout.truncated_edges > 0
@@ -257,22 +354,24 @@ def _build_svg(
         "      .gov-meta { fill: #cbd5e1; font-family: monospace; font-size: 10px; }",
         "      .trunc-banner { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.2; }",
         "      .trunc-text { fill: #991b1b; font-family: sans-serif; font-size: 10.5px; font-weight: bold; }",
-        "      .boundary-rect { fill: rgba(254, 226, 226, 0.22); stroke: #b91c1c; stroke-width: 1.5; }",
-        "      .boundary-label { fill: #991b1b; font-family: sans-serif; font-size: 11px; font-weight: bold; }",
-        "      .node-ext { fill: #fffbeb; stroke: #b45309; stroke-width: 1.8; }",
-        "      .node-proc { fill: #eff6ff; stroke: #1d4ed8; stroke-width: 1.8; }",
-        "      .node-proc-inner { fill: none; stroke: #93c5fd; stroke-width: 1.0; }",
+        f"      .boundary-rect {{ fill: rgba(254, 226, 226, 0.22); stroke: #b91c1c; stroke-width: {_fmt(1.5 * s)}; }}",
+        f"      .boundary-label {{ fill: #991b1b; font-family: sans-serif; font-size: {_fmt(11.0 * s)}px; font-weight: bold; }}",
+        f"      .node-ext {{ fill: #fffbeb; stroke: #b45309; stroke-width: {_fmt(1.8 * s)}; }}",
+        f"      .node-proc {{ fill: #eff6ff; stroke: #1d4ed8; stroke-width: {_fmt(1.8 * s)}; }}",
+        f"      .node-proc-inner {{ fill: none; stroke: #93c5fd; stroke-width: {_fmt(1.0 * s)}; }}",
         "      .node-store-fill { fill: #f0fdf4; stroke: none; }",
-        "      .node-store-line { stroke: #15803d; stroke-width: 2.0; }",
-        "      .node-title { fill: #0f172a; font-family: sans-serif; font-size: 11.5px; font-weight: bold; }",
-        "      .node-subtitle { fill: #475569; font-family: monospace; font-size: 9.5px; }",
-        "      .edge-flow { fill: none; stroke: #334155; stroke-width: 1.5; }",
-        "      .edge-cross { fill: none; stroke: #b91c1c; stroke-width: 1.7; stroke-dasharray: 5,3; }",
-        "      .edge-label { fill: #1e293b; font-family: sans-serif; font-size: 9.5px; }",
-        "      .flow-threat-pill { fill: #fee2e2; stroke: #dc2626; stroke-width: 1.0; }",
-        "      .flow-threat-text { fill: #991b1b; font-family: monospace; font-size: 8.5px; font-weight: bold; }",
-        "      .pill-text { fill: #ffffff; font-family: monospace; font-size: 8.5px; font-weight: bold; }",
-        "      .stride-badge-text { fill: #ffffff; font-family: monospace; font-size: 8px; font-weight: bold; }",
+        f"      .node-store-line {{ stroke: #15803d; stroke-width: {_fmt(2.0 * s)}; }}",
+        f"      .node-title {{ fill: #0f172a; font-family: sans-serif; font-size: {_fmt(11.5 * s)}px; font-weight: bold; }}",
+        f"      .node-subtitle {{ fill: #475569; font-family: monospace; font-size: {_fmt(9.5 * s)}px; }}",
+        f"      .edge-flow {{ fill: none; stroke: #334155; stroke-width: {_fmt(1.5 * s)}; }}",
+        f"      .edge-cross {{ fill: none; stroke: #b91c1c; stroke-width: {_fmt(1.7 * s)}; stroke-dasharray: 5,3; }}",
+        f"      .edge-callout-box {{ fill: #ffffff; stroke: #cbd5e1; stroke-width: {_fmt(1.1 * s)}; }}",
+        f"      .edge-callout-cross {{ fill: #ffffff; stroke: #fca5a5; stroke-width: {_fmt(1.2 * s)}; }}",
+        f"      .edge-label {{ fill: #1e293b; font-family: sans-serif; font-size: {_fmt(9.5 * s)}px; }}",
+        f"      .flow-threat-pill {{ fill: #fee2e2; stroke: #dc2626; stroke-width: {_fmt(1.0 * s)}; }}",
+        f"      .flow-threat-text {{ fill: #991b1b; font-family: monospace; font-size: {_fmt(8.5 * s)}px; font-weight: bold; }}",
+        f"      .pill-text {{ fill: #ffffff; font-family: monospace; font-size: {_fmt(8.5 * s)}px; font-weight: bold; }}",
+        f"      .stride-badge-text {{ fill: #ffffff; font-family: monospace; font-size: {_fmt(8.0 * s)}px; font-weight: bold; }}",
         "      .legend-box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.0; }",
         "      .legend-title { fill: #0f172a; font-family: sans-serif; font-size: 9.5px; font-weight: bold; }",
         "      .legend-sub { fill: #475569; font-family: monospace; font-size: 8.5px; }",
@@ -306,12 +405,18 @@ def _build_svg(
             "No architecture elements established in scope.</text>"
         )
     else:
-        for boundary in layout.boundaries:
-            lines.extend(_render_boundary(boundary))
+        ordered_boundaries = sorted(
+            layout.boundaries,
+            key=lambda b: (-b.width * b.height, b.id),
+        )
+        for boundary in ordered_boundaries:
+            lines.extend(_render_boundary(boundary, scale=s))
         for edge in layout.edges:
-            lines.extend(_render_edge(edge, show_threats=show_threats))
+            lines.extend(_render_edge_path(edge, scale=s))
         for node in layout.nodes:
-            lines.extend(_render_node(node, show_threats=show_threats))
+            lines.extend(_render_node(node, show_threats=show_threats, scale=s))
+        for edge in layout.edges:
+            lines.extend(_render_edge_callout(edge, show_threats=show_threats, scale=s))
 
     if show_threats and h >= 220:
         lines.extend(_render_legend(w, h))

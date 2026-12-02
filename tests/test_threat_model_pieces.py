@@ -4,7 +4,7 @@ from __future__ import annotations
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly, assemble
 from appsec_review.threat_model.contract import (
-    Basis, BoundaryKind, FactKind, Interaction, LaneResult, Limits, Origin, PieceKind, UnknownKind, canonical,
+    Basis, BoundaryKind, FactKind, Interaction, LaneResult, Limits, Origin, PieceKind, UnknownKind, canonical, element_id,
 )
 from appsec_review.threat_model.documents import build_documents, plain
 from appsec_review.threat_model.pieces import (
@@ -154,3 +154,33 @@ def test_project_piece_documents_are_referentially_closed_and_schema_valid() -> 
         for doc in (b_dfd, b_tm, b_ev, b_res):
             validate_document(doc)
         validate_documents(b_dfd, b_tm, b_ev, b_res)
+
+
+def test_piece_subsystem_boundaries_do_not_leak_across_pieces() -> None:
+    decomposed = assign_pieces(_multisubsystem_assembly(), reference(), LIMITS)
+    threats, threat_gaps = enumerate_threats(decomposed, reference(), LIMITS)
+    linked_asm, linked_threats, link_gaps = link_piece_threats(decomposed, threats, LIMITS)
+    docs = build_documents(
+        _origin(), linked_asm, linked_threats, (), [*linked_asm.gaps, *threat_gaps, *link_gaps],
+    )
+    dfd, tm = plain(docs.dfd), plain(docs.threat_model)
+
+    all_sub_bids = {
+        element_id("tb", {"subsystem": p["slug"], "kind": "subsystem"}): p["slug"]
+        for p in tm["pieces"]
+    }
+    assert len(all_sub_bids) >= 5
+
+    for piece in tm["pieces"]:
+        own_sub_bid = element_id("tb", {"subsystem": piece["slug"], "kind": "subsystem"})
+        foreign_sub_bids = set(all_sub_bids) - {own_sub_bid}
+
+        assert not (set(piece["boundary_ids"]) & foreign_sub_bids), piece["slug"]
+        piece_dfd, _ = project_piece_documents(piece["id"], dfd, tm)
+        projected_bids = {b["id"] for b in piece_dfd["boundaries"]}
+        assert not (projected_bids & foreign_sub_bids), piece["slug"]
+        assert own_sub_bid in projected_bids, piece["slug"]
+    assert any(
+        any(b["kind"] != "subsystem" for b in project_piece_documents(p["id"], dfd, tm)[0]["boundaries"])
+        for p in tm["pieces"]
+    )

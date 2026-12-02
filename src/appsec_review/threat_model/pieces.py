@@ -299,6 +299,7 @@ def assign_pieces(
             updated_flows_map[flow.id] = flow
 
     all_boundaries_by_id = {b.id: b for b in new_boundaries}
+    all_sub_bids = {sb.id for sb in sub_boundary_for_slug.values()}
     pieces: list[SystemPiece] = []
     elem_piece_links: dict[str, set[str]] = {}
     flow_piece_links: dict[str, set[str]] = {}
@@ -308,6 +309,7 @@ def assign_pieces(
     for rule, elem_ids, flow_ids, structured in candidate_specs:
         pid = element_id("piece", rule.slug)
         sb = sub_boundary_for_slug.get(rule.slug)
+        other_sub_bids = all_sub_bids - ({sb.id} if sb is not None else set())
         sorted_eids = tuple(sorted(elem_ids))
         eid_set = frozenset(sorted_eids)
 
@@ -321,7 +323,10 @@ def assign_pieces(
         if sb is not None:
             b_ids.add(sb.id)
         for fid in sorted_fids:
-            b_ids.update(bid for bid in updated_flows_map[fid].crosses if bid in all_boundaries_by_id)
+            b_ids.update(
+                bid for bid in updated_flows_map[fid].crosses
+                if bid in all_boundaries_by_id and bid not in other_sub_bids
+            )
         for bid, b in all_boundaries_by_id.items():
             if b.kind is BoundaryKind.STORAGE and set(b.inside) <= eid_set:
                 b_ids.add(bid)
@@ -551,11 +556,24 @@ def project_piece_documents(
     for tid in kept_threat_ids:
         kept_flow_ids.update(fid for fid in threats_by_id[tid]["flow_ids"] if fid in flows_by_id)
 
-    candidate_boundary_ids = {bid for bid in target_piece["boundary_ids"] if bid in boundaries_by_id}
+    explicit_piece_bids = {bid for bid in target_piece["boundary_ids"] if bid in boundaries_by_id}
+    other_piece_sub_bids = {
+        _subsystem_boundary_id(str(p.get("slug", "")))
+        for p in tm_plain["pieces"]
+        if p["id"] != piece_id and p.get("slug")
+    } - explicit_piece_bids
+
+    candidate_boundary_ids = set(explicit_piece_bids)
     for tid in kept_threat_ids:
-        candidate_boundary_ids.update(bid for bid in threats_by_id[tid]["boundary_ids"] if bid in boundaries_by_id)
+        candidate_boundary_ids.update(
+            bid for bid in threats_by_id[tid]["boundary_ids"]
+            if bid in boundaries_by_id and bid not in other_piece_sub_bids
+        )
     for fid in list(kept_flow_ids):
-        candidate_boundary_ids.update(bid for bid in flows_by_id[fid]["crosses"] if bid in boundaries_by_id)
+        candidate_boundary_ids.update(
+            bid for bid in flows_by_id[fid]["crosses"]
+            if bid in boundaries_by_id and bid not in other_piece_sub_bids
+        )
 
     for bid in sorted(candidate_boundary_ids):
         b = boundaries_by_id[bid]
