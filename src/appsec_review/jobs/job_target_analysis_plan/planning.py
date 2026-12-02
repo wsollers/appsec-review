@@ -657,35 +657,98 @@ def _enrich_planning_summary(summary: Mapping[str, Any], limits, bounds: Proposa
     return enriched
 
 
+_BUILD_DESCRIPTOR_NAMES = frozenset({
+    "meson.build", "meson_options.txt", "meson.options", "configure.ac", "configure.in",
+    "cmakelists.txt", "cmakepresets.json", "makefile", "makefile.am", "gnumakefile",
+    "kbuild", "build", "build.bazel", "workspace", "workspace.bazel", "sconstruct",
+    "sconscript", "cargo.toml", "pyproject.toml", "setup.py", "setup.cfg", "package.json",
+    "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+    "go.mod", "vcpkg.json", "conanfile.txt", "conanfile.py", "autogen.sh", "bootstrap",
+})
+_CI_WORKFLOW_PREFIXES = (".github/workflows/", ".circleci/")
+_BUILD_HELPER_PREFIXES = ("m4/", "cmake/", "bootstrap/")
+_BUILD_SCRIPT_PREFIXES = ("platforms/", "scripts/")
+_BUILD_HELPER_SUFFIXES = (".cmake", ".mk", ".m4", ".ac", ".am")
+_BUILD_SCRIPT_SUFFIXES = (".sh", ".bash", ".py", ".bat", ".cmd", ".ps1", ".yml", ".yaml")
+_BUILD_DOC_PREFIXES = ("install", "building", "compiling", "readme", "hacking")
+
+
+def _feedback_inventory_priority(path: str, marker_paths: frozenset[str]) -> tuple[int, int, str]:
+    name = path.rsplit("/", 1)[-1].lower()
+    depth = path.count("/")
+    if path in marker_paths or (depth <= 1 and name in _BUILD_DESCRIPTOR_NAMES):
+        tier = 0
+    elif (path.startswith(_CI_WORKFLOW_PREFIXES)
+          or name.startswith(("dockerfile", "containerfile", "docker-compose", ".gitlab-ci", "vagrantfile"))
+          or (name.startswith(_BUILD_DOC_PREFIXES) and (depth == 0 or path.startswith(("doc/", "docs/"))))
+          or (depth == 2 and name in _BUILD_DESCRIPTOR_NAMES)):
+        tier = 1
+    elif (name in _BUILD_DESCRIPTOR_NAMES
+          or path.startswith(_BUILD_HELPER_PREFIXES)
+          or name.endswith(_BUILD_HELPER_SUFFIXES)
+          or (path.startswith(_BUILD_SCRIPT_PREFIXES) and name.endswith(_BUILD_SCRIPT_SUFFIXES))):
+        tier = 2
+    else:
+        tier = 3
+    return (tier, depth, path)
+
+
 def feedback_request(request, catalog, limits=None, *, proposal_bounds: ProposalBoundsSettings | None = None):
     """Offer exact additional inventory identities within the existing request-byte budget."""
     from dataclasses import asdict, replace
     bounds = proposal_bounds if proposal_bounds is not None else ProposalBoundsSettings()
     base_summary = _enrich_planning_summary(request.summary, limits, bounds)
-    captured = {(document["path"], document["sha256"]) for unit in base_summary.get("build_units", ())
-                if unit["build_unit_id"] in request.allowed_build_units
+    selected_units = [unit for unit in base_summary.get("build_units", ())
+                      if unit["build_unit_id"] in request.allowed_build_units]
+    captured = {(document["path"], document["sha256"]) for unit in selected_units
                 for document in unit.get("descriptor_package", {}).get("documents", ())}
-    eligible = sorted((item for item in _feedback_inventory(request, catalog).values()
-                       if (item["path"], item["sha256"]) not in captured),
-                      key=lambda item: item["path"])
-    references = []
-    offered = replace(request, summary={**base_summary, "evidence_inventory": references,
-                                       "evidence_inventory_omitted": len(eligible)})
+    marker_paths = frozenset(
+        str(marker["path"]) for unit in selected_units
+        for marker in unit.get("markers", ())
+        if isinstance(marker, Mapping) and isinstance(marker.get("path"), str)
+    )
+    eligible = sorted(
+        (item for item in _feedback_inventory(request, catalog).values()
+         if (item["path"], item["sha256"]) not in captured),
+        key=lambda item: _feedback_inventory_priority(item["path"], marker_paths),
+    )
+    candidates = [{key: item[key] for key in ("path", "sha256", "size_bytes")} for item in eligible]
+    base_paths = set(request.allowed_paths)
+
+    def _build_offered(count: int):
+        chosen = candidates[:count]
+        return replace(
+            request,
+            summary={
+                **base_summary,
+                "evidence_inventory": chosen,
+                "evidence_inventory_omitted": len(candidates) - count,
+            },
+            allowed_paths=tuple(sorted(base_paths | {entry["path"] for entry in chosen})),
+        )
+
     req_byte_cap = (min(limits.max_request_bytes, request.max_input_tokens * 4)
                     if limits is not None else request.max_input_tokens * 4)
-    for item in eligible:
-        candidate = {key: item[key] for key in ("path", "sha256", "size_bytes")}
-        references.append(candidate)
-        offered = replace(offered, summary={**offered.summary,
-            "evidence_inventory_omitted": len(eligible) - len(references)},
-            allowed_paths=tuple(sorted({*request.allowed_paths, *(entry["path"] for entry in references)})))
-        # Leave room for the first evidence response and repair metadata, not just identities.
-        if len(canonical_json(model_safe(asdict(offered)))) > req_byte_cap * 3 // 4:
-            references.pop()
-            return replace(offered, summary={**offered.summary, "evidence_inventory": list(references),
-                "evidence_inventory_omitted": len(eligible) - len(references)},
-                allowed_paths=tuple(sorted({*request.allowed_paths, *(entry["path"] for entry in references)})))
-    return offered
+    empty_offered = _build_offered(0)
+    base_bytes = len(canonical_json(model_safe(asdict(empty_offered))))
+    # Leave room for multi-round evidence documents and cap inventory overhead on large trees.
+    inventory_byte_cap = min(req_byte_cap * 3 // 4, base_bytes + 98_304)
+    if not candidates or base_bytes > inventory_byte_cap:
+        return empty_offered
+    full_offered = _build_offered(len(candidates))
+    if len(canonical_json(model_safe(asdict(full_offered)))) <= inventory_byte_cap:
+        return full_offered
+    low, high = 0, len(candidates) - 1
+    best = empty_offered
+    while low <= high:
+        mid = (low + high) // 2
+        trial = _build_offered(mid)
+        if len(canonical_json(model_safe(asdict(trial)))) <= inventory_byte_cap:
+            best = trial
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
 
 
 def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_root, identity,

@@ -1054,3 +1054,43 @@ def test_native_planning_favors_image_clang_over_target_readme_gcc_claims(tmp_pa
     assert validate_build_recipe(accepted, unit) == []
     refinement = planned["plan"]["build_topology"]["planning_refinement"]
     assert refinement["units"][0]["blockers"] == []
+
+
+def test_feedback_inventory_prioritizes_build_descriptors_and_ci_ahead_of_alphabetical_tree():
+    import tomllib
+    from appsec_review.config import parse_bounded_settings
+
+    catalog, request, _, _ = _inputs()
+    many_cat = copy.deepcopy(catalog)
+    for idx in range(400):
+        many_cat["files"].append({
+            "path": f"ai/default/unit_{idx:04d}.c",
+            "sha256": f"{idx + 1000:064x}"[-64:],
+            "size_bytes": 4096,
+        })
+    priority_entries = [
+        {"path": "meson.build", "sha256": "a" * 64, "size_bytes": 134143},
+        {"path": "meson_options.txt", "sha256": "b" * 64, "size_bytes": 4200},
+        {"path": "configure.ac", "sha256": "c" * 64, "size_bytes": 69371},
+        {"path": ".github/workflows/ci.yml", "sha256": "d" * 64, "size_bytes": 8192},
+        {"path": "INSTALL", "sha256": "e" * 64, "size_bytes": 12000},
+    ]
+    many_cat["files"].extend(priority_entries)
+    many_cat["build_units"][0]["root"] = "."
+
+    tight_limits = replace(PlanningFeedbackSettings(), max_request_bytes=2800)
+    offered = feedback_request(request, many_cat, tight_limits)
+    offered_paths = [item["path"] for item in offered.summary["evidence_inventory"]]
+    assert offered_paths[:3] == ["configure.ac", "meson.build", "meson_options.txt"]
+    assert ".github/workflows/ci.yml" in offered_paths
+    assert "INSTALL" in offered_paths
+    assert offered.summary["evidence_inventory_omitted"] > 350
+
+    repo_toml = tomllib.loads((Path(__file__).resolve().parents[3] / "appsec-review.toml").read_text(encoding="utf-8"))
+    prod_limits = parse_bounded_settings(
+        repo_toml["jobs"]["job_target_analysis_plan"]["settings"]["feedback"],
+        PlanningFeedbackSettings,
+    )
+    assert prod_limits.max_document_bytes >= 524_288
+    assert prod_limits.max_evidence_bytes >= 1_048_576
+    assert prod_limits.max_request_bytes >= 2_097_152
