@@ -12,7 +12,7 @@
     "rules": {"const": "static-environment/1"},
     "availability": {"enum": ["AVAILABLE", "UNAVAILABLE"]},
     "coverage": {"enum": ["complete", "partial", "not_applicable"]},
-    "declarations": {"type": "array", "maxItems": 4096,
+    "declarations": {"type": "array", "maxItems": 65536,
       "items": {"type": "object", "additionalProperties": false,
         "required": ["path", "sha256", "line", "name", "value", "status", "reason"],
         "properties": {
@@ -30,12 +30,12 @@
       "required": ["max_scripts", "max_script_bytes", "max_assignments", "max_depth",
                    "deadline_seconds", "inspected_scripts", "inventory_scope"],
       "properties": {
-        "max_scripts": {"type": "integer", "minimum": 1, "maximum": 64},
-        "max_script_bytes": {"type": "integer", "minimum": 1, "maximum": 262144},
-        "max_assignments": {"type": "integer", "minimum": 1, "maximum": 4096},
-        "max_depth": {"type": "integer", "minimum": 1, "maximum": 4},
-        "deadline_seconds": {"type": "integer", "minimum": 1, "maximum": 30},
-        "inspected_scripts": {"type": "integer", "minimum": 0, "maximum": 64},
+        "max_scripts": {"type": "integer", "minimum": 1, "maximum": 2048},
+        "max_script_bytes": {"type": "integer", "minimum": 1, "maximum": 16777216},
+        "max_assignments": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "max_depth": {"type": "integer", "minimum": 1, "maximum": 16},
+        "deadline_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
+        "inspected_scripts": {"type": "integer", "minimum": 0, "maximum": 2048},
         "inventory_scope": {"const": "accepted inventory only; no whole-target absence claim"}
       }
     }

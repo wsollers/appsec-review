@@ -1387,6 +1387,11 @@ def _selected_operations(unit, graph, recipe, selected):
                 fact["predicate"].startswith(("cmake:", "autotools")) or
                 PurePosixPath(fact["path"]).name in {"Makefile", "Makefile.am"} for fact in facts):
             kinds.update({"native_compile", "native_link"})
+        elif unit["build_system"] == "meson" and any(
+                PurePosixPath(ref["path"]).name == "meson.build"
+                for ref in (*unit.get("markers", ()),
+                            *unit.get("descriptor_package", {}).get("documents", ()))):
+            kinds.update({"native_compile", "native_link"})
         elif unit["build_system"] in {"maven", "gradle"} and any(
                 PurePosixPath(ref["path"]).name in {"pom.xml", "build.gradle", "build.gradle.kts"}
                 for ref in unit.get("descriptor_package", {}).get("documents", [])):

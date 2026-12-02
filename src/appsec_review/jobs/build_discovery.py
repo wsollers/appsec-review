@@ -82,6 +82,7 @@ _CONTEXT_NAMES = {
     "binding.gyp", "config.m4", "go.sum", "go.work.sum",
     "Gruntfile.js", "gulpfile.js",
     "Gemfile", "Gemfile.lock", "ReadMe.txt", "fbuild.bff", "build_ms.bat",
+    "meson_options.txt", "meson.options", "INSTALL",
 }
 _BUILD_SCRIPT_NAMES = frozenset({"build.sh"})
 _WASM_SCRIPT = re.compile(r"--target[= ]wasm32|\bwasm32-|(?:^|\s)(?:emcc|em\+\+)(?:\s|$)", re.M)
@@ -227,6 +228,8 @@ def build_recipe_inference_policy(unit: Mapping[str, Any]) -> dict[str, Any]:
         policy["preferred_compilers"] = dict(_NATIVE_PREFERRED_COMPILERS)
     if profile == "php" and unit.get("build_system") == "phpize":
         policy["allowed_executables"].append("./configure")
+    if profile == "native" and unit.get("build_system") == "autotools":
+        policy["allowed_executables"].extend(["./configure", "../configure"])
     if profile == "node":
         authority = _node_build_authority(unit)
         if authority is not None:
@@ -487,8 +490,8 @@ def _family_of_system(system: str) -> str:
 # Descriptor files read per unit beyond its markers and its folded members' descriptors; the markers
 # of a solution's listed projects, a workspace's members and a CMake tree's subdirectories are read
 # through the fold, bounded by _MEMBER_LIMIT.
-_DESCRIPTOR_READ_LIMIT = 48
-_MEMBER_LIMIT = 256
+_DESCRIPTOR_READ_LIMIT = 8192
+_MEMBER_LIMIT = 8192
 _DESCRIPTOR_SUFFIXES = frozenset({".cmake", ".mk", ".am", ".ac", ".sln", ".vcxproj", ".csproj", ".vbproj", ".fsproj"})
 
 
@@ -1043,7 +1046,7 @@ INTERPRETED_LANGUAGE_SUFFIXES: dict[str, str] = {
     ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript", ".lua": "lua", ".sql": "sql",
 }
 _INTERPRETED_SUFFIXES = INTERPRETED_LANGUAGE_SUFFIXES
-SOURCE_ONLY_SCOPE_SOURCE_LIMIT = 256
+SOURCE_ONLY_SCOPE_SOURCE_LIMIT = 50000
 
 
 def source_only_scopes(files: Sequence[Mapping[str, Any]],
@@ -1108,9 +1111,9 @@ _LOCKFILE_NAMES = frozenset({
 })
 # Members a workspace inventory may name. A recipe carries every member manifest, and recipes
 # accept at most 64 dependency files.
-NODE_WORKSPACE_MEMBER_LIMIT = 48
-_WORKSPACE_DECLARATION_BYTES = 64 * 1024
-_WORKSPACE_LISTING_LIMIT = 512
+NODE_WORKSPACE_MEMBER_LIMIT = 2048
+_WORKSPACE_DECLARATION_BYTES = 2 * 1024 * 1024
+_WORKSPACE_LISTING_LIMIT = 16384
 
 
 def _workspace_pattern(pattern: str) -> re.Pattern[str] | None:
@@ -1313,8 +1316,8 @@ def _identity(item: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def descriptor_package(target_root: Path, unit: Mapping[str, Any], files: Sequence[Mapping[str, Any]],
-                       *, max_files: int = 24, max_file_bytes: int = 64 * 1024,
-                       max_total_bytes: int = 256 * 1024) -> dict[str, Any]:
+                       *, max_files: int = 8192, max_file_bytes: int = 16 * 1024 * 1024,
+                       max_total_bytes: int = 128 * 1024 * 1024) -> dict[str, Any]:
     root = str(unit["root"])
     candidates: list[Mapping[str, Any]] = []
     marker_paths = {str(item["path"]) for item in unit["markers"]}
@@ -1994,18 +1997,18 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
         errors.append("source_dir must equal the accepted build-unit root")
     errors.extend(_execution_cwd_errors(recipe, root))
     packages = recipe.get("system_packages")
-    if (not isinstance(packages, list) or len(packages) > 64 or
+    if (not isinstance(packages, list) or len(packages) > 256 or
             any(not isinstance(item, str) or not _PACKAGE.fullmatch(item) for item in packages) or
             len(packages) != len(set(packages))):
         errors.append("system_packages must be a bounded unique package-name list")
     environment = recipe.get("environment")
-    if not isinstance(environment, Mapping) or len(environment) > 32:
+    if not isinstance(environment, Mapping) or len(environment) > 128:
         errors.append("environment must be a bounded object")
     else:
         for key, value in environment.items():
             if not isinstance(key, str) or not _ENV_KEY.fullmatch(key) or _SECRET_KEY.search(key):
                 errors.append(f"environment key is unsafe: {key}")
-            if not isinstance(value, str) or len(value.encode("utf-8")) > 1024 or "\0" in value:
+            if not isinstance(value, str) or len(value.encode("utf-8")) > 4096 or "\0" in value:
                 errors.append(f"environment value is invalid: {key}")
             if profile == "native" and key in _NATIVE_IMAGE_COMPILER_ENV:
                 errors.append(f"environment key is owned by the native build image: {key}")
@@ -2014,7 +2017,7 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
     dependencies = recipe.get("dependency_files")
     marker_paths = {str(item["path"]) for item in unit.get("markers", ())}
     accepted_paths = marker_paths | set(descriptor_inventory_paths(unit))
-    if (not isinstance(dependencies, list) or len(dependencies) > 64 or
+    if (not isinstance(dependencies, list) or len(dependencies) > 4096 or
             any(not isinstance(item, str) or not _relative(item) for item in dependencies)):
         errors.append("dependency_files must be bounded normalized relative paths")
     elif not marker_paths <= set(dependencies):
@@ -2033,12 +2036,13 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
     allowed = _PROFILE_COMMANDS.get(str(profile), frozenset())
     for field in ("configure_commands", "build_commands"):
         commands = recipe.get(field)
-        if not isinstance(commands, list) or len(commands) > 16:
+        if not isinstance(commands, list) or len(commands) > 64:
             errors.append(f"{field} must be a bounded command list")
             continue
+        phase_cwd = recipe_execution_cwd(recipe, "configure" if field == "configure_commands" else "build")
         for index, argv in enumerate(commands):
-            if (not isinstance(argv, list) or not argv or len(argv) > 128 or
-                    any(not isinstance(arg, str) or "\0" in arg or len(arg) > 2048 for arg in argv)):
+            if (not isinstance(argv, list) or not argv or len(argv) > 512 or
+                    any(not isinstance(arg, str) or "\0" in arg or len(arg) > 8192 for arg in argv)):
                 errors.append(f"{field}[{index}] is not a bounded argv array")
                 continue
             executable = PurePosixPath(argv[0]).name
@@ -2047,6 +2051,13 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
                 # phpize generates this configure script from the accepted config.m4; it is the
                 # extension's build driver, the same role CMake's generated files play.
                 executable = "./configure"
+            elif (profile == "native" and unit.get("build_system") == "autotools" and
+                    argv[0] in {"./configure", "../configure"} and
+                    posixpath.normpath(posixpath.join(phase_cwd, argv[0])) ==
+                    posixpath.normpath(posixpath.join(root, "configure"))):
+                # autoreconf generates configure in the accepted autotools root; allow direct
+                # invocation from source_dir (./configure) or a child build_dir (../configure).
+                executable = argv[0]
             elif executable not in allowed or argv[0] != executable:
                 errors.append(f"{field}[{index}] executable is not allowlisted for {profile}")
                 continue
@@ -2083,7 +2094,7 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
         errors.append("Native build_commands contain no compilation or build step; "
                       "version, dry-run, configuration, and bootstrap-only commands are not builds")
     outputs = recipe.get("expected_outputs")
-    if (not isinstance(outputs, list) or len(outputs) > 64 or
+    if (not isinstance(outputs, list) or len(outputs) > 512 or
             any(not isinstance(item, str) or not _relative(item) for item in outputs)):
         errors.append("expected_outputs must be bounded normalized relative paths")
     elif any(not _within(item, root) for item in outputs):
@@ -2101,7 +2112,7 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
         if remote_references:
             errors.append(".NET recipes with accepted package references require dependency egress")
     reason = recipe.get("reason")
-    if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
+    if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 65536:
         errors.append("reason is missing or exceeds the bound")
     if profile == "go":
         errors.extend(go_recipe_errors(recipe))

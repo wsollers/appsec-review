@@ -144,6 +144,13 @@ def _plan(recipe: Mapping[str, Any], phase: str, argv: Sequence[str], *,
         if not drivers:
             raise ValueError("changed compiler cwd requires accepted translation-unit source evidence")
         return _CommandPlan(tuple(command), cwd, tuple(drivers), outputs=tuple(outputs))
+    if ("execution_cwd" in recipe and cwd != source and command[0] in {"./configure", "../configure"}
+            and cwd == build and posixpath.normpath(posixpath.join(cwd, command[0])) ==
+            posixpath.normpath(posixpath.join(source, "configure"))):
+        return _CommandPlan(tuple(command), cwd, directories=(cwd,))
+    if ("execution_cwd" in recipe and cwd != source and cwd == build
+            and tool in {"meson", "ninja", "autoreconf"}):
+        return _CommandPlan(tuple(command), cwd, directories=(cwd,))
     if "execution_cwd" in recipe and cwd != source:
         raise ValueError("changed execution cwd is unsupported for this driver; use a validated native driver")
     return _CommandPlan(tuple(command), cwd)
@@ -208,6 +215,17 @@ def prepare_recipe_command(workspace: Path, validation_unit: Mapping[str, Any],
             # product of the accepted config.m4, so that descriptor is the source authority to
             # recheck. A Makefile that is itself an accepted document is still checked as one.
             drivers = ((PurePosixPath(source) / "config.m4").as_posix(),)
+        elif (driver not in documents and phase == "build" and plan.make_directory in {source, build}
+                and validation_unit.get("build_system") == "autotools" and recipe.get("configure_commands")):
+            autotools_roots = tuple(
+                candidate for candidate in (
+                    (PurePosixPath(source) / name).as_posix()
+                    for name in ("configure.ac", "configure.in", "configure", "Makefile.am", "Makefile.in")
+                )
+                if candidate in documents
+            )
+            if autotools_roots:
+                drivers = autotools_roots
     for relative in drivers:
         document, path = documents.get(relative), contained(relative)
         if (document is None or not path.is_file()

@@ -83,7 +83,7 @@ def parse_build_selection(value: object = None) -> BuildSelectionPolicy:
                             "provenance": "confirmed-user-intent"}
                            for platform, systems in (
                                ("windows", ("msbuild", "vcbuild")),
-                               ("linux", ("make", "autotools", "cmake")))
+                               ("linux", ("make", "autotools", "cmake", "meson")))
                            for system in systems]}
     required = {"schema", "policy_id", "rules", "ambiguity_policy"}
     if (not isinstance(value, Mapping)

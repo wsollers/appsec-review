@@ -36,7 +36,7 @@ from appsec_review.jobs.job_cpp_compiled_analysis import seeded
 SCHEMA = "appsec-review/cpp-compiled-analysis/2"
 PROJECT_TASKS = ("projects",)
 BRANCHES = ("compiled", "ast", "ir", "infer", "binary")
-AST_NODE_LIMIT = 20000
+AST_NODE_LIMIT = 200000
 AST_CALLABLE_KINDS = frozenset({"FunctionDecl", "CXXMethodDecl", "CXXConversionDecl",
                                "CXXConstructorDecl", "CXXDestructorDecl"})
 AST_ENTITY_KINDS = AST_CALLABLE_KINDS | {"VarDecl", "RecordDecl", "CallExpr", "DeclRefExpr",
@@ -1638,6 +1638,12 @@ def native_analysis_actions(accepted: Mapping[str, Any], target_root: Path) -> l
                         "compile_database_origin": ("captured-native-components" if isinstance(
                             component_database, Mapping) else "unavailable"),
                         "source_count": len(native_sources)})
+    root_counts: dict[str, int] = {}
+    for item in actions:
+        root_counts[str(item["root"])] = root_counts.get(str(item["root"]), 0) + 1
+    for item in actions:
+        if root_counts[str(item["root"])] > 1:
+            item["project_id"] = f"cpp:{item['root']}:{item.get('build_system') or item['build_unit_id']}"
     return actions
 
 
@@ -1707,10 +1713,10 @@ def build_job(*, executor_factory=None) -> Job:
             raise ValueError("accepted C/C++ project identities are not unique")
         actions.sort(key=lambda item: (str(item["root"]), str(item["build_system"])))
         counts = {profile: sum(item["build_system"] == profile for item in actions)
-                  for profile in ("cmake", "make", "autotools", "msbuild")}
+                  for profile in ("cmake", "make", "autotools", "meson", "msbuild")}
         if not actions:
             document = {"schema": SCHEMA, "lane": "cpp", "project_count": 0,
-                        "topology": {"cmake": 0, "make": 0, "autotools": 0, "msbuild": 0}, "actions": [],
+                        "topology": {"cmake": 0, "make": 0, "autotools": 0, "meson": 0, "msbuild": 0}, "actions": [],
                         "source_fingerprint": unit.job.source_fingerprint}
             artifact = _json_artifact(unit, unit.unit_root / "accepted-cpp-plan.json", document)
             return {"artifact": artifact, "plan": document, "terminal_status": "NOT_APPLICABLE",

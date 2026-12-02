@@ -85,14 +85,14 @@ class TargetDocumentSettings:
     max_parse_nodes: int = 200_000
 
     def __post_init__(self) -> None:
-        if not 1 <= self.max_files <= 10_000:
+        if not 1 <= self.max_files <= 100_000:
             raise ValueError("target document max_files is invalid")
-        if not 1 <= self.max_file_bytes <= 2 * 1024 * 1024:
+        if not 1 <= self.max_file_bytes <= 16 * 1024 * 1024:
             raise ValueError("target document max_file_bytes is invalid")
-        if not 1 <= self.max_records <= 100_000:
+        if not 1 <= self.max_records <= 1_000_000:
             raise ValueError("target document max_records is invalid")
         for name, upper in (("max_chunk_lines", 1000), ("max_chunk_bytes", 65536),
-                            ("max_parse_depth", 128), ("max_parse_nodes", 1_000_000)):
+                            ("max_parse_depth", 128), ("max_parse_nodes", 5_000_000)):
             value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= upper:
                 raise ValueError(f"target document {name} is invalid")
@@ -154,11 +154,11 @@ class BuildCaptureConfig:
             raise ValueError("build capture backend must be ptrace or ebpf")
         if not isinstance(self.mode, ProcessingMode):
             raise ValueError("build capture mode is invalid")
-        if not 1 <= self.event_count_limit <= 10_000_000:
+        if not 1 <= self.event_count_limit <= 50_000_000:
             raise ValueError("build capture event_count_limit is invalid")
-        if not 1 <= self.argv_count_limit <= 4096:
+        if not 1 <= self.argv_count_limit <= 16_384:
             raise ValueError("build capture argv_count_limit is invalid")
-        if not 1 <= self.argument_bytes_limit <= 1024 * 1024:
+        if not 1 <= self.argument_bytes_limit <= 4 * 1024 * 1024:
             raise ValueError("build capture argument_bytes_limit is invalid")
         if not isinstance(self.capture_envp, bool):
             raise ValueError("build capture capture_envp must be a Boolean")
@@ -173,11 +173,11 @@ class BuildCaptureConfig:
             raise ValueError("build capture envp_redact_names is invalid")
         if not 1 <= self.path_bytes_limit <= 64 * 1024:
             raise ValueError("build capture path_bytes_limit is invalid")
-        if not 1 <= self.tool_call_count_limit <= 1_000_000:
+        if not 1 <= self.tool_call_count_limit <= 10_000_000:
             raise ValueError("build capture tool_call_count_limit is invalid")
         if not 1 <= self.secret_finding_count_limit <= 1_000_000:
             raise ValueError("build capture secret_finding_count_limit is invalid")
-        if not 1 <= self.file_inventory_count_limit <= 10_000_000:
+        if not 1 <= self.file_inventory_count_limit <= 50_000_000:
             raise ValueError("build capture file_inventory_count_limit is invalid")
         if not 1 <= self.response_file_count_limit <= 1_000_000:
             raise ValueError("build capture response_file_count_limit is invalid")
@@ -186,7 +186,7 @@ class BuildCaptureConfig:
         if not isinstance(self.retain_raw_traces, bool):
             raise ValueError("build capture retain_raw_traces must be a Boolean")
         if (type(self.raw_trace_bytes_limit) is not int or
-                not 1 <= self.raw_trace_bytes_limit <= 1024 * 1024 * 1024):
+                not 1 <= self.raw_trace_bytes_limit <= 4 * 1024 * 1024 * 1024):
             raise ValueError("build capture raw_trace_bytes_limit is invalid")
 
 
@@ -520,58 +520,58 @@ class WasmBuildSettings:
 
 @dataclass(frozen=True, slots=True)
 class BuildEnvironmentSettings:
-    max_scripts: int = 64
-    max_script_bytes: int = 262144
-    max_assignments: int = 4096
-    max_depth: int = 4
-    deadline_seconds: int = 30
+    max_scripts: int = 2048
+    max_script_bytes: int = 16_777_216
+    max_assignments: int = 65_536
+    max_depth: int = 16
+    deadline_seconds: int = 300
 
 
 @dataclass(frozen=True, slots=True)
 class PlanningFeedbackSettings:
-    max_scopes: int = 512
-    units_per_scope: int = 16
-    max_calls: int = 4
-    max_evidence_rounds: int = 3
+    max_scopes: int = 2048
+    units_per_scope: int = 64
+    max_calls: int = 16
+    max_evidence_rounds: int = 10
     min_documents: int = 1
-    max_documents: int = 8
-    max_document_bytes: int = 65536
-    max_evidence_bytes: int = 262144
-    max_request_bytes: int = 131072
-    max_response_bytes: int = 65536
-    deadline_seconds: int = 300
+    max_documents: int = 64
+    max_document_bytes: int = 16_777_216
+    max_evidence_bytes: int = 67_108_864
+    max_request_bytes: int = 8_388_608
+    max_response_bytes: int = 4_194_304
+    deadline_seconds: int = 1800
 
 
 _PLANNING_FEEDBACK_LIMITS: dict[str, tuple[int, int]] = {
     "max_scopes": (1, 4096),
     "units_per_scope": (1, 128),
-    "max_calls": (1, 16),
-    "max_evidence_rounds": (1, 12),
-    "min_documents": (1, 64),
-    "max_documents": (1, 64),
-    "max_document_bytes": (1, 2_097_152),
-    "max_evidence_bytes": (1, 8_388_608),
-    "max_request_bytes": (1, 8_388_608),
-    "max_response_bytes": (1, 1_048_576),
+    "max_calls": (1, 32),
+    "max_evidence_rounds": (1, 16),
+    "min_documents": (1, 128),
+    "max_documents": (1, 128),
+    "max_document_bytes": (1, 16_777_216),
+    "max_evidence_bytes": (1, 67_108_864),
+    "max_request_bytes": (1, 16_777_216),
+    "max_response_bytes": (1, 8_388_608),
     "deadline_seconds": (1, 3600),
 }
 
 
 @dataclass(frozen=True, slots=True)
 class ProposalBoundsSettings:
-    max_proposals: int = 512
-    max_scope_files: int = 20_000
-    max_dependencies: int = 256
-    max_reason_bytes: int = 4096
-    max_artifact_bytes: int = 67_108_864
+    max_proposals: int = 4096
+    max_scope_files: int = 500_000
+    max_dependencies: int = 4096
+    max_reason_bytes: int = 65_536
+    max_artifact_bytes: int = 268_435_456
 
 
 _PROPOSAL_BOUNDS_LIMITS: dict[str, tuple[int, int]] = {
-    "max_proposals": (1, 10_000),
-    "max_scope_files": (1, 1_000_000),
-    "max_dependencies": (1, 4096),
-    "max_reason_bytes": (64, 65_536),
-    "max_artifact_bytes": (1024, 268_435_456),
+    "max_proposals": (1, 50_000),
+    "max_scope_files": (1, 2_000_000),
+    "max_dependencies": (1, 16_384),
+    "max_reason_bytes": (64, 262_144),
+    "max_artifact_bytes": (1024, 1_073_741_824),
 }
 
 

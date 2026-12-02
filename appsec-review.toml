@@ -46,7 +46,7 @@ suffixes = [".sav", ".sav.gz", ".sav.bz2", ".sav.xz", ".sav.zst"]
 # file_too_large gap. 12 MiB admits large translation catalogues and changelogs (the largest seen
 # is a 9.5 MB ChangeLog); it was 2 MiB, hard-coded, until 2026-11-11.
 [inventory]
-max_file_bytes = 12582912
+max_file_bytes = 67108864
 
 [build_workspaces]
 build_workspace_retention_runs = 3
@@ -59,11 +59,11 @@ heuristic_min_confidence = "medium"
 
 [build_outputs.discovery]
 cmake_file_api = true
-max_layout_sources = 64
-max_layout_source_bytes = 16777216
-max_layout_roots = 512
-max_ninja_edges = 200000
-max_kept_per_root = 256
+max_layout_sources = 512
+max_layout_source_bytes = 67108864
+max_layout_roots = 2048
+max_ninja_edges = 2000000
+max_kept_per_root = 4096
 
 [[build_outputs.exclusions]]
 name = "cmake-fetchcontent-subbuild"
@@ -117,12 +117,12 @@ staging_memory_mb = 512
 [build_capture]
 mode = "required"
 backend = "ptrace"
-event_count_limit = 100000
-argv_count_limit = 256
-argument_bytes_limit = 16384
+event_count_limit = 2000000
+argv_count_limit = 1024
+argument_bytes_limit = 65536
 capture_envp = true
-envp_count_limit = 1024
-envp_bytes_limit = 131072
+envp_count_limit = 4096
+envp_bytes_limit = 524288
 envp_redact_names = [
   "AWS_SECRET_ACCESS_KEY",
   "GITHUB_TOKEN",
@@ -132,16 +132,16 @@ envp_redact_names = [
 ]
 path_bytes_limit = 4096
 # Post-build file inventory and response-file snapshot bounds (no hashing happens during the build).
-file_inventory_count_limit = 1000000
-response_file_count_limit = 10000
-response_file_bytes_limit = 1048576
+file_inventory_count_limit = 5000000
+response_file_count_limit = 100000
+response_file_bytes_limit = 16777216
 # Debug period: keep each command's raw per-process strace files beside record.json. They pass
 # through the capture secret scan, are hashed in the record, and stop at raw_trace_bytes_limit
 # bytes per command with explicit truncation flags.
 retain_raw_traces = true
-raw_trace_bytes_limit = 67108864
-tool_call_count_limit = 10000
-secret_finding_count_limit = 1000
+raw_trace_bytes_limit = 536870912
+tool_call_count_limit = 200000
+secret_finding_count_limit = 10000
 
 [tools]
 # Global selection policy; disabled coverage is a named gap, never a clean result.
@@ -627,13 +627,13 @@ name = "target_catalog"
 workers = 1
 
 [jobs.job_target_catalog.settings]
-max_document_files = 128
-max_document_file_bytes = 256000
-max_document_records = 2000
+max_document_files = 2048
+max_document_file_bytes = 4194304
+max_document_records = 50000
 max_document_chunk_lines = 80
 max_document_chunk_bytes = 4096
 max_document_parse_depth = 64
-max_document_parse_nodes = 200000
+max_document_parse_nodes = 1000000
 
 [jobs.job_target_catalog.steps.repository_discovery]
 workers = 1
@@ -908,29 +908,29 @@ name = "target_analysis_plan"
 workers = 1
 
 [jobs.job_target_analysis_plan.settings]
-summary_max_items = 2000
-summary_max_bytes = 524288
-summary_sample_per_prefix = 20
+summary_max_items = 10000
+summary_max_bytes = 4194304
+summary_sample_per_prefix = 100
 
 [jobs.job_target_analysis_plan.settings.feedback]
-max_scopes = 512
-units_per_scope = 16
-max_calls = 6
-max_evidence_rounds = 4
+max_scopes = 2048
+units_per_scope = 64
+max_calls = 16
+max_evidence_rounds = 10
 min_documents = 1
-max_documents = 12
-max_document_bytes = 524288
-max_evidence_bytes = 1048576
-max_request_bytes = 2097152
-max_response_bytes = 262144
-deadline_seconds = 900
+max_documents = 64
+max_document_bytes = 16777216
+max_evidence_bytes = 67108864
+max_request_bytes = 8388608
+max_response_bytes = 4194304
+deadline_seconds = 1800
 
 [jobs.job_target_analysis_plan.settings.proposal_bounds]
-max_proposals = 512
-max_scope_files = 20000
-max_dependencies = 256
-max_reason_bytes = 4096
-max_artifact_bytes = 67108864
+max_proposals = 4096
+max_scope_files = 500000
+max_dependencies = 4096
+max_reason_bytes = 65536
+max_artifact_bytes = 268435456
 
 [jobs.job_target_analysis_plan.settings.model]
 enabled = true
@@ -965,11 +965,11 @@ workers = 1
 
 [jobs.job_build_environment_analysis.settings]
 enabled = true
-max_scripts = 64
-max_script_bytes = 262144
-max_assignments = 4096
-max_depth = 4
-deadline_seconds = 30
+max_scripts = 512
+max_script_bytes = 4194304
+max_assignments = 32768
+max_depth = 8
+deadline_seconds = 180
 
 [jobs.job_build_environment_analysis.steps.environment_analysis]
 workers = 1
@@ -1337,14 +1337,14 @@ name = "project_build"
 workers = 8
 
 [jobs.job_project_build.settings]
-command_timeout_seconds = 1800      # a cold workspace `npm ci` under capture exceeds 600 s
-image_build_timeout_seconds = 1800
+command_timeout_seconds = 3600      # large multi-target native/workspace builds under capture
+image_build_timeout_seconds = 3600
 # In-memory diagnostic preview only; captured build streams are retained as complete files.
-output_bytes = 8388608
-artifact_count_limit = 10000
+output_bytes = 33554432
+artifact_count_limit = 100000
 # Deprecated compatibility spelling: only false is accepted; production never runs extra probes.
 force_buildability_probe = false
-repair_attempts = 3
+repair_attempts = 6
 
 [jobs.job_project_build.settings.build_selection]
 schema = "appsec-review/build-selection-policy/1"
@@ -1359,6 +1359,7 @@ rules = [
   { selectors = { build_system = "make" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
   { selectors = { build_system = "autotools" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
   { selectors = { build_system = "cmake" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
+  { selectors = { build_system = "meson" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
   { selectors = { build_system = "direct-native" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
   { selectors = { build_system = "go" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
   { selectors = { build_system = "cargo" }, axes = { os = "linux", isa = "x86_64" }, provenance = "confirmed-user-intent" },
@@ -1375,9 +1376,9 @@ enabled = false
 enabled = false
 
 [jobs.job_project_build.settings.build_capture]
-event_count_limit = 250000
+event_count_limit = 2000000
 retain_raw_traces = true
-raw_trace_bytes_limit = 67108864
+raw_trace_bytes_limit = 536870912
 
 [jobs.job_project_build.settings.model]
 enabled = true
@@ -1389,10 +1390,10 @@ max_output_tokens = 2000
 timeout_seconds = 180
 
 [jobs.job_project_build.settings.repair_bounds]
-max_system_packages = 128
-max_environment_vars = 32
-max_dependency_restores = 16
-max_reason_bytes = 8192
+max_system_packages = 256
+max_environment_vars = 64
+max_dependency_restores = 32
+max_reason_bytes = 32768
 max_change_chars = 256
 
 [jobs.job_project_build.settings.profiles.native]
@@ -1499,10 +1500,10 @@ name = "language_build"
 workers = 8
 
 [jobs.job_language_build.settings]
-command_timeout_seconds = 1800
+command_timeout_seconds = 3600
 # In-memory diagnostic preview only; captured build streams are retained as complete files.
-output_bytes = 8388608
-artifact_count_limit = 10000
+output_bytes = 33554432
+artifact_count_limit = 100000
 compiler_artifact_collection_mode = "required"
 
 # Bounded language-family overrides. Omitted families inherit the required default above.
@@ -1517,9 +1518,9 @@ rust = "required"
 node = "auto"
 
 [jobs.job_language_build.settings.build_capture]
-event_count_limit = 250000
+event_count_limit = 2000000
 retain_raw_traces = true
-raw_trace_bytes_limit = 67108864
+raw_trace_bytes_limit = 536870912
 
 [jobs.job_language_build.settings.go]
 offline = false
@@ -1835,10 +1836,10 @@ lane = "cpp"
 # function, and files read when mapping a header seed to the units that include it.
 # See docs/architecture/seeded-neighborhoods.md.
 [jobs.job_cpp_compiled_analysis.settings.seeded_bounds]
-function_limit = 400
-unit_limit = 64
-block_limit = 2000
-include_scan_files = 4000
+function_limit = 4000
+unit_limit = 2048
+block_limit = 16000
+include_scan_files = 25000
 
 [jobs.job_cpp_compiled_analysis.steps.plan]
 workers = 1
@@ -1891,8 +1892,8 @@ clang_analyzer_checkers = ["core", "cplusplus", "deadcode", "security", "unix", 
 # Seeded mode analyzes only the translation units that contain a finding location (see
 # jobs.job_cpp_compiled_analysis.settings.seeded_bounds for the shared meaning).
 [jobs.job_clang_static_analysis.settings.seeded_bounds]
-unit_limit = 64
-include_scan_files = 4000
+unit_limit = 2048
+include_scan_files = 25000
 
 [jobs.job_clang_static_analysis.steps.load]
 workers = 1
@@ -2503,8 +2504,8 @@ max_cpg_bytes = 2147483648
 
 # Only read when enabled = true: the CPG is built for the seeded translation units alone.
 [jobs.job_cpg_analysis.settings.seeded_bounds]
-unit_limit = 64
-include_scan_files = 4000
+unit_limit = 2048
+include_scan_files = 25000
 
 [jobs.job_cpg_analysis.steps.load]
 workers = 1

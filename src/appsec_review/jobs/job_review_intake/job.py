@@ -388,7 +388,7 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
         return {"path": str(target), "kind": "directory"}
 
     def validate_target(unit: UnitContext) -> Mapping[str, Any]:
-        snapshot = inventory(_target(unit), Bounds(max_file_bytes=unit.job.config.inventory_max_file_bytes),
+        snapshot = inventory(_target(unit), Bounds(max_files=500_000, max_file_bytes=unit.job.config.inventory_max_file_bytes),
                              exclusions=unit.job.config.exclusions)
         if not snapshot["files"]:
             raise TargetIntakeError("target has no bounded text files")

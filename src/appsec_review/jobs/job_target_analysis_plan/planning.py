@@ -37,10 +37,10 @@ BUILD_SYSTEMS = DISCOVERED_BUILD_SYSTEMS | frozenset({
 
 SOURCE_SUFFIXES = TOOL_SOURCE_SUFFIXES
 
-MAX_PROPOSALS = 512
-MAX_SCOPE_FILES = 20000
-MAX_DEPENDENCIES = 256
-MAX_REASON_BYTES = 4096
+MAX_PROPOSALS = 4096
+MAX_SCOPE_FILES = 500000
+MAX_DEPENDENCIES = 4096
+MAX_REASON_BYTES = 65536
 
 
 def _under(path: str, root: str) -> bool:
@@ -304,6 +304,10 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
                                "engine_project": dict(item.get("engine_project", {})),
                                "required_image_profile": item.get("required_image_profile", item["family"]),
                                "build_variant": dict(item.get("build_variant", dict.fromkeys(VARIANT_FIELDS))),
+                               **({"capture_authority": item["capture_authority"]}
+                                  if "capture_authority" in item else {}),
+                               **({"parallel_with": list(item["parallel_with"])}
+                                  if "parallel_with" in item else {}),
                                "recipe": None, "requires_inference": item["build_system"] != "unity",
                                "executable": False}
                               for item in catalog.get("build_units", ())],
@@ -641,10 +645,10 @@ def _enrich_planning_summary(summary: Mapping[str, Any], limits, bounds: Proposa
     cap: dict[str, Any] = {
         **bounds_dict,
         "max_text_chars": getattr(bounds, "max_text_chars", bounds.max_reason_bytes),
-        "max_list_items": 64,
-        "max_commands": 16,
-        "max_command_args": 128,
-        "max_env_vars": 32,
+        "max_list_items": 4096,
+        "max_commands": 64,
+        "max_command_args": 512,
+        "max_env_vars": 128,
     }
     if limits is not None:
         existing_fb = dict(enriched["feedback_limits"]) if isinstance(enriched.get("feedback_limits"), Mapping) else asdict(limits)

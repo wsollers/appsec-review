@@ -1299,15 +1299,28 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
         resolved_actions = bind_actions(
             unit.job.run_root, resolved_actions, policy=unit.job.config.settings["build_selection"],
             releases=unit.job.review_policy.releases.view())
+        from appsec_review.applicability import secondary_capture_authority_decision
+        primary_units = {
+            (str(item.get("root")), str(item.get("family"))): str(item["build_unit_id"])
+            for item in resolved_actions
+            if item.get("capture_authority") == "primary" and isinstance(item.get("recipe"), Mapping)
+        }
         decisions = []
         actions = []
         gaps = []
         policy = unit.job.config.build_capture.mode.value
         for action in resolved_actions:
             facts = facts_from_build_unit(action)
-            decision = evaluate_applicability(
-                feature=ProcessingFeature.BUILD_CAPTURE, policy=policy, facts=facts,
-                configuration_sha256=configuration_sha256)
+            primary_id = primary_units.get((str(action.get("root")), str(action.get("family"))))
+            if (action.get("capture_authority") == "secondary" and primary_id is not None and
+                    primary_id != str(action.get("build_unit_id")) and facts.inventory_complete):
+                decision = secondary_capture_authority_decision(
+                    feature=ProcessingFeature.BUILD_CAPTURE, policy=policy, facts=facts,
+                    configuration_sha256=configuration_sha256, primary_build_unit_id=primary_id)
+            else:
+                decision = evaluate_applicability(
+                    feature=ProcessingFeature.BUILD_CAPTURE, policy=policy, facts=facts,
+                    configuration_sha256=configuration_sha256)
             decisions.append(decision.as_dict())
             if decision.action is ApplicabilityAction.RUN:
                 actions.append({**action, "processing_facts": facts.as_dict(),

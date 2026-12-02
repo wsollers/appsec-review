@@ -66,7 +66,7 @@ class TargetCatalogFailed(CatalogError, RuntimeError):
     """Bounded target catalog execution failed."""
 
 
-MAX_CPP_SYMBOLS = 50_000
+MAX_CPP_SYMBOLS = 500_000
 
 
 def _target(unit: UnitContext) -> Path:
@@ -163,7 +163,7 @@ def _inventory_gap_items(partition: Mapping[str, Any]) -> list[dict[str, str]]:
 
 # Largest build descriptor build discovery reads to find build points. The root meson.build of a
 # real project is well over 64 KiB (Freeciv's is 124 KiB), which was the bound until 2026-11-11.
-BUILD_DESCRIPTOR_READ_BYTES = 1024 * 1024
+BUILD_DESCRIPTOR_READ_BYTES = 16 * 1024 * 1024
 
 
 def descriptor_reader(target: Path, accepted: Mapping[str, Mapping[str, Any]], *,
@@ -227,7 +227,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
 
     def partition(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
-        snapshot = inventory(_target(unit), Bounds(max_file_bytes=unit.job.config.inventory_max_file_bytes),
+        snapshot = inventory(_target(unit), Bounds(max_files=500_000, max_file_bytes=unit.job.config.inventory_max_file_bytes),
                              exclusions=unit.job.config.exclusions)
         snapshot["files"] = [{**item, **scope_fields({**item, "artifact_origin": "target-intake"})}
                              for item in snapshot["files"]]

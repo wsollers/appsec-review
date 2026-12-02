@@ -430,7 +430,7 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     assert cbmc.max_proof_runs == 128
 
     assert loaded.job("job_target_analysis_plan").settings["feedback"]["min_documents"] == 1
-    assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 512
+    assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 4096
     assert loaded.job("job_review_package_assembly").settings["max_scopes"] == 5000
     assert loaded.job("job_review_package_assembly").settings["max_entry_points_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_findings_per_package"] == 200

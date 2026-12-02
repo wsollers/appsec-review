@@ -23,7 +23,7 @@
     "outcome": {"enum": ["IMAGE_REPAIR", "NOT_IMAGE_REPAIRABLE"]},
     "system_packages": {
       "type": "array",
-      "maxItems": 64,
+      "maxItems": 512,
       "uniqueItems": true,
       "items": {
         "type": "string",
@@ -34,7 +34,7 @@
     "environment": {
       "description": "Complete repair environment. Names and value patterns are the per-family allowlist REPAIR_ENVIRONMENT in src/appsec_review/jobs/job_project_build/repair.py.",
       "type": "object",
-      "maxProperties": 16,
+      "maxProperties": 128,
       "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]{0,63}$"},
       "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9._=,:+/ -]{1,512}$"}
     },
@@ -45,7 +45,7 @@
     },
     "dependency_restores": {
       "type": "array",
-      "maxItems": 8,
+      "maxItems": 64,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -54,6 +54,6 @@
         "properties": {"manifest": {"type": "string", "minLength": 1, "maxLength": 512}}
       }
     },
-    "reason": {"type": "string", "minLength": 1, "maxLength": 4096}
+    "reason": {"type": "string", "minLength": 1, "maxLength": 32768}
   }
 }

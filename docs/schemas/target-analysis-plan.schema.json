@@ -53,21 +53,21 @@
       }
     },
     "planning_evidence": {"type": "array", "items": {"type": "object"}},
-    "feedback": {"type": "array", "maxItems": 512, "items": {
+    "feedback": {"type": "array", "maxItems": 4096, "items": {
       "type": "object", "additionalProperties": false,
       "required": ["cache_key", "cache_hit", "calls", "status", "metrics"],
       "properties": {
         "cache_key": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "cache_hit": {"type": "boolean"},
-        "calls": {"type": "integer", "minimum": 0, "maximum": 4},
+        "calls": {"type": "integer", "minimum": 0, "maximum": 32},
         "status": {"enum": ["ACCEPTED", "PARTIAL", "BUDGET_EXCEEDED"]},
         "metrics": {"type": "object", "additionalProperties": false,
           "required": ["request_bytes", "response_bytes", "evidence_bytes", "evidence_rounds", "elapsed_seconds"],
           "properties": {
             "request_bytes": {"type": "integer", "minimum": 0},
             "response_bytes": {"type": "integer", "minimum": 0},
-            "evidence_bytes": {"type": "integer", "minimum": 0, "maximum": 262144},
-            "evidence_rounds": {"type": "integer", "minimum": 0, "maximum": 3},
+            "evidence_bytes": {"type": "integer", "minimum": 0, "maximum": 67108864},
+            "evidence_rounds": {"type": "integer", "minimum": 0, "maximum": 16},
             "elapsed_seconds": {"type": "number", "minimum": 0}
           }}
       }}},

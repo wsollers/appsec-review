@@ -84,6 +84,9 @@ class ReasonCode(str, Enum):
     # An input whose packages are covered by one scan of its installer record (for example an
     # installed npm package recorded by node_modules/.package-lock.json) is not launched separately.
     INSTALLER_RECORD_COVERED = "INSTALLER_RECORD_COVERED"
+    # When multiple build systems share one root/family and the primary capture authority has an
+    # accepted recipe, secondary legacy build units at that root are recorded as SKIPPED_NA.
+    CAPTURE_AUTHORITY_SECONDARY = "CAPTURE_AUTHORITY_SECONDARY"
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +418,33 @@ def _decision(*, feature: ProcessingFeature, facts: ProjectProcessingFacts, poli
         DECISION_SCHEMA, feature, facts.project_id, facts.language, policy,
         configuration_sha256, action, disposition, reason, selected, inspected,
         facts.sources, digest,
+    )
+
+
+def secondary_capture_authority_decision(*, feature: ProcessingFeature, policy: str,
+                                         facts: ProjectProcessingFacts,
+                                         configuration_sha256: str,
+                                         primary_build_unit_id: str) -> ApplicabilityDecision:
+    """Record a secondary parallel build system as SKIPPED_NA when primary authority builds."""
+    if not _SHA256.fullmatch(configuration_sha256):
+        raise ValueError("resolved configuration identity is invalid")
+    inspected = tuple(sorted({
+        f"inventory_complete={str(facts.inventory_complete).lower()}",
+        f"family={facts.family}", f"build_system={facts.build_system}",
+        "capture_authority=secondary",
+        f"primary_build_unit={primary_build_unit_id}",
+        *(f"material={value}" for value in facts.material_build_facts),
+        *(f"syntax={value}" for value in facts.syntax_only_facts),
+        *(f"artifact={value}" for value in facts.artifact_types),
+        *(f"capability={value}" for value in facts.capabilities),
+    }))
+    return _decision(
+        feature=feature, facts=facts, policy=policy,
+        configuration_sha256=configuration_sha256,
+        action=ApplicabilityAction.SKIP,
+        disposition=ProcessingDisposition.SKIPPED_NA,
+        reason=ReasonCode.CAPTURE_AUTHORITY_SECONDARY,
+        inspected_facts=inspected,
     )
 
 

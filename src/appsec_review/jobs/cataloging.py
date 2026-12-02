@@ -68,8 +68,8 @@ def source_ecosystem(path: str | None) -> str | None:
 class Bounds:
     max_files: int = 10_000
     max_file_bytes: int = 2 * 1024 * 1024
-    max_total_bytes: int = 256 * 1024 * 1024
-    max_path_length: int = 512
+    max_total_bytes: int = 8 * 1024 * 1024 * 1024
+    max_path_length: int = 4096
 
 
 def sha256_file(path: Path) -> str:

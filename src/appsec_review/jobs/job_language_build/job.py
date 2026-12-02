@@ -444,11 +444,11 @@ def _compile_rows(workspace: Path, source_dir: str, build_dir: str) -> tuple[lis
     path = next((item for item in paths if item.is_file() and not item.is_symlink()), None)
     if path is None:
         return [], ["compile database was not emitted; compiler-to-artifact mappings are unavailable"]
-    if path.stat().st_size > 16 * 1024 * 1024:
-        return [], ["compile database exceeded the 16 MiB provenance bound"]
+    if path.stat().st_size > 256 * 1024 * 1024:
+        return [], ["compile database exceeded the 256 MiB provenance bound"]
     try:
         raw = json.loads(path.read_bytes().decode("utf-8"))
-        if not isinstance(raw, list) or len(raw) > 4096:
+        if not isinstance(raw, list) or len(raw) > 200_000:
             raise ValueError("top-level value is not a bounded row list")
         rows = []
         for index, item in enumerate(raw):
