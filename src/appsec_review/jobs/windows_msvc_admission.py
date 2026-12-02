@@ -20,7 +20,8 @@ _PROPERTIES = {
     "ConfigurationType": "Application", "PlatformToolset": r"v143|\$\(DefaultPlatformToolset\)",
     "UseDebugLibraries": "false", "CharacterSet": "Unicode|MultiByte|NotSet",
     "WarningLevel": "Level[0-4]|EnableAllWarnings", "LanguageStandard": "stdcpp(14|17|20|latest)",
-    "DebugInformationFormat": "ProgramDatabase", "GenerateDebugInformation": "true",
+    "DebugInformationFormat": "ProgramDatabase", "GenerateDebugInformation": "true|DebugFull",
+    "SubSystem": "Console|Windows", "ProgramDatabaseFile": r"\$\(OutDir\)\$\(TargetName\)\.pdb",
     "Configuration": "Release", "Platform": "x64",
 }
 _CHILDREN = {
@@ -31,7 +32,7 @@ _CHILDREN = {
                       "UseDebugLibraries", "CharacterSet", "WindowsTargetPlatformVersion"},
     "ItemDefinitionGroup": {"ClCompile", "Link"},
     "ClCompile": {"WarningLevel", "LanguageStandard", "DebugInformationFormat"},
-    "Link": {"GenerateDebugInformation"},
+    "Link": {"GenerateDebugInformation", "SubSystem", "ProgramDatabaseFile"},
 }
 _CONDITION = re.compile(r"""\s*'\$\(Configuration\)\|\$\(Platform\)'\s*==\s*'Release\|x64'\s*""")
 

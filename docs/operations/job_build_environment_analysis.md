@@ -15,6 +15,8 @@ What environment declarations can be read statically from the accepted setup scr
 executing them? This job publishes redacted, source-resolving literal/unknown declarations and
 bounded coverage for planning. It refuses to identify those declarations as the effective build
 environment, native compiler target proof, or evidence that arbitrary shell syntax was evaluated.
+For [Windows MSVC](windows-msvc-build.md), the environment contract carries the enabled operator
+profile separately from those source declarations. It does not measure Windows tool availability.
 
 Current environment consumers resolve both environment and catalog through admitted accepted
 handoff pins and retain their actual read receipts. A newer `latest.json` does not change an
@@ -36,8 +38,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `environment_analysis` | `environment_analysis.analyze_scripts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L395) |
-| `environment_analysis` | `environment_analysis.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L431) |
+| `environment_analysis` | `environment_analysis.analyze_scripts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L402) |
+| `environment_analysis` | `environment_analysis.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L438) |
 
 ### Accepted input declarations
 

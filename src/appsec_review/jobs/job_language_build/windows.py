@@ -212,10 +212,7 @@ def execute(unit, dispatch, accepted, request, bound, fingerprint, *, build=None
             gaps.append("windows_msvc_product_matches_preexisting_input")
         else:
             try:
-                try:
-                    pair = _product_pair(paths[_PE], paths[_PDB])
-                except (ReaderFailure, WorkspaceError, struct.error) as error:
-                    raise ValueError("Windows artifact publication does not match the admitted format") from error
+                pair = _product_pair(paths[_PE], paths[_PDB])
             except (ReaderFailure, WorkspaceError, struct.error) as error:
                 gaps.append(getattr(error, "gap", "windows_msvc_product_identity_unresolved"))
         if pair is not None:
@@ -290,6 +287,9 @@ def validate_products(run_root, receipt, source):
         if item["path"] != "data/shared/objects/" + item["sha256"] or not 0 < item["size_bytes"] <= 64 * 1024**2:
             raise ValueError("invalid Windows compile-only output reference")
         paths[name] = verify_reference(run_root, item)
-    pair = _product_pair(paths[_PE], paths[_PDB])
+    try:
+        pair = _product_pair(paths[_PE], paths[_PDB])
+    except (ReaderFailure, WorkspaceError, struct.error) as error:
+        raise ValueError("Windows artifact publication does not match the admitted format") from error
     if receipt["product_identity"] != {**pair, "products": {name: row["sha256"] for name, row in rows.items()}}:
         raise ValueError("Windows native output pair differs from its accepted identity")

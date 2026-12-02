@@ -30,13 +30,16 @@ To build the input rather than only select its reader, configure the separate
 ## Managed reader environments
 
 No host-local LLVM installation or executable-path configuration is required.
-For build-produced artifacts, extraction starts a fresh instance of the exact
+For Linux build-produced artifacts, extraction starts a fresh instance of the exact
 immutable image recorded in that artifact's accepted language-build receipt.
 An accepted receipt with `build_outcome="built"` remains eligible when its
 `terminal_status` is `COMPLETED_WITH_GAPS`; provenance gaps do not select a
 different image. Only the receipt's accepted `artifacts` participate, never
 `rejected_artifacts`. Older receipts without `build_outcome` retain the
 `SUCCEEDED` fallback.
+Windows MSVC artifacts retain the Windows **producer image** identity, but the
+reader uses the separately pinned Linux catalog image. A Windows image is never
+launched on the Linux daemon to read a PDB.
 It does not resolve a mutable compiler tag, reuse the dirty build container,
 rerun build scripts, or execute the target. Missing or invalid image provenance
 in an accepted build receipt is an integrity failure.

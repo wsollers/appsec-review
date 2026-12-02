@@ -34,6 +34,10 @@
       "kind": "buildenv",
       "state": "enabled"
     },
+    "audit-buildenv-msvc": {
+      "kind": "buildenv",
+      "state": "enabled"
+    },
     "audit-buildenv-php": {
       "kind": "buildenv",
       "state": "enabled"

@@ -60,7 +60,11 @@ class Daemon:
         command = argv[3:]
         self.commands.append(command)
         op = command[0]
-        if op == "info":
+        if op == "context":
+            value = json.dumps({"Name": _PROFILE.docker_context, "Endpoints": {"docker": {
+                "Host": "tcp://worker:2376", "SkipTLSVerify": self.problem == "unauthenticated"}},
+                "TLSMaterial": {"docker": ["ca.pem", "cert.pem", "key.pem"]}}).encode()
+        elif op == "info":
             value = b"windows"
         elif op == "network":
             value = b"null"
@@ -177,6 +181,14 @@ def test_compile_failure_keeps_only_the_protected_log(build):
     result = adapter.build_msvc(_PROFILE, **options)
     assert result["status"] == "FAILED" and result["outputs"] == []
     assert (options["destination"] / result["binlog"]["path"]).read_bytes() == daemon.files["msbuild.binlog"]
+
+
+def test_context_must_authenticate_before_any_source_leaves_host(build):
+    options, daemon, _ = build
+    daemon.problem = "unauthenticated"
+    with pytest.raises(ValueError, match="authenticated TLS"):
+        adapter.build_msvc(_PROFILE, **options)
+    assert [c[0] for c in daemon.commands] == ["context"]
 
 
 @pytest.mark.parametrize("problem", ["native", "descriptor", "destination", "case", "link", "hardlink",

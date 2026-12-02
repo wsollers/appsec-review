@@ -832,14 +832,11 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Area:** windows
 - **Blocked by:** T-037
 - **Blocks:** T-042, T-043
-- **Why:** "image" means a Linux Docker image everywhere (`BuildProfile`, `BuildContainerExecutor`,
-  pin verification). Windows/MSVC builds need a second runner with the same contract.
-- **Scope:** `profiles.<name>.kind = "docker" | "windows-container"` (a `windows-host` PowerShell
-  runner only as a fallback where Hyper-V isolation is unavailable), `daemon` selection for the
-  Windows container engine (Docker Desktop `desktop-windows` context reached from the Dagster
-  container over the WSL-facing address), executor factory keyed on kind,
-  `job_image_pin_verification` and `update-image-pins` inspecting the right daemon,
-  `guard_action` unchanged.
+- **Why:** Windows/MSVC targets need an isolated runner and a check of the actual Windows daemon,
+  not Linux image inspection or a host-native fallback.
+- **Scope:** The [first slice](plans/windows-msvc-build.md) binds one standalone `Release|x64`
+  application to an operator Windows context and pinned MSVC profile. Pin update, verification
+  and signing distinguish the daemon. A remote canary and drift refusal remain to be demonstrated.
 - **Done when:** pin verification passes against a Windows-daemon image and refuses a drifted one;
   a `WindowsContainerExecutor` fake runs through the language-build lane in unit tests.
 - **Refs:** `src/appsec_review/container_runtime/build_executor.py`,
@@ -855,14 +852,10 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   codebase. Microsoft's Build Tools container pattern (`windowsservercore` + `vs_BuildTools.exe
   --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`) gives a pinned, disposable
   image under the existing Visual Studio license (never published to a public registry).
-- **Scope:** `containers/buildenv/msvc/Dockerfile` built from an offline VS layout (`--layout`,
-  `--noWeb`) so component versions are pinned; `containers/catalog.toml` entry with
-  `platform = "windows"`; `containers/build.py` support for the Windows daemon and `-m 2GB`;
-  `--isolation=hyperv --network none`, `ContainerUser`, `VsDevCmd.bat -arch=x64` entrypoint;
-  workspace in/out as single tar streams (no `\wsl$` bind mounts, no per-file bridge copies);
-  `WindowsContainerExecutor` with Windows-appropriate flags. Operator prerequisites on the Windows
-  side (Docker Desktop in Windows-container mode, Hyper-V, exposed daemon on the WSL-facing
-  address, VS layout) go in an operations runbook.
+- **Scope:** The [private Windows image](../containers/buildenv/msvc/README.md) is in the catalog,
+  not in the Linux bulk build. Its fixed worker uses a verified offline VS layout and the
+  operator-provisioned toolset. Commissioning, licensing and live acceptance on the designated
+  Windows daemon are still outstanding; no observed image ID is committed.
 - **Done when:** `audit-buildenv-msvc:local` is pinned on HAL5000, the fixture gains a `.vcxproj`
   shape that builds through the lane, and PDBs reach `job_debug_symbol_indexing` via
   `--compiler-target msvc`.
@@ -881,7 +874,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   partial, inventory-only}`; CodeQL Windows CLI in-image tracing the accepted build for
   `job_cpp_compiled_analysis`.
 - **Done when:** each tier has a fixture and the refinement step consumes all three.
-- **Refs:** T-042, `docs/operations/codeql-analysis.md`.
+- **Refs:** T-042, `docs/operations/codeql-analysis.md`, `docs/operations/windows-msvc-build.md`.
+  The first slice retains the protected MSBuild binary log, not an extracted per-TU command database.
 
 ### T-044 — Unity editor image: operator provisioning runbook and settings
 

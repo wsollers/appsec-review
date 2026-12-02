@@ -3,8 +3,8 @@ title: "Private MSVC x64 build image"
 kind: "operations"
 subsystem: "images and deployment"
 status: "current"
-jobs: ["job_project_build"]
-last reconciled: "cf896191100b8e9eece7320d806548ce32a7c21b"
+jobs: ["job_image_pin_verification", "job_language_build", "job_project_build"]
+last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Private MSVC x64 build image
 
@@ -69,7 +69,7 @@ root, with the layout and manifest staged locally:
 $context = 'windows-msvc' # preconfigured dedicated Windows Docker context
 $base = 'mcr.microsoft.com/windows/servercore:ltsc2022@sha256:<approved-amd64-manifest-64-hex>'
 $manifestPin = '<approved-layout-manifest-64-hex>'
-$tag = 'private-msvc-build:v143' # local private name; no push step
+$tag = 'audit-buildenv-msvc:local' # local private name; no push step
 $ctx = 'D:\private-build\msvc-context' # NEW directory, outside Git, restricted to operator
 $layout = 'D:\sealed\vs2022-layout'
 $sdk = 'Microsoft.VisualStudio.Component.Windows11SDK.22621'

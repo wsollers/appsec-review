@@ -42,6 +42,15 @@ obtain or redistribute them. `containers/build.py build --all` is the Linux
 builder and intentionally does not build this image. Windows 11 Home with
 only the unsandboxed developer runner is **not** a replacement.
 
+The direct Linux executor requires procfs and `prlimit`, a private native Linux
+staging filesystem, and a Windows daemon with a disconnected `none` network.
+Each worker requests two CPUs, 4 GiB memory and a 20 GiB writable layer.
+The adapter checks isolation before copying source. It bounds the snapshot
+at 8,192 entries, 256 MiB total and 64 MiB per file; builds requiring more
+do not silently run with relaxed limits. The native-engine broker does not
+currently admit an additional Windows daemon. Use a commissioned deployment
+that supports this executor, not an ambient Docker fallback.
+
 ## Freeze the profile
 
 In the operator's base configuration, replace the disabled section below with
@@ -80,7 +89,8 @@ the [acceptance criteria](../plans/windows-msvc-build.md). Verify:
 1. The accepted project dispatch names the captured descriptor and its hash,
    `Release|x64`, the Windows executor and the expected image.
 2. The build returns a protected MSBuild binary log and newly produced x64
-   PE/native PDB files. A clean process exit or a binary present in the input
+   PE/native PDB files. The transport checks the pair's GUID and age before
+   publication and confirms removal of the worker. A clean process exit or a binary present in the input
    tree does not establish a build. No produced program is run.
 3. With `--compiler-target msvc`, the symbol job can associate the **accepted**
    PE and PDB by identity, not merely by basename. A missing/mismatched PDB,

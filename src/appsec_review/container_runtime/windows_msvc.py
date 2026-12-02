@@ -78,6 +78,16 @@ class _Docker:
         return out.strip()
 
     def verify_image(self) -> list[str]:
+        context = json.loads(self.checked("context", "inspect", self.profile.docker_context,
+                                          "--format", "{{json .}}"))
+        endpoint = (context.get("Endpoints") or {}).get("docker") or {}
+        host = endpoint.get("Host", "")
+        tls = (context.get("TLSMaterial") or {}).get("docker") or []
+        if (context.get("Name") != self.profile.docker_context or not isinstance(host, str)
+                or not (host.startswith(("ssh://", "unix:///"))
+                        or host.startswith("tcp://") and endpoint.get("SkipTLSVerify") is False
+                        and {"ca.pem", "cert.pem", "key.pem"}.issubset(tls))):
+            raise ValueError("Windows Docker requires a local socket, SSH or mutually authenticated TLS context")
         if self.checked("info", "--format", "{{.OSType}}") != b"windows":
             raise ValueError("the configured Docker daemon is not Windows")
         if self.checked("network", "inspect", "--format", "{{.Driver}}", "none") != b"null":
