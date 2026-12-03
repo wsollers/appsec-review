@@ -29,7 +29,7 @@ from appsec_review.retrieval import (
     RelationRecord, SourceLocation, index_fingerprint,
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import atomic_json, canonical_json, file_sha256, platform_file_sha256
 from appsec_review.storage.shared import current as current_owner
 from . import seeded
 from .datasets import CONTRACT, DATASETS
@@ -40,7 +40,7 @@ TOOL_ID = "tool-clang-static-analysis"
 OUTPUT_SCHEMA = "appsec-review/clang-static-output/1"
 ADAPTER = "clang-static-adapter/9"
 ENGINES = ("clang-tidy", "clang-static-analyzer")
-MAX_UNITS_PER_BATCH = 32
+MAX_UNITS_PER_BATCH = 16
 _CHECKER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*")
 
 
@@ -410,7 +410,7 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
     tool_meta = (tool_identity(unit.job.repository_root, TOOL_ID)
                  if executor_factory is None else {"tool_id": TOOL_ID, "injected_executor": True})
     if wrapper is not None:
-        tool_meta = {**tool_meta, "wrapper_sha256": file_sha256(wrapper)}
+        tool_meta = {**tool_meta, "wrapper_sha256": platform_file_sha256(wrapper)}
     values: dict[str, Any] = {
         "schema": CLANG_STATIC_HANDOFF_SCHEMA, "adapter": ADAPTER, "scope": scope.as_dict(),
         "settings": settings, "tool": tool_meta,

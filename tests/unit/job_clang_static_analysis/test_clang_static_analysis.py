@@ -471,3 +471,36 @@ def test_repeated_clang_diagnostics_inside_an_attempt_collapse_to_one_observatio
     assert len(tidy) == 1
     [ref] = tidy[0]["common"]["evidence_refs"]
     assert ref["selector"] == {"kind": "json_pointer", "value": "/diagnostics/0"}
+
+
+def test_staged_wrapper_hashes_platform_file_inside_customer_review_scope(
+        monkeypatch, tmp_path: Path) -> None:
+    """Epoch 5 regression (E5-3): _staged_wrapper points inside repository/containers, so
+    checkpoint_identity must hash it via platform_file_sha256 under active customer_review_scope."""
+    import appsec_review.container_runtime as runtime_mod
+    import appsec_review.jobs.cpp_index_scopes as scopes_mod
+    import appsec_review.jobs.job_clang_static_analysis.job as module
+    from appsec_review.runtime.scope import review_scope
+
+    scope, unit = _scope(tmp_path), _unit(tmp_path)
+    repo_root = tmp_path / "repo"
+    wrapper = repo_root / "containers" / "tools" / "clang-static-analysis" / "clang-static.py"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    target_root = tmp_path / "target"
+    target_root.mkdir(parents=True, exist_ok=True)
+    unit.job.repository_root = repo_root
+    unit.job.target_root = target_root
+
+    executor = FakeExecutor(unit.job.run_root)
+    monkeypatch.setattr(module, "tool_identity",
+                        lambda _repo, tool_id: {"tool_id": tool_id, "expected_image_id": DIGEST})
+    monkeypatch.setattr(runtime_mod, "ContainerExecutor", lambda _catalog, _run_root: executor)
+    monkeypatch.setattr(scopes_mod, "_catalog_for_tool", lambda _repo, _tool_id: None)
+
+    with review_scope(repo_root, unit.job.run_root, target_root):
+        result = module._analyze_scope(unit, scope, None)
+
+    assert executor.calls == list(ENGINES)
+    assert result["terminal_status"] == "SUCCEEDED"
+    assert result["observation_count"] == 2

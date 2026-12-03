@@ -72,7 +72,7 @@ class FakeExecutor:
         self.calls: list[str] = []
 
     def execute(self, request):
-        action = request.argv[1]
+        action = request.argv[2] if request.argv[0] == "/usr/bin/python3" else request.argv[1]
         engine = "clang-tidy" if action == "tidy" else "clang-static-analyzer"
         self.calls.append(engine)
         scratch = request.scratch_root
