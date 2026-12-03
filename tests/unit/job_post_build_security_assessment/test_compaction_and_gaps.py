@@ -271,3 +271,134 @@ def test_o1_800k_budget_preserves_400_actions_and_400_artifacts_without_truncati
     assert len(compacted["artifacts"]) == 400
     assert compacted["topology"].get("compacted") is not True
     assert _compaction_gap_details(compacted, unit_id="inference.native_units", scope_id="freeciv-like") is None
+
+
+def test_bound_inference_prompt_preserves_tail_elf_fails_link_actions_and_raw_denominators() -> None:
+    from appsec_review.jobs.job_post_build_security_assessment.assessment import (
+        INFERENCE_PROPOSAL_SCHEMA,
+        PostBuildBounds,
+        bound_inference_prompt,
+        validate_inference,
+    )
+
+    # Mirrors FreeCiv topology: 530 compile actions followed by 46 link/archive actions,
+    # 421 .o objects + 41 linked binaries/libraries, and 2,650 gnu.* checks before 3,196 elf.* checks (31 FAIL).
+    raw_actions = [
+        {"build_action_id": f"act-cc-{i:04d}", "classification": "compiler", "argv": ["cc", "-c", f"u{i}.c"]}
+        for i in range(530)
+    ] + [
+        {
+            "build_action_id": f"act-ld-{i:02d}",
+            "classification": "linker_driver" if i < 10 else "archiver",
+            "argv": ["cc", "-o", f"build/bin-{i:02d}"],
+        }
+        for i in range(46)
+    ]
+    raw_artifacts = [
+        {"artifact_id": f"build/obj-{i:04d}.o", "sha256": f"{i + 1:064x}", "kind": "object"}
+        for i in range(421)
+    ] + [
+        {
+            "artifact_id": f"build/bin-{i:02d}",
+            "sha256": f"{10_000 + i:064x}",
+            "kind": "executable" if i < 7 else "shared_library",
+        }
+        for i in range(41)
+    ]
+    gnu_checks = [
+        {
+            "check_id": "gnu.stack_protector",
+            "scope": f"cu-{i:04d}",
+            "status": "UNKNOWN" if i % 2 == 0 else "PASS",
+            "evidence": [f"act-cc-{i % 530:04d}"],
+        }
+        for i in range(2650)
+    ]
+    elf_checks = [
+        {
+            "check_id": "elf.bind_now" if i < 31 else "elf.nx",
+            "scope": f"build/bin-{i % 10:02d}" if i < 31 else f"build/obj-{i % 421:04d}.o",
+            "status": "FAIL" if i < 31 else "NOT_APPLICABLE",
+            "evidence": [f"{10_000 + (i % 10):064x}"] if i < 31 else [f"{(i % 421) + 1:064x}"],
+        }
+        for i in range(3196)
+    ]
+    raw_request = {
+        "schema": "appsec-review/build-security-inference-request/1",
+        "guidance": GUIDANCE_IDENTITY,
+        "case_id": "freeciv-native",
+        "topology": {"actions": len(raw_actions), "artifacts": len(raw_artifacts)},
+        "actions": raw_actions,
+        "artifacts": raw_artifacts,
+        "deterministic_results": gnu_checks + elf_checks,
+        "coverage_gaps": ["upstream gap 1"],
+    }
+
+    bounded = bound_inference_prompt(raw_request, PostBuildBounds())
+    kept_fails = [chk for chk in bounded["deterministic_results"] if chk["status"] == "FAIL"]
+    assert len(kept_fails) == 31
+    kept_link_actions = [
+        act for act in bounded["actions"] if act["classification"] in {"linker_driver", "archiver"}
+    ]
+    assert len(kept_link_actions) == 46
+    kept_binaries = [art for art in bounded["artifacts"] if art["kind"] != "object"]
+    assert len(kept_binaries) == 41
+
+    enum_ids = bounded["response_schema"]["properties"]["observations"]["items"]["properties"]["check_id"]["enum"]
+    assert enum_ids == ["elf.bind_now", "elf.nx", "gnu.stack_protector"]
+
+    gap_without_byte_compact = _compaction_gap_details(
+        bounded, unit_id="inference.native_units", scope_id="freeciv-native",
+    )
+    assert gap_without_byte_compact is not None
+    assert "actions=400/576" in gap_without_byte_compact["message"]
+    assert "artifacts=400/462" in gap_without_byte_compact["message"]
+    assert "deterministic_results=1000/5846" in gap_without_byte_compact["message"]
+
+    compacted, _ = _compact_inference_request(bounded, 32_000 * 4)
+    gap_after_byte_compact = _compaction_gap_details(
+        compacted, unit_id="inference.native_units", scope_id="freeciv-native",
+    )
+    assert gap_after_byte_compact is not None
+    assert "/576" in gap_after_byte_compact["message"]
+    assert "/5846" in gap_after_byte_compact["message"]
+    assert sum(chk["status"] == "FAIL" for chk in compacted["deterministic_results"]) == 31
+
+    # Multi-evidence link+artifact and homogeneous multi-binary FAIL observations validate cleanly,
+    # while mixed PASS/FAIL unscoped claims are still rejected.
+    checks_for_val = [
+        {"check_id": "elf.bind_now", "scope": "build/bin-00", "status": "FAIL", "evidence": [f"{10_000:064x}"]},
+        {"check_id": "elf.bind_now", "scope": "build/bin-01", "status": "FAIL", "evidence": [f"{10_001:064x}"]},
+        {"check_id": "elf.nx", "scope": "build/bin-00", "status": "PASS", "evidence": [f"{10_000:064x}"]},
+        {"check_id": "elf.nx", "scope": "build/bin-01", "status": "FAIL", "evidence": [f"{10_001:064x}"]},
+    ]
+    aliases = {"build/bin-00": f"{10_000:064x}", "build/bin-01": f"{10_001:064x}"}
+    known = {"act-ld-00", "build/bin-00", "build/bin-01", f"{10_000:064x}", f"{10_001:064x}"}
+    proposal = {
+        "schema": INFERENCE_PROPOSAL_SCHEMA,
+        "summary": "ELF binaries are linked without -Wl,-z,now, leaving PLT GOT writable.",
+        "observations": [
+            {
+                "claim": "bin-00 linked by act-ld-00 lacks immediate symbol binding",
+                "check_id": "elf.bind_now",
+                "scope": "build/bin-00",
+                "evidence_ids": ["build/bin-00", "act-ld-00"],
+                "rationale": "Linker invocation omitted -Wl,-z,now and ELF lacks BIND_NOW.",
+                "controls": ["ASVS-V14.2.1"],
+            },
+            {
+                "claim": "Both bin-00 and bin-01 lack BIND_NOW",
+                "check_id": "elf.bind_now",
+                "evidence_ids": ["build/bin-00", "build/bin-01"],
+            },
+            {
+                "claim": "Mixed NX status without scope is ambiguous",
+                "check_id": "elf.nx",
+                "evidence_ids": ["build/bin-00", "build/bin-01"],
+            },
+        ],
+    }
+    validated = validate_inference(proposal, checks=checks_for_val, evidence_ids=known, evidence_aliases=aliases)
+    assert validated["confirmed_count"] == 2
+    assert len(validated["rejections"]) == 1
+    assert validated["rejections"][0]["index"] == 2

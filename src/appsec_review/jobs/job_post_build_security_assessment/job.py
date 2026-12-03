@@ -593,6 +593,12 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
     raw_artifacts = list(request.get("artifacts", ()))
     raw_checks = list(request.get("deterministic_results", ()))
     raw_gaps = list(request.get("coverage_gaps", ()))
+    orig_topology = request.get("topology") if isinstance(request.get("topology"), Mapping) else {}
+    orig_raw_actions = int(orig_topology.get("raw_actions", len(raw_actions)))
+    orig_raw_artifacts = int(orig_topology.get("raw_artifacts", len(raw_artifacts)))
+    orig_raw_checks = int(orig_topology.get("raw_deterministic_results", len(raw_checks)))
+    orig_raw_gaps = int(orig_topology.get("raw_coverage_gaps", len(raw_gaps)))
+    orig_compacted = bool(orig_topology.get("compacted"))
 
     artifact_tables_omitted = False
     compact_records: list[dict[str, Any]] = []
@@ -619,6 +625,16 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
 
     classified = [a for a in raw_actions if a.get("classification") not in {None, "unknown", "codegen"}]
     chosen_actions = classified if classified else raw_actions
+    chosen_actions = [
+        item for _, item in sorted(
+            enumerate(chosen_actions),
+            key=lambda pair: (
+                0 if pair[1].get("classification") in {"linker_driver", "linker", "post_link", "archiver", "librarian"}
+                else 1,
+                pair[0],
+            ),
+        )
+    ]
     action_details_omitted = len(chosen_actions) < len(raw_actions)
     compact_actions: list[dict[str, Any]] = []
     for act in chosen_actions:
@@ -672,26 +688,27 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
     ) -> tuple[dict[str, Any], bytes]:
         tables_omitted = bool(artifact_tables_omitted or extra_tables_omitted)
         was_compacted = bool(
-            tables_omitted
+            orig_compacted
+            or tables_omitted
             or action_details_omitted
             or check_details_omitted
-            or len(acts) < len(raw_actions)
-            or len(arts) < len(raw_artifacts)
-            or len(chks) < len(raw_checks)
-            or len(c_gaps) < len(raw_gaps)
+            or len(acts) < orig_raw_actions
+            or len(arts) < orig_raw_artifacts
+            or len(chks) < orig_raw_checks
+            or len(c_gaps) < orig_raw_gaps
         )
         topology: dict[str, Any] = {
             "actions": len(acts),
             "artifacts": len(arts),
             "compacted": was_compacted,
-            "raw_actions": len(raw_actions),
+            "raw_actions": orig_raw_actions,
             "submitted_actions": len(acts),
-            "raw_artifacts": len(raw_artifacts),
+            "raw_artifacts": orig_raw_artifacts,
             "submitted_artifacts": len(arts),
-            "raw_deterministic_results": len(raw_checks),
+            "raw_deterministic_results": orig_raw_checks,
             "raw_applicable_deterministic_results": applicable_check_count,
             "submitted_deterministic_results": len(chks),
-            "raw_coverage_gaps": len(raw_gaps),
+            "raw_coverage_gaps": orig_raw_gaps,
             "submitted_coverage_gaps": len(c_gaps),
             "artifact_tables_omitted": tables_omitted,
             "action_details_omitted": bool(action_details_omitted),
@@ -1390,11 +1407,11 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 safe_json_bytes = _safe_inference_json_bytes(budget_bytes)
                 if budget_bytes >= 4096 and len(encoded) > safe_json_bytes:
                     request, encoded = _compact_inference_request(request, budget_bytes)
-                    compaction_details = _compaction_gap_details(
-                        request, unit_id=unit.unit_id, scope_id=_display(case_id),
-                    )
-                    if compaction_details is not None:
-                        gaps.append(str(compaction_details["message"]))
+                compaction_details = _compaction_gap_details(
+                    request, unit_id=unit.unit_id, scope_id=_display(case_id),
+                )
+                if compaction_details is not None:
+                    gaps.append(str(compaction_details["message"]))
                 if len(encoded) > budget_bytes:
                     gaps.append("structured build-security inference request exceeded its configured input budget")
                     result = {"observations": [], "rejections": [], "confirmed_count": 0,

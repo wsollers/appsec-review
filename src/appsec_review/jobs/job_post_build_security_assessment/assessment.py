@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import struct
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.storage import canonical_json, file_sha256
 
@@ -87,43 +87,116 @@ def parse_post_build_bounds(raw: object) -> PostBuildBounds:
     return PostBuildBounds(**{str(key): raw[key] for key in raw})
 
 
-def inference_response_schema(bounds: PostBuildBounds = PostBuildBounds()) -> dict[str, Any]:
+_LINK_ACTION_CLASSIFICATIONS = frozenset({"linker_driver", "linker", "post_link", "archiver", "librarian"})
+_COMPILE_ACTION_CLASSIFICATIONS = frozenset({"compiler", "assembler", "resource_compiler"})
+_CHECK_STATUS_PRIORITY = {"FAIL": 0, "UNKNOWN": 1, "PASS": 2}
+
+
+def inference_response_schema(
+    bounds: PostBuildBounds = PostBuildBounds(),
+    *,
+    allowed_check_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    check_id_prop: dict[str, Any] = {"type": "string", "minLength": 1}
+    if allowed_check_ids:
+        check_id_prop["enum"] = list(allowed_check_ids)
+    obs_props: dict[str, Any] = {
+        "claim": {"type": "string", "minLength": 1, "maxLength": bounds.max_summary_chars},
+        "check_id": check_id_prop,
+        "scope": {"type": "string", "minLength": 1},
+        "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": bounds.max_evidence_ids,
+            "items": {"type": "string"},
+        },
+    }
+    root_props: dict[str, Any] = {
+        "schema": {"const": INFERENCE_PROPOSAL_SCHEMA},
+        "observations": {
+            "type": "array",
+            "maxItems": bounds.max_observations,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["claim", "check_id", "evidence_ids"],
+                "properties": obs_props,
+            },
+        },
+    }
+    if allowed_check_ids is not None:
+        obs_props["rationale"] = {"type": "string", "minLength": 1, "maxLength": bounds.max_rationale_chars}
+        obs_props["controls"] = {
+            "type": "array",
+            "maxItems": bounds.max_controls,
+            "items": {"type": "string", "minLength": 1},
+        }
+        root_props["summary"] = {"type": "string", "minLength": 1, "maxLength": bounds.max_summary_chars}
+        root_props["limitations"] = {
+            "type": "array",
+            "maxItems": bounds.max_limitation_items,
+            "items": {"type": "string", "minLength": 1, "maxLength": bounds.max_limitation_chars},
+        }
     return {
         "type": "object",
         "additionalProperties": False,
         "required": ["schema", "observations"],
-        "properties": {
-            "schema": {"const": INFERENCE_PROPOSAL_SCHEMA},
-            "observations": {
-                "type": "array",
-                "maxItems": bounds.max_observations,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["claim", "check_id", "evidence_ids"],
-                    "properties": {
-                        "claim": {"type": "string", "minLength": 1, "maxLength": bounds.max_summary_chars},
-                        "check_id": {"type": "string", "minLength": 1},
-                        "scope": {"type": "string", "minLength": 1},
-                        "evidence_ids": {
-                            "type": "array",
-                            "minItems": 1,
-                            "maxItems": bounds.max_evidence_ids,
-                            "items": {"type": "string"},
-                        },
-                    },
-                },
-            },
-        },
+        "properties": root_props,
     }
 
 
 def bound_inference_prompt(
     request: Mapping[str, Any], bounds: PostBuildBounds = PostBuildBounds()
 ) -> dict[str, Any]:
-    bounded_actions = list(request.get("actions", ()))[: bounds.max_prompt_actions]
+    raw_actions = list(request.get("actions", ()))
+    raw_artifacts = list(request.get("artifacts", ()))
+    raw_checks = list(request.get("deterministic_results", ()))
+    raw_gaps = list(request.get("coverage_gaps", ()))
+
+    fail_scopes = {
+        str(chk.get("scope"))
+        for chk in raw_checks
+        if isinstance(chk, Mapping) and chk.get("status") == "FAIL" and chk.get("scope")
+    }
+    known_check_ids = sorted({
+        str(chk["check_id"])
+        for chk in raw_checks
+        if isinstance(chk, Mapping) and isinstance(chk.get("check_id"), str) and chk["check_id"]
+    })
+
+    if len(raw_actions) > bounds.max_prompt_actions:
+        indexed_actions = sorted(
+            enumerate(raw_actions),
+            key=lambda pair: (
+                0 if (isinstance(pair[1], Mapping) and pair[1].get("classification") in _LINK_ACTION_CLASSIFICATIONS)
+                else 1 if (isinstance(pair[1], Mapping) and pair[1].get("classification") in _COMPILE_ACTION_CLASSIFICATIONS)
+                else 2,
+                pair[0],
+            ),
+        )
+        selected_actions = [item for _, item in indexed_actions[: bounds.max_prompt_actions]]
+    else:
+        selected_actions = raw_actions
+    bounded_actions = list(selected_actions)
+
+    if len(raw_artifacts) > bounds.max_prompt_artifacts:
+        indexed_artifacts = sorted(
+            enumerate(raw_artifacts),
+            key=lambda pair: (
+                0 if (
+                    isinstance(pair[1], Mapping)
+                    and (str(pair[1].get("artifact_id")) in fail_scopes or str(pair[1].get("sha256")) in fail_scopes)
+                ) else 1,
+                0 if (isinstance(pair[1], Mapping) and pair[1].get("kind") != "object") else 1,
+                pair[0],
+            ),
+        )
+        selected_artifacts = [item for _, item in indexed_artifacts[: bounds.max_prompt_artifacts]]
+    else:
+        selected_artifacts = raw_artifacts
+
     bounded_artifacts: list[dict[str, Any]] = []
-    for item in list(request.get("artifacts", ()))[: bounds.max_prompt_artifacts]:
+    for item in selected_artifacts:
         entry = dict(item) if isinstance(item, Mapping) else item
         if isinstance(entry, dict):
             if isinstance(entry.get("notes"), list) and len(entry["notes"]) > bounds.max_prompt_notes:
@@ -131,8 +204,22 @@ def bound_inference_prompt(
             if isinstance(entry.get("gaps"), list) and len(entry["gaps"]) > bounds.max_prompt_notes:
                 entry = {**entry, "gaps": entry["gaps"][: bounds.max_prompt_notes]}
         bounded_artifacts.append(entry)
+
+    if len(raw_checks) > bounds.max_prompt_checks:
+        indexed_checks = sorted(
+            enumerate(raw_checks),
+            key=lambda pair: (
+                _CHECK_STATUS_PRIORITY.get(str(pair[1].get("status")) if isinstance(pair[1], Mapping) else "", 3),
+                0 if (isinstance(pair[1], Mapping) and not str(pair[1].get("check_id", "")).startswith("gnu.")) else 1,
+                pair[0],
+            ),
+        )
+        selected_checks = [item for _, item in indexed_checks[: bounds.max_prompt_checks]]
+    else:
+        selected_checks = raw_checks
+
     bounded_checks: list[dict[str, Any]] = []
-    for chk in list(request.get("deterministic_results", ()))[: bounds.max_prompt_checks]:
+    for chk in selected_checks:
         if (
             isinstance(chk, Mapping)
             and isinstance(chk.get("rationale"), str)
@@ -141,15 +228,35 @@ def bound_inference_prompt(
             bounded_checks.append({**chk, "rationale": chk["rationale"][: bounds.max_rationale_chars]})
         else:
             bounded_checks.append(dict(chk) if isinstance(chk, Mapping) else chk)
-    bounded_gaps = list(request.get("coverage_gaps", ()))[: bounds.max_prompt_gaps]
-    topology = {
-        **dict(request.get("topology") or {}),
+    bounded_gaps = raw_gaps[: bounds.max_prompt_gaps]
+
+    incoming_topology = dict(request.get("topology") or {})
+    was_sliced = (
+        len(bounded_actions) < len(raw_actions)
+        or len(bounded_artifacts) < len(raw_artifacts)
+        or len(bounded_checks) < len(raw_checks)
+        or len(bounded_gaps) < len(raw_gaps)
+    )
+    topology: dict[str, Any] = {
+        **incoming_topology,
         "actions": len(bounded_actions),
         "artifacts": len(bounded_artifacts),
     }
+    if was_sliced:
+        topology.update({
+            "compacted": True,
+            "raw_actions": int(incoming_topology.get("raw_actions", len(raw_actions))),
+            "submitted_actions": len(bounded_actions),
+            "raw_artifacts": int(incoming_topology.get("raw_artifacts", len(raw_artifacts))),
+            "submitted_artifacts": len(bounded_artifacts),
+            "raw_deterministic_results": int(incoming_topology.get("raw_deterministic_results", len(raw_checks))),
+            "submitted_deterministic_results": len(bounded_checks),
+            "raw_coverage_gaps": int(incoming_topology.get("raw_coverage_gaps", len(raw_gaps))),
+            "submitted_coverage_gaps": len(bounded_gaps),
+        })
     result: dict[str, Any] = {
         **request,
-        "response_schema": inference_response_schema(bounds),
+        "response_schema": inference_response_schema(bounds, allowed_check_ids=known_check_ids),
         "topology": topology,
         "actions": bounded_actions,
         "artifacts": bounded_artifacts,
@@ -1247,9 +1354,37 @@ def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[
         if requested_scope is not None:
             candidates = [item for item in candidates if str(item.get("scope")) == str(requested_scope)]
         evidence_set = {aliases.get(item, item) for item in evidence}
-        evidenced = [item for item in candidates if evidence_set == set(item.get("evidence", ()))
-                     and all(value not in aliases or value == item.get("scope") for value in evidence)]
-        related = evidenced[0] if len(evidenced) == 1 else None
+
+        def _satisfies_check_evidence(item: Mapping[str, Any]) -> bool:
+            req = {str(ev_id) for ev_id in item.get("evidence", ()) if isinstance(ev_id, str) and ev_id}
+            if not req:
+                return False
+            scope_val = item.get("scope")
+            for required_ev in req:
+                if not any(
+                    aliases.get(val, val) == required_ev and (val not in aliases or val == scope_val)
+                    for val in evidence
+                ):
+                    return False
+            return all(
+                val not in aliases or aliases[val] not in req or val == scope_val
+                for val in evidence
+            )
+
+        evidenced = [item for item in candidates if _satisfies_check_evidence(item)]
+        exact = [item for item in evidenced if evidence_set == set(item.get("evidence", ()))]
+        if len(exact) == 1:
+            related = exact[0]
+        elif len(evidenced) == 1:
+            related = evidenced[0]
+        elif (
+            len(evidenced) > 1
+            and len({str(item.get("status")) for item in evidenced}) == 1
+            and not (len(exact) > 1 and len(evidence_set) == 1)
+        ):
+            related = sorted(evidenced, key=lambda item: str(item.get("scope", "")))[0]
+        else:
+            related = None
         if not claim or related is None:
             rejected.append({"index": index, "reason": "observation lacks a known deterministic check"})
             continue
