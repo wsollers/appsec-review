@@ -16,7 +16,7 @@ import pytest
 
 from tests.operator_support import (
     CODE_ID, PROJECT, REPOSITORY, WEBSERVER_ID, FakeDagster, Sandbox, container, plan_data, run, run_data, runs_data,
-    sensors_data, start_sensor_data, step,
+    reset_sensor_cursor_data, sensors_data, start_sensor_data, step,
 )
 
 import ops  # noqa: E402  (tests.operator_support puts deploy/dagster/bin on sys.path)
@@ -2089,6 +2089,11 @@ def test_stack_bringup_and_reload_start_persisted_stopped_error_sensors(
         "wave1_step_failure_state": "RUNNING",
     }))
     box.dagster.script(
+        "OpsResetSensorCursor",
+        reset_sensor_cursor_data("wave1_canceled_state"),
+        reset_sensor_cursor_data("wave1_failure_state"),
+    )
+    box.dagster.script(
         "OpsStartSensor",
         start_sensor_data("wave1_canceled_state"),
         start_sensor_data("wave1_failure_state"),
@@ -2096,5 +2101,7 @@ def test_stack_bringup_and_reload_start_persisted_stopped_error_sensors(
     result = box.run(*command)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "error sensors  ok (started wave1_canceled_state, wave1_failure_state)" in result.stdout
+    reset = [call["sensorSelector"]["sensorName"] for call in box.dagster.calls("OpsResetSensorCursor")]
     started = [call["sensorSelector"]["sensorName"] for call in box.dagster.calls("OpsStartSensor")]
+    assert reset == ["wave1_canceled_state", "wave1_failure_state"]
     assert started == ["wave1_canceled_state", "wave1_failure_state"]

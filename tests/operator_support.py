@@ -146,6 +146,10 @@ def sensors_data(statuses: dict[str, str] | None = None) -> dict[str, Any]:
     }]}}
 
 
+def reset_sensor_cursor_data(name: str = "wave1_failure_state") -> dict[str, Any]:
+    return {"setSensorCursor": {"__typename": "Sensor", "name": name}}
+
+
 def start_sensor_data(name: str = "wave1_failure_state", status: str = "RUNNING") -> dict[str, Any]:
     return {"startSensor": {"__typename": "Sensor", "name": name, "sensorState": {"status": status}}}
 
@@ -154,7 +158,11 @@ class FakeDagster:
     """A localhost GraphQL server answering by operation name from scripted response lists."""
 
     def __init__(self) -> None:
-        self.routes: dict[str, list[dict[str, Any]]] = {"OpsSensors": [sensors_data()], "OpsStartSensor": [start_sensor_data()]}
+        self.routes: dict[str, list[dict[str, Any]]] = {
+            "OpsSensors": [sensors_data()],
+            "OpsResetSensorCursor": [reset_sensor_cursor_data()],
+            "OpsStartSensor": [start_sensor_data()],
+        }
         self.requests: list[tuple[str, dict[str, Any]]] = []
         outer = self
 
