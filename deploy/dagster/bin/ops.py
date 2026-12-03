@@ -99,6 +99,11 @@ SENSORS_QUERY = """query OpsSensors { repositoriesOrError {
   __typename ... on RepositoryConnection {
     nodes { name location { name } sensors { name sensorState { status } } } }
   ... on PythonError { message } } }"""
+RESET_SENSOR_CURSOR_MUTATION = """mutation OpsResetSensorCursor($sensorSelector: SensorSelector!) {
+  setSensorCursor(sensorSelector: $sensorSelector, cursor: null) {
+    __typename ... on Sensor { name }
+    ... on SensorNotFoundError { message } ... on UnauthorizedError { message }
+    ... on PythonError { message } } }"""
 START_SENSOR_MUTATION = """mutation OpsStartSensor($sensorSelector: SensorSelector!) {
   startSensor(sensorSelector: $sensorSelector) {
     __typename ... on Sensor { name sensorState { status } }
@@ -463,6 +468,13 @@ def ensure_error_sensors(url: str, *, retries: int = 10, delay: float = 1.0) -> 
             continue
         selector = {"repositoryLocationName": "appsec_review", "repositoryName": repo_name, "sensorName": name}
         try:
+            # Clear any stale persisted cursor before re-enabling a stopped sensor so RunStatusSensor
+            # initializes at the current event-log tail instead of replaying historical failures.
+            reset = graphql(url, RESET_SENSOR_CURSOR_MUTATION, {"sensorSelector": selector})["setSensorCursor"]
+            if reset.get("__typename") != "Sensor":
+                say(f"  error sensors  FAILED: could not reset cursor for {name}: "
+                    f"{reset.get('message') or reset.get('__typename')}")
+                return False
             res = graphql(url, START_SENSOR_MUTATION, {"sensorSelector": selector})["startSensor"]
         except OpsError as error:
             say(f"  error sensors  FAILED: could not start {name}: {error}")
