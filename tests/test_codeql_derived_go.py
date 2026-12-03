@@ -28,7 +28,7 @@ from appsec_review.container_runtime.project_images import (
 from appsec_review.jobs.job_codeql_analysis import job as codeql
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLScope, SCOPE_SCHEMA
 from appsec_review.jobs.job_project_build.repair import REPAIR_ENVIRONMENT
-from appsec_review.storage import canonical_json
+from appsec_review.storage import canonical_json, file_sha256
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,6 +125,7 @@ def test_derive_gives_the_go_image_a_derived_identity_without_docker(tmp_path, k
         "build_image_id": image_id, "runtime_user": user,
         "component_release_id": releases.get("codeql"),
         "runner_release_id": releases.get("codeql_runner"),
+        "runner_asset_sha256": file_sha256(CODEQL_TOOL / "codeql_runner.py"),
     })).hexdigest()
     assert identity == expected
     # Identical to configuring no preinstalled runtimes at all: derive adds no new identity.

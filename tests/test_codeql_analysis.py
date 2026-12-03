@@ -1463,3 +1463,191 @@ def test_codeql_execution_leaves_nothing_in_the_scope_world_writable_even_when_t
               if not path.is_symlink() and path.stat().st_mode & 0o002]
     assert opened == []
     assert (scratch / "database" / "db-cpp" / "data.bin").is_file()
+
+
+def _load_runner_module():
+    runner_path = ROOT / "containers" / "tools" / "codeql" / "codeql_runner.py"
+    spec = importlib.util.spec_from_file_location("appsec_review_codeql_runner_unit", runner_path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("raw_argv,expected_argv", [
+    (["meson", "setup", "build", "."], ["meson", "setup", "build", "."]),
+    (["meson", "compile", "-C", "build", "freeciv"],
+     ["meson", "compile", "-j", "2", "-C", "build", "freeciv"]),
+    (["meson", "compile", "-C", "build", "-j", "4", "freeciv"],
+     ["meson", "compile", "-C", "build", "-j", "4", "freeciv"]),
+    (["ninja", "-C", "build", "freeciv"], ["ninja", "-j", "2", "-C", "build", "freeciv"]),
+    (["cmake", "-S", ".", "-B", "build"], ["cmake", "-S", ".", "-B", "build"]),
+    (["cmake", "--build", "build", "--target", "all", "--", "VERBOSE=1"],
+     ["cmake", "--build", "build", "--parallel", "2", "--target", "all", "--", "VERBOSE=1"]),
+    (["make", "-C", "src", "all"], ["make", "-j2", "-C", "src", "all"]),
+    (["cargo", "+nightly", "build", "--release"],
+     ["cargo", "+nightly", "build", "--jobs", "2", "--release"]),
+])
+def test_runner_bounds_replay_build_drivers_without_overriding_explicit_jobs(
+        raw_argv: list[str], expected_argv: list[str]) -> None:
+    runner = _load_runner_module()
+    assert runner._bounded_replay_argv(raw_argv, 2) == expected_argv
+
+
+def test_runner_manual_database_verifies_canonical_argv_before_bounding_parallelism_and_ram(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = _load_runner_module()
+    scratch = tmp_path / "scratch"
+    workspace = scratch / "workspace"
+    workspace.mkdir(parents=True)
+    home = tmp_path / "home"
+    monkeypatch.setattr(runner, "SCRATCH_ROOT", scratch)
+    monkeypatch.setattr(runner, "_environment", lambda: {"HOME": str(home)})
+
+    cmd1 = ["meson", "setup", "build", "."]
+    cmd2 = ["meson", "compile", "-C", "build", "freeciv"]
+    digest1 = hashlib.sha256(runner._canonical(cmd1)).hexdigest()
+    digest2 = hashlib.sha256(runner._canonical(cmd2)).hexdigest()
+    replay_path = scratch / "protected-replay.json"
+    replay_path.write_text(json.dumps({
+        "schema": "appsec-review/codeql-build-replay/1",
+        "commands": [
+            {"ordinal": 1, "argv": cmd1, "argv_sha256": digest1,
+             "working_directory": ".", "environment": {}},
+            {"ordinal": 2, "argv": cmd2, "argv_sha256": digest2,
+             "working_directory": ".", "environment": {"MAKEFLAGS": "--no-print-directory"}},
+        ],
+    }), encoding="utf-8")
+
+    oom_file = tmp_path / "memory.events"
+    oom_file.write_text("low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "CGROUP_MEMORY_EVENTS", oom_file)
+
+    affinity_calls: list[set[int]] = []
+    monkeypatch.setattr(runner.os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3, 4, 5}, raising=False)
+    monkeypatch.setattr(runner.os, "sched_setaffinity",
+                        lambda _pid, cpus: affinity_calls.append(set(cpus)), raising=False)
+
+    invocations: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(argv, *, cwd, env, stdin, check):
+        assert cwd == workspace and check is False
+        invocations.append((list(argv), dict(env)))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    args = SimpleNamespace(
+        workspace="workspace", source_subroot=".", database="database",
+        mode="manual", language="cpp", replay="protected-replay.json",
+        threads=2, ram=4096, staged_database=False,
+    )
+    runner.database(args)
+
+    assert affinity_calls == [{0, 1}, {0, 1, 2, 3, 4, 5}]
+    assert len(invocations) == 4
+    init_cmd, trace1, trace2, finalize_cmd = [item[0] for item in invocations]
+    assert init_cmd[:3] == [runner.CODEQL, "database", "init"]
+    assert trace1 == [
+        runner.CODEQL, "database", "trace-command", "--threads", "2", "--ram", "2048",
+        str(scratch / "database"), "--", "meson", "setup", "build", ".",
+    ]
+    assert trace2 == [
+        runner.CODEQL, "database", "trace-command", "--threads", "2", "--ram", "2048",
+        str(scratch / "database"), "--", "meson", "compile", "-j", "2", "-C", "build", "freeciv",
+    ]
+    assert finalize_cmd == [
+        runner.CODEQL, "database", "finalize", "--threads", "2", "--ram", "4096",
+        str(scratch / "database"),
+    ]
+    trace2_env = invocations[2][1]
+    assert trace2_env["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
+    assert trace2_env["CARGO_BUILD_JOBS"] == "2"
+    assert trace2_env["MAKEFLAGS"] == "--no-print-directory -j2"
+
+    summary = json.loads((scratch / "database-summary.json").read_text(encoding="utf-8"))
+    assert [item["argv_sha256"] for item in summary["commands"]] == [digest1, digest2]
+
+
+def test_runner_rejects_tampered_replay_argv_and_detects_silent_cgroup_oom_kills(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = _load_runner_module()
+    scratch = tmp_path / "scratch"
+    workspace = scratch / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(runner, "SCRATCH_ROOT", scratch)
+    monkeypatch.setattr(runner, "_environment", lambda: {"HOME": str(tmp_path / "home")})
+
+    cmd = ["meson", "compile", "-C", "build", "freeciv"]
+    digest = hashlib.sha256(runner._canonical(cmd)).hexdigest()
+    replay_path = scratch / "protected-replay.json"
+    replay_path.write_text(json.dumps({
+        "schema": "appsec-review/codeql-build-replay/1",
+        "commands": [{"ordinal": 1, "argv": cmd, "argv_sha256": "0" * 64,
+                      "working_directory": ".", "environment": {}}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0))
+    args = SimpleNamespace(
+        workspace="workspace", source_subroot=".", database="database",
+        mode="manual", language="cpp", replay="protected-replay.json",
+        threads=2, ram=4096, staged_database=False,
+    )
+    with pytest.raises(ValueError, match="replay command identity changed"):
+        runner.database(args)
+
+    replay_path.write_text(json.dumps({
+        "schema": "appsec-review/codeql-build-replay/1",
+        "commands": [{"ordinal": 1, "argv": cmd, "argv_sha256": digest,
+                      "working_directory": ".", "environment": {}}],
+    }), encoding="utf-8")
+    oom_file = tmp_path / "memory.events"
+    oom_file.write_text("oom 0\noom_kill 3\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "CGROUP_MEMORY_EVENTS", oom_file)
+
+    def oom_during_trace(argv, **_kwargs):
+        if "trace-command" in argv:
+            oom_file.write_text("oom 2\noom_kill 5\n", encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, "run", oom_during_trace)
+    with pytest.raises(RuntimeError, match=r"triggered 2 cgroup OOM kill\(s\)"):
+        runner.database(args)
+    assert not (scratch / "database-summary.json").exists()
+
+
+def test_derived_codeql_image_identity_tracks_runner_bytes_without_invalidating_preinstalled(
+        tmp_path: Path) -> None:
+    from appsec_review.config.assurance import ComponentReleases
+    from appsec_review.config.codeql import CodeQLPreinstalledRuntime
+    from appsec_review.container_runtime.identity import application_runtime_user
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    for repo, marker in ((repo_a, "v1"), (repo_b, "v2")):
+        runner_file = repo / "containers" / "tools" / "codeql" / "codeql_runner.py"
+        runner_file.parent.mkdir(parents=True)
+        runner_file.write_text(f"# runner {marker}\n", encoding="utf-8")
+
+    source_id = "sha256:" + "1" * 64
+    build_id = "sha256:" + "2" * 64
+    derived_build_id = "sha256:" + "3" * 64
+    eff_user = application_runtime_user("10001:10001")
+    preinstalled_decl = CodeQLPreinstalledRuntime(
+        source_image_id=source_id, build_image_id=build_id, runtime_image_id="sha256:" + "4" * 64,
+        runtime_user=eff_user, codeql_release_id="codeql/1", runner_release_id="runner/1",
+        runner_source="application",
+    )
+    settings = SimpleNamespace(
+        source_image_tag="codeql:test", source_image_id=source_id,
+        preinstalled_runtimes=(preinstalled_decl,), preinstalled_undeclared="derive",
+    )
+    releases = ComponentReleases({"codeql": "codeql/1", "codeql_runner": "runner/1"})
+    resolver_a = CodeQLImageResolver(repository_root=repo_a, metadata_root=tmp_path / "meta_a",
+                                     settings=settings, releases=releases)
+    resolver_b = CodeQLImageResolver(repository_root=repo_b, metadata_root=tmp_path / "meta_b",
+                                     settings=settings, releases=releases)
+
+    assert (resolver_a.declared_identity(build_image_id=derived_build_id, runtime_user="10001:10001")
+            != resolver_b.declared_identity(build_image_id=derived_build_id, runtime_user="10001:10001"))
+    assert (resolver_a.declared_identity(build_image_id=build_id, runtime_user="10001:10001")
+            == resolver_b.declared_identity(build_image_id=build_id, runtime_user="10001:10001"))
