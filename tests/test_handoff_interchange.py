@@ -1108,3 +1108,135 @@ def test_publish_units_carrying_aggregated_gaps_give_one_gap_record_per_distinct
         doubled = build_outcomes(repeating, run_id=repeating.name, job_id="job_fixture", attempt_id="attempt_0001",
                                  target_snapshot="snapshot", unit_ids=units)
     assert doubled["coverage"]["gap_count"] == 2 * len(set(reasons))
+    with validation_scope(repeating):
+        deduped = build_outcomes(
+            repeating, run_id=repeating.name, job_id="job_fixture", attempt_id="attempt_0001",
+            target_snapshot="snapshot", unit_ids=units,
+            unit_dependencies={"extract.syntax_metrics": [], "publish.publish_handoff": ["extract.syntax_metrics"]},
+        )
+    assert deduped["coverage"] == {"disposition": "partial", "gap_count": len(set(reasons)), "retry_required": False}
+    assert sorted((gap["unit_id"], gap["reason"]) for gap in deduped["gaps"]) == sorted(
+        ("extract.syntax_metrics", reason) for reason in set(reasons)
+    )
+
+
+def test_dag_ancestor_gap_rollup_deduplicates_multi_hop_pipeline_and_preserves_siblings(tmp_path):
+    """Downstream rollup/publication units link ancestor gap_ids once while sibling scanners stay distinct."""
+    units = (
+        Unit(
+            "scan.semgrep",
+            lambda _u: {
+                "gaps": ["shared_header_parse_warning", "semgrep_rule_timeout"],
+                "terminal_status": "COMPLETED_WITH_GAPS",
+            },
+        ),
+        Unit(
+            "scan.opengrep",
+            lambda _u: {
+                "gaps": ["shared_header_parse_warning", "opengrep_only_note"],
+                "terminal_status": "COMPLETED_WITH_GAPS",
+            },
+        ),
+        Unit(
+            "normalize.semgrep",
+            lambda u: {
+                "gaps": list(u.output("scan.semgrep")["gaps"]),
+                "terminal_status": "COMPLETED_WITH_GAPS",
+            },
+            dependencies=("scan.semgrep",),
+        ),
+        Unit(
+            "index.semgrep",
+            lambda u: {
+                "gaps": [*u.output("normalize.semgrep")["gaps"], "index_bound_reached"],
+                "terminal_status": "COMPLETED_WITH_GAPS",
+            },
+            dependencies=("normalize.semgrep",),
+        ),
+        Unit(
+            "publish.publish_handoff",
+            lambda u: {
+                "gaps": list(
+                    dict.fromkeys([
+                        *u.output("index.semgrep")["gaps"],
+                        *u.output("scan.opengrep")["gaps"],
+                    ])
+                ),
+                "terminal_status": "COMPLETED_WITH_GAPS",
+            },
+            dependencies=("index.semgrep", "scan.opengrep"),
+        ),
+    )
+    _, job, runner, outcome, root = publish(tmp_path, units=units)
+    handoff = outcome["handoff"]
+    verify_handoff_integrity(root, handoff)
+    accounting = verify_outcomes(root, handoff)
+
+    expected_pairs = sorted([
+        ("scan.semgrep", "shared_header_parse_warning"),
+        ("scan.semgrep", "semgrep_rule_timeout"),
+        ("scan.opengrep", "shared_header_parse_warning"),
+        ("scan.opengrep", "opengrep_only_note"),
+        ("index.semgrep", "index_bound_reached"),
+    ])
+    assert sorted((gap["unit_id"], gap["reason"]) for gap in accounting["gaps"]) == expected_pairs
+    assert accounting["coverage"] == {"disposition": "partial", "gap_count": 5, "retry_required": False}
+    assert handoff["coverage"] == accounting["coverage"]
+    assert set(handoff["outputs"]["publish.publish_handoff"]["gaps"]) == {
+        "shared_header_parse_warning",
+        "semgrep_rule_timeout",
+        "opengrep_only_note",
+        "index_bound_reached",
+    }
+
+    by_unit = {u["unit_id"]: u for u in accounting["units"]}
+    all_gap_ids = {gap["gap_id"] for gap in accounting["gaps"]}
+    semgrep_gap_ids = {gap["gap_id"] for gap in accounting["gaps"] if gap["unit_id"] == "scan.semgrep"}
+    assert set(by_unit["normalize.semgrep"]["gap_ids"]) == semgrep_gap_ids
+    assert by_unit["normalize.semgrep"]["coverage_disposition"] == "partial"
+    assert set(by_unit["publish.publish_handoff"]["gap_ids"]) == all_gap_ids
+    assert not any("producer status:" in gap["reason"] for gap in accounting["gaps"])
+
+    claim = runner.begin_attempt(job, source_fingerprint="snapshot")
+    assert claim["unit_dependencies"]["publish.publish_handoff"] == ["index.semgrep", "scan.opengrep"]
+    with pytest.raises(ValueError, match="claim"):
+        runner.execute_or_reuse_unit(job, {**claim, "unit_dependencies": {}}, "scan.semgrep")
+
+
+def test_synthesized_status_gaps_are_not_deduplicated_and_invalid_dependencies_fail(tmp_path):
+    """Synthesized unit-status gaps stay per-unit; cyclic or unknown dependency pins are rejected."""
+    units = ["step_a.first", "step_b.second"]
+    _write_unit_results(tmp_path, {
+        "step_a.first": {"gaps": [], "terminal_status": "BLOCKED"},
+        "step_b.second": {"gaps": [], "terminal_status": "BLOCKED"},
+    })
+    with validation_scope(tmp_path):
+        outcomes = build_outcomes(
+            tmp_path,
+            run_id=tmp_path.name,
+            job_id="job_fixture",
+            attempt_id="attempt_0001",
+            target_snapshot="snapshot",
+            unit_ids=units,
+            unit_dependencies={"step_a.first": [], "step_b.second": ["step_a.first"]},
+        )
+    assert len(outcomes["gaps"]) == 2
+    assert {gap["unit_id"] for gap in outcomes["gaps"]} == {"step_a.first", "step_b.second"}
+    assert outcomes["coverage"] == {"disposition": "unavailable", "gap_count": 2, "retry_required": True}
+
+    for bad_deps in (
+        {"step_a.first": ["step_b.second"], "step_b.second": ["step_a.first"]},
+        {"step_a.first": ["step_a.first"]},
+        {"step_a.first": ["unknown.unit"]},
+        {"unknown.unit": []},
+    ):
+        with validation_scope(tmp_path), pytest.raises(ValueError, match="invalid pinned unit dependencies"):
+            build_outcomes(
+                tmp_path,
+                run_id=tmp_path.name,
+                job_id="job_fixture",
+                attempt_id="attempt_0001",
+                target_snapshot="snapshot",
+                unit_ids=units,
+                unit_dependencies=bad_deps,
+            )

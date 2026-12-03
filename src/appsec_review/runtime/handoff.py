@@ -5,6 +5,7 @@ fields contribute coverage; nested tool payloads and narrative text have no auth
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 import hashlib
@@ -210,9 +211,11 @@ def frozen_job_config_sha256(document: Mapping[str, Any], job_id: str) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
-def _producer_outcome(unit_id: str, state: ExecutionStatus, result: Mapping[str, Any],
-                      result_ref: ArtifactReference | None, status_ref: ArtifactReference, *,
-                      strict_gaps: bool = False) -> tuple[UnitOutcome, dict[str, ProducerGap]]:
+def _producer_outcome_with_declared(
+    unit_id: str, state: ExecutionStatus, result: Mapping[str, Any],
+    result_ref: ArtifactReference | None, status_ref: ArtifactReference, *,
+    strict_gaps: bool = False,
+) -> tuple[UnitOutcome, dict[str, ProducerGap], frozenset[str]]:
     # The control-layer contract: a closed terminal_status vocabulary, well-formed dispositions and
     # gap records. A violation is a rejected publication (never "published with a gap"), and the
     # diagnostic reconstruction below records it as unknown_producer_status.
@@ -229,6 +232,7 @@ def _producer_outcome(unit_id: str, state: ExecutionStatus, result: Mapping[str,
         if gap.gap_id in declared and declared[gap.gap_id] != gap:
             raise ValueError("conflicting producer gap identities")
         declared[gap.gap_id] = gap
+    producer_declared_ids = frozenset(declared)
     status = result.get("terminal_status")
     if status is not None and (not isinstance(status, str) or not status.strip()):
         raise ValueError("producer terminal status must be nonempty text")
@@ -278,19 +282,79 @@ def _producer_outcome(unit_id: str, state: ExecutionStatus, result: Mapping[str,
                        else CoverageDisposition.NOT_APPLICABLE)
     else:
         disposition = CoverageDisposition.COMPLETE
-    return UnitOutcome(unit_id, state, status, disposition, result_ref, status_ref, tuple(sorted(declared))), declared
+    outcome = UnitOutcome(unit_id, state, status, disposition, result_ref, status_ref, tuple(sorted(declared)))
+    return outcome, declared, producer_declared_ids
+
+
+def _producer_outcome(unit_id: str, state: ExecutionStatus, result: Mapping[str, Any],
+                      result_ref: ArtifactReference | None, status_ref: ArtifactReference, *,
+                      strict_gaps: bool = False) -> tuple[UnitOutcome, dict[str, ProducerGap]]:
+    outcome, declared, _ = _producer_outcome_with_declared(
+        unit_id, state, result, result_ref, status_ref, strict_gaps=strict_gaps)
+    return outcome, declared
+
+
+def _unit_ancestors(
+    unit_ids: Sequence[str],
+    unit_dependencies: Mapping[str, Sequence[str]] | None,
+) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    if unit_dependencies is None:
+        return tuple(unit_ids), {unit_id: () for unit_id in unit_ids}
+    if not isinstance(unit_dependencies, Mapping) or len(unit_ids) != len(set(unit_ids)):
+        raise ValueError("invalid pinned unit dependencies")
+    known = set(unit_ids)
+    index = {unit_id: pos for pos, unit_id in enumerate(unit_ids)}
+    direct: dict[str, tuple[str, ...]] = {}
+    for unit_id, deps in unit_dependencies.items():
+        if (not isinstance(unit_id, str) or unit_id not in known
+                or not isinstance(deps, Sequence) or isinstance(deps, (str, bytes))):
+            raise ValueError("invalid pinned unit dependencies")
+        cleaned: list[str] = []
+        for dep in deps:
+            if not isinstance(dep, str) or dep not in known or dep == unit_id:
+                raise ValueError("invalid pinned unit dependencies")
+            if dep not in cleaned:
+                cleaned.append(dep)
+        direct[unit_id] = tuple(cleaned)
+    pending = set(unit_ids)
+    resolved: set[str] = set()
+    topo: list[str] = []
+    while pending:
+        ready = sorted((uid for uid in pending if set(direct.get(uid, ())) <= resolved),
+                       key=index.__getitem__)
+        if not ready:
+            raise ValueError("invalid pinned unit dependencies")
+        topo.extend(ready)
+        pending.difference_update(ready)
+        resolved.update(ready)
+    ancestors: dict[str, tuple[str, ...]] = {}
+    for unit_id in unit_ids:
+        visited: set[str] = set()
+        stack = list(direct.get(unit_id, ()))
+        while stack:
+            cur = stack.pop()
+            if cur not in visited:
+                visited.add(cur)
+                stack.extend(direct.get(cur, ()))
+        ancestors[unit_id] = tuple(sorted(visited, key=index.__getitem__))
+    return tuple(topo), ancestors
 
 
 def build_outcomes(root: Path, *, run_id: str, job_id: str, attempt_id: str, target_snapshot: str,
-                   unit_ids: Sequence[str], diagnostic: bool = False, strict_gaps: bool = False) -> dict[str, Any]:
-    units: list[UnitOutcome] = []
-    gaps: dict[str, ProducerGap] = {}
-    verified: set[ArtifactReference] = set()
+                   unit_ids: Sequence[str],
+                   unit_dependencies: Mapping[str, Sequence[str]] | None = None,
+                   diagnostic: bool = False, strict_gaps: bool = False) -> dict[str, Any]:
     for unit_id in unit_ids:
         parts = unit_id.split(".")
         if len(parts) != 2 or any(not part or not part.replace("_", "a").isalnum() for part in parts):
             raise ValueError("invalid outcome unit identity")
-        step, task = parts
+    topo, ancestors = _unit_ancestors(unit_ids, unit_dependencies)
+    present_order: list[str] = []
+    records: dict[str, tuple[UnitOutcome, dict[str, ProducerGap], frozenset[str]]] = {}
+    gaps: dict[str, ProducerGap] = {}
+    verified: set[ArtifactReference] = set()
+    for unit_id in unit_ids:
+        step, task = unit_id.split(".")
         base = f"data/jobs/{job_id}/attempts/{attempt_id}/steps/{step}/tasks/{task}"
         try:
             status_ref = artifact_reference_from_mapping(reference(root, safe_path(root, base + "/status.json")))
@@ -313,8 +377,8 @@ def build_outcomes(root: Path, *, run_id: str, job_id: str, attempt_id: str, tar
             gaps[gap.gap_id] = gap
             continue
         try:
-            unit, declared = _producer_outcome(unit_id, state, result, result_ref, status_ref,
-                                               strict_gaps=strict_gaps)
+            unit, declared, producer_declared_ids = _producer_outcome_with_declared(
+                unit_id, state, result, result_ref, status_ref, strict_gaps=strict_gaps)
             for gap in declared.values():
                 for evidence in gap.evidence_refs:
                     if evidence not in verified:
@@ -330,11 +394,41 @@ def build_outcomes(root: Path, *, run_id: str, job_id: str, attempt_id: str, tar
             unit = UnitOutcome(unit_id, state, native_status, CoverageDisposition.UNAVAILABLE,
                                result_ref, status_ref, (gap.gap_id,))
             declared = {gap.gap_id: gap}
-        units.append(unit)
-        for identity, gap in declared.items():
+            producer_declared_ids = frozenset()
+        present_order.append(unit_id)
+        records[unit_id] = (unit, declared, producer_declared_ids)
+    originated_by_unit: dict[str, dict[tuple[str, str | None, str, bool], list[str]]] = defaultdict(
+        lambda: defaultdict(list))
+    originated_seen: dict[str, dict[tuple[str, str | None, str, bool], set[str]]] = defaultdict(
+        lambda: defaultdict(set))
+    resolved_units: dict[str, UnitOutcome] = {}
+    for unit_id in topo:
+        if unit_id not in records:
+            continue
+        unit, declared, producer_declared_ids = records[unit_id]
+        anc_ids = ancestors[unit_id]
+        resolved_gap_ids: set[str] = set()
+        for identity in sorted(declared):
+            gap = declared[identity]
+            key = (gap.code, gap.scope_id, gap.reason, gap.retryable)
+            matched_ancestor_gids: list[str] = []
+            if identity in producer_declared_ids and gap.unit_id == unit_id and anc_ids:
+                for anc in anc_ids:
+                    matched_ancestor_gids.extend(originated_by_unit[anc].get(key, ()))
+            if matched_ancestor_gids:
+                resolved_gap_ids.update(matched_ancestor_gids)
+                continue
             if identity in gaps and gaps[identity] != gap:
                 raise ValueError("conflicting producer gap identities")
             gaps[identity] = gap
+            resolved_gap_ids.add(identity)
+            if identity not in originated_seen[unit_id][key]:
+                originated_seen[unit_id][key].add(identity)
+                originated_by_unit[unit_id][key].append(identity)
+        resolved_units[unit_id] = UnitOutcome(
+            unit.unit_id, unit.execution_status, unit.producer_status, unit.coverage_disposition,
+            unit.result_reference, unit.status_reference, tuple(sorted(resolved_gap_ids)))
+    units = [resolved_units[unit_id] for unit_id in present_order]
     ordered_gaps = [gaps[key] for key in sorted(gaps)]
     return {"schema": OUTCOMES_SCHEMA, "run_id": run_id, "job_id": job_id, "attempt_id": attempt_id,
             "target_snapshot": target_snapshot, "units": [unit.as_dict() for unit in units],
@@ -373,8 +467,10 @@ def verify_outcomes(root: Path, handoff: Mapping[str, Any]) -> dict[str, Any]:
     if (not isinstance(unit_ids, list) or any(not isinstance(unit, str) for unit in unit_ids)
             or len(unit_ids) != len(set(unit_ids))):
         raise ValueError("invalid pinned unit topology")
+    unit_dependencies = claim.get("unit_dependencies") if document is None else None
     expected = build_outcomes(root, run_id=root.name, job_id=handoff["job_id"], attempt_id=handoff["attempt_id"],
                               target_snapshot=handoff["target_snapshot"], unit_ids=unit_ids,
+                              unit_dependencies=unit_dependencies,
                               diagnostic=handoff["status"] == "REJECTED")
     expected_sha256 = canonical_json_sha256(expected)
     # Replace the old JSON read with a fresh streaming byte check, not a scoped

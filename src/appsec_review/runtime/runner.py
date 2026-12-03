@@ -388,6 +388,7 @@ class JobRunner:
                 "external_input_selection": external_input_selection,
                 "job_config_sha256": job_config_sha256(self.config, job.job_id),
                 "unit_ids": [unit.unit_id for unit in job.units],
+                "unit_dependencies": {unit.unit_id: list(unit.dependencies) for unit in job.units},
                 "component_identities": job.identities(
                     self.config.runtime.repository_root, self.config.review_policy.releases),
                 "dataset_contract": dataset_contract(
@@ -994,7 +995,8 @@ class JobRunner:
             outcomes = json.loads(saved_outcomes.read_bytes()) if saved_outcomes.exists() else build_outcomes(
                 root, run_id=context.run_id, job_id=context.config.job_id, attempt_id=context.attempt_id,
                 target_snapshot=claim.get("evidence_target_snapshot", context.source_fingerprint),
-                unit_ids=claim["unit_ids"], diagnostic=True)
+                unit_ids=claim["unit_ids"], unit_dependencies=claim.get("unit_dependencies"),
+                diagnostic=True)
             unit_count = len(outcomes["units"])
             outcomes_ref = immutable_bytes(root, context.attempt_root.relative_to(root).as_posix()
                                           + "/rejected-outcomes.json", canonical_json(outcomes))
@@ -1126,6 +1128,7 @@ class JobRunner:
             outcomes = build_outcomes(
                 root, run_id=context.run_id, job_id=job.job_id, attempt_id=context.attempt_id,
                 target_snapshot=claim["evidence_target_snapshot"], unit_ids=claim["unit_ids"],
+                unit_dependencies=claim.get("unit_dependencies"),
                 strict_gaps=job.strict_gaps)
             if execution_status(outcomes) == "FAILED":
                 raise ValueError("failed task execution cannot publish an accepted handoff")
