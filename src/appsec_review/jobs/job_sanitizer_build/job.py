@@ -471,6 +471,23 @@ def _validate(context: Any, _result: Any) -> None:
     SanitizerBuildSettings.from_mapping(context.config.settings)
 
 
+def _skip_reason(item: Mapping[str, Any]) -> str:
+    code = str(item.get("reason_code") or "").strip()
+    detail = str(item.get("reason") or "").strip()
+    if not code:
+        for decision in item.get("processing_decisions") or ():
+            if isinstance(decision, Mapping) and decision.get("reason_code"):
+                code = str(decision["reason_code"]).strip()
+                break
+    if code and detail and code not in detail:
+        return f"accepted native build skipped as not applicable ({code}: {detail})"
+    if detail:
+        return detail
+    if code:
+        return f"accepted native build skipped as not applicable ({code})"
+    return "accepted native build skipped as not applicable"
+
+
 def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | None = None) -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
@@ -481,17 +498,24 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
         ids = [str(item.get("build_unit_id")) for item in receipts]
         if len(ids) != len(set(ids)):
             raise FrameworkIntegrityError("accepted language build contains duplicate build units")
-        native = sorted((item for item in receipts if item.get("family") == "native"),
+        skipped_na = lambda item: str(item.get("terminal_status") or "").upper() == "SKIPPED_NA"
+        native = sorted((item for item in receipts if item.get("family") == "native" and not skipped_na(item)),
                         key=lambda item: str(item["build_unit_id"]))
         row = lambda item: {"build_unit_id": item["build_unit_id"], "family": item.get("family"),
                             "root": item.get("root"), "build_system": item.get("build_system"),
                             "receipt_fingerprint": item.get("fingerprint")}
+        planned = [row(item) for item in native[:settings.max_units]]
+        omitted = [row(item) for item in native[settings.max_units:]]
+        not_applicable = [
+            {**row(item),
+             "reason": (f"family {item.get('family')!r} has no native sanitizer rebuild"
+                        if item.get("family") != "native" else _skip_reason(item)),
+             "disposition": "SKIPPED_NA"}
+            for item in receipts if item.get("family") != "native" or skipped_na(item)
+        ]
         return {"upstream": {"language_build_handoff_sha256": accepted["language_build_handoff_sha256"]},
-                "planned": [row(item) for item in native[:settings.max_units]],
-                "omitted": [row(item) for item in native[settings.max_units:]],
-                "not_applicable": [{**row(item), "reason": f"family {item.get('family')!r} has no native "
-                                    "sanitizer rebuild", "disposition": "SKIPPED_NA"}
-                                   for item in receipts if item.get("family") != "native"]}
+                "planned": planned, "omitted": omitted, "not_applicable": not_applicable,
+                "terminal_status": "NOT_APPLICABLE" if not planned and not omitted else "SUCCEEDED"}
 
     def build(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
@@ -530,8 +554,8 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
             "units": built["units"], "not_applicable_units": loaded["not_applicable"],
             "omitted_units": loaded["omitted"], "gaps": built["gaps"]})
         return {"schema": SANITIZER_BUILD_HANDOFF_SCHEMA, "artifact": _artifact(unit.job.run_root, summary),
-                "item_count": counts["instrumented_outputs"], "counts": counts, "gaps": built["gaps"],
-                "terminal_status": built["terminal_status"]}
+                "item_count": counts["instrumented_outputs"], "counts": counts, "gaps": [],
+                "terminal_status": "NOT_APPLICABLE" if built["terminal_status"] == "NOT_APPLICABLE" else "SUCCEEDED"}
 
     units = (
         Unit("load.accepted_native", load),

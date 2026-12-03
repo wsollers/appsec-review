@@ -242,6 +242,18 @@ def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: s
     )
 
 
+def _skipped_receipt_reason(receipt: Mapping[str, Any]) -> str:
+    for candidate in (receipt.get("reason_code"), receipt.get("reason")):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    for decision in receipt.get("processing_decisions") or ():
+        if isinstance(decision, Mapping):
+            code = decision.get("reason_code")
+            if isinstance(code, str) and code.strip():
+                return code.strip()
+    return "accepted language build unit skipped as not applicable"
+
+
 def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, Any]],
                       receipts: Sequence[Mapping[str, Any]], supported_extractors: Iterable[str],
                       source_image_id: str,
@@ -275,9 +287,16 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
         if not build_unit or build_unit in seen_build_units:
             raise ValueError("language-build handoff contains a duplicate CodeQL build unit")
         seen_build_units.add(build_unit)
+        language = _COMPILED_FAMILIES.get(family) or _SOURCE_FAMILIES[family]
+        if str(receipt.get("terminal_status") or "").upper() == "SKIPPED_NA":
+            non_applicable.append({
+                "language": language,
+                "status": "SKIPPED_NA",
+                "reason": _skipped_receipt_reason(receipt),
+            })
+            continue
         from appsec_review.jobs.job_project_build.enforcement import gap_text
         gaps.extend(f"{build_unit}: {gap_text(gap)}" for gap in receipt.get("gaps", ()))
-        language = _COMPILED_FAMILIES.get(family) or _SOURCE_FAMILIES[family]
         root = _path(receipt.get("root"))
         selected = _language_files(normalized_files, root, language)
         if not selected:

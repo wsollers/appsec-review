@@ -22,12 +22,14 @@ _PT_LOAD, _PT_DYNAMIC, _PT_INTERP = 1, 2, 3
 _DT_NULL, _DT_NEEDED, _DT_STRTAB, _DT_STRSZ = 0, 1, 5, 10
 _DT_SONAME, _DT_RPATH, _DT_RUNPATH = 14, 15, 29
 _SHT_NULL, _SHT_STRTAB, _SHT_NOBITS = 0, 3, 8
+_SHN_LORESERVE, _SHN_XINDEX = 0xFF00, 0xFFFF
 _PROGRAM_HEADER_LIMIT = 4096
-_SECTION_HEADER_LIMIT = 8192
+_SECTION_HEADER_LIMIT = 262_144
+_SECTION_STRTAB_LIMIT = 64 * 1024 * 1024
 _DYNAMIC_ENTRY_LIMIT = 65536
 _NEEDED_LIMIT = 1024
 _STRING_LIMIT = 4096
-_SECTION_NAME_LIMIT = 256
+_SECTION_NAME_LIMIT = 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,18 +252,34 @@ def loader_facts(path: Path) -> dict[str, Any]:
 
 def read_sections(stream: BinaryIO, image: Image) -> tuple[Section, ...]:
     """Return the validated section header table; names resolve inside the section-name table."""
-    if image.section_count == 0:
-        if image.section_offset:
-            raise ValueError("ELF extended section numbering is unsupported")
+    if image.section_offset == 0 and image.section_count == 0:
         return ()
     entry = 64 if image.wide else 40
-    if (image.section_count > _SECTION_HEADER_LIMIT or image.section_entry_size != entry or
-            image.section_offset < image.header_size or
-            not 0 < image.section_names_index < image.section_count):
+    if (image.section_entry_size != entry or image.section_offset < image.header_size or
+            image.section_count >= _SHN_LORESERVE or
+            _SHN_LORESERVE <= image.section_names_index < _SHN_XINDEX):
         raise ValueError("ELF section header table is invalid")
-    table = read_exact(stream, image.section_offset, image.section_count * entry, image.file_size)
+    section_count = image.section_count
+    section_names_index = image.section_names_index
+    if section_count == 0 or section_names_index == _SHN_XINDEX:
+        shdr0 = read_exact(stream, image.section_offset, entry, image.file_size)
+        if image.wide:
+            _name0, kind0, _flags0, _addr0, _offset0, size0, link0 = struct.unpack_from(
+                image.order + "IIQQQQI", shdr0)
+        else:
+            _name0, kind0, _flags0, _addr0, _offset0, size0, link0 = struct.unpack_from(
+                image.order + "IIIIIII", shdr0)
+        if kind0 != _SHT_NULL:
+            raise ValueError("ELF section header table is invalid")
+        if section_count == 0:
+            section_count = size0
+        if section_names_index == _SHN_XINDEX:
+            section_names_index = link0
+    if not 0 < section_count <= _SECTION_HEADER_LIMIT or not 0 < section_names_index < section_count:
+        raise ValueError("ELF section header table is invalid")
+    table = read_exact(stream, image.section_offset, section_count * entry, image.file_size)
     rows: list[tuple[int, int, int, int, int]] = []
-    for index in range(image.section_count):
+    for index in range(section_count):
         if image.wide:
             name, kind, flags, _address, offset, size = struct.unpack_from(
                 image.order + "IIQQQQ", table, index * entry)
@@ -271,16 +289,15 @@ def read_sections(stream: BinaryIO, image: Image) -> tuple[Section, ...]:
         if kind not in (_SHT_NULL, _SHT_NOBITS) and offset + size > image.file_size:
             raise ValueError("ELF section extends past the end of the file")
         rows.append((name, kind, flags, offset, size))
-    _name, names_kind, _flags, names_offset, names_size = rows[image.section_names_index]
-    if names_kind != _SHT_STRTAB or names_size == 0:
+    _name, names_kind, _flags, names_offset, names_size = rows[section_names_index]
+    if names_kind != _SHT_STRTAB or not 0 < names_size <= _SECTION_STRTAB_LIMIT:
         raise ValueError("ELF section-name table is invalid")
+    names_blob = read_exact(stream, names_offset, names_size, image.file_size)
     sections = []
     for name, kind, flags, offset, size in rows:
         if name >= names_size:
             raise ValueError("ELF section name lies outside the section-name table")
-        text = _terminated(read_exact(stream, names_offset + name,
-                                      min(_SECTION_NAME_LIMIT, names_size - name), image.file_size),
-                           "section name")
+        text = _terminated(names_blob[name:name + _SECTION_NAME_LIMIT], "section name")
         sections.append(Section(text, kind, flags, offset, size))
     return tuple(sections)
 

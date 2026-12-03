@@ -480,6 +480,121 @@ def test_file_offset_separates_elf32_virtual_and_physical_bounds() -> None:
         elf._file_offset(overflowing, limit - 8, 4, "test table")
 
 
+def _section_elf(*, wide: bool = True, order: str = "<", extra_sections: int = 0,
+                 extra_name_len: int = 24, extended_count: bool = False,
+                 extended_shstrndx: bool = False, include_asan_sym: bool = False) -> bytes:
+    """Build an ELF relocatable object with configurable section counts, name lengths, and SHN_XINDEX."""
+    header_size, entry_size = (64, 64) if wide else (52, 40)
+    shstr = bytearray(b"\x00.shstrtab\x00")
+    shstrtab_name = 1
+    extra_name_offset = len(shstr)
+    extra_name = (".rodata._Z" + "a" * max(0, extra_name_len - 10)).encode("ascii")[:extra_name_len]
+    shstr.extend(extra_name + b"\x00")
+
+    sym_sections: list[tuple[int, int, int, int]] = []
+    payload = bytearray()
+    if include_asan_sym:
+        symtab_name = len(shstr)
+        shstr.extend(b".symtab\x00")
+        strtab_name = len(shstr)
+        shstr.extend(b".strtab\x00")
+        strtab = b"\x00__asan_init\x00"
+        sym_entry = (struct.pack(order + "IBBHQQ", 0, 0, 0, 0, 0, 0)
+                     + struct.pack(order + "IBBHQQ", 1, 0x10, 0, 0, 0, 0)
+                     if wide else
+                     struct.pack(order + "IIIBBH", 0, 0, 0, 0, 0, 0)
+                     + struct.pack(order + "IIIBBH", 1, 0, 0, 0x10, 0, 0))
+        sym_offset = header_size
+        str_offset = sym_offset + len(sym_entry)
+        payload.extend(sym_entry + strtab)
+        sym_sections.extend([
+            (symtab_name, 2, sym_offset, len(sym_entry)),
+            (strtab_name, 3, str_offset, len(strtab)),
+        ])
+
+    shstr_offset = header_size + len(payload)
+    payload.extend(shstr)
+    shoff = header_size + len(payload)
+
+    # Section 0 (SHT_NULL), optional symtab/strtab, extra PROGBITS sections, and final .shstrtab
+    total_sections = 1 + len(sym_sections) + extra_sections + 1
+    shstrndx = total_sections - 1
+    e_shnum = 0 if extended_count or total_sections >= 0xFF00 else total_sections
+    e_shstrndx = 0xFFFF if extended_shstrndx or shstrndx >= 0xFF00 else shstrndx
+    null_size = total_sections if e_shnum == 0 else 0
+    null_link = shstrndx if e_shstrndx == 0xFFFF else 0
+
+    def pack_shdr(name: int, kind: int, offset: int, size: int, link: int = 0, entsize: int = 0) -> bytes:
+        if wide:
+            return struct.pack(order + "IIQQQQIIQQ", name, kind, 0, 0, offset, size, link, 0, 1, entsize)
+        return struct.pack(order + "IIIIIIIIII", name, kind, 0, 0, offset, size, link, 0, 1, entsize)
+
+    table = bytearray(pack_shdr(0, 0, 0, null_size, link=null_link))
+    for index, (sname, skind, soff, ssize) in enumerate(sym_sections, start=1):
+        entsize = (24 if wide else 16) if skind == 2 else 0
+        link = index + 1 if skind == 2 else 0
+        table.extend(pack_shdr(sname, skind, soff, ssize, link=link, entsize=entsize))
+    table.extend(pack_shdr(extra_name_offset, 1, header_size, 0) * extra_sections)
+    table.extend(pack_shdr(shstrtab_name, 3, shstr_offset, len(shstr)))
+
+    ident = b"\x7fELF" + bytes([2 if wide else 1, 1 if order == "<" else 2, 1, 0]) + bytes(8)
+    if wide:
+        elf_hdr = ident + struct.pack(
+            order + "HHIQQQIHHHHHH", 1, 62, 1, 0, 0, shoff, 0, header_size, 0, 0, entry_size, e_shnum, e_shstrndx)
+    else:
+        elf_hdr = ident + struct.pack(
+            order + "HHIIIIIHHHHHH", 1, 3, 1, 0, 0, shoff, 0, header_size, 0, 0, entry_size, e_shnum, e_shstrndx)
+    return elf_hdr + bytes(payload) + bytes(table)
+
+
+@pytest.mark.parametrize(("wide", "order", "extra", "name_len", "ext_cnt", "ext_str"), [
+    (True, "<", 17_865, 298, False, False),
+    (True, "<", 65_540, 298, True, True),
+    (False, ">", 4, 4095, True, True),
+], ids=["freeciv-17868-and-298b-name", "shn-xindex-over-65535", "elf32-be-xindex-4095b-name"])
+def test_read_sections_and_symbol_names_support_high_counts_xindex_and_long_names(
+        tmp_path: Path, wide: bool, order: str, extra: int, name_len: int, ext_cnt: bool, ext_str: bool) -> None:
+    path = tmp_path / "large.o"
+    path.write_bytes(_section_elf(
+        wide=wide, order=order, extra_sections=extra, extra_name_len=name_len,
+        extended_count=ext_cnt, extended_shstrndx=ext_str, include_asan_sym=True,
+    ))
+    with path.open("rb") as stream:
+        image = elf.read_image(stream)
+        sections = elf.read_sections(stream, image)
+    assert len(sections) == extra + 4
+    assert len(sections[3].name) == name_len
+    facts = elf.symbol_names(path, ("__asan_",))
+    assert facts["tables"] == [".symtab"]
+    assert facts["undefined"] == ["__asan_init"]
+
+
+def test_read_sections_validates_extended_numbering_and_name_bounds(tmp_path: Path) -> None:
+    base = _section_elf(extra_sections=2, extended_count=True, extended_shstrndx=True)
+    shoff, = struct.unpack_from("<Q", base, 0x28)
+
+    def check(data: bytes, match: str) -> None:
+        path = tmp_path / "invalid.o"
+        path.write_bytes(data)
+        with path.open("rb") as stream:
+            with pytest.raises(ValueError, match=match):
+                elf.read_sections(stream, elf.read_image(stream))
+
+    # Reserved 16-bit header values (SHN_LORESERVE..0xFFFE) are invalid in e_shnum / e_shstrndx.
+    check(_patched(base, (0x3C, "<H", 0xFF00)), "section header table is invalid")
+    check(_patched(base, (0x3E, "<H", 0xFF00)), "section header table is invalid")
+    # shdr[0] must be SHT_NULL, within _SECTION_HEADER_LIMIT, and sh_link in (0, section_count).
+    check(_patched(base, (shoff + 4, "<I", 1)), "section header table is invalid")
+    check(_patched(base, (shoff + 32, "<Q", elf._SECTION_HEADER_LIMIT + 1)), "section header table is invalid")
+    check(_patched(base, (shoff + 40, "<I", 0)), "section header table is invalid")
+    check(_patched(base, (shoff + 40, "<I", 99)), "section header table is invalid")
+
+    # Section name of 4096 non-NUL bytes exceeds _SECTION_NAME_LIMIT (4096 bytes including NUL).
+    overlong = _section_elf(extra_sections=1, extra_name_len=4096)
+    check(overlong, "section name is unterminated")
+
+
+
 def test_adjacent_loads_supply_real_sanitizer_runtime_evidence(tmp_path: Path) -> None:
     from appsec_review.jobs.job_sanitizer_build.evidence import runtime_evidence
 

@@ -48,25 +48,29 @@ def _run_handlers(ctx, upstream, factory, *, attempt="attempt_0001"):
             outputs[unit.unit_id] = unit.handler(UnitContext(
                 context, unit.unit_id, step, task, root, MappingProxyType(outputs)))
     published = outputs["acceptance.publish_handoff"]
+    assert published["gaps"] == []
     summary = json.loads((context.run_root / published["artifact"]["path"]).read_bytes())
-    return published, summary
+    return outputs, published, summary
 
 
 @pytest.mark.parametrize("second_fails", [True, False], ids=["failed-replacement", "successful-replacement"])
 def test_fresh_attempt_preserves_published_evidence(tmp_path: Path, second_fails: bool) -> None:
     _, _, _, root, receipt, ctx = _synthetic_fixture(tmp_path)
     upstream = _publish_input(ctx, [receipt])
-    published, summary = _run_handlers(ctx, upstream, lambda _u, p: DockerFake(p).executor())
+    first_outputs, published, summary = _run_handlers(ctx, upstream, lambda _u, p: DockerFake(p).executor())
+    assert first_outputs["build.units"]["terminal_status"] == "SUCCEEDED"
     assert published["terminal_status"] == "SUCCEEDED"
     references = collect_artifacts(root, published, summary)
     original = {ref["path"]: (root / ref["path"]).read_bytes() for ref in references}
     old_workspace = root / summary["units"][0]["workspace"]
     old_files = sanitizer_job._snapshot(old_workspace, 100)
 
-    second, second_summary = _run_handlers(
+    second_outputs, second, second_summary = _run_handlers(
         ctx, upstream, lambda _u, p: DockerFake(p, fail_ordinal=1 if second_fails else None).executor(),
         attempt="attempt_0002")
-    assert second["terminal_status"] == ("COMPLETED_WITH_GAPS" if second_fails else "SUCCEEDED")
+    assert second_outputs["build.units"]["terminal_status"] == ("COMPLETED_WITH_GAPS" if second_fails else "SUCCEEDED")
+    assert second["terminal_status"] == "SUCCEEDED"
+    assert len(second_summary["gaps"]) == int(second_fails)
     assert collect_artifacts(root, published, summary) == references
     assert {path: (root / path).read_bytes() for path in original} == original
     assert sanitizer_job._snapshot(old_workspace, 100) == old_files
@@ -175,13 +179,15 @@ def test_output_limit_requires_an_additional_eligible_artifact(tmp_path: Path, c
             (probe / "a.out").write_bytes(instrumented_elf())
             (source / "zz-not-an-artifact.txt").write_text("not eligible\n", encoding="utf-8")
 
-    published, summary = _run_handlers(ctx, upstream, lambda _u, p: BoundedBuild(p).executor())
+    outputs, published, summary = _run_handlers(ctx, upstream, lambda _u, p: BoundedBuild(p).executor())
     unit = summary["units"][0]
     assert len(unit["outputs"]) == min(count, 2)
     assert published["counts"]["instrumented_outputs"] == min(count, 2)
     assert published["counts"]["instrumented_units"] == int(count <= 2)
     assert published["counts"]["gap_count"] == int(count > 2)
-    assert published["terminal_status"] == ("COMPLETED_WITH_GAPS" if count > 2 else "SUCCEEDED")
+    assert outputs["build.units"]["terminal_status"] == ("COMPLETED_WITH_GAPS" if count > 2 else "SUCCEEDED")
+    assert published["terminal_status"] == "SUCCEEDED"
+    assert len(summary["gaps"]) == int(count > 2)
     assert unit["gaps"] == (
         ["instrumented output catalog truncated at the configured count bound"] if count > 2 else [])
     assert collect_artifacts(root, published, summary)

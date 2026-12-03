@@ -37,7 +37,12 @@ def _project(context, job_id, datasets, outputs, *, pins=None):
         atomic_json(attempt / "claim.json", {
             "dataset_contract": dataset_contract(
                 job_id, sorted({item.step for item in datasets} | {key.split(".")[0] for key in outputs}), datasets)})
-    completion = outputs[next(reversed(outputs))].get("terminal_status", "SUCCEEDED")
+    dispositions = [str(output.get("terminal_status")) for output in outputs.values()
+                    if output.get("terminal_status") is not None]
+    completion = ("COMPLETED_WITH_GAPS"
+                  if any(value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
+                         for value in dispositions)
+                  else "SUCCEEDED")
     path = write_fixture_handoff(root, attempt / "handoff.json", {
         "job_id": job_id, "completion_status": completion, "outputs": outputs,
         "artifacts": attempt_artifacts(root, attempt),
@@ -82,6 +87,22 @@ def publish_sanitizer(base, *, mode="honor_env", receipts_mode="built", max_unit
                      {**deepcopy(receipt), "build_unit_id": "unit-jvm", "family": "jvm"}]
     elif receipts_mode == "nonnative":
         receipts = [{**receipt, "family": "jvm"}]
+    elif receipts_mode == "skipped_secondary":
+        secondary = {
+            "build_unit_id": "unit-0-secondary", "family": "native", "root": ".",
+            "build_system": "autotools", "terminal_status": "SKIPPED_NA", "build_outcome": "not_run",
+            "fingerprint": None, "workspace": None, "gaps": [],
+            "processing_decisions": [{"reason_code": "CAPTURE_AUTHORITY_SECONDARY"}],
+        }
+        receipts = [secondary, receipt]
+    elif receipts_mode == "skipped_only":
+        receipts = [
+            {"build_unit_id": "unit-0-secondary", "family": "native", "root": ".",
+             "build_system": "autotools", "terminal_status": "SKIPPED_NA", "build_outcome": "not_run",
+             "fingerprint": None, "workspace": None, "gaps": [],
+             "reason_code": "CAPTURE_AUTHORITY_SECONDARY"},
+            {**receipt, "build_unit_id": "unit-jvm", "family": "jvm"},
+        ]
     manifest = root / "data/indices/manifests/language-build.json"
     write_manifest(manifest, run_id=root.name, target_snapshot=snapshot, target_root=target, indexes=[])
     document = root / "data/jobs/job_language_build/attempts/attempt_0001/artifacts/language-build/receipts.json"
@@ -292,7 +313,13 @@ def test_optional_sanitizer_is_not_ready_merely_because_required_evidence_succee
 
 def test_optional_sanitizer_can_be_ready_when_required_evidence_fails(tmp_path):
     core, case = readiness_core(tmp_path, mode="undefined_only")
-    assert case.outputs["acceptance.publish_handoff"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert case.outputs["build.units"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert case.outputs["acceptance.publish_handoff"]["terminal_status"] == "SUCCEEDED"
+    assert case.outputs["acceptance.publish_handoff"]["gaps"] == []
+    assert json.loads(case.handoff.read_bytes())["completion_status"] == "COMPLETED_WITH_GAPS"
+    outcomes = json.loads((case.handoff.parent / "outcomes.json").read_bytes())
+    assert outcomes["coverage"] == {"disposition": "partial", "gap_count": 1, "retry_required": False}
+    assert len(outcomes["gaps"]) == 1
     address, = core.query_sanitizer_readiness(sanitizer="asan")["results"]
     assert address["payload"]["status"] == "partial" and address["payload"]["required"] is True
     assert address["payload"]["runtime_referenced_output_count"] == 0
@@ -344,3 +371,34 @@ def test_readiness_fixture_never_discovers_host_feeds(tmp_path, monkeypatch):
     assert any(read["output_kind"] == "sanitizer_build_summary" for read in case.reads)
     row, = core.query_sanitizer_readiness(build_unit="unit-1", sanitizer="asan", status="ready")["results"]
     assert row["payload"]["output_count"] == 2
+
+
+def test_skipped_na_native_receipt_routes_to_not_applicable_without_gaps_or_slot_consumption(tmp_path):
+    core, case = readiness_core(tmp_path / "secondary", receipts_mode="skipped_secondary", max_units=1)
+    loaded = case.outputs["load.accepted_native"]
+    assert [row["build_unit_id"] for row in loaded["planned"]] == ["unit-1"]
+    assert loaded["omitted"] == []
+    assert len(loaded["not_applicable"]) == 1
+    assert loaded["not_applicable"][0]["build_unit_id"] == "unit-0-secondary"
+    assert loaded["not_applicable"][0]["disposition"] == "SKIPPED_NA"
+    assert "CAPTURE_AUTHORITY_SECONDARY" in loaded["not_applicable"][0]["reason"]
+    outcomes = json.loads((case.handoff.parent / "outcomes.json").read_bytes())
+    assert outcomes["coverage"] == {"disposition": "complete", "gap_count": 0, "retry_required": False}
+    assert outcomes["gaps"] == []
+
+    skipped = core.query_sanitizer_readiness(build_unit="unit-0-secondary")
+    assert skipped["coverage_gaps"] == []
+    assert {row["payload"]["sanitizer"] for row in skipped["results"]} == {"address", "undefined"}
+    for row in skipped["results"]:
+        assert row["payload"]["status"] == "not_applicable"
+        assert "CAPTURE_AUTHORITY_SECONDARY" in row["payload"]["reason"]
+        assert row["payload"]["gaps"] == []
+        assert row["payload"]["unit_gaps"] == []
+    assert len(core.query_sanitizer_readiness(build_unit="unit-1", status="ready")["results"]) == 2
+
+    only_na = publish_sanitizer(tmp_path / "only-skipped", receipts_mode="skipped_only")
+    assert only_na.outputs["load.accepted_native"]["terminal_status"] == "NOT_APPLICABLE"
+    assert only_na.outputs["build.units"]["terminal_status"] == "NOT_APPLICABLE"
+    assert only_na.outputs["acceptance.publish_handoff"]["terminal_status"] == "NOT_APPLICABLE"
+    only_na_outcomes = json.loads((only_na.handoff.parent / "outcomes.json").read_bytes())
+    assert only_na_outcomes["coverage"] == {"disposition": "not_applicable", "gap_count": 0, "retry_required": False}
