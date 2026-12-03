@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from dataclasses import replace
 import json
@@ -29,8 +31,31 @@ from appsec_review.storage import RunStore, FileLock, LockUnavailable, atomic_by
 from appsec_review.storage.shared import (
     immutable_bytes, publication_scope, reference, safe_path, verify_handoff, verify_reference,
 )
-from appsec_review.storage.validation import validation_scope
+from appsec_review.storage.validation import (
+    ValidationContext, _ACTIVE as _ACTIVE_VALIDATION, current_validation, validation_scope,
+)
 from appsec_review.storage import canonical_json
+
+
+_PREPARED_VALIDATION: ContextVar[ValidationContext | None] = ContextVar("prepared_validation", default=None)
+
+
+@contextmanager
+def _attempt_preparation_validation(run_root: Path):
+    existing = current_validation(run_root)
+    if existing is not None:
+        yield existing
+        return
+    saved = _PREPARED_VALIDATION.get()
+    if saved is not None and saved.run_root == run_root.resolve():
+        token = _ACTIVE_VALIDATION.set(saved)
+        try:
+            yield saved
+        finally:
+            _ACTIVE_VALIDATION.reset(token)
+        return
+    with validation_scope(run_root) as context:
+        yield context
 
 
 def _accepted_retrieval_manifest(run_root: Path, manifests: list[Mapping[str, Any]]):
@@ -309,131 +334,132 @@ class JobRunner:
         self._bind_configuration(run_root)
         from appsec_review.storage.admission import prepare_custody
         prepare_custody(run_root, self.config.review_policy)
-        job_config = self.config.job(job.job_id)
-        if job.name != job_config.name:
-            raise ValueError(f"job name mismatch: code={job.name} config={job_config.name}")
-        if not job.units:
-            raise ValueError(f"job does not expose orchestratable units: {job.job_id}")
-        correlation = dict(orchestration or {})
-        from appsec_review.runtime.inputs import resolve_job_inputs
-        from appsec_review.runtime.selection import active_job_ids
-        enabled_inputs = set(active_job_ids(self.config, self.config.jobs))
-        required_upstream, optional_prior, env_contract, _ = resolve_job_inputs(
-            self.config, job, run_root, source_fingerprint, correlation,
-            upstream_handoffs, enabled=enabled_inputs)
-        if env_contract is not None:
-            correlation["build_environment_contract"] = canonical_json(env_contract).decode()
-        if any(not isinstance(key, str) or not isinstance(value, str) for key, value in correlation.items()):
-            raise ValueError("orchestration correlation must contain string keys and values")
-        from appsec_review.runtime.consume import consumable_handoffs, upstream_scope
-        consumable = consumable_handoffs(run_root, job.job_id, job.consumes, required_upstream)
-        with upstream_scope(run_root, job.job_id, required_upstream, contract=job.contract,
-                            optional_prior_handoffs=optional_prior):
-            input_identity, external_input_selection = job.bind_input_identity(
-                target_root, run_root, repository_root=self.config.runtime.repository_root)
-        attempts = run_root / "data" / "jobs" / job.job_id / "attempts"
-        attempts.mkdir(parents=True, exist_ok=True)
-        for serial in range(1, 10_000):
-            attempt_id = f"attempt_{serial:04d}"
-            attempt_root = attempts / attempt_id
+        with _attempt_preparation_validation(run_root):
+            job_config = self.config.job(job.job_id)
+            if job.name != job_config.name:
+                raise ValueError(f"job name mismatch: code={job.name} config={job_config.name}")
+            if not job.units:
+                raise ValueError(f"job does not expose orchestratable units: {job.job_id}")
+            correlation = dict(orchestration or {})
+            from appsec_review.runtime.inputs import resolve_job_inputs
+            from appsec_review.runtime.selection import active_job_ids
+            enabled_inputs = set(active_job_ids(self.config, self.config.jobs))
+            required_upstream, optional_prior, env_contract, _ = resolve_job_inputs(
+                self.config, job, run_root, source_fingerprint, correlation,
+                upstream_handoffs, enabled=enabled_inputs)
+            if env_contract is not None:
+                correlation["build_environment_contract"] = canonical_json(env_contract).decode()
+            if any(not isinstance(key, str) or not isinstance(value, str) for key, value in correlation.items()):
+                raise ValueError("orchestration correlation must contain string keys and values")
+            from appsec_review.runtime.consume import consumable_handoffs, upstream_scope
+            consumable = consumable_handoffs(run_root, job.job_id, job.consumes, required_upstream)
+            with upstream_scope(run_root, job.job_id, required_upstream, contract=job.contract,
+                                optional_prior_handoffs=optional_prior):
+                input_identity, external_input_selection = job.bind_input_identity(
+                    target_root, run_root, repository_root=self.config.runtime.repository_root)
+            attempts = run_root / "data" / "jobs" / job.job_id / "attempts"
+            attempts.mkdir(parents=True, exist_ok=True)
+            for serial in range(1, 10_000):
+                attempt_id = f"attempt_{serial:04d}"
+                attempt_root = attempts / attempt_id
+                try:
+                    attempt_root.mkdir()
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise RuntimeError(f"attempt id space exhausted for {run_id}/{job.job_id}")
+            claim = {
+                "schema": "appsec-review/attempt-claim/1", "run_id": run_id,
+                "job_id": job.job_id, "attempt_id": attempt_id,
+                "attempt_path": attempt_root.relative_to(run_root).as_posix(), "trigger": trigger,
+                "recovery_boundary": "whole_job",
+                "orchestration": correlation,
+                "target_root": str(target_root.resolve()) if target_root else None,
+                "source_fingerprint": source_fingerprint,
+                "repository_root": str(self.config.runtime.repository_root),
+                "resolved_config_sha256": self.config.resolved_sha256,
+                "review_policy": self.config.review_policy.view(),
+                "upstream_handoffs": required_upstream,
+                "optional_prior_handoffs": optional_prior,
+                # Available accepted producers are metadata, never a grant to read them.
+                "consumable_handoffs": consumable,
+                "input_identity": input_identity,
+                "external_input_selection": external_input_selection,
+                "job_config_sha256": job_config_sha256(self.config, job.job_id),
+                "unit_ids": [unit.unit_id for unit in job.units],
+                "component_identities": job.identities(
+                    self.config.runtime.repository_root, self.config.review_policy.releases),
+                "dataset_contract": dataset_contract(
+                    job.job_id, sorted(set(job_config.steps) | {unit.unit_id.split(".")[0] for unit in job.units}),
+                    job.datasets, job_contract=job.contract.document() if job.contract is not None else None),
+                "started_at": instant.isoformat(),
+            }
+            from appsec_review.runtime.configuration import configuration_snapshot
+            snapshot = configuration_snapshot(run_root, self.config.resolved_sha256)
+            claim["configuration"] = reference(run_root, snapshot.directory / "manifest.json")
+            from appsec_review.runtime.repair import (
+                PUBLICATION_PROTOCOL, WORKER_PROTOCOL, current_binding, deployment_identity,
+            )
+            binding = current_binding(run_root)
+            claim.update(
+                publication_protocol=PUBLICATION_PROTOCOL, worker_protocol=WORKER_PROTOCOL,
+                implementation_release=binding["release"],
+                repair_admission_sha256=binding["repair"]["sha256"] if binding["repair"] else None,
+                deployment_identity=deployment_identity(self.config.runtime.repository_root),
+            )
+            from appsec_review.runtime.checkpoints import select_units
+            claim["unit_reuse"] = {
+                unit.unit_id: {"action": "RUN", "reason": "cross-attempt reuse requires explicit repair admission"}
+                for unit in job.units}
+            if binding["repair"]:
+                from appsec_review.runtime.release import read_document
+                read_document(verify_reference(run_root, binding["repair"]))
+                claim["unit_reuse"] = select_units(run_root, job, claim)
+            context = self._context(job, claim)
+            from appsec_review.runtime.scope import review_scope
+            from appsec_review.storage.admission import admit_upstreams, resolve_evidence_target, sign_claim
+            from appsec_review.runtime.consume import upstream_scope
             try:
-                attempt_root.mkdir()
-                break
-            except FileExistsError:
-                continue
-        else:
-            raise RuntimeError(f"attempt id space exhausted for {run_id}/{job.job_id}")
-        claim = {
-            "schema": "appsec-review/attempt-claim/1", "run_id": run_id,
-            "job_id": job.job_id, "attempt_id": attempt_id,
-            "attempt_path": attempt_root.relative_to(run_root).as_posix(), "trigger": trigger,
-            "recovery_boundary": "whole_job",
-            "orchestration": correlation,
-            "target_root": str(target_root.resolve()) if target_root else None,
-            "source_fingerprint": source_fingerprint,
-            "repository_root": str(self.config.runtime.repository_root),
-            "resolved_config_sha256": self.config.resolved_sha256,
-            "review_policy": self.config.review_policy.view(),
-            "upstream_handoffs": required_upstream,
-            "optional_prior_handoffs": optional_prior,
-            # Available accepted producers are metadata, never a grant to read them.
-            "consumable_handoffs": consumable,
-            "input_identity": input_identity,
-            "external_input_selection": external_input_selection,
-            "job_config_sha256": job_config_sha256(self.config, job.job_id),
-            "unit_ids": [unit.unit_id for unit in job.units],
-            "component_identities": job.identities(
-                self.config.runtime.repository_root, self.config.review_policy.releases),
-            "dataset_contract": dataset_contract(
-                job.job_id, sorted(set(job_config.steps) | {unit.unit_id.split(".")[0] for unit in job.units}),
-                job.datasets, job_contract=job.contract.document() if job.contract is not None else None),
-            "started_at": instant.isoformat(),
-        }
-        from appsec_review.runtime.configuration import configuration_snapshot
-        snapshot = configuration_snapshot(run_root, self.config.resolved_sha256)
-        claim["configuration"] = reference(run_root, snapshot.directory / "manifest.json")
-        from appsec_review.runtime.repair import (
-            PUBLICATION_PROTOCOL, WORKER_PROTOCOL, current_binding, deployment_identity,
-        )
-        binding = current_binding(run_root)
-        claim.update(
-            publication_protocol=PUBLICATION_PROTOCOL, worker_protocol=WORKER_PROTOCOL,
-            implementation_release=binding["release"],
-            repair_admission_sha256=binding["repair"]["sha256"] if binding["repair"] else None,
-            deployment_identity=deployment_identity(self.config.runtime.repository_root),
-        )
-        from appsec_review.runtime.checkpoints import select_units
-        claim["unit_reuse"] = {
-            unit.unit_id: {"action": "RUN", "reason": "cross-attempt reuse requires explicit repair admission"}
-            for unit in job.units}
-        if binding["repair"]:
-            from appsec_review.runtime.release import read_document
-            read_document(verify_reference(run_root, binding["repair"]))
-            claim["unit_reuse"] = select_units(run_root, job, claim)
-        context = self._context(job, claim)
-        from appsec_review.runtime.scope import review_scope
-        from appsec_review.storage.admission import admit_upstreams, resolve_evidence_target, sign_claim
-        from appsec_review.runtime.consume import upstream_scope
-        try:
-            with review_scope(self.config.runtime.repository_root, run_root, target_root), \
-                    validation_scope(run_root), operation_span(context.events, "attempt.prepare_inputs"), \
-                    upstream_scope(run_root, job.job_id, claim["upstream_handoffs"], contract=job.contract,
-                                   optional_prior_handoffs=claim["optional_prior_handoffs"]):
-                snapshot = resolve_evidence_target(context, claim["upstream_handoffs"])
-                claim["evidence_target_snapshot"] = snapshot
-                context = replace(context, evidence_target_snapshot=snapshot)
-                admit_upstreams(context, claim["upstream_handoffs"])
-                from appsec_review.config.development import DEVELOPMENT_PROFILES
-                from appsec_review.runtime.inputs import admit_inputs, upstream_development_tainted
-                claim["input_admission"] = admit_inputs(context, enabled_inputs)
-                # Development overrides are resolved and snapshotted once, for this fresh attempt only.
-                development_inputs = job.resolve_development_inputs(context)
-                upstream_tainted = upstream_development_tainted(
-                    run_root, claim["upstream_handoffs"], claim.get("optional_prior_handoffs"))
-                development_tainted = bool(development_inputs) or upstream_tainted
-                if development_tainted and self.config.profile not in DEVELOPMENT_PROFILES:
-                    raise ValueError(
-                        "development-tainted inputs require an explicitly selected development profile, "
-                        f"not {self.config.profile}")
-                if development_inputs:
-                    claim["development_input_overrides"] = [dict(item) for item in development_inputs]
-                if development_tainted:
-                    claim["development_tainted"] = True
-                input_manifest_path, input_manifest_sha = materialize_attempt_input_manifest(
-                    run_root=run_root, attempt_root=attempt_root, run_id=str(run_id),
-                    target_snapshot=source_fingerprint, target_root=target_root,
-                    upstream_handoffs=claim["upstream_handoffs"],
-                    evidence_target_snapshot=context.evidence_target_snapshot,
-                )
-            if input_manifest_path is not None:
-                claim["input_manifest_path"] = input_manifest_path.relative_to(run_root).as_posix()
-                claim["input_manifest_sha256"] = input_manifest_sha
-            if self.config.review_policy.mode is AssuranceMode.FIRST_PARTY_MANAGED:
-                claim["managed_claim_authentication"] = sign_claim(run_root, claim)
-        except BaseException as exc:
-            atomic_json(attempt_root / "claim.json", claim)
-            self._fail_attempt(context, claim, exc)
-            raise
+                with review_scope(self.config.runtime.repository_root, run_root, target_root), \
+                        validation_scope(run_root), operation_span(context.events, "attempt.prepare_inputs"), \
+                        upstream_scope(run_root, job.job_id, claim["upstream_handoffs"], contract=job.contract,
+                                       optional_prior_handoffs=claim["optional_prior_handoffs"]):
+                    snapshot = resolve_evidence_target(context, claim["upstream_handoffs"])
+                    claim["evidence_target_snapshot"] = snapshot
+                    context = replace(context, evidence_target_snapshot=snapshot)
+                    admit_upstreams(context, claim["upstream_handoffs"])
+                    from appsec_review.config.development import DEVELOPMENT_PROFILES
+                    from appsec_review.runtime.inputs import admit_inputs, upstream_development_tainted
+                    claim["input_admission"] = admit_inputs(context, enabled_inputs)
+                    # Development overrides are resolved and snapshotted once, for this fresh attempt only.
+                    development_inputs = job.resolve_development_inputs(context)
+                    upstream_tainted = upstream_development_tainted(
+                        run_root, claim["upstream_handoffs"], claim.get("optional_prior_handoffs"))
+                    development_tainted = bool(development_inputs) or upstream_tainted
+                    if development_tainted and self.config.profile not in DEVELOPMENT_PROFILES:
+                        raise ValueError(
+                            "development-tainted inputs require an explicitly selected development profile, "
+                            f"not {self.config.profile}")
+                    if development_inputs:
+                        claim["development_input_overrides"] = [dict(item) for item in development_inputs]
+                    if development_tainted:
+                        claim["development_tainted"] = True
+                    input_manifest_path, input_manifest_sha = materialize_attempt_input_manifest(
+                        run_root=run_root, attempt_root=attempt_root, run_id=str(run_id),
+                        target_snapshot=source_fingerprint, target_root=target_root,
+                        upstream_handoffs=claim["upstream_handoffs"],
+                        evidence_target_snapshot=context.evidence_target_snapshot,
+                    )
+                if input_manifest_path is not None:
+                    claim["input_manifest_path"] = input_manifest_path.relative_to(run_root).as_posix()
+                    claim["input_manifest_sha256"] = input_manifest_sha
+                if self.config.review_policy.mode is AssuranceMode.FIRST_PARTY_MANAGED:
+                    claim["managed_claim_authentication"] = sign_claim(run_root, claim)
+            except BaseException as exc:
+                atomic_json(attempt_root / "claim.json", claim)
+                self._fail_attempt(context, claim, exc)
+                raise
         atomic_json(attempt_root / "claim.json", claim)
         context = self._context_from_claim(job, claim)
         # RUN_STARTED is the log's first record; a streaming scan stops there and never loads the run-wide log.
@@ -466,123 +492,131 @@ class JobRunner:
         upstream = dict(kwargs.get("upstream_handoffs") or {})
         source_fingerprint = str(kwargs.get("source_fingerprint", "none"))
         self._check_target_inputs(job, kwargs.get("target_root"), source_fingerprint)
+        prepared_validation: ValidationContext | None = None
         if run_id is not None:
             run_root = self.runs.resolve(str(run_id))
             self._bind_configuration(run_root)
-            from appsec_review.runtime.inputs import resolve_job_inputs
-            from appsec_review.runtime.selection import active_job_ids
-            required_upstream, optional_prior, contract, upstream = resolve_job_inputs(
-                self.config, job, run_root, source_fingerprint, kwargs.get("orchestration"),
-                kwargs.get("upstream_handoffs"),
-                enabled=set(active_job_ids(self.config, self.config.jobs)))
-            if contract is not None:
-                from appsec_review.jobs.job_build_environment_analysis.job import load_environment
-                load_environment(run_root, source_fingerprint, contract)
-            from appsec_review.config.development import DEVELOPMENT_PROFILES
-            from appsec_review.runtime.inputs import upstream_development_tainted
-            if self.config.profile not in DEVELOPMENT_PROFILES and upstream_development_tainted(
-                    run_root, required_upstream, optional_prior):
-                raise ValueError(
-                    "development-tainted inputs require an explicitly selected development profile, "
-                    f"not {self.config.profile}")
-            reasons, handoff_hash = ResumePlanner(
-                self.config, run_root, (job,), source_fingerprint,
-                target_root=kwargs.get("target_root"),
-                orchestration=kwargs.get("orchestration")).accepted(job, upstream)
-            revalidation = None
-            if (reasons == ("upstream handoffs identity changed",) and handoff_hash is not None
-                    and job.job_id != "job_target_analysis_plan"):
-                # Only the pins differ and every existing refusal passed. Under a REVALIDATE decision the
-                # accepted attempt is reused when each pinned upstream is equivalent to the one accepted now.
-                from appsec_review.runtime.repair import revalidation_admitted
-                if revalidate or revalidation_admitted(run_root, job.job_id):
-                    from appsec_review.runtime.equivalence import equivalent_upstreams
-                    pointer = json.loads((run_root / "data" / "jobs" / job.job_id / "latest.json").read_text(encoding="utf-8"))
-                    pinned = json.loads(safe_path(run_root, pointer["handoff_path"]).read_text(encoding="utf-8"))
-                    if file_sha256(safe_path(run_root, pointer["handoff_path"])) != handoff_hash:
-                        raise ValueError("accepted handoff changed during reuse admission")
-                    revalidation = equivalent_upstreams(run_root, pinned["upstream_handoff_sha256"], upstream)
-                    if revalidation is not None:
-                        reasons = ()
-            if not reasons and handoff_hash is not None:
-                pointer = json.loads((run_root / "data" / "jobs" / job.job_id / "latest.json").read_text(encoding="utf-8"))
-                handoff_path = safe_path(run_root, pointer["handoff_path"])
-                if file_sha256(handoff_path) != handoff_hash:
-                    raise ValueError("accepted handoff changed during reuse admission")
-                handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
-                if revalidation is not None:
-                    # The reused attempt is not rewritten: its claim keeps the older pins, which still resolve
-                    # to immutable artifacts in this run; the record beside it says why latest.json of a
-                    # producer names a newer attempt than the one this consumer cites.
-                    required_upstream = dict(handoff["upstream_handoff_sha256"])
-                    from appsec_review.runtime.equivalence import REVALIDATION_SCHEMA
-                    record = {"schema": REVALIDATION_SCHEMA, "run_id": str(run_id), "job_id": job.job_id,
-                              "attempt_id": handoff["attempt_id"],
-                              "dispatch": dict(kwargs.get("orchestration") or {}),
-                              "producers": revalidation,
-                              "decided_at": datetime.now(timezone.utc).isoformat()}
-                    atomic_json(handoff_path.parent / "revalidation.json", record)
-                    PipelineLog(run_root).write(
-                        "REVALIDATED", run_id=str(run_id), job_id=job.job_id, attempt_id=handoff["attempt_id"],
-                        trigger=str(kwargs.get("trigger", "manual")),
-                        orchestrator=dict(kwargs.get("orchestration") or {}).get("system", "application"),
-                        details={"handoff_sha256": handoff_hash, "producers": revalidation})
-                original_claim_path = f"{handoff['resolving_paths']['attempt']}/claim.json"
-                original_claim_reference = next(
-                    (item for item in handoff["artifacts"] if item["path"] == original_claim_path), None)
-                if original_claim_reference is None:
-                    raise ValueError("accepted handoff does not bind its original attempt claim")
-                original_claim = json.loads(
-                    verify_reference(run_root, original_claim_reference).read_text(encoding="utf-8"))
-                expected_claim = {"run_id": str(run_id), "job_id": job.job_id,
-                                  "attempt_id": handoff["attempt_id"],
-                                  "attempt_path": handoff["resolving_paths"]["attempt"]}
-                if not isinstance(original_claim, Mapping) or any(
-                        original_claim.get(key) != value for key, value in expected_claim.items()):
-                    raise ValueError("accepted attempt claim binding differs from its handoff")
-                if dict(original_claim.get("optional_prior_handoffs", {})) != optional_prior:
-                    raise ValueError("accepted attempt optional-prior binding differs from requested inputs")
-                self._context_from_claim(job, original_claim, allow_operational_changes=True)
-                claim = {"schema": "appsec-review/attempt-claim/1", "run_id": str(run_id),
-                         "job_id": job.job_id, "attempt_id": handoff["attempt_id"],
-                         "attempt_path": str(handoff["resolving_paths"]["attempt"]),
-                         "trigger": str(kwargs.get("trigger", "manual")),
-                         "orchestration": dict(kwargs.get("orchestration") or {}),
-                         "target_root": str(kwargs["target_root"].resolve()) if kwargs.get("target_root") else None,
-                         "source_fingerprint": source_fingerprint, "upstream_handoffs": required_upstream,
-                         "started_at": handoff["started_at"], "reused": True,
-                         "handoff_path": handoff_path.relative_to(run_root).as_posix(),
-                         "handoff_sha256": handoff_hash,
-                         "repository_root": str(self.config.runtime.repository_root),
-                         "resolved_config_sha256": original_claim["resolved_config_sha256"]}
+            from appsec_review.storage.admission import prepare_custody
+            prepare_custody(run_root, self.config.review_policy)
+            with validation_scope(run_root) as prepared_validation:
+                from appsec_review.runtime.inputs import resolve_job_inputs
+                from appsec_review.runtime.selection import active_job_ids
+                required_upstream, optional_prior, contract, upstream = resolve_job_inputs(
+                    self.config, job, run_root, source_fingerprint, kwargs.get("orchestration"),
+                    kwargs.get("upstream_handoffs"),
+                    enabled=set(active_job_ids(self.config, self.config.jobs)))
                 if contract is not None:
-                    claim["orchestration"]["build_environment_contract"] = canonical_json(contract).decode()
-                for key in ("configuration", "evidence_target_snapshot", "input_manifest_path", "input_manifest_sha256",
-                            "external_input_selection", "optional_prior_handoffs", "development_input_overrides",
-                            "development_tainted"):
-                    if key in original_claim:
-                        claim[key] = original_claim[key]
-                if "review_policy" in original_claim:
-                    claim["review_policy"] = original_claim["review_policy"]
-                if self.config.review_policy.mode is AssuranceMode.FIRST_PARTY_MANAGED:
-                    from appsec_review.storage.admission import sign_claim
-                    claim.update(
-                        evidence_target_snapshot=original_claim["evidence_target_snapshot"],
-                        repository_root=str(self.config.runtime.repository_root),
-                        resolved_config_sha256=original_claim["resolved_config_sha256"],
-                    )
-                    for key in ("input_manifest_path", "input_manifest_sha256"):
+                    from appsec_review.jobs.job_build_environment_analysis.job import load_environment
+                    load_environment(run_root, source_fingerprint, contract)
+                from appsec_review.config.development import DEVELOPMENT_PROFILES
+                from appsec_review.runtime.inputs import upstream_development_tainted
+                if self.config.profile not in DEVELOPMENT_PROFILES and upstream_development_tainted(
+                        run_root, required_upstream, optional_prior):
+                    raise ValueError(
+                        "development-tainted inputs require an explicitly selected development profile, "
+                        f"not {self.config.profile}")
+                reasons, handoff_hash = ResumePlanner(
+                    self.config, run_root, (job,), source_fingerprint,
+                    target_root=kwargs.get("target_root"),
+                    orchestration=kwargs.get("orchestration")).accepted(job, upstream)
+                revalidation = None
+                if (reasons == ("upstream handoffs identity changed",) and handoff_hash is not None
+                        and job.job_id != "job_target_analysis_plan"):
+                    # Only the pins differ and every existing refusal passed. Under a REVALIDATE decision the
+                    # accepted attempt is reused when each pinned upstream is equivalent to the one accepted now.
+                    from appsec_review.runtime.repair import revalidation_admitted
+                    if revalidate or revalidation_admitted(run_root, job.job_id):
+                        from appsec_review.runtime.equivalence import equivalent_upstreams
+                        pointer = json.loads((run_root / "data" / "jobs" / job.job_id / "latest.json").read_text(encoding="utf-8"))
+                        pinned = json.loads(safe_path(run_root, pointer["handoff_path"]).read_text(encoding="utf-8"))
+                        if file_sha256(safe_path(run_root, pointer["handoff_path"])) != handoff_hash:
+                            raise ValueError("accepted handoff changed during reuse admission")
+                        revalidation = equivalent_upstreams(run_root, pinned["upstream_handoff_sha256"], upstream)
+                        if revalidation is not None:
+                            reasons = ()
+                if not reasons and handoff_hash is not None:
+                    pointer = json.loads((run_root / "data" / "jobs" / job.job_id / "latest.json").read_text(encoding="utf-8"))
+                    handoff_path = safe_path(run_root, pointer["handoff_path"])
+                    if file_sha256(handoff_path) != handoff_hash:
+                        raise ValueError("accepted handoff changed during reuse admission")
+                    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+                    if revalidation is not None:
+                        # The reused attempt is not rewritten: its claim keeps the older pins, which still resolve
+                        # to immutable artifacts in this run; the record beside it says why latest.json of a
+                        # producer names a newer attempt than the one this consumer cites.
+                        required_upstream = dict(handoff["upstream_handoff_sha256"])
+                        from appsec_review.runtime.equivalence import REVALIDATION_SCHEMA
+                        record = {"schema": REVALIDATION_SCHEMA, "run_id": str(run_id), "job_id": job.job_id,
+                                  "attempt_id": handoff["attempt_id"],
+                                  "dispatch": dict(kwargs.get("orchestration") or {}),
+                                  "producers": revalidation,
+                                  "decided_at": datetime.now(timezone.utc).isoformat()}
+                        atomic_json(handoff_path.parent / "revalidation.json", record)
+                        PipelineLog(run_root).write(
+                            "REVALIDATED", run_id=str(run_id), job_id=job.job_id, attempt_id=handoff["attempt_id"],
+                            trigger=str(kwargs.get("trigger", "manual")),
+                            orchestrator=dict(kwargs.get("orchestration") or {}).get("system", "application"),
+                            details={"handoff_sha256": handoff_hash, "producers": revalidation})
+                    original_claim_path = f"{handoff['resolving_paths']['attempt']}/claim.json"
+                    original_claim_reference = next(
+                        (item for item in handoff["artifacts"] if item["path"] == original_claim_path), None)
+                    if original_claim_reference is None:
+                        raise ValueError("accepted handoff does not bind its original attempt claim")
+                    original_claim = json.loads(
+                        verify_reference(run_root, original_claim_reference).read_text(encoding="utf-8"))
+                    expected_claim = {"run_id": str(run_id), "job_id": job.job_id,
+                                      "attempt_id": handoff["attempt_id"],
+                                      "attempt_path": handoff["resolving_paths"]["attempt"]}
+                    if not isinstance(original_claim, Mapping) or any(
+                            original_claim.get(key) != value for key, value in expected_claim.items()):
+                        raise ValueError("accepted attempt claim binding differs from its handoff")
+                    if dict(original_claim.get("optional_prior_handoffs", {})) != optional_prior:
+                        raise ValueError("accepted attempt optional-prior binding differs from requested inputs")
+                    self._context_from_claim(job, original_claim, allow_operational_changes=True)
+                    claim = {"schema": "appsec-review/attempt-claim/1", "run_id": str(run_id),
+                             "job_id": job.job_id, "attempt_id": handoff["attempt_id"],
+                             "attempt_path": str(handoff["resolving_paths"]["attempt"]),
+                             "trigger": str(kwargs.get("trigger", "manual")),
+                             "orchestration": dict(kwargs.get("orchestration") or {}),
+                             "target_root": str(kwargs["target_root"].resolve()) if kwargs.get("target_root") else None,
+                             "source_fingerprint": source_fingerprint, "upstream_handoffs": required_upstream,
+                             "started_at": handoff["started_at"], "reused": True,
+                             "handoff_path": handoff_path.relative_to(run_root).as_posix(),
+                             "handoff_sha256": handoff_hash,
+                             "repository_root": str(self.config.runtime.repository_root),
+                             "resolved_config_sha256": original_claim["resolved_config_sha256"]}
+                    if contract is not None:
+                        claim["orchestration"]["build_environment_contract"] = canonical_json(contract).decode()
+                    for key in ("configuration", "evidence_target_snapshot", "input_manifest_path", "input_manifest_sha256",
+                                "external_input_selection", "optional_prior_handoffs", "development_input_overrides",
+                                "development_tainted"):
                         if key in original_claim:
                             claim[key] = original_claim[key]
-                    claim["managed_claim_authentication"] = sign_claim(run_root, claim)
-                PipelineLog(run_root).write("JOB_REUSED", run_id=str(run_id), job_id=job.job_id,
-                                            attempt_id=handoff["attempt_id"],
-                                            trigger=str(kwargs.get("trigger", "manual")),
-                                            orchestrator=dict(kwargs.get("orchestration") or {}).get("system", "application"),
-                                            details={"handoff_sha256": handoff_hash,
-                                                     "dagster_run_id": dict(kwargs.get("orchestration") or {}).get("run_id")})
-                return claim
-        return self.begin_attempt(job, **kwargs)
+                    if "review_policy" in original_claim:
+                        claim["review_policy"] = original_claim["review_policy"]
+                    if self.config.review_policy.mode is AssuranceMode.FIRST_PARTY_MANAGED:
+                        from appsec_review.storage.admission import sign_claim
+                        claim.update(
+                            evidence_target_snapshot=original_claim["evidence_target_snapshot"],
+                            repository_root=str(self.config.runtime.repository_root),
+                            resolved_config_sha256=original_claim["resolved_config_sha256"],
+                        )
+                        for key in ("input_manifest_path", "input_manifest_sha256"):
+                            if key in original_claim:
+                                claim[key] = original_claim[key]
+                        claim["managed_claim_authentication"] = sign_claim(run_root, claim)
+                    PipelineLog(run_root).write("JOB_REUSED", run_id=str(run_id), job_id=job.job_id,
+                                                attempt_id=handoff["attempt_id"],
+                                                trigger=str(kwargs.get("trigger", "manual")),
+                                                orchestrator=dict(kwargs.get("orchestration") or {}).get("system", "application"),
+                                                details={"handoff_sha256": handoff_hash,
+                                                         "dagster_run_id": dict(kwargs.get("orchestration") or {}).get("run_id")})
+                    return claim
+        token = _PREPARED_VALIDATION.set(prepared_validation)
+        try:
+            return self.begin_attempt(job, **kwargs)
+        finally:
+            _PREPARED_VALIDATION.reset(token)
 
     @staticmethod
     def _unit(job: Job, unit_id: str):

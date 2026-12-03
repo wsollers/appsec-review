@@ -149,3 +149,107 @@ def test_innermost_function_selects_narrowest_enclosing_span() -> None:
     assert innermost_function([inner, outer, later], 7) == inner
     assert innermost_function([outer, inner, later], 2) == outer
     assert innermost_function([outer, inner, later], 30) is None
+
+
+def test_function_spans_streaming_equivalence_and_leaf_invariants(tmp_path: Path) -> None:
+    c_src = (
+        b"static char **resolve_host(int port) {\n  return 0;\n}\n"
+        b"int helper_fn(void) { return 1; }\n"
+    )
+    ok_py = b"def run_check(x):\n    return x + 1\n"
+    leaf_err_src = b"int broken(void) { return ; }\n"
+    (tmp_path / "net.c").write_bytes(c_src)
+    (tmp_path / "check.py").write_bytes(ok_py)
+    (tmp_path / "leaf_err.c").write_bytes(leaf_err_src)
+    c_sha = hashlib.sha256(c_src).hexdigest()
+    py_sha = hashlib.sha256(ok_py).hexdigest()
+    leaf_err_sha = hashlib.sha256(leaf_err_src).hexdigest()
+
+    host_start = c_src.index(b"resolve_host")
+    host_end = host_start + len(b"resolve_host")
+    helper_start = c_src.index(b"helper_fn")
+    helper_end = helper_start + len(b"helper_fn")
+    py_start = ok_py.index(b"run_check")
+    py_end = py_start + len(b"run_check")
+
+    raw_records = [
+        # Unwanted records (both unescaped and backslash-escaped strings) skipped during streaming
+        _node("other/unwanted.c", "a" * 64, [], "translation_unit", 0, 10, 1, 1),
+        json.dumps({
+            "identity": "node:escaped",
+            "path": "other/escaped.c",
+            "file_sha256": "b" * 64,
+            "grammar_native_type": "string_literal",
+            "field": None,
+            "syntax": {"written_name": "hello\"world"},
+            "location": {
+                "start_byte": 0, "end_byte": 5, "start_line": 1, "end_line": 1,
+                "producer_location": {"ordinal_path": [0]},
+            },
+        }).encode("utf-8"),
+        # net.c: nested C declarator chain function_definition -> pointer_declarator -> pointer_declarator -> function_declarator -> identifier
+        _node("net.c", c_sha, [], "translation_unit", 0, len(c_src), 1, 4),
+        _node("net.c", c_sha, [0], "function_definition", 0, 52, 1, 3),
+        _node("net.c", c_sha, [0, 0], "storage_class_specifier", 0, 6, 1, 1),
+        _node("net.c", c_sha, [0, 1], "primitive_type", 7, 11, 1, 1, field="type"),
+        _node("net.c", c_sha, [0, 2], "pointer_declarator", 12, 36, 1, 1, field="declarator"),
+        _node("net.c", c_sha, [0, 2, 0], "pointer_declarator", 13, 36, 1, 1, field="declarator"),
+        _node("net.c", c_sha, [0, 2, 0, 0], "function_declarator", 14, 36, 1, 1, field="declarator"),
+        _node("net.c", c_sha, [0, 2, 0, 0, 0], "identifier", host_start, host_end, 1, 1, field="declarator"),
+        # Non-relevant statement/expression leaf nodes inside net.c
+        *[_node("net.c", c_sha, [0, 3, idx], "expression_statement", 39, 50, 2, 2) for idx in range(25)],
+        _node("net.c", c_sha, [1], "function_definition", 53, len(c_src), 4, 4),
+        _node("net.c", c_sha, [1, 0], "function_declarator", 57, 72, 4, 4, field="declarator"),
+        _node("net.c", c_sha, [1, 0, 0], "identifier", helper_start, helper_end, 4, 4, field="declarator"),
+        # check.py delivered with JSON unicode escape in path ("\u0063heck.py" -> "check.py") and field == "name"
+        json.dumps({
+            "identity": "node:check:root",
+            "path": "check.py",
+            "file_sha256": py_sha,
+            "grammar_native_type": "module",
+            "field": None,
+            "has_error": False,
+            "error": False,
+            "missing": False,
+            "language": "Python",
+            "location": {
+                "start_byte": 0, "end_byte": len(ok_py), "start_line": 1, "end_line": 2,
+                "producer_location": {"ordinal_path": []},
+            },
+        }).encode("utf-8").replace(b'"check.py"', b'"\\u0063heck.py"'),
+        _node("check.py", py_sha, [0], "function_definition", 0, len(ok_py), 1, 2),
+        _node("check.py", py_sha, [0, 0], "identifier", py_start, py_end, 1, 1, field="name"),
+        # leaf_err.c: root and function_definition are clean, but a deep non-function leaf has error=True
+        _node("leaf_err.c", leaf_err_sha, [], "translation_unit", 0, len(leaf_err_src), 1, 1),
+        _node("leaf_err.c", leaf_err_sha, [0], "function_definition", 0, len(leaf_err_src), 1, 1),
+        _node("leaf_err.c", leaf_err_sha, [0, 2, 4, 1], "ERROR", 25, 26, 1, 1, error=True),
+    ]
+
+    consumed = 0
+
+    def stream():
+        nonlocal consumed
+        for row in raw_records:
+            consumed += 1
+            yield row
+
+    wanted = {"net.c": c_sha, "check.py": py_sha, "leaf_err.c": leaf_err_sha}
+    spans_stream, unreliable_stream = function_spans(stream(), wanted, tmp_path)
+    spans_list, unreliable_list = function_spans(list(raw_records), wanted, tmp_path)
+
+    assert consumed == len(raw_records)
+    assert (spans_stream, unreliable_stream) == (spans_list, unreliable_list)
+    assert [fn["name"] for fn in spans_stream["net.c"]] == ["resolve_host", "helper_fn"]
+    assert [fn["name"] for fn in spans_stream["check.py"]] == ["run_check"]
+    assert unreliable_stream == {"leaf_err.c": "function_parse_diagnostics"}
+    assert "leaf_err.c" not in spans_stream
+
+    # Non-function leaf node with mismatched file_sha256 still raises ValueError
+    bad_leaf_stream = (
+        row for row in (
+            _node("net.c", c_sha, [], "translation_unit", 0, len(c_src), 1, 4),
+            _node("net.c", "0" * 64, [0, 3, 99], "number_literal", 46, 47, 2, 2),
+        )
+    )
+    with pytest.raises(ValueError, match="Tree-sitter node hash does not match the accepted file"):
+        function_spans(bad_leaf_stream, {"net.c": c_sha}, tmp_path)

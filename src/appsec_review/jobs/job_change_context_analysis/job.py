@@ -3,7 +3,8 @@ from __future__ import annotations
 from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -95,6 +96,17 @@ def _accepted_outputs(run_root: Path, handoff: Mapping[str, Any]) -> Mapping[str
     if entry is None:
         raise ValueError("accepted handoff does not pin its result")
     return _read(run_root, entry)["outputs"]
+
+
+def _iter_tree_sitter_lines(run_root: Path, accepted_tree: Mapping[str, Any]) -> Iterator[bytes]:
+    from appsec_review.runtime.inputs import observe_output
+    from appsec_review.storage.shared import verify_reference
+    for value in accepted_tree.get("dispositions", ()):
+        if isinstance(value, Mapping) and isinstance(value.get("artifact"), Mapping):
+            shard_artifact = value["artifact"]
+            observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_node_shards", shard_artifact)
+            with verify_reference(run_root, shard_artifact).open("rb") as handle:
+                yield from handle
 
 
 def _resolved_job_settings(run_root: Path, job_id: str) -> Mapping[str, Any]:
@@ -398,14 +410,12 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             accepted_tree = _read(run_root, tree_artifact)
             if accepted_tree.get("target_snapshot") != unit.job.source_fingerprint:
                 raise ValueError("Tree-sitter snapshot does not match the change context target")
-            lines: list[bytes] = []
-            for value in accepted_tree.get("dispositions", ()):
-                if isinstance(value, Mapping) and isinstance(value.get("artifact"), Mapping):
-                    shard_artifact = value["artifact"]
-                    observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_node_shards", shard_artifact)
-                    lines.extend(_read_bytes(run_root, shard_artifact).splitlines())
-            spans, unreliable = function_spans(lines, {path: eligible[path]["sha256"] for path in selected},
-                                               unit.job.target_root or Path())
+            with closing(_iter_tree_sitter_lines(run_root, accepted_tree)) as lines:
+                spans, unreliable = function_spans(
+                    lines,
+                    {path: eligible[path]["sha256"] for path in selected},
+                    unit.job.target_root or Path(),
+                )
             if unreliable:
                 gaps.append("function_mapping_unreliable")
         lifetime = _read(run_root, loaded["lifetime"])

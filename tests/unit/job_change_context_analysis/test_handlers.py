@@ -914,3 +914,109 @@ def test_analyze_index_publish_and_multi_source_pipeline(tmp_path: Path, monkeyp
         got = job._accepted_handoff(u_cs.job.run_root, "job_target_catalog", required=True)
         assert got is not None and got[1] == ho_sha
         assert job._accepted_handoff(u_cs.job.run_root, "job_tree_sitter_ast", required=False) is None
+
+
+
+def test_attribute_lines_streams_verified_shards_without_list_materialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src_a = b"int compute_crc(int x) {\n  return x ^ 3;\n}\n"
+    u_attr = context(tmp_path / "stream", "attribute.line_attribution", files={"a.c": src_a})
+    write_resolved_config(u_attr.job.run_root)
+    sha_a = hashlib.sha256(src_a).hexdigest()
+    name_start = src_a.index(b"compute_crc")
+    name_end = name_start + len(b"compute_crc")
+
+    shard_one = [
+        json.dumps({
+            "identity": "tu:a", "path": "a.c", "file_sha256": sha_a, "grammar_native_type": "translation_unit",
+            "field": None, "has_error": False, "error": False, "missing": False, "language": "C",
+            "location": {"start_byte": 0, "end_byte": len(src_a), "start_line": 1, "end_line": 3,
+                         "start_column": 1, "end_column": 1, "producer_location": {"ordinal_path": []}},
+        }),
+        json.dumps({
+            "identity": "fn:crc", "path": "a.c", "file_sha256": sha_a, "grammar_native_type": "function_definition",
+            "field": None, "has_error": False, "error": False, "missing": False, "language": "C",
+            "location": {"start_byte": 0, "end_byte": len(src_a), "start_line": 1, "end_line": 3,
+                         "start_column": 1, "end_column": 1, "producer_location": {"ordinal_path": [0]}},
+        }),
+    ]
+    shard_two = [
+        json.dumps({
+            "identity": "decl:crc", "path": "a.c", "file_sha256": sha_a,
+            "grammar_native_type": "function_declarator", "field": "declarator",
+            "has_error": False, "error": False, "missing": False, "language": "C",
+            "location": {"start_byte": 4, "end_byte": 22, "start_line": 1, "end_line": 1,
+                         "start_column": 5, "end_column": 23, "producer_location": {"ordinal_path": [0, 0]}},
+        }),
+        json.dumps({
+            "identity": "id:crc", "path": "a.c", "file_sha256": sha_a,
+            "grammar_native_type": "identifier", "field": "declarator",
+            "has_error": False, "error": False, "missing": False, "language": "C",
+            "location": {"start_byte": name_start, "end_byte": name_end, "start_line": 1, "end_line": 1,
+                         "start_column": 5, "end_column": 16, "producer_location": {"ordinal_path": [0, 0, 0]}},
+        }),
+    ]
+    shard1_ref = artifact(u_attr, "shard-0001.jsonl", ("\n".join(shard_one) + "\n").encode("utf-8"))
+    shard2_ref = artifact(u_attr, "shard-0002.jsonl", ("\n".join(shard_two) + "\n").encode("utf-8"))
+    ts_doc_ref = artifact(u_attr, "accepted-ts.json", {
+        "schema": "appsec-review/tree-sitter-ast/1",
+        "target_snapshot": "snapshot",
+        "dispositions": [{"scope_id": "s1", "artifact": shard1_ref}, {"scope_id": "s2", "artifact": shard2_ref}],
+    })
+    monkeypatch.setattr(job, "_accepted_handoff", lambda *_a, **_kw: (
+        {"outputs": {"acceptance.publish_handoff": {"artifact": ts_doc_ref}}}, "ts-sha",
+    ))
+    u_attr.outputs["load.accepted_history"] = {
+        "available": True,
+        "eligible": {"a.c": eligible_entry(src_a, "a.c")},
+        "history_signals": artifact(u_attr, "hs.json", {"files": {"a.c": {"churn_lines": 12}}}),
+        "lifetime": artifact(u_attr, "lt.json", {
+            "identities": {"author-0001": identity_hash("dev@example.test")}, "gaps": [],
+        }),
+        "git": GitSource("SUCCEEDED", "resolved", ".git", snapshot_commit=HEAD, head_commit=HEAD).as_dict(),
+        "source": {"root": "."},
+    }
+
+    observed: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        "appsec_review.runtime.inputs.observe_output",
+        lambda _root, producer, dataset, entry: observed.append((producer, dataset, str(entry["path"]))),
+    )
+    real_read_bytes = job._read_bytes
+
+    def forbid_shard_slurp(run_root: Path, entry: Any) -> bytes:
+        assert not str(entry.get("path", "")).endswith(".jsonl"), "shard was read eagerly via _read_bytes"
+        return real_read_bytes(run_root, entry)
+
+    monkeypatch.setattr(job, "_read_bytes", forbid_shard_slurp)
+    seen_iterators: list[type[Any]] = []
+    real_function_spans = job.function_spans
+
+    def check_streaming_records(records: Any, wanted: Any, target_root: Path):
+        assert not isinstance(records, (list, tuple, set)), "records materialized into collection before function_spans"
+        seen_iterators.append(type(records))
+        return real_function_spans(records, wanted, target_root)
+
+    monkeypatch.setattr(job, "function_spans", check_streaming_records)
+    porcelain = (
+        f"{HEAD} 1 1 3\nauthor-mail <dev@example.test>\n\tint compute_crc(int x) {{\n"
+        f"{HEAD} 2 2\n\t  return x ^ 3;\n"
+        f"{HEAD} 3 3\n\t}}\n"
+    ).encode("utf-8")
+    monkeypatch.setattr(job, "GitRunner", lambda *_a, **_kw: SimpleNamespace(run=lambda *_r: _fake_git_run(0, porcelain)))
+    out = handler(u_attr, executor_factory=lambda _u: SimpleNamespace())(u_attr)
+    assert len(seen_iterators) == 1
+    assert observed == [
+        ("job_tree_sitter_ast", "tree_sitter_acceptance", str(ts_doc_ref["path"])),
+        ("job_tree_sitter_ast", "tree_sitter_node_shards", str(shard1_ref["path"])),
+        ("job_tree_sitter_ast", "tree_sitter_node_shards", str(shard2_ref["path"])),
+    ]
+    doc = document(u_attr, out)
+    assert doc["files"]["a.c"]["functions"][0]["identity"] == "fn:crc"
+    assert doc["files"]["a.c"]["functions"][0]["name"] == "compute_crc"
+
+    # Tampering with a shard fails verify_reference during streaming
+    (u_attr.job.run_root / shard2_ref["path"]).write_bytes(b"corrupted\n")
+    with pytest.raises(ValueError, match="integrity mismatch"):
+        handler(u_attr, executor_factory=lambda _u: SimpleNamespace())(u_attr)

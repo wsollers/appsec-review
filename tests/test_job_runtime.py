@@ -443,3 +443,135 @@ def test_builtin_job_construction_does_not_discover_or_read_platform_source(tmp_
         identity = job.identities(tmp_path, releases)
         assert identity["schema"] == job.schema_identity
         assert len(identity["implementation"]) == len(identity["validation"]) == 64
+
+
+
+@pytest.mark.parametrize("mode", ("strict", "first_party_managed"))
+def test_begin_attempt_shares_validation_scope_across_input_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from appsec_review.runtime.consume import accepted_upstream
+    from appsec_review.runtime.contracts import (
+        Availability, EvidenceAuthority, InputRequirement, JobContract, MissingPolicy,
+    )
+    from appsec_review.runtime.launch import complete
+    from appsec_review.storage import validation as validation_mod
+
+    path = write_config(tmp_path)
+    target = tmp_path / "target"
+    target.mkdir()
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n[jobs.job_consumer]\nname = \"consumer\"\nworkers = 1\n"
+            "\n[jobs.job_consumer_two]\nname = \"consumer_two\"\nworkers = 1\n"
+            f'\n[review_policy]\nmode = "{mode}"\nproject_id = "fixture"\n'
+            'approved_first_party_projects = ["fixture"]\ncustody = "application_private_v1"\n'
+            f'target_root = {json.dumps(str(target))}\n'
+            '\n[review_policy.releases]\nvalidation = "fixture-validation/1"\n'
+        )
+    config = load_config(path)
+    runner = JobRunner(config)
+
+    def produce(unit):
+        shard = unit.job.attempt_root / "upstream-shard.bin"
+        shard.write_bytes(b"node-record\n" * 512)
+        return {
+            "artifact": {
+                "path": shard.relative_to(unit.job.run_root).as_posix(),
+                "sha256": hashlib.sha256(shard.read_bytes()).hexdigest(),
+                "size_bytes": shard.stat().st_size,
+            }
+        }
+
+    producer = Job("job_fixture", "fixture", produce, units=(Unit("work.only", produce),))
+    produced = runner.run(
+        producer,
+        now=datetime(2026, 10, 8, tzinfo=timezone.utc),
+        target_root=target,
+        source_fingerprint="target",
+    )
+    run_id = produced["status"]["run_id"]
+    run_root = tmp_path / "runs" / run_id
+    latest_producer = json.loads((run_root / "data/jobs/job_fixture/latest.json").read_text(encoding="utf-8"))
+    producer_sha = latest_producer["handoff_sha256"]
+    shard_rel = produced["handoff"]["outputs"]["work.only"]["artifact"]["path"]
+    shard_abs = (run_root / shard_rel).resolve()
+
+    def bind_consumer_identity(_target_root, consumer_run_root):
+        accepted = accepted_upstream(consumer_run_root, "job_fixture", required=True)
+        assert accepted is not None
+        return accepted.sha256
+
+    def consume_unit(_unit):
+        return {"ok": True}
+
+    consumer_contract = JobContract(
+        inputs=(
+            InputRequirement(
+                "job_fixture",
+                "handoff",
+                "appsec-review/job-handoff/2",
+                authority=EvidenceAuthority.PRODUCER_EVIDENCE,
+                availability=Availability.REQUIRED,
+                missing=MissingPolicy.REJECT,
+            ),
+        ),
+    )
+    consumer = Job(
+        "job_consumer",
+        "consumer",
+        consume_unit,
+        units=(Unit("work.only", consume_unit),),
+        consumes=("job_fixture",),
+        run_input_identity=bind_consumer_identity,
+        contract=consumer_contract,
+    )
+    consumer_two = Job(
+        "job_consumer_two",
+        "consumer_two",
+        consume_unit,
+        units=(Unit("work.only", consume_unit),),
+        consumes=("job_fixture",),
+        run_input_identity=bind_consumer_identity,
+        contract=consumer_contract,
+    )
+
+    real_sha256 = validation_mod.file_sha256
+    shard_hashes = 0
+
+    def counting_sha256(candidate: Path) -> str:
+        nonlocal shard_hashes
+        if Path(candidate).resolve() == shard_abs:
+            shard_hashes += 1
+        return real_sha256(candidate)
+
+    monkeypatch.setattr(validation_mod, "file_sha256", counting_sha256)
+
+    # 1. Direct begin_attempt: resolve_job_inputs + consumable_handoffs + bind_input_identity + admit_upstreams
+    claim_one = runner.begin_attempt(
+        consumer,
+        run_id=run_id,
+        now=datetime(2026, 10, 8, tzinfo=timezone.utc),
+        target_root=target,
+        source_fingerprint="target",
+        upstream_handoffs={"job_fixture": producer_sha},
+    )
+    assert shard_hashes == 1
+    assert validation_mod.current_validation(run_root) is None
+    outcome_one = complete(runner, consumer, claim_one)
+    assert outcome_one["status"]["status"] == "SUCCEEDED"
+
+    # 2. Dagster launch path begin_or_reuse_attempt -> begin_attempt also hashes once (not 4-5x)
+    shard_hashes = 0
+    claim_two = runner.begin_or_reuse_attempt(
+        consumer_two,
+        run_id=run_id,
+        now=datetime(2026, 10, 8, tzinfo=timezone.utc),
+        target_root=target,
+        source_fingerprint="target",
+        upstream_handoffs={"job_fixture": producer_sha},
+    )
+    assert shard_hashes == 1
+    assert validation_mod.current_validation(run_root) is None
+    outcome_two = complete(runner, consumer_two, claim_two)
+    assert outcome_two["status"]["status"] == "SUCCEEDED"
