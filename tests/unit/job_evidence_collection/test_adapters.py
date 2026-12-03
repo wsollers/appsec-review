@@ -84,7 +84,10 @@ def test_every_registered_adapter_has_applicability_argv_exit_parser_and_fixture
         assert isinstance(adapter.parse(payload), list)
         assert adapter.adapter_identity == "undeclared"
         assert adapter.parser_identity == {
-            "tool-syft": "syft-package-observations/2", "tool-cppcheck": "cppcheck-xml-diagnostics/1",
+            "tool-syft": "syft-package-observations/2",
+            "tool-cppcheck": "cppcheck-xml-diagnostics/1",
+            "tool-zizmor": "zizmor-json-observations/1",
+            "tool-checkov": "checkov-json-observations/1",
         }.get(adapter.tool_id, "undeclared")
 
     manifest_path = Path(__file__).resolve().parents[3] / "containers" / "fixtures" / "static-tool-cases.json"
@@ -556,3 +559,397 @@ def test_safe_catalog_file_cppcheck_and_semgrep_skip_edge_branches(tmp_path: Pat
     assert len(semgrep_skip) == 2
     assert all(r.get("gap_only") is True for r in semgrep_skip)
 
+
+def _zizmor_rust_finding(
+    *,
+    ident: str = "excessive-permissions",
+    desc: str = "overly broad permissions",
+    severity: str = "Medium",
+    ignored: bool = False,
+    path: str = "/target/.github/workflows/ci.yml",
+    use_given_path: bool = False,
+    start_row: int = 8,
+    start_col: int = 2,
+    end_row: int = 51,
+    end_col: int = 35,
+    extra_locations: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    local_key = {"given_path": path} if use_given_path else {"verbatim_path": path}
+    primary = {
+        "symbolic": {
+            "key": {"Local": local_key},
+            "annotation": "default permissions used due to no permissions: block",
+            "route": {"components": [{"Key": "jobs"}, {"Key": "build"}]},
+            "feature_kind": "Normal",
+            "kind": "Primary",
+        },
+        "concrete": {
+            "location": {
+                "start_point": {"row": start_row, "column": start_col},
+                "end_point": {"row": end_row, "column": end_col},
+                "offset_span": {"start": 91, "end": 1672},
+            },
+            "feature": "build:\n",
+            "comments": [],
+        },
+    }
+    locations = [*(extra_locations or []), primary]
+    return {
+        "ident": ident,
+        "desc": desc,
+        "url": f"https://docs.zizmor.sh/audits/#{ident}",
+        "determinations": {"confidence": "Medium", "severity": severity, "persona": "Regular"},
+        "locations": locations,
+        "ignored": ignored,
+        "fixes": [],
+    }
+
+
+def _retain_and_build_envelope(
+    tmp_path: Path,
+    *,
+    tool_id: str,
+    raw_bytes: bytes,
+    parsed_records: list[dict[str, object]],
+    catalog: ScanCatalog,
+) -> tuple[Path, dict[str, object]]:
+    from appsec_review.jobs.job_evidence_collection.evidence import build_envelope
+    from appsec_review.provenance import retain_native_output, select_native
+    from .support import attempt_scope, make_unit_context
+
+    adapter = ADAPTERS[tool_id]
+    unit, _, _ = make_unit_context(tmp_path)
+    run_root = unit.job.run_root
+    scratch = unit.unit_root / "scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    raw_file = scratch / "output.json"
+    raw_file.write_bytes(raw_bytes)
+    exec_file = scratch / "execution.json"
+    exec_file.write_text("{}", encoding="utf-8")
+    with attempt_scope(unit):
+        retained = retain_native_output(
+            run_root,
+            raw_file,
+            parser_identity=adapter.parser_identity,
+            complete=True,
+            native_result_count=len(parsed_records),
+            execution_reference={
+                "path": exec_file.relative_to(run_root).as_posix(),
+                "sha256": hashlib.sha256(b"{}").hexdigest(),
+                "size_bytes": 2,
+            },
+        )
+    observations = [
+        {**rec, "_native_refs": [select_native(retained, rec["_native_selector"]).as_dict()]}
+        for rec in parsed_records
+    ]
+    selection = adapter.applicability(catalog)
+    source_hashes = {str(f["path"]): str(f["sha256"]) for f in catalog.files}
+    envelope = build_envelope(
+        tool={"id": tool_id, "version": "1.0"},
+        target_fingerprint=catalog.source_fingerprint,
+        applicability={"applicable": selection.applicable, "reason": selection.reason},
+        coverage_scope={"kind": selection.coverage_kind, "paths": list(selection.files), "path_count": len(selection.files)},
+        gaps=[],
+        raw_artifacts=[raw_file],
+        parser_identity=adapter.parser_identity,
+        observations=observations,
+        cataloged_paths=[str(f["path"]) for f in catalog.files],
+        terminal_status="SUCCEEDED",
+        run_root=run_root,
+        source_hashes=source_hashes,
+    )
+    return run_root, envelope
+
+
+def test_zizmor_native_rust_json_schema_primary_spans_provenance_and_malformed_rejection(tmp_path: Path) -> None:
+    from copy import deepcopy
+    from appsec_review.provenance import verify_native_reference
+
+    related_loc = {
+        "symbolic": {
+            "key": {"Local": {"verbatim_path": "/foreign/related.yml"}},
+            "annotation": "this job",
+            "feature_kind": "Normal",
+            "kind": "Related",
+        },
+        "concrete": None,
+    }
+    hidden_loc = {
+        "symbolic": {
+            "key": {"Local": {"verbatim_path": "/target/.github/workflows/codeql.yml"}},
+            "annotation": "action step",
+            "feature_kind": "Normal",
+            "kind": "Hidden",
+        },
+        "concrete": {
+            "location": {
+                "start_point": {"row": 20, "column": 4},
+                "end_point": {"row": 25, "column": 10},
+                "offset_span": {"start": 400, "end": 520},
+            }
+        },
+    }
+
+    ignored_entry = _zizmor_rust_finding(ident="artipacked", severity="Low", ignored=True)
+    ci_finding = _zizmor_rust_finding(
+        ident="excessive-permissions",
+        desc="overly broad permissions",
+        severity="Medium",
+        path="/target/.github/workflows/ci.yml",
+        start_row=8,
+        start_col=2,
+        end_row=51,
+        end_col=35,
+        extra_locations=[related_loc],
+    )
+    codeql_finding = _zizmor_rust_finding(
+        ident="unpinned-uses",
+        desc="unpinned action reference",
+        severity="High",
+        path=".github/workflows/codeql.yml",
+        use_given_path=True,
+        start_row=23,
+        start_col=8,
+        end_row=23,
+        end_col=44,
+        extra_locations=[hidden_loc],
+    )
+    raw_bytes = json.dumps([ignored_entry, ci_finding, codeql_finding, deepcopy(codeql_finding)]).encode("utf-8")
+
+    zizmor = ADAPTERS["tool-zizmor"]
+    parsed = zizmor.parse(raw_bytes)
+    assert len(parsed) == 3
+    assert parsed[0]["rule_id"] == "excessive-permissions"
+    assert parsed[0]["message"] == "overly broad permissions"
+    assert parsed[0]["severity"] == "MEDIUM"
+    assert parsed[0]["category"] == "ci_security"
+    assert parsed[0]["path"] == ".github/workflows/ci.yml"
+    assert (parsed[0]["start_line"], parsed[0]["end_line"]) == (9, 52)
+    assert (parsed[0]["start_column"], parsed[0]["end_column"]) == (3, 36)
+    assert parsed[0]["_native_selector"] == {"kind": "json_pointer", "value": "/1"}
+
+    assert parsed[1]["rule_id"] == "unpinned-uses"
+    assert parsed[1]["severity"] == "HIGH"
+    assert parsed[1]["path"] == ".github/workflows/codeql.yml"
+    assert (parsed[1]["start_line"], parsed[1]["end_line"]) == (24, 24)
+    assert (parsed[1]["start_column"], parsed[1]["end_column"]) == (9, 45)
+    assert parsed[1]["_native_selector"] == {"kind": "json_pointer", "value": "/2"}
+
+    catalog = _cat(".github/workflows/ci.yml", ".github/workflows/codeql.yml")
+    run_root, envelope = _retain_and_build_envelope(
+        tmp_path / "zizmor_ok",
+        tool_id="tool-zizmor",
+        raw_bytes=raw_bytes,
+        parsed_records=parsed,
+        catalog=catalog,
+    )
+    assert envelope["exclusions_and_gaps"] == []
+    assert len(envelope["records"]) == 2
+    by_rule = {rec["native_rule_id"]: rec for rec in envelope["records"]}
+    assert set(by_rule) == {"excessive-permissions", "unpinned-uses"}
+    assert by_rule["excessive-permissions"]["severity"] == "MEDIUM"
+    assert by_rule["excessive-permissions"]["common"]["reported_severity"]["value"] == "medium"
+    assert by_rule["excessive-permissions"]["common"]["observation_class"] == "configuration"
+    assert by_rule["excessive-permissions"]["location"] == {
+        "path": ".github/workflows/ci.yml",
+        "source_sha256": hashlib.sha256(b".github/workflows/ci.yml").hexdigest(),
+        "start_line": 9,
+        "end_line": 52,
+    }
+    assert by_rule["unpinned-uses"]["severity"] == "HIGH"
+    assert by_rule["unpinned-uses"]["common"]["reported_severity"]["value"] == "high"
+    assert by_rule["unpinned-uses"]["location"] == {
+        "path": ".github/workflows/codeql.yml",
+        "source_sha256": hashlib.sha256(b".github/workflows/codeql.yml").hexdigest(),
+        "start_line": 24,
+        "end_line": 24,
+    }
+    assert len(by_rule["unpinned-uses"]["common"]["evidence_refs"]) == 2
+    for rec in envelope["records"]:
+        for nat_ref in rec["common"]["evidence_refs"]:
+            resolved = verify_native_reference(run_root, nat_ref, resolve=True)
+            assert resolved["ident"] == rec["native_rule_id"]
+
+    # Foreign absolute path outside /target does not match catalog and records location_unresolved
+    foreign_raw = json.dumps([_zizmor_rust_finding(path="/etc/.github/workflows/ci.yml")]).encode("utf-8")
+    _, foreign_env = _retain_and_build_envelope(
+        tmp_path / "zizmor_foreign",
+        tool_id="tool-zizmor",
+        raw_bytes=foreign_raw,
+        parsed_records=zizmor.parse(foreign_raw),
+        catalog=catalog,
+    )
+    assert foreign_env["records"][0]["location"] is None
+    assert any("location_unresolved" in g for g in foreign_env["exclusions_and_gaps"])
+
+    # Malformed native Zizmor payloads fail explicitly instead of collapsing to unknown/blank records
+    bad_cases = [
+        [{}],
+        [{**_zizmor_rust_finding(), "ignored": "false"}],
+        [{**_zizmor_rust_finding(), "ident": ""}],
+        [{**_zizmor_rust_finding(), "desc": ""}],
+        [{**_zizmor_rust_finding(), "determinations": {}}],
+        [{**_zizmor_rust_finding(), "locations": []}],
+        [{**_zizmor_rust_finding(), "locations": [related_loc]}],
+        [{**_zizmor_rust_finding(), "locations": [
+            deepcopy(ci_finding["locations"][1]),
+            deepcopy(ci_finding["locations"][1]),
+        ]}],
+        [{**_zizmor_rust_finding(start_row=10, start_col=5, end_row=9, end_col=1)}],
+        [{**_zizmor_rust_finding(start_row=-1)}],
+    ]
+    for bad in bad_cases:
+        with pytest.raises(ValueError, match="tool-zizmor output parser failed"):
+            zizmor.parse(json.dumps(bad).encode("utf-8"))
+
+
+def test_checkov_framework_rooted_and_target_paths_resolve_without_host_path_aliasing(tmp_path: Path) -> None:
+    from appsec_review.provenance import verify_native_reference
+
+    checkov = ADAPTERS["tool-checkov"]
+    catalog = _cat(
+        ".github/workflows/ci.yml",
+        ".github/workflows/codeql.yml",
+        "etc/config.yml",
+    )
+
+    run4_shape = {
+        "check_type": "github_actions",
+        "results": {
+            "passed_checks": [],
+            "failed_checks": [
+                {
+                    "check_id": "CKV2_GHA_1",
+                    "check_name": "Ensure top-level permissions are not set to write-all",
+                    "file_path": "/.github/workflows/codeql.yml",
+                    "file_abs_path": "/target/.github/workflows/codeql.yml",
+                    "repo_file_path": "/.github/workflows/codeql.yml",
+                    "file_line_range": [11, 12],
+                    "severity": None,
+                },
+                {
+                    "check_id": "CKV2_GHA_1",
+                    "check_name": "Ensure top-level permissions are not set to write-all",
+                    "file_path": "/.github/workflows/ci.yml",
+                    "file_abs_path": "/target/.github/workflows/ci.yml",
+                    "repo_file_path": "/.github/workflows/ci.yml",
+                    "file_line_range": [0, 1],
+                    "severity": None,
+                },
+            ],
+            "skipped_checks": [],
+            "parsing_errors": [],
+        },
+    }
+    raw_bytes = json.dumps(run4_shape).encode("utf-8")
+    parsed = checkov.parse(raw_bytes)
+    assert len(parsed) == 2
+    assert (parsed[0]["path"], parsed[0]["start_line"], parsed[0]["end_line"]) == (
+        ".github/workflows/codeql.yml",
+        11,
+        12,
+    )
+    assert (parsed[1]["path"], parsed[1]["start_line"], parsed[1]["end_line"]) == (
+        ".github/workflows/ci.yml",
+        1,
+        1,
+    )
+
+    run_root, envelope = _retain_and_build_envelope(
+        tmp_path / "checkov_ok",
+        tool_id="tool-checkov",
+        raw_bytes=raw_bytes,
+        parsed_records=parsed,
+        catalog=catalog,
+    )
+    assert envelope["exclusions_and_gaps"] == []
+    assert len(envelope["records"]) == 2
+    by_path = {rec["location"]["path"]: rec for rec in envelope["records"]}
+    assert set(by_path) == {".github/workflows/ci.yml", ".github/workflows/codeql.yml"}
+    assert (by_path[".github/workflows/codeql.yml"]["location"]["start_line"],
+            by_path[".github/workflows/codeql.yml"]["location"]["end_line"]) == (11, 12)
+    assert (by_path[".github/workflows/ci.yml"]["location"]["start_line"],
+            by_path[".github/workflows/ci.yml"]["location"]["end_line"]) == (1, 1)
+    for rec in envelope["records"]:
+        for nat_ref in rec["common"]["evidence_refs"]:
+            assert verify_native_reference(run_root, nat_ref, resolve=True)["check_id"] == "CKV2_GHA_1"
+
+    # Framework-rooted file_path without file_abs_path, plus Checkov /../target/... mount quirk
+    fallback_raw = json.dumps({
+        "check_type": "github_actions",
+        "results": {
+            "failed_checks": [
+                {
+                    "check_id": "CKV_GHA_7",
+                    "check_name": "workflow_dispatch inputs",
+                    "file_path": "/.github/workflows/codeql.yml",
+                    "file_line_range": [5, 7],
+                },
+                {
+                    "check_id": "CKV_K8S_1",
+                    "check_name": "mount quirk",
+                    "file_path": "/ci.yml",
+                    "file_abs_path": "/../target/.github/workflows/ci.yml",
+                    "file_line_range": [2, 3],
+                },
+            ]
+        },
+    }).encode("utf-8")
+    _, fallback_env = _retain_and_build_envelope(
+        tmp_path / "checkov_fallback",
+        tool_id="tool-checkov",
+        raw_bytes=fallback_raw,
+        parsed_records=checkov.parse(fallback_raw),
+        catalog=catalog,
+    )
+    assert fallback_env["exclusions_and_gaps"] == []
+    assert sorted(rec["location"]["path"] for rec in fallback_env["records"]) == [
+        ".github/workflows/ci.yml",
+        ".github/workflows/codeql.yml",
+    ]
+
+    # Genuine host absolute paths outside /target MUST NOT turn into false relative catalog matches
+    host_leak_cases = [
+        (
+            "host_with_framework_rel",
+            {
+                "check_id": "CKV2_GHA_1",
+                "check_name": "host path outside /target with matching framework-rooted file_path",
+                "file_abs_path": "/outside/.github/workflows/ci.yml",
+                "file_path": "/.github/workflows/ci.yml",
+                "file_line_range": [1, 2],
+            },
+        ),
+        (
+            "host_etc_config",
+            {
+                "check_id": "CKV_HOST_2",
+                "check_name": "host /etc/config.yml even when etc/config.yml exists in target catalog",
+                "file_abs_path": "/etc/config.yml",
+                "file_path": "/config.yml",
+                "file_line_range": [1, 2],
+            },
+        ),
+        (
+            "traversal_escape",
+            {
+                "check_id": "CKV_TRAVERSAL_3",
+                "check_name": "traversal out of /target",
+                "file_abs_path": "/target/../.github/workflows/ci.yml",
+                "file_path": "/.github/workflows/ci.yml",
+                "file_line_range": [1, 2],
+            },
+        ),
+    ]
+    for idx, (label, case) in enumerate(host_leak_cases):
+        host_raw = json.dumps({"check_type": "github_actions", "results": {"failed_checks": [case]}}).encode("utf-8")
+        _, host_env = _retain_and_build_envelope(
+            tmp_path / f"checkov_host_{idx}_{label}",
+            tool_id="tool-checkov",
+            raw_bytes=host_raw,
+            parsed_records=checkov.parse(host_raw),
+            catalog=catalog,
+        )
+        assert host_env["records"][0]["location"] is None
+        assert any("location_unresolved" in g for g in host_env["exclusions_and_gaps"])
