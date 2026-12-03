@@ -133,6 +133,18 @@ def test_run_identities_come_from_the_runs_frozen_records(tmp_path):
     assert run_identities(run)["configuration"] is None
 
 
+def test_quality_run_identities_follow_admitted_operational_revision(tmp_path):
+    from appsec_review.observability.quality import check_supplied_identities, run_identities
+    from tests.test_run_monitor_epochs import _admitted_operational_revision_run
+
+    root, base_config, revised_config, _graph_ref = _admitted_operational_revision_run(tmp_path)
+    recorded = run_identities(root)
+    assert recorded["configuration"] == revised_config.resolved_sha256
+    check_supplied_identities({"configuration": revised_config.resolved_sha256}, recorded)
+    with pytest.raises(ValueError, match="configuration identity"):
+        check_supplied_identities({"configuration": base_config.resolved_sha256}, recorded)
+
+
 def test_empty_denominators_and_unknown_usage_are_explicit():
     report, cases = fixture()
     for row in report["variants"]["full"]["rows"]:

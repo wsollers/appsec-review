@@ -24,7 +24,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -199,15 +198,13 @@ def run_identities(run_root: Path) -> dict[str, str | None]:
     run_root = Path(run_root)
     identities: dict[str, str | None] = {"configuration_sha256": None, "guidance_sha256": None,
                                          "model_sha256": None}
-    configuration = run_root / "data" / "configuration"
     resolved: Any = None
     try:
-        payload = (configuration / "resolved.json").read_bytes()
-        recorded = json.loads((configuration / "manifest.json").read_text(encoding="utf-8")).get("resolved_sha256")
-        if isinstance(recorded, str) and recorded == hashlib.sha256(payload).hexdigest():
-            identities["configuration_sha256"] = recorded
-            resolved = json.loads(payload)
-    except (OSError, ValueError, AttributeError):
+        from appsec_review.observability.monitor_inputs import admitted_run_configuration
+        resolved, recorded, _manifest = admitted_run_configuration(
+            run_root, require_base_schema=False)
+        identities["configuration_sha256"] = recorded
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         resolved = None
     guidance = run_root / "data" / "guidance"
     if guidance.is_dir():

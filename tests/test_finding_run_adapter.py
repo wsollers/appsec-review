@@ -254,3 +254,18 @@ def test_a_configuration_that_no_longer_matches_its_manifest_is_no_identity(tmp_
     (run / "data" / "configuration" / "resolved.json").write_bytes(b'{"jobs": {"changed": {}}}')
     identities = adapter.run_identities(run)
     assert identities["configuration_sha256"] is None and identities["model_sha256"] is None
+
+
+def test_run_identities_follow_admitted_operational_configuration_revision(tmp_path):
+    from tests.test_run_monitor_epochs import _admitted_operational_revision_run
+
+    root, base_config, revised_config, _graph_ref = _admitted_operational_revision_run(tmp_path)
+    identities = adapter.run_identities(root)
+    assert identities["configuration_sha256"] == revised_config.resolved_sha256
+    assert identities["configuration_sha256"] != base_config.resolved_sha256
+    assert identities["model_sha256"] is not None
+    rev_resolved = root / "data/configuration/revisions" / revised_config.resolved_sha256 / "resolved.json"
+    rev_resolved.chmod(0o644)
+    rev_resolved.write_bytes(b'{"jobs": {}}')
+    tampered = adapter.run_identities(root)
+    assert tampered["configuration_sha256"] is None and tampered["model_sha256"] is None
