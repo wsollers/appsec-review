@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from appsec_review import seeding
@@ -21,6 +22,9 @@ from appsec_review.runtime import UnitContext
 from appsec_review.seeding import record, units as unit_selection
 
 UNIT_PREFIX = "unit:"
+_SEEDABLE_HEADER_SUFFIXES = frozenset({
+    ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl", ".ipp", ".def",
+})
 
 
 def settings_of(unit: UnitContext) -> SeededSettings:
@@ -33,8 +37,18 @@ def plan_for(unit: UnitContext, scopes: Sequence[IndexScope], settings: SeededSe
 
 
 def project_of(scope: IndexScope) -> seeding.ProjectScope:
-    return seeding.ProjectScope(scope.case_id, scope.root,
-                                tuple({"path": str(item["target_path"])} for item in scope.files))
+    compiled = {
+        str(row["target_path"])
+        for row in scope.compile_commands
+        if isinstance(row.get("target_path"), str)
+    }
+    files = tuple(
+        {"path": path}
+        for item in scope.files
+        if (path := str(item["target_path"])) in compiled
+        or PurePosixPath(path).suffix.lower() in _SEEDABLE_HEADER_SUFFIXES
+    )
+    return seeding.ProjectScope(scope.case_id, scope.root, files)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +86,8 @@ def select(scope: IndexScope, scope_seeds: seeding.ScopeSeeds, settings: SeededS
     by_seed = {key: tuple(unit_selection.relative_source(rows[index]) for index in indexes)
                for key, indexes in chosen.by_seed.items()}
     return Selection(tuple(selected), tuple(container_compile_database(scope.root, [
-        supported[index] for index in chosen.selected])), by_seed, reasons, tuple(gaps))
+        supported[index] for index in chosen.selected], case_root=scope.case_root)),
+        by_seed, reasons, tuple(gaps))
 
 
 def section_for(settings: SeededSettings, plan: seeding.SeedPlan, scope_seeds: seeding.ScopeSeeds,

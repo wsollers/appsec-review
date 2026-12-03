@@ -7,16 +7,20 @@ adapter never invokes a produced binary; it only runs compiler analysis frontend
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import io
 import hashlib
+import os
 from pathlib import Path
 import posixpath
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Any
 
 
@@ -26,6 +30,8 @@ MAX_CAPTURE = 8 * 1024 * 1024
 MAX_DIAGNOSTICS = 100000
 MAX_TRACE = 256
 MAX_RANGES = 16
+DEFAULT_WORKERS = 4
+PER_UNIT_TIMEOUT_SECONDS = float(os.environ.get("APPSEC_CLANG_UNIT_TIMEOUT_SECONDS", "90"))
 DIAGNOSTIC = re.compile(
     r"^(?P<path>.+?):(?P<line>\d+):(?P<column>\d+):\s+"
     r"(?P<severity>warning|error|note):\s+(?P<message>.*?)(?:\s+\[(?P<rule>[^\]]+)\])?$"
@@ -47,19 +53,82 @@ def _database(path: Path) -> list[dict[str, Any]]:
     return value
 
 
-def _run(argv: list[str], *, cwd: str | None = None) -> tuple[int, str, bool]:
-    # One merged pipe needs no selector/thread. Drain overflow without retaining it; the outer
-    # executor still owns process-tree time/memory limits. No application modules are in this image.
+def _terminate_process(process: Any) -> None:
+    pid = getattr(process, "pid", None)
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+            return
+        except OSError:
+            pass
+    kill = getattr(process, "kill", None)
+    if callable(kill):
+        try:
+            kill()
+        except OSError:
+            pass
+
+
+def _run(argv: list[str], *, cwd: str | None = None,
+         timeout: float | None = None) -> tuple[int, str, bool]:
+    # One merged pipe needs no selector/thread. Drain overflow without retaining it; a per-unit
+    # watchdog bounds pathological TUs while the outer executor still owns container limits.
+    effective_timeout = PER_UNIT_TIMEOUT_SECONDS if timeout is None else timeout
     output = bytearray()
     truncated = False
+    timed_out = threading.Event()
     with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT) as process:
-        while chunk := process.stdout.read(65536):
-            remaining = MAX_CAPTURE - len(output)
-            truncated |= len(chunk) > remaining
-            output.extend(chunk[:remaining])
-        code = process.wait()
-    return code, output.decode("utf-8", "replace"), truncated
+                          stderr=subprocess.STDOUT, start_new_session=True) as process:
+        def _on_timeout() -> None:
+            timed_out.set()
+            _terminate_process(process)
+
+        timer = (threading.Timer(effective_timeout, _on_timeout)
+                 if effective_timeout is not None and effective_timeout > 0 else None)
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
+        try:
+            assert process.stdout is not None
+            while chunk := process.stdout.read(65536):
+                remaining = MAX_CAPTURE - len(output)
+                truncated |= len(chunk) > remaining
+                output.extend(chunk[:remaining])
+            code = process.wait()
+        finally:
+            if timer is not None:
+                timer.cancel()
+    text = output.decode("utf-8", "replace")
+    if timed_out.is_set():
+        return 124, f"{text}\nfatal error: analysis timed out after {effective_timeout:g}s\n", truncated
+    return code, text, truncated
+
+
+def _write_output(output_path: Path | None, engine: str, diagnostics: Diagnostics,
+                  units: list[dict[str, Any]], truncated: bool) -> None:
+    if output_path is None:
+        return
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{output_path.name}.", dir=str(output_path.parent))
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({
+                "schema": SCHEMA,
+                "engine": engine,
+                "diagnostics": diagnostics,
+                "units": units,
+                "truncated": truncated,
+            }, handle, sort_keys=True)
+        os.replace(temp_path, output_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def _worker_count(total_units: int) -> int:
+    configured = int(os.environ.get("APPSEC_CLANG_WORKERS", str(DEFAULT_WORKERS)))
+    return max(1, min(configured, os.cpu_count() or DEFAULT_WORKERS, total_units))
 
 
 class Diagnostics(list):
@@ -139,27 +208,68 @@ def _unit(row: dict[str, Any], code: int, output: str) -> dict[str, Any]:
             "exit_code": code, "message": failure[:512] if code else ""}
 
 
-def tidy(database: Path, checks: str, units: list[dict[str, Any]], *,
-         max_diagnostics: int = MAX_DIAGNOSTICS) -> tuple[list[dict[str, Any]], bool, int]:
-    rows = _database(database)
+def _merge_completed(completed: dict[int, tuple[dict[str, Any], Diagnostics, bool, int]],
+                     max_diagnostics: int) -> tuple[Diagnostics, list[dict[str, Any]], bool, int]:
     diagnostics = Diagnostics(max_diagnostics)
+    ordered_units: list[dict[str, Any]] = []
     truncated = False
     exit_code = 0
+    for index in sorted(completed):
+        unit, local_diags, limited, code = completed[index]
+        ordered_units.append(unit)
+        truncated = truncated or limited or local_diags.truncated
+        for record in local_diags:
+            diagnostics.add(record)
+        exit_code = exit_code or code
+    return diagnostics, ordered_units, truncated or diagnostics.truncated, exit_code
+
+
+def tidy(database: Path, checks: str, units: list[dict[str, Any]], *,
+         max_diagnostics: int = MAX_DIAGNOSTICS,
+         output_path: Path | None = None) -> tuple[list[dict[str, Any]], bool, int]:
+    rows = _database(database)
+    if not rows:
+        diagnostics = Diagnostics(max_diagnostics)
+        _write_output(output_path, "clang-tidy", diagnostics, units, False)
+        return diagnostics, False, 0
     # clang-tidy otherwise loads every command for the same file from the full database.
     with tempfile.TemporaryDirectory(dir=database.parent) as selected:
-        for row in rows:
+        def _run_one(index: int, row: dict[str, Any]) -> tuple[int, dict[str, Any], Diagnostics, bool, int]:
+            unit_dir = Path(selected) / f"{index:04d}"
+            unit_dir.mkdir(parents=True, exist_ok=True)
             command = {key: row[key] for key in ("directory", "file", "arguments")}
-            (Path(selected) / "compile_commands.json").write_text(json.dumps([command]), encoding="utf-8")
-            code, output, limited = _run(["clang-tidy-18", "-p", selected,
-                                          f"--checks=-*,{checks}", '--config={"InheritParentConfig":false}', "--quiet",
-                                          "--extra-arg=-fdiagnostics-parseable-fixits", row["file"]],
-                                         cwd=row["directory"])
-            units.append(_unit(row, code, output))
-            exit_code = exit_code or code
-            truncated = truncated or limited
+            (unit_dir / "compile_commands.json").write_text(json.dumps([command]), encoding="utf-8")
+            code, output, limited = _run(
+                ["clang-tidy-18", "-p", str(unit_dir),
+                 f"--checks=-*,{checks}", '--config={"InheritParentConfig":false}', "--quiet",
+                 "--extra-arg=-fdiagnostics-parseable-fixits", row["file"]],
+                cwd=row["directory"],
+            )
+            local_diags = Diagnostics(max_diagnostics)
             _text_diagnostics(output, engine="clang-tidy", default_rule="clang-tidy-driver",
-                              values=diagnostics, cwd=row["directory"])
-    return diagnostics, truncated or diagnostics.truncated, exit_code
+                              values=local_diags, cwd=row["directory"])
+            return index, _unit(row, code, output), local_diags, limited, code
+
+        completed: dict[int, tuple[dict[str, Any], Diagnostics, bool, int]] = {}
+        workers = _worker_count(len(rows))
+        if workers == 1:
+            for idx, row in enumerate(rows):
+                _, unit, local_diags, limited, code = _run_one(idx, row)
+                completed[idx] = (unit, local_diags, limited, code)
+                snap_diags, snap_units, snap_trunc, _ = _merge_completed(completed, max_diagnostics)
+                _write_output(output_path, "clang-tidy", snap_diags, snap_units, snap_trunc)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_run_one, idx, row) for idx, row in enumerate(rows)]
+                for future in as_completed(futures):
+                    idx, unit, local_diags, limited, code = future.result()
+                    completed[idx] = (unit, local_diags, limited, code)
+                    snap_diags, snap_units, snap_trunc, _ = _merge_completed(completed, max_diagnostics)
+                    _write_output(output_path, "clang-tidy", snap_diags, snap_units, snap_trunc)
+    diagnostics, ordered_units, truncated, exit_code = _merge_completed(completed, max_diagnostics)
+    units.extend(ordered_units)
+    _write_output(output_path, "clang-tidy", diagnostics, units, truncated)
+    return diagnostics, truncated, exit_code
 
 
 def _plist_diagnostics(path: Path, values: Diagnostics | None = None, *, cwd: str | None = None) -> Diagnostics:
@@ -267,31 +377,52 @@ def _plist_diagnostics(path: Path, values: Diagnostics | None = None, *, cwd: st
 
 
 def analyze(database: Path, checkers: str, units: list[dict[str, Any]], *,
-            max_diagnostics: int = MAX_DIAGNOSTICS) -> tuple[list[dict[str, Any]], bool, int]:
+            max_diagnostics: int = MAX_DIAGNOSTICS,
+            output_path: Path | None = None) -> tuple[list[dict[str, Any]], bool, int]:
     rows = _database(database)
-    diagnostics = Diagnostics(max_diagnostics)
-    truncated = False
-    exit_code = 0
+    if not rows:
+        diagnostics = Diagnostics(max_diagnostics)
+        _write_output(output_path, "clang-static-analyzer", diagnostics, units, False)
+        return diagnostics, False, 0
     with tempfile.TemporaryDirectory(dir=database.parent) as temporary:
-        for index, row in enumerate(rows):
-            output_path = Path(temporary) / f"{index:04d}.plist"
+        def _run_one(index: int, row: dict[str, Any]) -> tuple[int, dict[str, Any], Diagnostics, bool, int]:
+            plist_path = Path(temporary) / f"{index:04d}.plist"
             arguments = [str(value) for value in row["arguments"]]
             arguments[0] = "clang++-18" if Path(row["file"]).suffix.lower() in {
                 ".cc", ".cpp", ".cxx", ".c++", ".mm",
             } else "clang-18"
             arguments += ["--analyze", "-Xanalyzer", f"-analyzer-checker={checkers}",
-                          "-Xanalyzer", "-analyzer-output=plist-multi-file", "-o", str(output_path)]
+                          "-Xanalyzer", "-analyzer-output=plist-multi-file", "-o", str(plist_path)]
             code, output, limited = _run(arguments, cwd=row["directory"])
-            units.append(_unit(row, code, output))
-            exit_code = exit_code or code
-            truncated = truncated or limited
-            before = diagnostics.reported_count
-            _plist_diagnostics(output_path, diagnostics, cwd=row["directory"])
-            if diagnostics.reported_count == before:
+            local_diags = Diagnostics(max_diagnostics)
+            _plist_diagnostics(plist_path, local_diags, cwd=row["directory"])
+            if local_diags.reported_count == 0:
                 _text_diagnostics(output, engine="clang-static-analyzer",
-                                  default_rule="clang-static-analyzer-driver", values=diagnostics, cwd=row["directory"])
-            output_path.unlink(missing_ok=True)
-    return diagnostics, truncated or diagnostics.truncated, exit_code
+                                  default_rule="clang-static-analyzer-driver",
+                                  values=local_diags, cwd=row["directory"])
+            plist_path.unlink(missing_ok=True)
+            return index, _unit(row, code, output), local_diags, limited, code
+
+        completed: dict[int, tuple[dict[str, Any], Diagnostics, bool, int]] = {}
+        workers = _worker_count(len(rows))
+        if workers == 1:
+            for idx, row in enumerate(rows):
+                _, unit, local_diags, limited, code = _run_one(idx, row)
+                completed[idx] = (unit, local_diags, limited, code)
+                snap_diags, snap_units, snap_trunc, _ = _merge_completed(completed, max_diagnostics)
+                _write_output(output_path, "clang-static-analyzer", snap_diags, snap_units, snap_trunc)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_run_one, idx, row) for idx, row in enumerate(rows)]
+                for future in as_completed(futures):
+                    idx, unit, local_diags, limited, code = future.result()
+                    completed[idx] = (unit, local_diags, limited, code)
+                    snap_diags, snap_units, snap_trunc, _ = _merge_completed(completed, max_diagnostics)
+                    _write_output(output_path, "clang-static-analyzer", snap_diags, snap_units, snap_trunc)
+    diagnostics, ordered_units, truncated, exit_code = _merge_completed(completed, max_diagnostics)
+    units.extend(ordered_units)
+    _write_output(output_path, "clang-static-analyzer", diagnostics, units, truncated)
+    return diagnostics, truncated, exit_code
 
 
 def main(argv: list[str]) -> int:
@@ -306,19 +437,20 @@ def main(argv: list[str]) -> int:
     maximum_diagnostics = int(maximum)
     if not 1 <= maximum_diagnostics <= MAX_DIAGNOSTICS:
         raise ValueError("invalid diagnostic bound")
+    output = Path(output_name)
     units: list[dict[str, Any]] = []
-    diagnostics, capture_truncated, exit_code = (tidy(Path(database_name), selection, units,
-                                                      max_diagnostics=maximum_diagnostics)
-                                                  if action == "tidy"
-                                                  else analyze(Path(database_name), selection, units,
-                                                               max_diagnostics=maximum_diagnostics))
-    Path(output_name).write_text(json.dumps({
-        "schema": SCHEMA,
-        "engine": "clang-tidy" if action == "tidy" else "clang-static-analyzer",
-        "diagnostics": diagnostics,
-        "units": units,
-        "truncated": capture_truncated,
-    }, sort_keys=True), encoding="utf-8")
+    diagnostics, capture_truncated, exit_code = (
+        tidy(Path(database_name), selection, units, max_diagnostics=maximum_diagnostics, output_path=output)
+        if action == "tidy"
+        else analyze(Path(database_name), selection, units, max_diagnostics=maximum_diagnostics, output_path=output)
+    )
+    _write_output(
+        output,
+        "clang-tidy" if action == "tidy" else "clang-static-analyzer",
+        diagnostics,
+        units,
+        capture_truncated,
+    )
     return exit_code
 
 
