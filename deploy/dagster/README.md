@@ -71,7 +71,7 @@ daemon. The repository does not provision the host units automatically.
 Every slice has `MemorySwapMax=0`. The native daemon's `cgroup-parent` defaults to the actions
 slice; Docker and containerd service drop-ins place their processes in the engine slice.
 Compose places all five services in the services slice. Their individual CPU/RAM/PID limits
-are code location 4/5 GiB/2048, PostgreSQL 1/1 GiB/1024, result cache 0.5/512 MiB/256, webserver
+are code location 4/8 GiB/2048, PostgreSQL 1/1 GiB/1024, result cache 0.5/512 MiB/256, webserver
 0.5/1 GiB/512 and daemon 0.5/1 GiB/512. Each container's memory-plus-swap limit equals its memory limit.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
