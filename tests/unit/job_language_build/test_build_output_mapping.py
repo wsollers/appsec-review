@@ -542,9 +542,19 @@ def test_meson_compile_commands_correlation_succeeds_and_handles_missing_db_on_s
                 "-c",
             ],
         ),
-        _chdir(2, "/workspace/build"),
         _exec(
-            3,
+            2,
+            "/usr/bin/clang++",
+            [
+                "clang++",
+                "/workspace/.appsec-review-build-scratch.l6moQc/tmpjt8bc2li/testfile.cpp",
+                "-o",
+                "/workspace/.appsec-review-build-scratch.l6moQc/tmpjt8bc2li/output.exe",
+            ],
+        ),
+        _chdir(3, "/workspace/build"),
+        _exec(
+            4,
             "/usr/bin/clang",
             [
                 "clang",
@@ -574,7 +584,7 @@ def test_meson_compile_commands_correlation_succeeds_and_handles_missing_db_on_s
     assert gaps_ok == []
     published_ok = json.loads((run_ok / db_ok["path"]).read_text(encoding="utf-8"))
     assert published_ok["declared_compile_database"] is not None
-    assert published_ok["excluded_bookkeeping"]["counts"] == {"meson-configure-probe": 1}
+    assert published_ok["excluded_bookkeeping"]["counts"] == {"meson-configure-probe": 2}
     projected = native_components.compile_commands(published_ok)
     assert len(projected) == 1 and projected[0]["file"] == "/workspace/common/combat.c"
 

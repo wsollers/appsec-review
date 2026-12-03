@@ -543,18 +543,66 @@ def test_collector_records_disabled_signature_policy_as_not_enforced(tmp_path):
         assert record["provenance"]["image_signature"] == "not-enforced"
 
 
-@pytest.mark.parametrize("enforced", [True, False], ids=["enforced", "not-enforced"])
-def test_collector_refuses_derived_image_rather_than_claim_its_signature(tmp_path, enforced):
-    # The executor verifies only a derived image's base; no record may present that as the
-    # derived digest's own signature, so step 1 refuses before any Docker call or verification.
-    derived = BuildProfile("cpp", "appsec-review/buildenv-cpp:derived", IMAGE, "10001:10001",
-                           derived_from_image_id=OTHER_IMAGE)
+@pytest.mark.parametrize(
+    ("enforced", "expected_signature"),
+    [(True, "base-verified"), (False, "not-enforced")],
+    ids=["enforced", "not-enforced"],
+)
+def test_collector_probes_derived_image_after_verifying_base_image_signature(
+    tmp_path, enforced, expected_signature
+):
+    derived = BuildProfile(
+        "cpp",
+        "appsec-review/buildenv-cpp:derived",
+        IMAGE,
+        "10001:10001",
+        derived_from_image_id=OTHER_IMAGE,
+    )
     engine = Engine(CPP)
     verifier = Verifier(enforced=enforced)
-    with pytest.raises(cp.CompilerProfileError, match="derived image cpp is not supported"):
-        cp.collect_compiler_profiles(derived, scratch=tmp_path, runner=engine, image_verifier=verifier)
-    assert engine.calls == [] and verifier.calls == []
+    result = cp.collect_compiler_profiles(
+        derived, scratch=tmp_path, runner=engine, image_verifier=verifier
+    )
+    assert verifier.calls == [(OTHER_IMAGE, "base of appsec-review/buildenv-cpp:derived")]
+    assert [call[:3] for call in engine.calls] == [
+        ("docker", "image", "inspect"),
+        ("docker", "run", "--rm"),
+        ("docker", "rm", "--force"),
+    ]
+    for record in result["images"][IMAGE].values():
+        assert record["provenance"] == {
+            "origin": cp.ORIGIN,
+            "collector_version": cp.COLLECTOR_VERSION,
+            "image_identity": "docker-image-id/1",
+            "image_signature": expected_signature,
+            "derived_from_image_id": OTHER_IMAGE,
+        }
     assert list(tmp_path.iterdir()) == []
+
+
+def test_derived_profile_validation_rejects_untruthful_signature_and_bad_base_digest():
+    transcript = cp.parse_probe_transcript(CPP.encode())
+    records = cp.build_profile_records(
+        transcript,
+        image_digest=IMAGE,
+        executables=_executables(transcript.copies),
+        transcript_sha256=hashlib.sha256(CPP.encode()).hexdigest(),
+        image_signature="base-verified",
+        derived_from_image_id=OTHER_IMAGE,
+    )
+    cp.profile_set(IMAGE, records)
+    bad_sig = copy.deepcopy(records["clang"])
+    bad_sig["provenance"]["image_signature"] = "verified"
+    with pytest.raises(cp.CompilerProfileError, match="profile provenance is invalid"):
+        cp.validate_profile(bad_sig)
+    same_base = copy.deepcopy(records["clang"])
+    same_base["provenance"]["derived_from_image_id"] = IMAGE
+    with pytest.raises(cp.CompilerProfileError, match="profile provenance is invalid"):
+        cp.profile_set(IMAGE, {"clang": same_base})
+    non_derived_base_verified = copy.deepcopy(records["clang"])
+    del non_derived_base_verified["provenance"]["derived_from_image_id"]
+    with pytest.raises(cp.CompilerProfileError, match="profile provenance is invalid"):
+        cp.validate_profile(non_derived_base_verified)
 
 
 def test_collector_refuses_verifier_without_declared_enforcement_before_any_docker_call(tmp_path):

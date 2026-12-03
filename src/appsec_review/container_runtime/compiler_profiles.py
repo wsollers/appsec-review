@@ -61,7 +61,7 @@ MAX_RUST_TARGETS = 256
 MAX_EXECUTABLE_BYTES = 1 << 30
 PROBE_TIMEOUT_SECONDS = 120
 IMAGE_IDENTITY = "docker-image-id/1"
-IMAGE_SIGNATURE_OUTCOMES = ("not-enforced", "verified")
+IMAGE_SIGNATURE_OUTCOMES = ("not-enforced", "verified", "base-verified")
 # ELF machine -> (target_axes ISA, ELF class); only hosts our builder images run on.
 _ELF_MACHINES = {3: ("x86", "elf32"), 62: ("x86_64", "elf64"), 183: ("arm64", "elf64")}
 _ELF_TYPES = {2: "exec", 3: "dyn"}
@@ -355,11 +355,14 @@ def _go_facts(transcript: ProbeTranscript) -> tuple[str, str, str, dict[str, Any
 
 def build_profile_records(transcript: ProbeTranscript, *, image_digest: str,
                           executables: Mapping[str, Mapping[str, Any]], transcript_sha256: str,
-                          image_signature: str) -> dict[str, dict[str, Any]]:
+                          image_signature: str,
+                          derived_from_image_id: str | None = None) -> dict[str, dict[str, Any]]:
     """Build one validated ``/3`` record per driver the image ships.
 
     ``executables`` maps each driver to the ``{"sha256", "format"}`` facts from
     :func:`hash_copied_executables`; ``image_signature`` is the configured signing outcome.
+    When ``derived_from_image_id`` is set, ``provenance`` records the verified/configured base
+    image digest alongside ``image_signature`` (``"base-verified"`` or ``"not-enforced"``).
     """
     records: dict[str, dict[str, Any]] = {}
     machines = {(facts["format"]["class"], facts["format"]["machine"])
@@ -410,8 +413,12 @@ def build_profile_records(transcript: ProbeTranscript, *, image_digest: str,
                                   "sha256": _sha256("\n".join(transcript.probes[key][1]).encode())}
                             for key in PROBE_KEYS[driver]},
             },
-            "provenance": {"origin": ORIGIN, "collector_version": COLLECTOR_VERSION,
-                           "image_identity": IMAGE_IDENTITY, "image_signature": image_signature},
+            "provenance": {
+                "origin": ORIGIN, "collector_version": COLLECTOR_VERSION,
+                "image_identity": IMAGE_IDENTITY, "image_signature": image_signature,
+                **({"derived_from_image_id": derived_from_image_id}
+                   if derived_from_image_id is not None else {}),
+            },
         }
         validate_profile(record)
         records[driver] = record
@@ -553,11 +560,22 @@ def validate_profile(record: Any) -> None:
         _fail("profile image environment is invalid")
     _check_probe(record)
     provenance = record["provenance"]
-    if (not isinstance(provenance, dict)
-            or set(provenance) != {"origin", "collector_version", "image_identity", "image_signature"}
+    base_keys = {"origin", "collector_version", "image_identity", "image_signature"}
+    if not isinstance(provenance, dict):
+        _fail("profile provenance is invalid")
+    if "derived_from_image_id" in provenance:
+        allowed_signatures = {"not-enforced", "base-verified"}
+        expected_keys = base_keys | {"derived_from_image_id"}
+        base_digest = provenance["derived_from_image_id"]
+        if not _text(base_digest, _IMAGE_DIGEST) or base_digest == record["image_digest"]:
+            _fail("profile provenance is invalid")
+    else:
+        allowed_signatures = {"not-enforced", "verified"}
+        expected_keys = base_keys
+    if (set(provenance) != expected_keys
             or provenance["origin"] != ORIGIN or provenance["collector_version"] != COLLECTOR_VERSION
             or provenance["image_identity"] != IMAGE_IDENTITY
-            or provenance["image_signature"] not in IMAGE_SIGNATURE_OUTCOMES):
+            or provenance["image_signature"] not in allowed_signatures):
         _fail("profile provenance is invalid")
 
 
@@ -571,7 +589,9 @@ def profile_set(image_digest: str, records: Mapping[str, dict[str, Any]]) -> dic
         validate_profile(record)
         if record["driver"] != driver or record["image_digest"] != image_digest:
             _fail("profile set entry does not match its image or driver key")
-    if len({record["provenance"]["image_signature"] for record in records.values()}) > 1:
+    if len({(record["provenance"]["image_signature"],
+             record["provenance"].get("derived_from_image_id"))
+            for record in records.values()}) > 1:
         _fail("profile set entry mixes image signature outcomes")
     # Same image-level invariant as collection: every copied executable shares one class/machine.
     # This constrains the executables only, never the targets they compile for.
@@ -687,11 +707,13 @@ def _reconcile_container(name: str, runner: Runner, output: Path) -> None:
         raise CompilerProfileCleanupError(unconfirmed)
 
 
-def _signature_outcome(verifier: Any) -> str:
+def _signature_outcome(verifier: Any, *, derived: bool = False) -> str:
     enforced = getattr(verifier, "enforced", None)
     if type(enforced) is not bool:
         raise CompilerProfileError("compiler probe: image verifier does not declare whether it enforces")
-    return "verified" if enforced else "not-enforced"
+    if not enforced:
+        return "not-enforced"
+    return "base-verified" if derived else "verified"
 
 
 def collect_compiler_profiles(profile: BuildProfile, *, scratch: Path, runner: Runner | None = None,
@@ -705,16 +727,14 @@ def collect_compiler_profiles(profile: BuildProfile, *, scratch: Path, runner: R
     """
     if type(timeout_seconds) is not int or not 0 < timeout_seconds <= 3600:
         raise ValueError("compiler probe timeout must be a bounded positive integer")
-    # The executor verifies a derived image's base, not the derived digest itself, and a record has
-    # no field for that base or its recipe. Step 1 refuses rather than overstate either.
-    if profile.derived_from_image_id is not None:
-        raise CompilerProfileError(
-            f"compiler probe: derived image {profile.name} is not supported; only its base "
-            "would be signature-checked and the record cannot state that")
+    derived_base = profile.derived_from_image_id
+    if derived_base is not None and (not _text(derived_base, _IMAGE_DIGEST) or derived_base == profile.image_id):
+        raise CompilerProfileError(f"compiler probe: derived image {profile.name} has an invalid base digest")
     runner = runner or _run
     verifier = image_verifier if image_verifier is not None else default_image_verifier()
-    image_signature = _signature_outcome(verifier)
-    # Identity is always checked, and the configured signature policy applied, before any run.
+    image_signature = _signature_outcome(verifier, derived=derived_base is not None)
+    # Identity is always checked, and the configured signature policy applied (against the base
+    # image digest when probing an ephemeral derived overlay), before any container run.
     BuildContainerExecutor(profile, timeout_seconds=timeout_seconds, output_bytes=MAX_TRANSCRIPT_BYTES,
                            runner=runner, network="none", image_verifier=verifier).resolve()
     root = scratch.resolve(strict=True)
@@ -746,7 +766,8 @@ def collect_compiler_profiles(profile: BuildProfile, *, scratch: Path, runner: R
         executables = hash_copied_executables(output, transcript.copies)
         records = build_profile_records(transcript, image_digest=profile.image_id,
                                         executables=executables, transcript_sha256=_sha256(stdout),
-                                        image_signature=image_signature)
+                                        image_signature=image_signature,
+                                        derived_from_image_id=derived_base)
         return profile_set(profile.image_id, records)
     finally:
         if reconciled or not started:

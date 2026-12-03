@@ -9,7 +9,7 @@ from pathlib import Path
 from appsec_review.config import BuildCaptureConfig
 from appsec_review.container_runtime import BuildProfile, CaptureScope, verify_capture_record
 from appsec_review.container_runtime.capture_files import (
-    CaptureRoots, build_file_inventory, resolve_file_events, snapshot_response_files,
+    CaptureRoots, build_file_inventory, process_directories, resolve_file_events, snapshot_response_files,
 )
 from tests.capture_fakes import SYNTHETIC_SECRET, simulated_executor
 
@@ -263,3 +263,49 @@ def test_captured_build_records_verified_inventory_and_sanitized_response_files(
         encoding="utf-8")
     assert SYNTHETIC_SECRET not in "".join(
         path.read_text(encoding="utf-8", errors="replace") for path in capture.rglob("*") if path.is_file())
+
+
+def test_vfork_exit_timestamp_inversion_and_clock_step_preserve_parent_cwd_lineage() -> None:
+    # Reproduces posix_spawn/vfork where child execve + openat complete before the suspended
+    # parent's vfork return timestamp, plus multi-chdir parents and PID reuse across process_exit.
+    events = [
+        {"ordinal": 1, "timestamp_ns": 1_000, "kind": "directory_change", "pid": 100, "tid": 100,
+         "path": "/workspace/build", "result": 0},
+        # Wrapper pid=101 forked from ninja pid=100 in /workspace/build
+        {"ordinal": 2, "timestamp_ns": 1_010, "kind": "process_fork", "pid": 100, "tid": 100,
+         "child_pid": 101, "result": 101},
+        # Wrapper spawns clang pid=102 via vfork: parent's process_fork return is recorded at ts=2_050
+        # AFTER child pid=102's process_exec (ts=2_000) and file_open (ts=2_010)!
+        {"ordinal": 10, "timestamp_ns": 2_050, "kind": "process_fork", "pid": 101, "tid": 101,
+         "child_pid": 102, "result": 102},
+        {"ordinal": 20, "timestamp_ns": 2_000, "kind": "process_exec", "pid": 102, "tid": 102,
+         "executable": "/usr/bin/clang", "argv": ["clang", "-c", "../server/actiontools.c"], "result": 0},
+        {"ordinal": 21, "timestamp_ns": 2_010, "kind": "file_open", "pid": 102, "tid": 102,
+         "path": "../server/actiontools.c", "access": "read", "result": 3},
+        {"ordinal": 22, "timestamp_ns": 2_020, "kind": "directory_change", "pid": 102, "tid": 102,
+         "path": "sub", "result": 0},
+        {"ordinal": 23, "timestamp_ns": 2_025, "kind": "process_exec", "pid": 102, "tid": 102,
+         "executable": "/usr/lib/llvm-18/bin/clang", "argv": ["clang", "-cc1"], "result": 0},
+        {"ordinal": 24, "timestamp_ns": 2_030, "kind": "process_exit", "pid": 102, "tid": 102, "result": 0},
+        # Parent later chdirs to /workspace/other (and experiences a backward clock step on ordinal 11)
+        # then reuses pid=102 for a second child.
+        {"ordinal": 11, "timestamp_ns": 1_990, "kind": "directory_change", "pid": 101, "tid": 101,
+         "path": "/workspace/other", "result": 0},
+        {"ordinal": 12, "timestamp_ns": 2_100, "kind": "process_fork", "pid": 101, "tid": 101,
+         "child_pid": 102, "result": 102},
+        {"ordinal": 30, "timestamp_ns": 2_080, "kind": "process_exec", "pid": 102, "tid": 102,
+         "executable": "/usr/bin/clang", "argv": ["clang", "-c", "second.c"], "result": 0},
+        {"ordinal": 31, "timestamp_ns": 2_090, "kind": "file_open", "pid": 102, "tid": 102,
+         "path": "second.c", "access": "read", "result": 3},
+    ]
+    exec_dirs = process_directories(events, "/workspace")
+    assert exec_dirs[(102, 20)] == "/workspace/build"
+    assert exec_dirs[(102, 23)] == "/workspace/build/sub"
+    assert exec_dirs[(102, 30)] == "/workspace/other"
+
+    resolved, skipped = resolve_file_events(events, "/workspace")
+    assert skipped == {"redacted": 0, "truncated": 0}
+    assert [(ev.ordinal, ev.path) for ev in resolved] == [
+        (21, "/workspace/server/actiontools.c"),
+        (31, "/workspace/other/second.c"),
+    ]
