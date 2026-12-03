@@ -11,6 +11,7 @@ timeout_seconds = 900
 retries = 3
 
 [jobs.job_post_build_security_assessment.settings.model]
+enabled = true
 provider = "copilot-sdk"
 model = "claude-sonnet-5.5"
 reasoning = "high"

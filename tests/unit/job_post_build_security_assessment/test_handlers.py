@@ -556,7 +556,12 @@ def test_handler_executes_native_family_na_and_blocked_cases_and_reuses_shards(t
         first = job.handler(ctx1)
     assert first["status"] == "COMPLETED_WITH_GAPS"
     outputs1 = first["outputs"]
-    assert outputs1["publication.publish_handoff"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert outputs1["publication.publish_handoff"]["terminal_status"] == "SUCCEEDED"
+    assert outputs1["publication.publish_handoff"]["gaps"] == []
+    summary1 = json.loads(
+        (run_root / outputs1["publication.publish_handoff"]["artifact"]["path"]).read_text(encoding="utf-8")
+    )
+    assert any("cataloged artifact unavailable: missing.o" in g for g in summary1["gaps"])
     assert outputs1["provenance.native_units"]["projects"]["unit-na"]["terminal_status"] == "NOT_APPLICABLE"
     assert outputs1["inspection.native_units"]["projects"]["unit-na"]["terminal_status"] == "NOT_APPLICABLE"
     assert outputs1["deterministic.native_units"]["projects"]["unit-na"]["terminal_status"] == "NOT_APPLICABLE"

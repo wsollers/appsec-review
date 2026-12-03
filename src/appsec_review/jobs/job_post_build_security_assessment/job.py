@@ -264,8 +264,38 @@ def _parse_capture_envp(payload: Mapping[str, Any]) -> dict[str, str] | None:
     return None
 
 
+_MAX_CAPTURE_EVENTS_BYTES = 4 * 1024 * 1024 * 1024
+_MAX_CAPTURE_EVENT_LINE_BYTES = 8 * 1024 * 1024
+_MAX_CAPTURE_TELEMETRY_ENTRIES = 262_144
+
+
+def _wanted_capture_ordinals(rows: list[Mapping[str, Any]]) -> set[tuple[str, int]]:
+    wanted: set[tuple[str, int]] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        parent_cmd_id = str(row.get("parent_command_id") or "")
+        if not parent_cmd_id:
+            continue
+        evidence = row.get("evidence") if isinstance(row.get("evidence"), Mapping) else {}
+        proc_exec_ev = evidence.get("process_exec") if isinstance(evidence.get("process_exec"), Mapping) else {}
+        ordinals = (
+            proc_exec_ev.get("event_ordinals")
+            if isinstance(proc_exec_ev.get("event_ordinals"), list)
+            else evidence.get("event_ordinals")
+            if isinstance(evidence.get("event_ordinals"), list)
+            else []
+        )
+        if ordinals and isinstance(ordinals[0], int):
+            wanted.add((parent_cmd_id, int(ordinals[0])))
+    return wanted
+
+
 def _load_capture_telemetry(
-    run_root: Path, build_receipt: Mapping[str, Any],
+    run_root: Path,
+    build_receipt: Mapping[str, Any],
+    *,
+    wanted_ordinals: set[tuple[str, int]] | None = None,
 ) -> tuple[dict[str, Mapping[str, Any]], dict[tuple[str, int], dict[str, Any]]]:
     commands_by_id: dict[str, Mapping[str, Any]] = {}
     telemetry: dict[tuple[str, int], dict[str, Any]] = {}
@@ -283,19 +313,23 @@ def _load_capture_telemetry(
         events_meta = capture.get("events") if isinstance(capture, Mapping) else None
         if not cmd_id or not isinstance(events_meta, Mapping) or not isinstance(events_meta.get("path"), str):
             continue
+        if wanted_ordinals is not None and not any(wanted_cmd == cmd_id for wanted_cmd, _ in wanted_ordinals):
+            continue
         try:
             events_path = (run_root / events_meta["path"]).resolve()
             if (
                 resolved_run_root not in events_path.parents
                 or not events_path.is_file()
                 or events_path.is_symlink()
-                or events_path.stat().st_size > 64 * 1024 * 1024
+                or events_path.stat().st_size > _MAX_CAPTURE_EVENTS_BYTES
                 or file_sha256(events_path) != events_meta.get("sha256")
             ):
                 continue
             active: dict[tuple[Any, Any], int] = {}
-            with events_path.open("r", encoding="utf-8") as stream:
+            with events_path.open("r", encoding="utf-8", errors="replace") as stream:
                 for line in stream:
+                    if len(line) > _MAX_CAPTURE_EVENT_LINE_BYTES:
+                        continue
                     if '"process_exec"' not in line and '"process_exit"' not in line:
                         continue
                     ev = json.loads(line)
@@ -312,6 +346,11 @@ def _load_capture_telemetry(
                     )
                     if ev_type == "process_exec" and exec_ok and isinstance(ev.get("ordinal"), int):
                         ordinal = int(ev["ordinal"])
+                        if wanted_ordinals is not None and (cmd_id, ordinal) not in wanted_ordinals:
+                            active.pop((ev.get("pid"), ev.get("tid")), None)
+                            continue
+                        if wanted_ordinals is None and len(telemetry) >= _MAX_CAPTURE_TELEMETRY_ENTRIES:
+                            continue
                         start_ts = _ns_to_iso(
                             ev.get("timestamp_ns") if ev.get("timestamp_ns") is not None else ev.get("timestamp")
                         )
@@ -321,6 +360,8 @@ def _load_capture_telemetry(
                             "exit_status": None,
                             "environment": _parse_capture_envp(payload),
                         }
+                        if len(active) >= _MAX_CAPTURE_TELEMETRY_ENTRIES:
+                            active.pop(next(iter(active)), None)
                         active[(ev.get("pid"), ev.get("tid"))] = ordinal
                     elif ev_type == "process_exit":
                         exec_ordinal = active.pop((ev.get("pid"), ev.get("tid")), None)
@@ -395,6 +436,8 @@ def family_build_cases(language: Mapping[str, Any], run_root: Path) -> dict[str,
     for receipt in language.get("receipts", ()):
         family = str(receipt.get("family") or receipt.get("source_family") or "")
         database = receipt.get("native_compile_database")
+        if receipt.get("terminal_status") in {"SKIPPED_NA", "SKIPPED_POLICY"}:
+            continue
         # Products-exist question. Provenance gaps do not remove admitted binaries from inspection.
         if (not build_succeeded(receipt) or receipt.get("terminal_status") not in {
                 "SUCCEEDED", "COMPLETED_WITH_GAPS"} or family in {"", "native"} or
@@ -506,8 +549,42 @@ def _validate_config(context, _result) -> None:
     parse_post_build_bounds(settings.get("bounds"))
 
 
+def _safe_inference_json_bytes(budget_bytes: int) -> int:
+    if budget_bytes < 12_288:
+        return max(0, budget_bytes)
+    return min((budget_bytes * 5) // 16, 1_000_000)
+
+
+def _resolve_producing_action(
+    producers: list[dict[str, Any]],
+    *,
+    ordered_capture: bool,
+    action_exec_keys: Mapping[str, tuple[str, int | None]] | None = None,
+) -> dict[str, Any] | None:
+    if not producers:
+        return None
+    if len(producers) == 1:
+        return producers[0]
+    if ordered_capture:
+        candidates = [item for item in producers if item.get("exit_status") in {None, 0}] or producers
+        if len(candidates) >= 2 and action_exec_keys is not None:
+            prev_key = action_exec_keys.get(str(candidates[-2].get("build_action_id")), ("", None))
+            last_key = action_exec_keys.get(str(candidates[-1].get("build_action_id")), ("", None))
+            if prev_key[0] and prev_key[1] is not None and prev_key == last_key:
+                return None
+        return candidates[-1]
+    if len({(item.get("argv_sha256"), item.get("working_directory")) for item in producers}) == 1:
+        return producers[-1]
+    if (
+        all(isinstance(item.get("start"), str) and item["start"] for item in producers)
+        and len({str(item["start"]) for item in producers}) == len(producers)
+    ):
+        return sorted(producers, key=lambda item: str(item["start"]))[-1]
+    return None
+
+
 def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) -> tuple[dict[str, Any], bytes]:
-    target_bytes = min(budget_bytes, 40_000) if budget_bytes < 12_288 else min(budget_bytes // 3, 40_000)
+    target_bytes = _safe_inference_json_bytes(budget_bytes)
     raw_encoded = canonical_json(request)
     if len(raw_encoded) <= target_bytes:
         return dict(request), raw_encoded
@@ -540,7 +617,7 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
                 artifact_tables_omitted = True
         compact_records.append(entry)
 
-    classified = [a for a in raw_actions if a.get("classification") not in {None, "unknown"}]
+    classified = [a for a in raw_actions if a.get("classification") not in {None, "unknown", "codegen"}]
     chosen_actions = classified if classified else raw_actions
     action_details_omitted = len(chosen_actions) < len(raw_actions)
     compact_actions: list[dict[str, Any]] = []
@@ -763,10 +840,18 @@ def build_job(*, infer: Infer | None = None) -> Job:
         cases = {}
         catalogs = accepted["result"].get("outputs", {}).get("catalog.projects", {}).get("projects", {})
         for case_id, catalog in catalogs.items():
-            if catalog.get("terminal_status") in {"SUCCEEDED", "NOT_APPLICABLE"}:
+            status = catalog.get("terminal_status")
+            receipt_status = (
+                catalog["build_receipt"].get("terminal_status")
+                if isinstance(catalog.get("build_receipt"), Mapping)
+                else None
+            )
+            if status in {"SKIPPED_NA", "SKIPPED_POLICY"} or receipt_status in {"SKIPPED_NA", "SKIPPED_POLICY"}:
+                continue
+            if status in {"SUCCEEDED", "NOT_APPLICABLE"}:
                 cases[case_id] = dict(catalog)
             else:
-                cases[case_id] = {"terminal_status": catalog.get("terminal_status", "UNAVAILABLE"),
+                cases[case_id] = {"terminal_status": status or "UNAVAILABLE",
                                   "gaps": list(catalog.get("gaps", ())) or ["accepted build catalog is unavailable"]}
         # Every other family's accepted binaries (Go, Rust, .NET AOT, wheel extension members).
         # The C/C++ lane is downstream of job_language_build, so its accepted handoff exists in a
@@ -777,8 +862,12 @@ def build_job(*, infer: Infer | None = None) -> Job:
             language = load_accepted_language_build(unit.job.run_root)
             cases.update(family_build_cases(language, unit.job.run_root))
             load_gaps.extend(gap_text(gap) for gap in language.get("gaps", ()))
-            load_gaps.extend(gap_text(gap) for receipt in language.get("receipts", ())
-                             for gap in receipt.get("gaps", ()))
+            load_gaps.extend(
+                gap_text(gap)
+                for receipt in language.get("receipts", ())
+                if receipt.get("terminal_status") not in {"SKIPPED_NA", "SKIPPED_POLICY"}
+                for gap in receipt.get("gaps", ())
+            )
         else:
             load_gaps.append("accepted language-build handoff is unavailable; non-native family binaries "
                              "were not inspected")
@@ -851,12 +940,17 @@ def build_job(*, infer: Infer | None = None) -> Job:
             if generic_protected is None:
                 protected.mkdir(parents=True, exist_ok=True)
             action_entries: list[tuple[dict[str, Any], str, bool]] = []
+            action_exec_keys: dict[str, tuple[str, int | None]] = {}
             missing_action_env = False
             mapping = catalog.get("mapping", {})
             profile = str(catalog.get("profile") or mapping.get("build_system") or "unknown")
             build_execution = build_receipt if isinstance(build_receipt, Mapping) else {}
             commands_by_id, capture_telemetry = (
-                _load_capture_telemetry(unit.job.run_root, build_execution)
+                _load_capture_telemetry(
+                    unit.job.run_root,
+                    build_execution,
+                    wanted_ordinals=_wanted_capture_ordinals(rows),
+                )
                 if generic_protected is not None
                 else ({}, {})
             )
@@ -1028,6 +1122,8 @@ def build_job(*, infer: Infer | None = None) -> Job:
                     if match is not None:
                         resolved_outputs.add(match.relative_to(root).as_posix())
                 normalized["resolved_outputs"] = sorted(resolved_outputs)
+                first_ordinal = int(ordinals[0]) if ordinals and isinstance(ordinals[0], int) else None
+                action_exec_keys[action_id] = (parent_cmd_id, first_ordinal)
                 action_entries.append((
                     {**normalized, "command_fingerprint": command_fingerprint(normalized)},
                     parent_cmd_id,
@@ -1113,8 +1209,12 @@ def build_job(*, infer: Infer | None = None) -> Job:
             for artifact in artifacts:
                 artifact_path = (unit.job.run_root / artifact["run_path"]).relative_to(root).as_posix()
                 producers = by_output.get(artifact_path, [])
-                if len(producers) == 1:
-                    producer = producers[0]
+                producer = _resolve_producing_action(
+                    producers,
+                    ordered_capture=generic_protected is not None,
+                    action_exec_keys=action_exec_keys,
+                )
+                if producer is not None:
                     producer["linked_artifact_ids"] = sorted(set([*producer["linked_artifact_ids"], artifact["artifact_id"]]))
                     producer["output_hashes"][artifact["artifact_id"]] = artifact["sha256"]
                     related_artifacts.add(artifact["artifact_id"])
@@ -1147,7 +1247,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 return {**document, "artifact": _artifact(unit.job.run_root,
                         unit.unit_root / "binary-inspections.json", document),
                         "terminal_status": "NOT_APPLICABLE"}
-            records, gaps = [], list(provenance_value.get("gaps", ()))
+            records, gaps = [], []
             pinned_records: dict[str, Mapping[str, Any]] = {}
             pinned_path = _case_root(unit, case_id) / "analysis" / "binary" / "records.json"
             try:
@@ -1211,8 +1311,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                                           family=family)
             unknown = sum(item["status"] == "UNKNOWN" for item in checks)
             failed = sum(item["status"] == "FAIL" for item in checks)
-            gaps = list(dict.fromkeys([*provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
-                                      *( [f"{unknown} applicable deterministic checks remain unknown"] if unknown else [])]))
+            gaps = [f"{unknown} applicable deterministic checks remain unknown"] if unknown else []
             document = {"schema": "appsec-review/build-security-deterministic-results/1",
                         "case_id": _display(case_id), "rule_version": RULE_VERSION,
                         "checks": checks, "counts": {status.lower(): sum(item["status"] == status for item in checks)
@@ -1272,26 +1371,12 @@ def build_job(*, infer: Infer | None = None) -> Job:
                                *deterministic_value.get("gaps", ())]))}
             request = bound_inference_prompt(raw_request, bounds)
             encoded = canonical_json(request)
-            budget_bytes = int(settings["max_input_tokens"]) * 4
-            safe_json_bytes = budget_bytes if budget_bytes < 12_288 else min(budget_bytes // 3, 40_000)
             compaction_details: dict[str, Any] | None = None
-            if budget_bytes >= 4096 and len(encoded) > safe_json_bytes:
-                request, encoded = _compact_inference_request(request, budget_bytes)
-                compaction_details = _compaction_gap_details(
-                    request, unit_id=unit.unit_id, scope_id=_display(case_id),
-                )
             gaps: list[str] = []
-            if compaction_details is not None:
-                gaps.append(str(compaction_details["message"]))
             if not actions and not records:
                 # Nothing was built for this case (the upstream gaps are already in the request's
                 # coverage_gaps and in the earlier stages): there is no evidence a model could cite.
                 gaps.append("no build actions or binary artifacts are available; build-security inference was not run")
-                result = {"observations": [], "rejections": [], "confirmed_count": 0,
-                          "refuted_count": 0, "unvalidated_count": 0}
-                calls = 0
-            elif len(encoded) > int(settings["max_input_tokens"]) * 4:
-                gaps.append("structured build-security inference request exceeded its configured input budget")
                 result = {"observations": [], "rejections": [], "confirmed_count": 0,
                           "refuted_count": 0, "unvalidated_count": 0}
                 calls = 0
@@ -1300,74 +1385,89 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 result = {"observations": [], "rejections": [], "confirmed_count": 0,
                           "refuted_count": 0, "unvalidated_count": 0}
                 calls = 0
-            elif infer is None:
-                gaps.append("build-security inference model is unavailable; deterministic results remain authoritative")
-                result = {"observations": [], "rejections": [], "confirmed_count": 0,
-                          "refuted_count": 0, "unvalidated_count": 0}
-                calls = 0
             else:
-                from appsec_review.inference.errors import (
-                    ExecutionLimit, ModelOutputError, ProviderError, failure_category,
-                )
-                from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
-                import subprocess
-                base_model_request = ModelRequest(
-                    schema=INFERENCE_PROPOSAL_SCHEMA, persona="build_supply_chain",
-                    role="build_security_assessor", guidance=guidance, summary=request,
-                    allowed_scanners=(), allowed_build_systems=(), allowed_components=(), allowed_paths=(),
-                    allowed_build_units=(), provider=str(settings["provider"]), model=str(settings["model"]),
-                    reasoning=str(settings["reasoning"]), max_input_tokens=int(settings["max_input_tokens"]),
-                    max_output_tokens=int(settings["max_output_tokens"]))
-                model_request = base_model_request
-                known = {str(item.get("build_action_id")) for item in actions} | {
-                    str(item.get("compile_unit_id")) for item in actions if item.get("compile_unit_id")} | {
-                    str(item.get("artifact_id")) for item in records} | {str(item.get("sha256")) for item in records}
-                aliases = {str(item["compile_unit_id"]): str(item["build_action_id"])
-                           for item in actions if item.get("compile_unit_id")}
-                aliases.update({str(item["artifact_id"]): str(item["sha256"]) for item in records})
-                calls, proposal = 0, None
-                last_error: Exception | None = None
-                policy = RetryPolicy(int(settings["retries"]) + 1, True, True, True)
-                engine = Execution(
-                    timeout_seconds=max(1, policy.attempts) * int(settings["timeout_seconds"]),
-                    max_calls=policy.attempts,
-                    guidance_sha256=guidance_sha,
-                    context=CallContext(unit.job.run_root, unit.job.run_id,
-                                        "job_post_build_security_assessment", unit.job.attempt_id,
-                                        "inference", _display(case_id), case_id=_display(case_id)))
-                retry_reason = None
-                accepted = False
-                for attempt in range(1, policy.attempts + 1):
-                    try:
-                        proposal = engine.call(infer, model_request, timeout_seconds=int(settings["timeout_seconds"]),
-                                               retry_count=attempt - 1, retry_reason=retry_reason)
-                        try:
-                            result = validate_inference(proposal.proposal, checks=deterministic_value["checks"],
-                                                        evidence_ids=known, evidence_aliases=aliases,
-                                                        bounds=bounds)
-                        except ValueError as exc:
-                            raise ModelOutputError(str(exc)) from exc
-                        accepted = True
-                        break
-                    except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
-                        last_error = exc
-                        try:
-                            retry = engine.retry(attempt, exc, policy)
-                        except ExecutionLimit:
-                            retry = False
-                        if not retry:
-                            break
-                        retry_reason = failure_category(exc).value
-                        if isinstance(exc, ModelOutputError):
-                            model_request = replace(base_model_request, repair_errors=(str(exc)[:240],))
-                        else:
-                            model_request = base_model_request
-                    finally:
-                        calls = engine.calls
-                if not accepted:
-                    gaps.append(f"build-security inference failed after bounded retries ({type(last_error).__name__})")
+                budget_bytes = int(settings["max_input_tokens"]) * 4
+                safe_json_bytes = _safe_inference_json_bytes(budget_bytes)
+                if budget_bytes >= 4096 and len(encoded) > safe_json_bytes:
+                    request, encoded = _compact_inference_request(request, budget_bytes)
+                    compaction_details = _compaction_gap_details(
+                        request, unit_id=unit.unit_id, scope_id=_display(case_id),
+                    )
+                    if compaction_details is not None:
+                        gaps.append(str(compaction_details["message"]))
+                if len(encoded) > budget_bytes:
+                    gaps.append("structured build-security inference request exceeded its configured input budget")
                     result = {"observations": [], "rejections": [], "confirmed_count": 0,
                               "refuted_count": 0, "unvalidated_count": 0}
+                    calls = 0
+                elif infer is None:
+                    gaps.append("build-security inference model is unavailable; deterministic results remain authoritative")
+                    result = {"observations": [], "rejections": [], "confirmed_count": 0,
+                              "refuted_count": 0, "unvalidated_count": 0}
+                    calls = 0
+                else:
+                    from appsec_review.inference.errors import (
+                        ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+                    )
+                    from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
+                    import subprocess
+                    base_model_request = ModelRequest(
+                        schema=INFERENCE_PROPOSAL_SCHEMA, persona="build_supply_chain",
+                        role="build_security_assessor", guidance=guidance, summary=request,
+                        allowed_scanners=(), allowed_build_systems=(), allowed_components=(), allowed_paths=(),
+                        allowed_build_units=(), provider=str(settings["provider"]), model=str(settings["model"]),
+                        reasoning=str(settings["reasoning"]), max_input_tokens=int(settings["max_input_tokens"]),
+                        max_output_tokens=int(settings["max_output_tokens"]))
+                    model_request = base_model_request
+                    known = {str(item.get("build_action_id")) for item in actions} | {
+                        str(item.get("compile_unit_id")) for item in actions if item.get("compile_unit_id")} | {
+                        str(item.get("artifact_id")) for item in records} | {str(item.get("sha256")) for item in records}
+                    aliases = {str(item["compile_unit_id"]): str(item["build_action_id"])
+                               for item in actions if item.get("compile_unit_id")}
+                    aliases.update({str(item["artifact_id"]): str(item["sha256"]) for item in records})
+                    calls, proposal = 0, None
+                    last_error: Exception | None = None
+                    policy = RetryPolicy(int(settings["retries"]) + 1, True, True, True)
+                    engine = Execution(
+                        timeout_seconds=max(1, policy.attempts) * int(settings["timeout_seconds"]),
+                        max_calls=policy.attempts,
+                        guidance_sha256=guidance_sha,
+                        context=CallContext(unit.job.run_root, unit.job.run_id,
+                                            "job_post_build_security_assessment", unit.job.attempt_id,
+                                            "inference", _display(case_id), case_id=_display(case_id)))
+                    retry_reason = None
+                    accepted = False
+                    for attempt in range(1, policy.attempts + 1):
+                        try:
+                            proposal = engine.call(infer, model_request, timeout_seconds=int(settings["timeout_seconds"]),
+                                                   retry_count=attempt - 1, retry_reason=retry_reason)
+                            try:
+                                result = validate_inference(proposal.proposal, checks=deterministic_value["checks"],
+                                                            evidence_ids=known, evidence_aliases=aliases,
+                                                            bounds=bounds)
+                            except ValueError as exc:
+                                raise ModelOutputError(str(exc)) from exc
+                            accepted = True
+                            break
+                        except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+                            last_error = exc
+                            try:
+                                retry = engine.retry(attempt, exc, policy)
+                            except ExecutionLimit:
+                                retry = False
+                            if not retry:
+                                break
+                            retry_reason = failure_category(exc).value
+                            if isinstance(exc, ModelOutputError):
+                                model_request = replace(base_model_request, repair_errors=(str(exc)[:240],))
+                            else:
+                                model_request = base_model_request
+                        finally:
+                            calls = engine.calls
+                    if not accepted:
+                        gaps.append(f"build-security inference failed after bounded retries ({type(last_error).__name__})")
+                        result = {"observations": [], "rejections": [], "confirmed_count": 0,
+                                  "refuted_count": 0, "unvalidated_count": 0}
             if result.get("rejections"):
                 gaps.append(f"{len(result['rejections'])} inference observations were rejected during evidence validation")
             document = {"schema": "appsec-review/build-security-inference/1", "case_id": _display(case_id),
@@ -1554,29 +1654,33 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         if endpoint:
                             builder.add_relation(RelationRecord(RelationKind.OBSERVED_AT,
                                 identity.value, endpoint, True, 1.0))
-                gaps = list(dict.fromkeys([*provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
-                                          *deterministic_value.get("gaps", ()), *inference_value.get("gaps", ())]))
-                builder.add_coverage("post-build-security", "partial" if gaps else "complete",
-                                     "; ".join(bounded_gap_messages(gaps, 20)) or None)
+                shard_gaps = list(dict.fromkeys([
+                    *provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
+                    *deterministic_value.get("gaps", ()), *inference_value.get("gaps", ()),
+                ]))
+                builder.add_coverage("post-build-security", "partial" if shard_gaps else "complete",
+                                     "; ".join(bounded_gap_messages(shard_gaps, 20)) or None)
                 sha = builder.build()
             else:
                 sha = IndexBuilder(path, name="build_security", fingerprint=fingerprint,
                                    target_snapshot=unit.job.source_fingerprint,
                                    shard_id=shard_id).attest_existing()
-                gaps = list(dict.fromkeys([*provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
-                                          *deterministic_value.get("gaps", ()), *inference_value.get("gaps", ())]))
+                shard_gaps = list(dict.fromkeys([
+                    *provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
+                    *deterministic_value.get("gaps", ()), *inference_value.get("gaps", ()),
+                ]))
             identity = IndexIdentity("build_security", "appsec-review/retrieval-index/2", sha, fingerprint,
                 path.relative_to(unit.job.run_root).as_posix(),
                 {"job": "job_post_build_security_assessment", "unit": unit.unit_id,
                  "rule_version": RULE_VERSION, "parser_version": PARSER_VERSION,
                  "normalizer_version": NORMALIZER_VERSION, "guidance_identity": GUIDANCE_IDENTITY},
-                tuple(gaps), shard_id)
+                tuple(shard_gaps), shard_id)
             unit.job.events.write("BUILD_SECURITY_SHARD_PUBLISHED", case_id=_display(case_id),
                                   shard=shard_id, fingerprint=fingerprint, reused=reused,
-                                  resumption_count=int(reused), gap_count=len(gaps))
+                                  resumption_count=int(reused), gap_count=len(shard_gaps))
             return {"index_identity": asdict(identity), "index_reused": reused,
                     "artifact": _artifact(unit.job.run_root, path), "source_artifacts": artifacts,
-                    "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
+                    "gaps": [], "terminal_status": "SUCCEEDED"}
         return handler
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
@@ -1595,16 +1699,19 @@ def build_job(*, infer: Infer | None = None) -> Job:
             target_root=unit.job.target_root or Path(), indexes=(*existing, *current),
             upstream_manifests=({"path": manifest_path.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha},))
         load_verified_manifest(unit.job.run_root, destination, file_sha256(destination))
-        gaps = list(dict.fromkeys(item for value in indexed.values() for item in value.get("gaps", ())))
+        summary_gaps = list(dict.fromkeys([
+            *unit.output("load.accepted_cpp_build").get("gaps", ()),
+            *(item for value in indexed.values() for item in value["index_identity"].get("gaps", ())),
+        ]))
         summary = {"schema": SCHEMA, "case_count": len(indexed), "shard_count": len(current),
-                   "gaps": gaps, "rule_version": RULE_VERSION, "parser_version": PARSER_VERSION,
+                   "gaps": summary_gaps, "rule_version": RULE_VERSION, "parser_version": PARSER_VERSION,
                    "normalizer_version": NORMALIZER_VERSION}
         summary_artifact = _artifact(unit.job.run_root, unit.unit_root / "post-build-security-summary.json", summary)
         unit.job.events.write("POST_BUILD_SECURITY_ASSESSMENT_COMPLETED", case_count=len(indexed),
-                              shard_count=len(current), gap_count=len(gaps))
+                              shard_count=len(current), gap_count=len(summary_gaps))
         return {"schema": SCHEMA, "artifact": summary_artifact,
                 "index_manifest": _artifact(unit.job.run_root, destination), "item_count": len(current),
-                "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
+                "gaps": [], "terminal_status": "SUCCEEDED"}
 
     units: list[Unit] = [Unit("load.accepted_cpp_build", load)]
     units.append(Unit("provenance.native_units", aggregate(provenance), ("load.accepted_cpp_build",)))

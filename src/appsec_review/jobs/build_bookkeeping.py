@@ -47,6 +47,7 @@ class BookkeepingReason(str, Enum):
     CMAKE_FIND_MODULE_PROBE = "cmake-find-module-probe"
     MESON_CONFIGURE_PROBE = "meson-configure-probe"
     AUTOTOOLS_CONFIGURE_PROBE = "autotools-configure-probe"
+    EXECUTOR_BUILD_SCRATCH = "executor-build-scratch"
     CARGO_FINGERPRINT = "cargo-fingerprint"
     CARGO_INCREMENTAL = "cargo-incremental-cache"
     CARGO_DEPENDENCY_INFO = "cargo-dependency-info"
@@ -77,6 +78,18 @@ def _cmake_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
 def _meson_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
     if "meson-private" in parts[:-1]:
         return BookkeepingReason.MESON_CONFIGURE_PROBE
+    return None
+
+
+def _scratch_reason(parts: tuple[str, ...]) -> BookkeepingReason | None:
+    for index, part in enumerate(parts):
+        if part == ".appsec-review-build-scratch" or part.startswith(".appsec-review-build-scratch."):
+            below_dirs = parts[index + 1:-1]
+            name = parts[-1]
+            if (name.startswith(("testfile.", "output.", "sanitycheck"))
+                    or any(item.startswith("tmp") for item in below_dirs)):
+                return BookkeepingReason.MESON_CONFIGURE_PROBE
+            return BookkeepingReason.EXECUTOR_BUILD_SCRATCH
     return None
 
 
@@ -122,7 +135,7 @@ def bookkeeping_reason(relative: str | PurePosixPath, *, cargo: bool = False,
     parts = PurePosixPath(str(relative).replace("\\", "/")).parts
     if not parts:
         return None
-    reason = _cmake_reason(parts) or _meson_reason(parts) or _autotools_reason(parts)
+    reason = _cmake_reason(parts) or _meson_reason(parts) or _autotools_reason(parts) or _scratch_reason(parts)
     if reason is None and cargo:
         reason = _cargo_reason(parts)
         if (reason is None and PurePosixPath(parts[-1]).suffix == ".d" and

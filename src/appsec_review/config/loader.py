@@ -833,8 +833,8 @@ PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_validation": "reviewer",
 })
 PROFILE_JOB_MODEL_KEYS: Mapping[str, type] = MappingProxyType({
-    "provider": str, "model": str, "reasoning": str, "max_input_tokens": int, "max_output_tokens": int,
-    "timeout_seconds": int, "retries": int})
+    "enabled": bool, "provider": str, "model": str, "reasoning": str, "max_input_tokens": int,
+    "max_output_tokens": int, "timeout_seconds": int, "retries": int})
 PROFILE_REVIEW_MODEL_KEYS: Mapping[str, type] = MappingProxyType({
     "provider": str, "model": str, "reasoning": str, "max_input_tokens": int, "max_output_tokens": int,
     "max_queries": int, "max_turns": int, "timeout_seconds": int, "thinking_min_output_tokens": int})
@@ -946,11 +946,17 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 keys += typed({"max_turns": settings["max_turns"]}, f"{field}.settings", {"max_turns": int})
             if "model" in settings:
                 keys += typed(settings["model"], f"{field}.settings.model", PROFILE_JOB_MODEL_KEYS)
+                if settings["model"].get("enabled") is False:
+                    raise ValueError(f"configuration profile {field}.settings.model.enabled may not disable a model")
             if "models" in settings:
                 for name, model in table(settings["models"], f"{field}.settings.models").items():
                     if name != "reviewer":
                         raise ValueError("OWASP profiles may override only the reviewer model")
                     keys += typed(model, f"{field}.settings.models.{name}", PROFILE_JOB_MODEL_KEYS)
+                    if model.get("enabled") is False:
+                        raise ValueError(
+                            f"configuration profile {field}.settings.models.{name}.enabled may not disable a model"
+                        )
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
             settings = table(job["settings"], f"{field}.settings", {"models"})
@@ -1014,9 +1020,19 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
             if "max_turns" in settings:
                 base_table(("jobs", job_id, "settings"))["max_turns"] = settings["max_turns"]
             if "model" in settings:
-                base_table(("jobs", job_id, "settings", "model")).update(settings["model"])
+                target = base_table(("jobs", job_id, "settings", "model"))
+                if "enabled" in settings["model"] and "enabled" not in target:
+                    raise ValueError(
+                        f"configuration profile key is rejected: jobs.{job_id}.settings.model.enabled"
+                    )
+                target.update(settings["model"])
             for name, values in settings.get("models", {}).items():
-                base_table(("jobs", job_id, "settings", "models", name)).update(values)
+                target = base_table(("jobs", job_id, "settings", "models", name))
+                if "enabled" in values and "enabled" not in target:
+                    raise ValueError(
+                        f"configuration profile key is rejected: jobs.{job_id}.settings.models.{name}.enabled"
+                    )
+                target.update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
             named = ("jobs", job_id, "settings", "models")

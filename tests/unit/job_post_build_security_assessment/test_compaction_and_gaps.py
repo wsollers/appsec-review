@@ -151,3 +151,123 @@ def test_compact_inference_request_caps_over_500_artifacts_prefers_linked_binari
     # Also verify extreme tight budget (4096 bytes) still converges <= target_bytes
     tiny_doc, tiny_enc = _compact_inference_request(request, 4096)
     assert len(tiny_enc) <= 4096
+
+
+def test_o1_runtime_profiles_enable_post_build_model_and_admit_same_run_recovery() -> None:
+    from copy import deepcopy
+    import json
+    from pathlib import Path
+    import pytest
+    from appsec_review.config import load_config, profile_override_keys
+    from appsec_review.config.loader import PROFILES
+    from appsec_review.config.operational import operational_changes
+    from appsec_review.jobs.job_review_intake.job import required_models
+
+    repo_root = Path(__file__).resolve().parents[3]
+    disabled_profiles = {"dev", "wsollers1-dev"}
+    enabled_profiles = set(PROFILES) - disabled_profiles
+    assert enabled_profiles >= {
+        "prod",
+        "copilot-prod",
+        "copilot-carbon-prod",
+        "copilot-dev",
+        "copilot-dev-astra-6.2",
+        "copilot-dev-gemini",
+        "copilot-dev-opus-5.5",
+    }
+
+    for profile in PROFILES:
+        loaded = load_config(repo_root / "appsec-review.toml", profile=profile)
+        resolved = json.loads(loaded.resolved_json)
+        model_cfg = resolved["jobs"]["job_post_build_security_assessment"]["settings"]["model"]
+        required, not_required = required_models(resolved)
+        req_jobs = {item["job_id"] for item in required}
+        not_req_jobs = {item["job_id"] for item in not_required}
+        if profile in disabled_profiles:
+            assert model_cfg["enabled"] is False, profile
+            assert "job_post_build_security_assessment" in not_req_jobs, profile
+        else:
+            assert model_cfg["enabled"] is True, profile
+            assert "job_post_build_security_assessment" in req_jobs, profile
+
+    assert profile_override_keys({
+        "jobs": {"job_post_build_security_assessment": {"settings": {"model": {"enabled": True}}}}
+    }) == ("jobs.job_post_build_security_assessment.settings.model.enabled",)
+    with pytest.raises(ValueError, match=r"model\.enabled"):
+        profile_override_keys({
+            "jobs": {"job_post_build_security_assessment": {"settings": {"model": {"enabled": False}}}}
+        })
+    with pytest.raises(ValueError, match="Boolean"):
+        profile_override_keys({
+            "jobs": {"job_post_build_security_assessment": {"settings": {"model": {"enabled": "true"}}}}
+        })
+
+    # Same-run recovery admission when frozen resolved.json had model.enabled == false
+    after_astra = json.loads(
+        load_config(repo_root / "appsec-review.toml", profile="copilot-dev-astra-6.2").resolved_json
+    )
+    before_astra = deepcopy(after_astra)
+    before_astra["jobs"]["job_post_build_security_assessment"]["settings"]["model"]["enabled"] = False
+    before_astra["configuration_profile"]["document"]["jobs"][
+        "job_post_build_security_assessment"
+    ]["settings"]["model"].pop("enabled", None)
+    before_astra["configuration_profile"]["keys"] = [
+        key
+        for key in before_astra["configuration_profile"]["keys"]
+        if key != "jobs.job_post_build_security_assessment.settings.model.enabled"
+    ]
+    before_astra["configuration_profile"]["sha256"] = "a" * 64
+    deltas = operational_changes(before_astra, after_astra)
+    by_target = {(row["job_id"], tuple(row["path"])): row for row in deltas}
+    assert ("job_post_build_security_assessment", ("settings", "model", "enabled")) in by_target
+    assert by_target[("job_post_build_security_assessment", ("settings", "model", "enabled"))]["before"] is False
+    assert by_target[("job_post_build_security_assessment", ("settings", "model", "enabled"))]["after"] is True
+
+
+def test_o1_800k_budget_preserves_400_actions_and_400_artifacts_without_truncation() -> None:
+    request = {
+        "schema": "appsec-review/build-security-inference-request/1",
+        "guidance": GUIDANCE_IDENTITY,
+        "case_id": "freeciv-like",
+        "topology": {"actions": 400, "artifacts": 400},
+        "actions": [
+            {
+                "build_action_id": f"act-{i:04d}",
+                "classification": "linker_driver" if i < 10 else "compiler",
+                "toolchain": {"executable": "/usr/bin/cc", "family": "gcc"},
+                "argv": ["cc", "-O2", "-fstack-protector-strong", "-fPIC", f"src/unit_{i:04d}.c", "-o", f"build/unit_{i:04d}.c.o"],
+                "outputs": [f"build/unit_{i:04d}.c.o"],
+                "compile_unit_id": f"cu-{i:04d}",
+            }
+            for i in range(400)
+        ],
+        "artifacts": [
+            {
+                "artifact_id": f"art-{i:04d}",
+                "sha256": f"{i + 1:064x}",
+                "format": "ELF",
+                "kind": "shared_library" if i < 4 else "object",
+                "architecture": "x86_64",
+                "bits": 64,
+                "hardening": {"pie": True, "nx": True, "relro": True, "now": True},
+                "gaps": [],
+            }
+            for i in range(400)
+        ],
+        "deterministic_results": [
+            {
+                "check_id": "elf.now",
+                "scope": f"art-{i:04d}",
+                "status": "FAIL" if i < 12 else "PASS",
+                "evidence": [f"ev-{i:04d}"],
+            }
+            for i in range(200)
+        ],
+        "coverage_gaps": [],
+    }
+    compacted, encoded = _compact_inference_request(request, 800_000 * 4)
+    assert len(encoded) > 40_000
+    assert len(compacted["actions"]) == 400
+    assert len(compacted["artifacts"]) == 400
+    assert compacted["topology"].get("compacted") is not True
+    assert _compaction_gap_details(compacted, unit_id="inference.native_units", scope_id="freeciv-like") is None
