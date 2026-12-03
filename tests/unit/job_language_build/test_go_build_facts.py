@@ -102,8 +102,15 @@ def test_build_facts_rejects_wrong_types_duplicates_and_missing_sections(tmp_pat
         go.build_facts(_write(tmp_path, _patched(data, layout[".debug_info"]["header"], "<I", note_name)))
     with pytest.raises(ValueError, match="has no section header table"):
         go.build_facts(_write(tmp_path, _patched(_patched(data, 0x28, "<Q", 0), 0x3C, "<H", 0)))
-    with pytest.raises(ValueError, match="extended section numbering is unsupported"):
+    with pytest.raises(ValueError, match="section header table is invalid"):
         go.build_facts(_write(tmp_path, _patched(data, 0x3C, "<H", 0)))
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    shnum, = struct.unpack_from("<H", data, 0x3C)
+    shstrndx, = struct.unpack_from("<H", data, 0x3E)
+    extended = _patched(_patched(_patched(_patched(data, 0x3C, "<H", 0), 0x3E, "<H", 0xFFFF),
+                                 shoff + 32, "<Q", shnum), shoff + 40, "<I", shstrndx)
+    assert go.build_facts(_write(tmp_path, extended))["build_id_sha256"] == hashlib.sha256(
+        GO_BUILD_ID.encode()).hexdigest()
     # A valid ELF that is not a Go binary is unparsed, never given invented build facts.
     renamed = data.replace(b".note.go.buildid\0", b".note.xx.buildid\0")
     with pytest.raises(ValueError, match=r"has no \.note\.go\.buildid section"):

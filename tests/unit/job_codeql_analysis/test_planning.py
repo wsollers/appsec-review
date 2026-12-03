@@ -333,3 +333,70 @@ def test_build_codeql_plan_covers_rust_source_actions_dotnet_swift_php_wasm_and_
     assert disabled[0]["disposition"] == "NOT_APPLICABLE"
     enabled = plan_graph_exports((scope_cpp, scope_py), enabled=True, export_languages=("cpp",))
     assert [e["disposition"] for e in enabled] == ["PLANNED", "NOT_APPLICABLE"]
+
+
+def test_skipped_na_receipts_record_non_applicable_without_gaps_or_covering_files() -> None:
+    secondary_autotools = {
+        "build_unit_id": "build-unit-3878fb38031705c995b7",
+        "family": "native",
+        "root": ".",
+        "terminal_status": "SKIPPED_NA",
+        "workspace": None,
+        "commands": [],
+        "gaps": ["should be ignored on skipped receipt"],
+        "processing_decisions": [{"reason_code": "CAPTURE_AUTHORITY_SECONDARY"}],
+    }
+    primary_meson = _receipt("build-unit-90c78897d49545054a9f", "native", root=".")
+    plan = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("src/server.c"),),
+        receipts=(secondary_autotools, primary_meson),
+        supported_extractors=("cpp",),
+        source_image_id=IMAGE,
+    )
+    assert plan.gaps == ()
+    assert [scope.build_unit_id for scope in plan.scopes] == ["build-unit-90c78897d49545054a9f"]
+    assert tuple(item["path"] for item in plan.scopes[0].files) == ("src/server.c",)
+    assert [dict(item) for item in plan.non_applicable] == [{
+        "language": "cpp",
+        "status": "SKIPPED_NA",
+        "reason": "CAPTURE_AUTHORITY_SECONDARY",
+    }]
+
+    # A SKIPPED_NA source receipt must not pollute covered_paths and block source fallback.
+    py_skipped = {
+        "build_unit_id": "u-py-skipped",
+        "family": "python",
+        "root": ".",
+        "terminal_status": "SKIPPED_NA",
+        "reason_code": "SECONDARY_PYTHON_UNIT",
+        "workspace": None,
+        "commands": [],
+    }
+    py_plan = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("app.py"),),
+        receipts=(py_skipped,),
+        supported_extractors=("python",),
+        source_image_id=IMAGE,
+    )
+    assert py_plan.gaps == ()
+    assert len(py_plan.scopes) == 1 and py_plan.scopes[0].language == "python"
+    assert py_plan.scopes[0].build_unit_id is None
+    assert {"language": "python", "status": "SKIPPED_NA", "reason": "SECONDARY_PYTHON_UNIT"} in [
+        dict(item) for item in py_plan.non_applicable
+    ]
+
+    # A sole SKIPPED_NA compiled receipt must not hide unbuilt compiled source files.
+    sole_skipped = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("src/only.c"),),
+        receipts=(secondary_autotools,),
+        supported_extractors=("cpp",),
+        source_image_id=IMAGE,
+    )
+    assert sole_skipped.scopes == ()
+    assert sole_skipped.gaps == (
+        "cpp: 1 accepted source file(s) have no matching accepted build receipt; "
+        "exact replay and materialized environment are unavailable",
+    )
