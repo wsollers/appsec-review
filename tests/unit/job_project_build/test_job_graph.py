@@ -290,3 +290,68 @@ def test_image_dict_exposes_every_slot_plus_the_user_and_a_clean_status() -> Non
 
     assert _image_dict(Image(), "65532:65532") == {"image_id": "sha256:" + "a" * 64, "recipe_identity": "r" * 64,
                                                   "user": "65532:65532", "terminal_status": "SUCCEEDED", "gaps": []}
+
+
+def test_control_dispositions_map_processing_gap_and_skips_without_synthetic_producer_failed() -> None:
+    from appsec_review.interchange import ArtifactReference, ExecutionStatus, GapCode, ProducerStatus
+    from appsec_review.jobs.job_project_build.job import _control_dispositions
+    from appsec_review.runtime.handoff import _producer_outcome
+
+    decisions = [
+        {
+            "feature": "build-execution-capture",
+            "project_id": "build-unit-90c78897d49545054a9f",
+            "applicable": True,
+            "action": "RUN",
+            "disposition": "GAP",
+            "reason_code": "EVIDENCE_INCOMPLETE",
+        },
+        {
+            "feature": "build-execution-capture",
+            "project_id": "build-unit-3878fb38031705c995b7",
+            "applicable": False,
+            "action": "SKIP",
+            "disposition": "SKIPPED_NA",
+            "reason_code": "CAPTURE_AUTHORITY_SECONDARY",
+        },
+    ]
+    receipts = {
+        "build-unit-90c78897d49545054a9f": {
+            "build_unit_id": "build-unit-90c78897d49545054a9f",
+            "terminal_status": "COMPLETED_WITH_GAPS",
+        }
+    }
+    dispositions = _control_dispositions(decisions, receipts)
+    assert dispositions == [
+        {
+            "terminal_status": "COMPLETED_WITH_GAPS",
+            "scope_id": "build-unit-90c78897d49545054a9f",
+            "reason": "build-execution-capture: EVIDENCE_INCOMPLETE",
+        },
+        {
+            "terminal_status": "SKIPPED_NA",
+            "scope_id": "build-unit-3878fb38031705c995b7",
+            "reason": "build-execution-capture: CAPTURE_AUTHORITY_SECONDARY",
+        },
+    ]
+    for item in dispositions:
+        ProducerStatus(item["terminal_status"])
+    unit_outcome, declared_gaps = _producer_outcome(
+        "publish",
+        ExecutionStatus.SUCCEEDED,
+        {
+            "terminal_status": "COMPLETED_WITH_GAPS",
+            "dispositions": dispositions,
+            "gaps": ["build-unit-90c78897d49545054a9f: build-output-capture-incomplete"],
+        },
+        None,
+        ArtifactReference(
+            path="data/jobs/job_project_build/attempts/attempt_0001/control/status.json",
+            sha256="0" * 64,
+            size_bytes=128,
+        ),
+    )
+    assert unit_outcome.coverage_disposition.value == "partial"
+    assert all(not gap.retryable for gap in declared_gaps.values())
+    assert all(gap.code is not GapCode.PRODUCER_FAILED for gap in declared_gaps.values())
+    assert len(declared_gaps) == 1

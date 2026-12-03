@@ -9,7 +9,7 @@ opaque identity strings here bind that validated decision, not prove it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -191,7 +191,101 @@ def _json(path: Path) -> dict[str, Any]:
     return value
 
 
-def native_product_axes(path: Path) -> dict[str, Any]:
+def _thin_archive_members(stream: BinaryIO, size: int) -> list[tuple[str, int]]:
+    """Parse external ``(relative_member_path, byte_size)`` entries from a ``!<thin>\\n`` archive."""
+    offset, members = 8, 0
+    string_table: bytes | None = None
+    object_members: list[tuple[str, int]] = []
+    while offset < size:
+        members += 1
+        if members > 4096:
+            raise WorkspaceError("native archive exceeds its bounded member closure")
+        stream.seek(offset)
+        member = stream.read(60)
+        if len(member) != 60 or member[58:] != b"`\n":
+            raise WorkspaceError("native archive member header is malformed")
+        try:
+            length = int(member[48:58].decode("ascii").strip())
+            raw_name = member[:16].decode("ascii")
+        except (ValueError, UnicodeError) as error:
+            raise WorkspaceError("native archive member identity is malformed") from error
+        if length < 0:
+            raise WorkspaceError("native archive member escapes its container")
+        name = raw_name.strip()
+        if name in {"/", "//", "/SYM64/", "__.SYMDEF", "__.SYMDEF SORTED"}:
+            end = offset + 60 + length
+            if end > size:
+                raise WorkspaceError("native archive member escapes its container")
+            if name == "//":
+                if length > 16 * 1024 * 1024:
+                    raise WorkspaceError("native archive string table exceeds its bound")
+                stream.seek(offset + 60)
+                string_table = stream.read(length)
+                if len(string_table) != length:
+                    raise WorkspaceError("native archive string table is truncated")
+            offset = end + (length % 2)
+            continue
+        if name.startswith("#1/"):
+            raise WorkspaceError("native thin archive BSD inline names are unsupported")
+        if name.startswith("/"):
+            # GNU binutils leaves byte 15 as '/' when the member's basename is 15 chars
+            # (e.g. '/1198          /'), while shorter/longer names omit trailing '/'.
+            index_token = name[1:]
+            if index_token.endswith("/"):
+                index_token = index_token[:-1].rstrip(" ")
+            if not index_token.isdigit() or string_table is None:
+                raise WorkspaceError("native thin archive member name reference is malformed")
+            str_offset = int(index_token)
+            nl = string_table.find(b"\n", str_offset)
+            if not 0 <= str_offset < len(string_table) or nl == -1:
+                raise WorkspaceError("native thin archive member name escapes string table")
+            entry_bytes = string_table[str_offset:nl]
+            if entry_bytes.endswith(b"/"):
+                entry_bytes = entry_bytes[:-1]
+            try:
+                member_rel = entry_bytes.decode("utf-8")
+            except UnicodeError as error:
+                raise WorkspaceError("native thin archive member identity is malformed") from error
+        else:
+            slash = raw_name.find("/")
+            member_rel = (raw_name[:slash] if slash != -1 else name).strip()
+        if not member_rel or member_rel.startswith("/") or "\\" in member_rel or "\x00" in member_rel:
+            raise WorkspaceError("native thin archive member path is invalid")
+        object_members.append((member_rel, length))
+        offset += 60
+    if offset != size or not object_members:
+        raise WorkspaceError("native archive member targets are absent, mixed or unresolved")
+    return object_members
+
+
+def _resolve_thin_member_workspace_path(archive_ws_path: str, member_rel: str) -> str:
+    """Resolve a thin-archive member path relative to ``archive_ws_path`` within its top tree."""
+    parts = PurePosixPath(archive_ws_path).parts
+    if len(parts) < 2 or parts[0] not in {"target", "install"}:
+        raise WorkspaceError("native thin archive workspace path is outside target/install")
+    stack = list(parts[:-1])
+    for part in PurePosixPath(member_rel).parts:
+        if part in {"", "/"}:
+            raise WorkspaceError("native thin archive member path is invalid")
+        if part == ".":
+            continue
+        if part == "..":
+            if len(stack) <= 1:
+                raise WorkspaceError("native thin archive member escapes its workspace tree")
+            stack.pop()
+        else:
+            stack.append(part)
+    if len(stack) <= 1:
+        raise WorkspaceError("native thin archive member path resolves to workspace root")
+    return "/".join(stack)
+
+
+def native_product_axes(
+    path: Path,
+    *,
+    allowed_root: Path | None = None,
+    member_reader: Callable[[str, int], bytes] | None = None,
+) -> dict[str, Any]:
     """Read machine/class from bounded headers, including every retained archive member."""
     machines = {0x14C: ("x86", 32), 0x8664: ("x86_64", 64), 0xAA64: ("arm64", 64)}
 
@@ -241,6 +335,59 @@ def native_product_axes(path: Path) -> dict[str, Any]:
             if not target or magic != (0x20B if target[1] == 64 else 0x10B):
                 raise WorkspaceError("native PE machine/class is inconsistent")
             return {"isa": target[0], "bits": target[1], "import_library": False}
+        if head.startswith(b"!<thin>\n"):
+            object_members = _thin_archive_members(stream, size)
+            reader = member_reader
+            if reader is None:
+                try:
+                    bound_root = (allowed_root if allowed_root is not None else path.parent).resolve(strict=True)
+                    archive_dir = path.parent.resolve(strict=True)
+                except OSError as error:
+                    raise WorkspaceError("native thin archive root is unresolved") from error
+                if not archive_dir.is_relative_to(bound_root):
+                    raise WorkspaceError("native thin archive escapes its allowed root")
+
+                def _fs_reader(member_rel: str, expected_len: int) -> bytes:
+                    current = path.parent
+                    for part in PurePosixPath(member_rel).parts:
+                        if part in {"", "/"}:
+                            raise WorkspaceError("native thin archive member path is invalid")
+                        if part == ".":
+                            continue
+                        if part == "..":
+                            current = current.parent
+                            try:
+                                resolved_parent = current.resolve(strict=True)
+                            except OSError as error:
+                                raise WorkspaceError("native thin archive member parent is missing") from error
+                            if not resolved_parent.is_relative_to(bound_root):
+                                raise WorkspaceError("native thin archive member escapes its allowed root")
+                        else:
+                            nxt = current / part
+                            if nxt.is_symlink():
+                                raise WorkspaceError("native thin archive member traverses a symlink")
+                            current = nxt
+                    try:
+                        resolved_member = current.resolve(strict=True)
+                    except OSError as error:
+                        raise WorkspaceError("native thin archive member is missing") from error
+                    if not current.is_file() or not resolved_member.is_relative_to(bound_root):
+                        raise WorkspaceError("native thin archive member is missing or outside its allowed root")
+                    if expected_len <= 0 or current.stat().st_size != expected_len:
+                        raise WorkspaceError("native thin archive member size differs from its header")
+                    with current.open("rb") as member_stream:
+                        return member_stream.read(min(64, expected_len))
+
+                reader = _fs_reader
+            targets, imports = set(), False
+            for member_rel, length in object_members:
+                isa, bits, imported = header(reader(member_rel, length), archive_member=True)
+                targets.add((isa, bits))
+                imports |= imported
+            if len(targets) != 1:
+                raise WorkspaceError("native archive member targets are absent, mixed or unresolved")
+            isa, bits = targets.pop()
+            return {"isa": isa, "bits": bits, "import_library": imports}
         if not head.startswith(b"!<arch>\n"):
             isa, bits, imported = header(head)
             return {"isa": isa, "bits": bits, "import_library": imported}
@@ -352,7 +499,7 @@ def _native_product_role(path: Path) -> str | None:
 
     with path.open("rb") as stream:
         head = stream.read(4096)
-        if head.startswith(b"!<arch>\n"):
+        if head.startswith((b"!<arch>\n", b"!<thin>\n")):
             return "static-library"
         if head.startswith(b"\x7fELF"):
             return _elf_product_role(stream, head)
@@ -370,10 +517,16 @@ def _native_product_role(path: Path) -> str | None:
     return None
 
 
-def verify_native_product(path: Path, spec: ProductSpec) -> None:
+def verify_native_product(
+    path: Path,
+    spec: ProductSpec,
+    *,
+    allowed_root: Path | None = None,
+    member_reader: Callable[[str, int], bytes] | None = None,
+) -> None:
     if spec.role not in {"static_archive", "import_library", "runtime_shared", "executable", "native_object"}:
         return
-    actual = native_product_axes(path)
+    actual = native_product_axes(path, allowed_root=allowed_root, member_reader=member_reader)
     if not isinstance(spec.axes, Mapping) or actual["isa"] != spec.axes.get("isa"):
         raise WorkspaceError("native retained binary target differs from its accepted enforcement")
     expected_role = {"static_archive": "static-library", "import_library": "static-library",
@@ -420,7 +573,28 @@ def verify_retained_product(run_dir: Path, generation_identity: str,
         if spec.role in {"static_archive", "import_library", "runtime_shared", "executable", "native_object"}:
             if not isinstance(entry, Mapping) or entry.get("kind") != "file":
                 raise ReconstructionMiss("native retained product has no exact physical file")
-            verify_native_product(safe_path(run_dir, f"data/shared/objects/{entry['sha256']}"), spec)
+            blob = safe_path(run_dir, f"data/shared/objects/{entry['sha256']}")
+
+            def _retained_member_reader(
+                member_rel: str,
+                expected_len: int,
+                *,
+                _resolved: str = resolved,
+            ) -> bytes:
+                member_ws = WorkspaceWriter._link_target(
+                    _resolve_thin_member_workspace_path(_resolved, member_rel),
+                    generation["entries"],
+                )
+                member_entry = value["entries"].get(member_ws)
+                if not isinstance(member_entry, Mapping) or member_entry.get("kind") != "file":
+                    raise ReconstructionMiss("native retained thin archive member has no exact physical file")
+                if expected_len <= 0 or member_entry.get("size_bytes") != expected_len:
+                    raise WorkspaceError("native thin archive member size differs from its header")
+                member_blob = safe_path(run_dir, f"data/shared/objects/{member_entry['sha256']}")
+                with member_blob.open("rb") as member_stream:
+                    return member_stream.read(min(64, expected_len))
+
+            verify_native_product(blob, spec, member_reader=_retained_member_reader)
     return value
 
 
@@ -986,7 +1160,14 @@ class WorkspaceWriter:
             if not any(item["kind"] == "file" and (path == resolved or path.startswith(resolved + "/"))
                        for path, item in selected.items()):
                 raise WorkspaceError(f"expected product has no regular file bytes: {spec.path}")
-            verify_native_product(safe_path(self.workspace.root, resolved), spec)
+            resolved_path = safe_path(self.workspace.root, resolved)
+            if entries.get(resolved, {}).get("kind") == "file":
+                with resolved_path.open("rb") as stream:
+                    if stream.read(8) == b"!<thin>\n":
+                        for member_rel, _ in _thin_archive_members(stream, resolved_path.stat().st_size):
+                            include(_resolve_thin_member_workspace_path(resolved, member_rel))
+            tree_root = safe_path(self.workspace.root, resolved.partition("/")[0])
+            verify_native_product(resolved_path, spec, allowed_root=tree_root)
         if not any(item["kind"] == "file" for item in selected.values()):
             raise WorkspaceError("product set contains no regular file bytes")
         attempt = state["attempt"]

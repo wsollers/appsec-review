@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 import hashlib
 from pathlib import Path, PurePosixPath
 import posixpath
+import re
 from typing import Any
 
 from appsec_review.container_runtime import VerifiedCapture
@@ -27,6 +28,7 @@ from .capture import image_owned
 SCHEMA = "appsec-review/native-component-compile-database/2"
 _SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".c++"})
 _ENTRY_LIMIT = 4096
+_EXECUTOR_SCRATCH_DIR = re.compile(r"^\.appsec-review-build-scratch\.[A-Za-z0-9]+$")
 
 
 def _source_argument(argv: Sequence[str]) -> str | None:
@@ -49,7 +51,7 @@ def _output_argument(argv: Sequence[str]) -> str | None:
 
 
 def _bookkeeping_compile(directory: str, file: str, output: str | None) -> BookkeepingReason | None:
-    """CMake configure-time probe compiles (compiler identification, try_compile) are not code."""
+    """CMake/Meson/Autotools configure-time probe compiles are not code."""
     def relative(value: str) -> str:
         return value[len("/workspace/"):] if value.startswith("/workspace/") else value.lstrip("/")
 
@@ -59,6 +61,14 @@ def _bookkeeping_compile(directory: str, file: str, output: str | None) -> Bookk
         reason = bookkeeping_reason(relative(candidate))
         if reason is not None:
             return reason
+    # Build drivers run with TMPDIR=/workspace/.appsec-review-build-scratch.<rand> (removed by
+    # BuildContainerExecutor right after the command finishes); Meson compiler-detection probes
+    # that compile temporary sources strictly inside that scratch tree are configure probes.
+    file_parts = PurePosixPath(relative(file)).parts
+    out_parts = PurePosixPath(relative(produced)).parts
+    if (any(_EXECUTOR_SCRATCH_DIR.fullmatch(part) for part in file_parts[:-1])
+            and any(_EXECUTOR_SCRATCH_DIR.fullmatch(part) for part in out_parts[:-1])):
+        return BookkeepingReason.MESON_CONFIGURE_PROBE
     return None
 
 

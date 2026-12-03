@@ -196,11 +196,50 @@ def _is_image_shell_command(executable: str, argv: Sequence[str]) -> bool:
     return False
 
 
+_NATIVE_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm", ".s", ".i", ".ii", ".mi", ".mii", ".bc", ".ll",
+})
+_OUTPUT_FLAG_TAKES_VALUE = frozenset({
+    "-o", "--output", "/Fo", "/Fe", "--c_out", "--cpp_out", "--c-out", "--cpp-out",
+})
+_EXPLICIT_NATIVE_LANGUAGES = frozenset({
+    "c", "c++", "objective-c", "objective-c++", "assembler", "assembler-with-cpp",
+    "ir", "c-header", "c++-header", "c-cpp-output", "c++-cpp-output",
+})
+
+
+def _has_native_source_input(argv: Sequence[str]) -> bool:
+    skip_next = False
+    for value in argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if value in _OUTPUT_FLAG_TAKES_VALUE:
+            skip_next = True
+            continue
+        if value.startswith("-"):
+            continue
+        if PurePosixPath(value).suffix.lower() in _NATIVE_SOURCE_SUFFIXES:
+            return True
+    return False
+
+
+def _has_explicit_language_flag(argv: Sequence[str]) -> bool:
+    for index, value in enumerate(argv[1:], start=1):
+        if value == "-x" and index + 1 < len(argv):
+            if argv[index + 1].lower() in _EXPLICIT_NATIVE_LANGUAGES:
+                return True
+        elif value.startswith("-x") and value[2:].lower() in _EXPLICIT_NATIVE_LANGUAGES:
+            return True
+    return False
+
+
 def captured_enforcement(*, captures: Sequence[tuple[int, VerifiedCapture]],
                          dispatch: Mapping[str, Any], bound: Mapping[str, Any],
                          profiles: Mapping[str, Any], policy, run_root: Path,
                          artifacts: Sequence[Mapping[str, Any]]):
     """Return one unit-scoped proof, including all observed drivers and target switches."""
+    from appsec_review.jobs.job_language_build.capture import image_owned
     from appsec_review.jobs.job_language_build.native import tool_kind
     from appsec_review.jobs.job_language_build.native_components import compile_entries
     profiles = merge_profile_sets([profiles])
@@ -244,10 +283,16 @@ def captured_enforcement(*, captures: Sequence[tuple[int, VerifiedCapture]],
             if kind not in {"compiler", "linker-driver"} and not compiler_wrapper:
                 if _is_image_shell_command(executable, argv):
                     continue
+                if kind is not None and image_owned(executable):
+                    continue
                 # An unrecognised executable with compile flags cannot borrow a known driver's name.
-                source_argument = any(PurePosixPath(value).suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".c++"}
-                                      for value in argv[1:])
-                if not ({"-c", "-cc1"} & set(argv) or kind is None and source_argument and "-o" in argv):
+                source_argument = _has_native_source_input(argv)
+                compile_like = (
+                    "-cc1" in argv
+                    or ("-c" in argv and (source_argument or _has_explicit_language_flag(argv)))
+                    or (kind is None and source_argument and "-o" in argv)
+                )
+                if not compile_like:
                     continue
             profile = _profile_for(executable, records)
             flags, targets, malformed = _targets(argv, profile["target_axes"] if profile else {})
@@ -290,12 +335,18 @@ def captured_enforcement(*, captures: Sequence[tuple[int, VerifiedCapture]],
             path = safe_path(run_root, artifact["path"])
             if file_sha256(path) != artifact["sha256"]:
                 raise ValueError("native artifact changed before target enforcement")
+            workspace_suffix = "/" + str(artifact["workspace_path"])
+            allowed_root = (
+                safe_path(run_root, artifact["path"][:-len(workspace_suffix)])
+                if str(artifact["path"]).endswith(workspace_suffix)
+                else path.parent
+            )
             kind, role = roles[artifact["kind"]]
             spec = ProductSpec("target/" + artifact["workspace_path"], kind, artifact["sha256"],
                                artifact["workspace_path"], dispatch["build_variant"], role, proven)
             check = {"path": artifact["path"], "sha256": artifact["sha256"], "role": role}
             try:
-                verify_native_product(path, spec)
+                verify_native_product(path, spec, allowed_root=allowed_root)
             except WorkspaceError as error:
                 reasons.append("cross_target_not_permitted")
                 check["rejection"] = str(error)

@@ -403,3 +403,46 @@ def test_enforcement_accepts_combined_shell_c_flags_and_python_dash_c_wrappers()
     assert _is_image_shell_command("/bin/sh", ["sh", "-e", "script.sh"]) is False
     assert _is_image_shell_command("/usr/bin/python3", ["python3", "setup.py"]) is False
     assert _is_image_shell_command("/workspace/python3", ["python3", "-c", "print(1)"]) is False
+
+
+def test_captured_enforcement_ignores_c_generators_and_non_source_dash_c_helpers_but_flags_custom_compilers(
+    tmp_path: Path,
+) -> None:
+    profiles = _compiler_profile_set()
+    dispatch, bound = _dispatch_and_bound()
+    events = [
+        {"ordinal": 1, "pid": 10, "kind": "process_exec", "result": 0,
+         "executable": "/workspace/build/tolua",
+         "argv": ["/workspace/build/tolua", "-n", "common_a", "-o", "tolua_common_a_gen.c",
+                  "-H", "tolua_common_a_gen.h", "../common/scriptcore/tolua_common_a.pkg"]},
+        {"ordinal": 2, "pid": 11, "kind": "process_exec", "result": 0,
+         "executable": "/usr/bin/meson",
+         "argv": ["/usr/bin/meson", "--internal", "exe", "--capture", "british-isles.sav.gz",
+                  "--", "/usr/bin/gzip", "--best", "-n", "-c", "../data/scenarios/british-isles.sav"]},
+        {"ordinal": 3, "pid": 12, "kind": "process_exec", "result": 0,
+         "executable": "/usr/bin/gzip",
+         "argv": ["/usr/bin/gzip", "--best", "-n", "-c", "../data/scenarios/british-isles.sav"]},
+        {"ordinal": 4, "pid": 13, "kind": "process_exec", "result": 0,
+         "executable": "/usr/lib/llvm-18/bin/clang",
+         "argv": ["clang", "-c", "tolua_common_a_gen.c", "-o", "tolua_common_a_gen.o"]},
+    ]
+    proof, gaps = captured_enforcement(
+        captures=[(1, _fake_capture(events))], dispatch=dispatch, bound=bound,
+        profiles=profiles, policy=None, run_root=tmp_path, artifacts=(),
+    )
+    assert proof["status"] == "proven" and gaps == []
+    assert [c["executable"] for c in proof["closure_manifest"]["compilers"]] == ["/usr/lib/llvm-18/bin/clang"]
+
+    # Explicit-language stdin compile or workspace binary spoofing meson still fails closed
+    for extra in (
+        {"ordinal": 5, "pid": 14, "kind": "process_exec", "result": 0,
+         "executable": "/opt/custom/mycc", "argv": ["mycc", "-x", "c", "-", "-c", "-o", "stdin.o"]},
+        {"ordinal": 5, "pid": 14, "kind": "process_exec", "result": 0,
+         "executable": "/workspace/meson", "argv": ["meson", "-c", "evil.c", "-o", "evil.o"]},
+    ):
+        bad_proof, _ = captured_enforcement(
+            captures=[(1, _fake_capture([*events, extra]))], dispatch=dispatch, bound=bound,
+            profiles=profiles, policy=None, run_root=tmp_path, artifacts=(),
+        )
+        assert bad_proof["status"] == "unknown"
+        assert "unknown_compiler_in_capture" in bad_proof["unresolved_inputs"]

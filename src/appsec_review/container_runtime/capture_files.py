@@ -97,6 +97,127 @@ def _absolute(path: str, directory: str | None, cwd: str) -> str:
     return "/" + normalized.lstrip("/")
 
 
+def _compute_event_cwds(events: Sequence[Mapping[str, Any]], initial_directory: str) -> list[str]:
+    """Compute each event's working directory along per-process timelines and fork edges.
+
+    Under ``vfork`` / ``posix_spawn`` (and cross-CPU clock jitter), a child's ``process_exec``
+    or file syscalls can carry an earlier ``timestamp_ns`` than the parent's ``process_fork``
+    return line, while each process's own ``strace -ff`` file preserves program order via
+    ``ordinal``. Walking each process incarnation in program order and propagating inherited
+    directories along ``process_fork`` edges avoids cross-process timestamp races without
+    disturbing multi-``chdir`` parents or post-fork child ``chdir`` updates.
+    """
+    from collections import deque
+
+    count = len(events)
+    if count == 0:
+        return []
+    by_pid: dict[int, list[int]] = {}
+    for idx, event in enumerate(events):
+        by_pid.setdefault(int(event.get("pid", 0)), []).append(idx)
+
+    incarnations: list[list[int]] = []
+    inc_by_pid: dict[int, list[int]] = {}
+    for pid, indices in by_pid.items():
+        indices.sort(key=lambda idx: (
+            int(events[idx].get("ordinal", 0)),
+            int(events[idx].get("timestamp_ns", 0)),
+            idx,
+        ))
+        current: list[int] = []
+        pid_incs: list[int] = []
+        for idx in indices:
+            current.append(idx)
+            if events[idx].get("kind") == "process_exit":
+                pid_incs.append(len(incarnations))
+                incarnations.append(current)
+                current = []
+        if current or not pid_incs:
+            pid_incs.append(len(incarnations))
+            incarnations.append(current)
+        inc_by_pid[pid] = pid_incs
+
+    forks_by_child: dict[int, list[tuple[int, int]]] = {}
+    for inc_id, indices in enumerate(incarnations):
+        for idx in indices:
+            if events[idx].get("kind") == "process_fork":
+                child_pid = int(events[idx].get("child_pid", -1))
+                forks_by_child.setdefault(child_pid, []).append((inc_id, idx))
+
+    parent_fork: dict[int, tuple[int, int]] = {}
+    children_by_inc: dict[int, list[int]] = {}
+    for child_pid, fork_list in forks_by_child.items():
+        child_incs = inc_by_pid.get(child_pid)
+        if not child_incs:
+            continue
+        fork_list.sort(key=lambda item: (
+            int(events[item[1]].get("timestamp_ns", 0)),
+            int(events[item[1]].get("ordinal", 0)),
+            item[1],
+        ))
+        if len(fork_list) <= len(child_incs):
+            offset = len(child_incs) - len(fork_list)
+            pairs = list(zip(fork_list, child_incs[offset:]))
+        else:
+            pairs = []
+            cursor = 0
+            for pos, child_inc in enumerate(child_incs):
+                remaining = len(child_incs) - pos - 1
+                limit = len(fork_list) - remaining
+                first_ts = (int(events[child_inc_indices[0]].get("timestamp_ns", 0))
+                            if (child_inc_indices := incarnations[child_inc]) else 0)
+                best = min(
+                    range(cursor, limit),
+                    key=lambda f_idx: abs(int(events[fork_list[f_idx][1]].get("timestamp_ns", 0)) - first_ts),
+                )
+                pairs.append((fork_list[best], child_inc))
+                cursor = best + 1
+        for (parent_inc, fork_idx), child_inc in pairs:
+            if parent_inc != child_inc:
+                parent_fork[child_inc] = (parent_inc, fork_idx)
+                children_by_inc.setdefault(parent_inc, []).append(child_inc)
+
+    event_cwds = [initial_directory] * count
+    fork_cwds: dict[int, str] = {}
+    evaluated = [False] * len(incarnations)
+
+    def evaluate_incarnation(inc_id: int, start_cwd: str) -> None:
+        cwd = start_cwd
+        for idx in incarnations[inc_id]:
+            event = events[idx]
+            event_cwds[idx] = cwd
+            kind = event.get("kind")
+            if kind == "process_fork":
+                fork_cwds[idx] = cwd
+            elif kind == "directory_change":
+                path = str(event.get("path", ""))
+                directory = event.get("directory")
+                if (int(event.get("result", -1)) == 0
+                        and not path.startswith(_REDACTED)
+                        and not (isinstance(directory, str) and directory.startswith(_REDACTED))
+                        and not event.get("path_truncated")):
+                    cwd = _absolute(path, directory, cwd)
+        evaluated[inc_id] = True
+
+    queue: deque[int] = deque(inc_id for inc_id in range(len(incarnations)) if inc_id not in parent_fork)
+    while queue:
+        inc_id = queue.popleft()
+        if evaluated[inc_id]:
+            continue
+        p_info = parent_fork.get(inc_id)
+        start = fork_cwds.get(p_info[1], initial_directory) if p_info is not None else initial_directory
+        evaluate_incarnation(inc_id, start)
+        for child_inc in children_by_inc.get(inc_id, ()):
+            if not evaluated[child_inc]:
+                queue.append(child_inc)
+
+    for inc_id in range(len(incarnations)):
+        if not evaluated[inc_id]:
+            evaluate_incarnation(inc_id, initial_directory)
+
+    return event_cwds
+
+
 def resolve_file_events(events: Iterable[Mapping[str, Any]], initial_directory: str
                         ) -> tuple[list[ResolvedFileEvent], dict[str, int]]:
     """Resolve file events to absolute paths in global time order.
@@ -104,22 +225,24 @@ def resolve_file_events(events: Iterable[Mapping[str, Any]], initial_directory: 
     Working directories are inherited across forks and updated by successful directory
     changes, so legacy calls without a directory annotation still resolve correctly.
     """
-    relevant = sorted(
-        (event for event in events
-         if event.get("kind") in _FILE_KINDS | {"process_fork", "directory_change"}),
-        key=lambda event: (int(event.get("timestamp_ns", 0)), int(event.get("ordinal", 0))))
-    cwd: dict[int, str] = {}
+    relevant = [
+        event for event in events
+        if event.get("kind") in _FILE_KINDS | {"process_fork", "directory_change", "process_exit"}
+    ]
+    cwds = _compute_event_cwds(relevant, initial_directory)
+    order = sorted(
+        (idx for idx, event in enumerate(relevant)
+         if event.get("kind") in _FILE_KINDS | {"directory_change"}),
+        key=lambda idx: (int(relevant[idx].get("timestamp_ns", 0)),
+                         int(relevant[idx].get("ordinal", 0)), idx),
+    )
     resolved: list[ResolvedFileEvent] = []
     skipped = {"redacted": 0, "truncated": 0}
 
-    def directory_of(pid: int) -> str:
-        return cwd.get(pid, initial_directory)
-
-    for event in relevant:
+    for idx in order:
+        event = relevant[idx]
         kind, pid = event["kind"], int(event.get("pid", 0))
-        if kind == "process_fork":
-            cwd[int(event.get("child_pid", -1))] = directory_of(pid)
-            continue
+        current = cwds[idx]
         values = [str(event.get(name, "")) for name in ("path", "source", "target", "directory",
                                                         "resolved", "source_directory",
                                                         "target_directory") if name in event]
@@ -129,24 +252,22 @@ def resolve_file_events(events: Iterable[Mapping[str, Any]], initial_directory: 
         if event.get("path_truncated"):
             skipped["truncated"] += 1
             continue
+        if kind == "directory_change":
+            continue
         ok = int(event.get("result", -1)) >= 0
         stamp, ordinal = int(event.get("timestamp_ns", 0)), int(event.get("ordinal", 0))
-        if kind == "directory_change":
-            if ok:
-                cwd[pid] = _absolute(str(event["path"]), event.get("directory"), directory_of(pid))
-            continue
         if kind == "file_open":
             path = (str(event["resolved"]) if ok and event.get("resolved") else
-                    _absolute(str(event["path"]), event.get("directory"), directory_of(pid)))
+                    _absolute(str(event["path"]), event.get("directory"), current))
             resolved.append(ResolvedFileEvent(stamp, ordinal, pid, str(event.get("access", "read")),
                                               _absolute(path, None, "/"), ok,
                                               bool(event.get("creates", False))))
         elif kind == "file_unlink":
-            path = _absolute(str(event["path"]), event.get("directory"), directory_of(pid))
+            path = _absolute(str(event["path"]), event.get("directory"), current)
             resolved.append(ResolvedFileEvent(stamp, ordinal, pid, "unlink", path, ok))
         else:
-            source = _absolute(str(event["source"]), event.get("source_directory"), directory_of(pid))
-            target = _absolute(str(event["target"]), event.get("target_directory"), directory_of(pid))
+            source = _absolute(str(event["source"]), event.get("source_directory"), current)
+            target = _absolute(str(event["target"]), event.get("target_directory"), current)
             if kind == "file_rename":
                 resolved.append(ResolvedFileEvent(stamp, ordinal, pid, "rename-source", source, ok))
                 resolved.append(ResolvedFileEvent(stamp, ordinal, pid, "rename-target", target, ok, True))
@@ -158,22 +279,20 @@ def resolve_file_events(events: Iterable[Mapping[str, Any]], initial_directory: 
 def process_directories(events: Iterable[Mapping[str, Any]], initial_directory: str
                         ) -> dict[tuple[int, int], str]:
     """Map (pid, exec ordinal) to the working directory each successful exec ran in."""
-    ordered = sorted((event for event in events
-                      if event.get("kind") in {"process_fork", "directory_change", "process_exec"}),
-                     key=lambda event: (int(event.get("timestamp_ns", 0)), int(event.get("ordinal", 0))))
-    cwd: dict[int, str] = {}
+    relevant = [
+        event for event in events
+        if event.get("kind") in {"process_fork", "directory_change", "process_exec", "process_exit"}
+    ]
+    cwds = _compute_event_cwds(relevant, initial_directory)
+    exec_indices = sorted(
+        (idx for idx, event in enumerate(relevant) if event.get("kind") == "process_exec"),
+        key=lambda idx: (int(relevant[idx].get("timestamp_ns", 0)),
+                         int(relevant[idx].get("ordinal", 0)), idx),
+    )
     result: dict[tuple[int, int], str] = {}
-    for event in ordered:
-        pid = int(event.get("pid", 0))
-        current = cwd.get(pid, initial_directory)
-        if event["kind"] == "process_fork":
-            cwd[int(event.get("child_pid", -1))] = current
-        elif event["kind"] == "directory_change":
-            path = str(event.get("path", ""))
-            if int(event.get("result", -1)) == 0 and not path.startswith(_REDACTED):
-                cwd[pid] = _absolute(path, event.get("directory"), current)
-        else:
-            result[(pid, int(event.get("ordinal", 0)))] = current
+    for idx in exec_indices:
+        event = relevant[idx]
+        result[(int(event.get("pid", 0)), int(event.get("ordinal", 0)))] = cwds[idx]
     return result
 
 

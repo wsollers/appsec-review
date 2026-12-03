@@ -200,3 +200,123 @@ def test_complete_shared_elf_role_does_not_depend_on_any_filename(tmp_path, bits
     spec = replace(_spec("runtime_shared"), path="target/no-library-suffix",
                    axes={**NATIVE_AXES, "isa": "x86_64" if bits == 64 else "x86"})
     verify_native_product(path, spec)
+
+
+def _thin_member_header(name_field: str, size: int) -> bytes:
+    assert len(name_field) == 16
+    return f"{name_field}{0:<12}{0:<6}{0:<6}{'100644':<8}{size:<10}`\n".encode("ascii")
+
+
+def _gnu_thin_archive(entries: list[tuple[str, int, bool]]) -> bytes:
+    """Build a GNU ``!<thin>\\n`` archive with ``/``, ``//`` string table, and external members."""
+    symtab = b"\x00\x00\x00\x00"
+    strtab_chunks: list[bytes] = []
+    member_headers: list[bytes] = []
+    str_offset = 0
+    for rel_path, size, gnu_15char_quirk in entries:
+        if "/" not in rel_path and len(rel_path) <= 15 and not gnu_15char_quirk:
+            member_headers.append(_thin_member_header(f"{rel_path + '/':<16}", size))
+            continue
+        encoded = f"{rel_path}/\n".encode("utf-8")
+        strtab_chunks.append(encoded)
+        if gnu_15char_quirk:
+            prefix = f"/{str_offset}"
+            name_field = f"{prefix:<15}/"
+        else:
+            name_field = f"{f'/{str_offset}':<16}"
+        member_headers.append(_thin_member_header(name_field, size))
+        str_offset += len(encoded)
+    strtab = b"".join(strtab_chunks)
+    parts = [
+        b"!<thin>\n",
+        _thin_member_header(f"{'/':<16}", len(symtab)),
+        symtab,
+        b"\n" if len(symtab) % 2 else b"",
+    ]
+    if strtab:
+        parts.extend([
+            _thin_member_header(f"{'//':<16}", len(strtab)),
+            strtab,
+            b"\n" if len(strtab) % 2 else b"",
+        ])
+    parts.extend(member_headers)
+    return b"".join(parts)
+
+
+def test_thin_archive_commit_and_retained_reread_preserve_role_and_gnu_15char_headers(tmp_path):
+    from appsec_review.jobs.artifact_kinds import binary_role
+
+    run = tmp_path / "run"
+    run.mkdir()
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "source.c").write_text("int control;")
+    workspace = BuildWorkspace(run)
+    workspace.materialize(source, "source")
+    binding = NodeBinding("control", "source", "graph", "config", "recipe", "image", "toolchain",
+                          (), "execution", "outputs")
+    spec = replace(_spec("static_archive"), path="target/build/libfc.a")
+    with workspace.writer() as writer:
+        writer.begin_attempt(binding, "attempt", writer.state()["generation"])
+        build_dir = workspace.paths.target / "build"
+        (build_dir / "libfc.a.p").mkdir(parents=True)
+        (workspace.paths.target / "shared").mkdir(parents=True)
+        (build_dir / "libfc.a.p" / "client_goto.c.o").write_bytes(NATIVE_OBJECT)
+        (workspace.paths.target / "shared" / "helper.c.o").write_bytes(NATIVE_OBJECT)
+        (build_dir / "short.o").write_bytes(NATIVE_OBJECT)
+        archive_path = build_dir / "libfc.a"
+        archive_path.write_bytes(_gnu_thin_archive([
+            ("libfc.a.p/client_goto.c.o", len(NATIVE_OBJECT), True),
+            ("../shared/helper.c.o", len(NATIVE_OBJECT), False),
+            ("short.o", len(NATIVE_OBJECT), False),
+        ]))
+        assert binary_role(archive_path) == ("static-library", "ar")
+        product = writer.commit([spec])
+        retained = verify_retained_product(run, writer.state()["generation"], product.reference, binding)
+        assert retained["products"][0]["role"] == "static_archive"
+        assert "target/build/libfc.a.p/client_goto.c.o" in retained["entries"]
+        assert "target/shared/helper.c.o" in retained["entries"]
+        assert "target/build/short.o" in retained["entries"]
+
+
+def test_thin_archive_rejects_mixed_slice_non_object_size_mismatch_and_escapes(tmp_path):
+    root = tmp_path / "workspace"
+    build_dir = root / "build"
+    build_dir.mkdir(parents=True)
+    spec = replace(_spec("static_archive"), path="target/build/libfc.a")
+
+    obj64 = build_dir / "good64.o"
+    obj64.write_bytes(NATIVE_OBJECT)
+    obj32 = bytearray(NATIVE_OBJECT)
+    obj32[4] = 1
+    struct.pack_into("<H", obj32, 18, 3)
+    (build_dir / "slice32.o").write_bytes(bytes(obj32))
+
+    archive_path = build_dir / "libfc.a"
+    archive_path.write_bytes(_gnu_thin_archive([
+        ("good64.o", len(NATIVE_OBJECT), False),
+        ("slice32.o", len(obj32), False),
+    ]))
+    with pytest.raises(WorkspaceError, match="mixed"):
+        verify_native_product(archive_path, spec, allowed_root=root)
+
+    (build_dir / "exec.o").write_bytes(NATIVE_OUTPUT)
+    archive_path.write_bytes(_gnu_thin_archive([("exec.o", len(NATIVE_OUTPUT), False)]))
+    with pytest.raises(WorkspaceError, match="object"):
+        verify_native_product(archive_path, spec, allowed_root=root)
+
+    archive_path.write_bytes(_gnu_thin_archive([("good64.o", len(NATIVE_OBJECT) + 8, False)]))
+    with pytest.raises(WorkspaceError, match="size"):
+        verify_native_product(archive_path, spec, allowed_root=root)
+
+    outside = tmp_path / "outside.o"
+    outside.write_bytes(NATIVE_OBJECT)
+    archive_path.write_bytes(_gnu_thin_archive([("../../outside.o", len(NATIVE_OBJECT), False)]))
+    with pytest.raises(WorkspaceError, match="escapes"):
+        verify_native_product(archive_path, spec, allowed_root=root)
+
+    link_member = build_dir / "link.o"
+    link_member.symlink_to(obj64)
+    archive_path.write_bytes(_gnu_thin_archive([("link.o", len(NATIVE_OBJECT), False)]))
+    with pytest.raises(WorkspaceError, match="symlink"):
+        verify_native_product(archive_path, spec, allowed_root=root)

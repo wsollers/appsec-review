@@ -894,7 +894,7 @@ def product_specs(graph_node: Mapping[str, Any], receipt: Mapping[str, Any],
         if candidate.is_file() and not candidate.resolve(strict=True).is_relative_to(base.resolve(strict=True)):
             raise WorkspaceError("retained product escapes its admitted workspace")
         kind, _ = binary_role(candidate) if candidate.is_file() else (None, None)
-        if kind == "static-library" and native_product_axes(candidate)["import_library"]:
+        if kind == "static-library" and native_product_axes(candidate, allowed_root=base)["import_library"]:
             return ("library", "import_library")
         return native_roles.get(kind)
 
@@ -982,7 +982,7 @@ def product_specs(graph_node: Mapping[str, Any], receipt: Mapping[str, Any],
     for spec in typed:
         root, _, relative = spec.path.partition("/")
         base = workspace.paths.target if root == "target" else workspace.paths.install
-        verify_native_product(base / relative, spec)
+        verify_native_product(base / relative, spec, allowed_root=base)
     return tuple(typed)
 
 

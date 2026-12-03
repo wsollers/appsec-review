@@ -1928,6 +1928,53 @@ def _publish_build_index(unit: UnitContext, receipts: list[Mapping[str, Any]]) -
     return {"path": manifest.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha}
 
 
+def _control_dispositions(
+    decisions: Sequence[Mapping[str, Any]],
+    receipts_by_unit: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Map applicability decisions to schema-valid control-layer ``ProducerStatus`` dispositions."""
+    partial_reasons = {
+        "EVIDENCE_INCOMPLETE",
+        "ARTIFACT_VALIDATION_FAILED",
+        "INVENTORY_UNAVAILABLE",
+        "CAPABILITY_UNSUPPORTED",
+    }
+    failure_statuses = {
+        "FAILED", "BLOCKED", "TIMED_OUT", "TIMEOUT", "OOM_KILLED", "UNAVAILABLE",
+        "COMPLETED_WITH_GAPS", "PARTIAL", "DEGRADED",
+    }
+    mapped: list[dict[str, Any]] = []
+    for decision in decisions:
+        if not isinstance(decision, Mapping):
+            continue
+        raw = decision.get("disposition")
+        scope_id = decision.get("project_id") or decision.get("scope_id")
+        reason_code = decision.get("reason_code")
+        feature = decision.get("feature")
+        if raw in {"SUCCEEDED", "SKIPPED_NA", "SKIPPED_POLICY", "NOT_APPLICABLE"}:
+            status = str(raw)
+        elif raw == "GAP":
+            receipt = receipts_by_unit.get(str(scope_id)) if isinstance(scope_id, str) else None
+            receipt_status = receipt.get("terminal_status") if isinstance(receipt, Mapping) else None
+            if reason_code in partial_reasons:
+                status = "COMPLETED_WITH_GAPS"
+            elif isinstance(receipt_status, str) and receipt_status in failure_statuses:
+                status = receipt_status
+            else:
+                status = "COMPLETED_WITH_GAPS" if reason_code is not None else "FAILED"
+        elif isinstance(raw, str) and raw:
+            status = raw
+        else:
+            continue
+        entry: dict[str, Any] = {"terminal_status": status}
+        if isinstance(scope_id, str) and scope_id.strip():
+            entry["scope_id"] = scope_id
+        if isinstance(feature, str) and feature and isinstance(reason_code, str) and reason_code:
+            entry["reason"] = f"{feature}: {reason_code}"
+        mapped.append(entry)
+    return mapped
+
+
 def iteration_controller(unit: UnitContext):
     dispatches, accepted = _dispatches(unit)
     if accepted.get("execution_mode") != "iterative":
@@ -1945,7 +1992,10 @@ def iteration_controller(unit: UnitContext):
                     **preparation["action"], "terminal_status": preparation["terminal_status"],
                     "gaps": _receipt_gaps(preparation.get("gaps", ()), probe.get("gaps", ()))}, accepted))
     typed = unit.job.config.typed_settings
-    configuration_sha256 = unit.job.resolved_config_sha256
+    configuration_sha256 = (
+        getattr(unit.job, "resolved_config_sha256", None)
+        or resolved_configuration_identity(unit.job.run_root)
+    )
     for dispatch in dispatches:
         if dispatch.get("execution_owner") == "job_project_build":
             receipt = next(item for item in accepted["probe_receipts"]
@@ -1983,6 +2033,43 @@ def iteration_controller(unit: UnitContext):
                 "commands": [], "processing_decisions": pair, "terminal_status": terminal,
                 "gaps": [] if terminal in {"SKIPPED_NA", "SKIPPED_POLICY"} else [build.reason_code.value],
             })
+    handled_ids = {str(item["build_unit_id"]) for item in (*selected, *skipped)}
+    upstream_decisions: dict[str, list[dict[str, Any]]] = {}
+    for raw_decision in accepted.get("processing_decisions", ()):
+        if isinstance(raw_decision, Mapping) and isinstance(raw_decision.get("project_id"), str):
+            upstream_decisions.setdefault(raw_decision["project_id"], []).append(dict(raw_decision))
+    for node in (graph.get("nodes", ()) if isinstance(graph, Mapping) else ()):
+        if not isinstance(node, Mapping) or node.get("disposition") == "contained":
+            continue
+        uid = str(node.get("build_unit_id", ""))
+        if not uid or uid in handled_ids or uid not in upstream_decisions:
+            continue
+        unit_decisions = upstream_decisions[uid]
+        primary = next(
+            (item for item in unit_decisions if item.get("feature") == ProcessingFeature.BUILD_CAPTURE.value),
+            unit_decisions[0],
+        )
+        if primary.get("action") == "RUN":
+            continue
+        disposition = primary.get("disposition")
+        if disposition in {"SKIPPED_NA", "SKIPPED_POLICY"} or primary.get("action") == "SKIP":
+            terminal = str(disposition) if disposition in {"SKIPPED_NA", "SKIPPED_POLICY"} else "SKIPPED_NA"
+            node_gaps: list[str] = []
+        else:
+            terminal = "GAP"
+            node_gaps = [str(primary.get("reason_code") or "GAP")]
+        skipped.append({
+            "schema": RECEIPT_SCHEMA,
+            "build_unit_id": uid,
+            "family": node["family"],
+            "root": node["root"],
+            **({"build_system": node["build_system"]} if "build_system" in node else {}),
+            "artifacts": [],
+            "commands": [],
+            "processing_decisions": unit_decisions,
+            "terminal_status": terminal,
+            "gaps": node_gaps,
+        })
     configuration = {
         "settings": dict(unit.job.config.settings),
         "capture": asdict(unit.job.config.build_capture),
@@ -2017,7 +2104,10 @@ def build_job(*, executor_factory=None) -> Job:
         typed = unit.job.config.typed_settings
         if not isinstance(typed, LanguageBuildSettings):
             raise ValueError("typed language-build settings are unavailable")
-        configuration_sha256 = unit.job.resolved_config_sha256
+        configuration_sha256 = (
+            getattr(unit.job, "resolved_config_sha256", None)
+            or resolved_configuration_identity(unit.job.run_root)
+        )
         wasm_rules = wasm._producer_rules(unit.job.config.settings["wasm"])
         consumed_families = (frozenset(value for rule in wasm_rules.values()
                                        for value in rule["families"])
@@ -2241,10 +2331,15 @@ def build_job(*, executor_factory=None) -> Job:
             gap_count=len(document["gaps"]),
             metrics_semantics="appsec-review/review-metrics-semantics/1")
         index_manifest = _publish_build_index(unit, document["receipts"])
+        receipts_by_unit = {
+            str(item.get("build_unit_id")): item
+            for item in document["receipts"]
+            if isinstance(item, Mapping) and isinstance(item.get("build_unit_id"), str)
+        }
         return {"artifact": artifact, "build_count": len(document["receipts"]), "gaps": document["gaps"],
                 "index_manifest": index_manifest,
                 "processing_decisions": document["processing_decisions"],
-                "dispositions": document["processing_decisions"],
+                "dispositions": _control_dispositions(document["processing_decisions"], receipts_by_unit),
                 "terminal_status": "COMPLETED_WITH_GAPS" if document["gaps"] else "SUCCEEDED"}
 
     units = (Unit("iterations.dispatch", iterations),

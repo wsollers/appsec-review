@@ -1690,6 +1690,53 @@ def _prepared_dispatch(unit: UnitContext, entry: Mapping[str, Any]) -> dict[str,
     }
 
 
+def _control_dispositions(
+    decisions: Sequence[Mapping[str, Any]],
+    receipts_by_unit: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Map applicability decisions to schema-valid control-layer ``ProducerStatus`` dispositions."""
+    partial_reasons = {
+        "EVIDENCE_INCOMPLETE",
+        "ARTIFACT_VALIDATION_FAILED",
+        "INVENTORY_UNAVAILABLE",
+        "CAPABILITY_UNSUPPORTED",
+    }
+    failure_statuses = {
+        "FAILED", "BLOCKED", "TIMED_OUT", "TIMEOUT", "OOM_KILLED", "UNAVAILABLE",
+        "COMPLETED_WITH_GAPS", "PARTIAL", "DEGRADED",
+    }
+    mapped: list[dict[str, Any]] = []
+    for decision in decisions:
+        if not isinstance(decision, Mapping):
+            continue
+        raw = decision.get("disposition")
+        scope_id = decision.get("project_id") or decision.get("scope_id")
+        reason_code = decision.get("reason_code")
+        feature = decision.get("feature")
+        if raw in {"SUCCEEDED", "SKIPPED_NA", "SKIPPED_POLICY", "NOT_APPLICABLE"}:
+            status = str(raw)
+        elif raw == "GAP":
+            receipt = receipts_by_unit.get(str(scope_id)) if isinstance(scope_id, str) else None
+            receipt_status = receipt.get("terminal_status") if isinstance(receipt, Mapping) else None
+            if reason_code in partial_reasons:
+                status = "COMPLETED_WITH_GAPS"
+            elif isinstance(receipt_status, str) and receipt_status in failure_statuses:
+                status = receipt_status
+            else:
+                status = "COMPLETED_WITH_GAPS" if reason_code is not None else "FAILED"
+        elif isinstance(raw, str) and raw:
+            status = raw
+        else:
+            continue
+        entry: dict[str, Any] = {"terminal_status": status}
+        if isinstance(scope_id, str) and scope_id.strip():
+            entry["scope_id"] = scope_id
+        if isinstance(feature, str) and feature and isinstance(reason_code, str) and reason_code:
+            entry["reason"] = f"{feature}: {reason_code}"
+        mapped.append(entry)
+    return mapped
+
+
 def build_job(*, executor_factory=None, image_resolver_factory=None, unity_executor_factory=None,
               infer: Infer | None = None) -> Job:
     def plan(unit: UnitContext) -> Mapping[str, Any]:
@@ -2189,7 +2236,7 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                 "static_dispatch_count": len(document["static_dispatches"]),
                 "build_dispatch_count": len(document["build_dispatches"]), "gaps": document["gaps"],
                 "processing_decisions": processing_decisions,
-                "dispositions": processing_decisions,
+                "dispositions": _control_dispositions(processing_decisions, receipts_by_unit),
                 "terminal_status": "COMPLETED_WITH_GAPS" if document["gaps"] else "SUCCEEDED"}
 
     def typed(handler):

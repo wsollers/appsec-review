@@ -180,7 +180,7 @@ def binary_role(path: Path) -> tuple[str | None, str | None]:
         # An ELF whose header cannot be read is still a linked candidate; the loader parser
         # downstream names it as a gap rather than this classifier hiding it.
         return _elf_role(head, path.name) or ArtifactKind.EXECUTABLE.value, "elf"
-    if head.startswith(b"!<arch>\n"):
+    if head.startswith((b"!<arch>\n", b"!<thin>\n")):
         return ArtifactKind.STATIC_LIBRARY.value, "ar"
     if head.startswith(b"MZ"):
         return _pe_role(head), "pe"

@@ -493,7 +493,8 @@ def test_publish_writes_the_receipt_set_records_the_event_and_builds_the_index(t
     assert result["gaps"] == ["build-unit-" + "b" * 20 + ": go build exited 1", "selection stale",
                               "build-unit-" + "c" * 20 + ": accepted swift execution is not implemented"]
     assert result["index_manifest"] == {"path": "data/indices/manifests/x.json", "sha256": "1" * 64}
-    assert result["processing_decisions"] == result["dispositions"] == [decision]
+    assert result["processing_decisions"] == [decision]
+    assert result["dispositions"] == [{"terminal_status": "SUCCEEDED"}]
     artifact = result["artifact"]
     assert artifact["path"] == ("data/jobs/job_language_build/attempts/attempt_0001/artifacts/language-build/"
                                 "accepted-language-builds.json")
@@ -576,6 +577,84 @@ def test_iteration_controller_refuses_a_legacy_dispatch_document(tmp_path: Path,
     _fake_dispatches(monkeypatch, dispatch("build-unit-" + "a" * 20))
     with pytest.raises(ValueError, match="legacy probe/rebuild dispatches require replanning"):
         iteration_controller(unit_context(tmp_path, "iterations.dispatch"))
+
+
+def test_iteration_controller_preserves_upstream_skipped_secondary_authority_units(
+        tmp_path: Path, monkeypatch) -> None:
+    import appsec_review.jobs.build_iterations as iterations_module
+    from appsec_review.jobs.build_outcome import with_build_outcome
+
+    primary = {**dispatch("build-unit-" + "a" * 20, root="."), "execution_owner": "job_project_build"}
+    primary_receipt = {
+        "schema": RECEIPT_SCHEMA,
+        "build_unit_id": primary["build_unit_id"],
+        "family": "native",
+        "root": ".",
+        "terminal_status": "SUCCEEDED",
+        "gaps": [],
+        "artifacts": [],
+        "commands": [],
+        "captured": True,
+    }
+    secondary_id = "build-unit-" + "e" * 20
+    secondary_decision = {
+        "feature": "build-execution-capture",
+        "project_id": secondary_id,
+        "applicable": False,
+        "action": "SKIP",
+        "disposition": "SKIPPED_NA",
+        "reason_code": "CAPTURE_AUTHORITY_SECONDARY",
+    }
+    primary_gap_decision = {
+        "feature": "build-execution-capture",
+        "project_id": primary["build_unit_id"],
+        "applicable": True,
+        "action": "RUN",
+        "disposition": "GAP",
+        "reason_code": "ARTIFACT_VALIDATION_FAILED",
+    }
+    document = accepted(primary, execution_mode="iterative", probe_receipts=[primary_receipt])
+    document["processing_decisions"] = [primary_gap_decision, secondary_decision]
+    graph = {
+        "nodes": [
+            {"build_unit_id": primary["build_unit_id"], "family": "native", "root": ".", "build_system": "meson"},
+            {"build_unit_id": secondary_id, "family": "native", "root": ".", "build_system": "autotools"},
+        ],
+        "edges": [],
+    }
+    _fake_dispatches(monkeypatch, primary, accepted_document=document)
+    monkeypatch.setattr(
+        iterations_module, "selected_revisions",
+        lambda run_root, acc, dispatches: (graph, list(dispatches), {}),
+    )
+    monkeypatch.setattr(language_job, "BuildIterations", _Controller)
+    _Controller.instances.clear()
+    context = unit_context(tmp_path, "iterations.dispatch", resolved_config_sha256="1" * 64)
+    controller, _accepted_doc, skipped = iteration_controller(context)
+    by_id = {item["build_unit_id"]: item for item in skipped}
+    assert set(by_id) == {primary["build_unit_id"], secondary_id}
+    sec_receipt = with_build_outcome(by_id[secondary_id])
+    assert sec_receipt["terminal_status"] == "SKIPPED_NA"
+    assert sec_receipt["build_outcome"] == "not_run"
+    assert sec_receipt["gaps"] == []
+    assert sec_receipt["processing_decisions"] == [secondary_decision]
+    assert secondary_id in controller.kwargs["omitted_receipts"]
+    mapped = language_job._control_dispositions(
+        [primary_gap_decision, secondary_decision],
+        {primary["build_unit_id"]: primary_receipt, secondary_id: sec_receipt},
+    )
+    assert mapped == [
+        {
+            "terminal_status": "COMPLETED_WITH_GAPS",
+            "scope_id": primary["build_unit_id"],
+            "reason": "build-execution-capture: ARTIFACT_VALIDATION_FAILED",
+        },
+        {
+            "terminal_status": "SKIPPED_NA",
+            "scope_id": secondary_id,
+            "reason": "build-execution-capture: CAPTURE_AUTHORITY_SECONDARY",
+        },
+    ]
 
 
 def test_iterations_unit_runs_the_controller_with_the_production_iteration_callback(tmp_path: Path, monkeypatch) -> None:
