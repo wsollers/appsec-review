@@ -10,10 +10,10 @@ from appsec_review.config.compiler_target import compiler_target
 
 _READER_DEFAULTS = {
     "max_input_bytes": 536870912,
-    "max_output_bytes": 16777216,
-    "max_records": 100000,
+    "max_output_bytes": 268435456,
+    "max_records": 750000,
     "max_depth": 128,
-    "timeout_seconds": 120,
+    "timeout_seconds": 300,
 }
 _BOUNDS = {"max_input_bytes": 4294967296, "max_output_bytes": 268435456,
            "max_records": 1000000, "max_depth": 256, "timeout_seconds": 1800}
@@ -23,7 +23,7 @@ def parse_debug_symbol_settings(raw: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, Mapping) or set(raw) - {"enabled", "max_artifacts", "compiler_target", "reader"}:
         raise ValueError("unknown debug-symbol settings")
     enabled = raw.get("enabled", True)
-    maximum = raw.get("max_artifacts", 128)
+    maximum = raw.get("max_artifacts", 1024)
     if type(enabled) is not bool or type(maximum) is not int or not 1 <= maximum <= 4096:
         raise ValueError("invalid debug-symbol enabled or max_artifacts setting")
     reader = raw.get("reader", {})

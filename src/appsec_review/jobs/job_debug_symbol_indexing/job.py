@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from array import array
+import bisect
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import contextvars
 from dataclasses import asdict
 import hashlib
 import importlib
@@ -24,6 +27,7 @@ from appsec_review.debug_symbols.contract import (
 from appsec_review.debug_symbols.execution import (
     ContainerExporter, build_image_identity, execution_plan,
 )
+from appsec_review.jobs.delivery_scope import source_in_scope
 from appsec_review.jobs.job_artifact_indexing import (
     canonical_artifact_identity, load_accepted_artifact_index,
 )
@@ -35,8 +39,9 @@ from appsec_review.retrieval import (
     RelationKind, RelationRecord, write_manifest,
 )
 from appsec_review.retrieval.index import load_verified_manifest
-from appsec_review.retrieval.model import canonical_json
+from appsec_review.retrieval.model import canonical_json, normalize_relative_path
 from appsec_review.retrieval.debug_symbol_index import LookupLimitError, check_lookup_rows, lookup_cost
+from appsec_review.retrieval.source_resolution import generated_path
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.inputs import observe_output
 from appsec_review.storage import atomic_json, file_sha256
@@ -55,6 +60,17 @@ _DEBUG_KINDS = {
     "native-symbols", "debug-information", "debug-metadata",
     "debug-companion", "dwp", "dsym", "pdb",
 }
+_DELIVERABLE_ARTIFACT_KINDS = {
+    "executable", "shared-library", "dynamic-library",
+    "shared_library", "dynamic_library", "native-addon",
+    "native-extension", "kernel-module", "firmware",
+}
+_OBJECT_ARTIFACT_KINDS = {"object", "object-file", "object_file", "relocatable-object"}
+_GENERATED_SOURCE_KINDS = {
+    "generated-source", "generated-code", "generated-java-source",
+    "generated-kotlin-source", "generated-autoload", "generated-declaration",
+}
+_GENERATED_ARTIFACT_ORIGINS = {"accepted-input", "build-output"}
 _NON_SYMBOL_ARTIFACT_KINDS = {
     "static-library", "compile-database", "link-map",
     "generated-source", "preprocess-output", "sanitizer-build-tree",
@@ -62,6 +78,9 @@ _NON_SYMBOL_ARTIFACT_KINDS = {
 _WORKSPACE_BUILD_ROOT = "/workspace"
 _CONTAINER_SYSTEM_ROOTS = ("/usr", "/lib", "/lib64", "/install")
 _RUN_OWNED_ARTIFACT_ORIGINS = {"build-output"}
+_SHARD_MAX_ENTITIES = 25_000
+_MAX_RAW_REF_RECORDS = 4_096
+_PARALLEL_CONTAINER_WORKERS = 4
 _LIMIT_GAPS = {
     "max_input_bytes", "max_records", "max_records_total", "max_output_bytes",
     "input_limit", "output_limit", "record_limit", "depth_limit",
@@ -145,6 +164,34 @@ def _read_language_build(run_root: Path) -> Mapping[str, Any]:
     return load_accepted_language_build(run_root)
 
 
+def _is_deliverable_artifact(artifact_kind: Any, entity_kind: str | None = None) -> bool:
+    return ((isinstance(artifact_kind, str) and artifact_kind in _DELIVERABLE_ARTIFACT_KINDS)
+            or (artifact_kind is None and entity_kind == EntityKind.EXECUTABLE.value))
+
+
+def _is_object_artifact(artifact_kind: Any, entity_kind: str | None = None) -> bool:
+    return ((isinstance(artifact_kind, str) and artifact_kind in _OBJECT_ARTIFACT_KINDS)
+            or (artifact_kind is None and entity_kind == EntityKind.OBJECT_FILE.value))
+
+
+_SHARED_DELIVERABLE_KINDS = {
+    "shared-library", "dynamic-library", "shared_library", "dynamic_library",
+    "native-addon", "native-extension",
+}
+
+
+def _artifact_priority(artifact_kind: Any, entity_kind: str) -> int:
+    if isinstance(artifact_kind, str) and artifact_kind in _SHARED_DELIVERABLE_KINDS:
+        return 0
+    if _is_deliverable_artifact(artifact_kind, entity_kind):
+        return 1
+    if isinstance(artifact_kind, str) and artifact_kind in _DEBUG_KINDS:
+        return 2
+    if _is_object_artifact(artifact_kind, entity_kind):
+        return 4
+    return 3
+
+
 def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str, Any]:
     accepted = _read_catalog(unit.job.run_root)
     if accepted.get("source_fingerprint") != unit.job.source_fingerprint:
@@ -180,10 +227,12 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
                     raise FrameworkIntegrityError("accepted artifact has conflicting build image identities")
                 build_images[logical.value] = image
                 refs[logical.value] = {**item, "canonical_identity": logical.value}
-    artifacts = []
+    candidates = []
     seen_artifacts = set()
     gaps = list(accepted.get("gaps", ()))
     limit = settings["max_artifacts"]
+    scan_limit = max(limit * 8, 16_384) + 1
+    exceeded = False
     for shard in manifest["indexes"]:
         if shard["name"] != "artifacts" or not shard.get("shard_id", "").startswith("catalog-"):
             continue
@@ -196,25 +245,31 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
                 + ") AND COALESCE(json_extract(payload_json, '$.kind'), '') NOT IN ("
                 + ",".join("?" for _ in excluded_kinds)
                 + ") ORDER BY identity LIMIT ?",
-                (*kinds, *excluded_kinds, limit + 1)).fetchall()
+                (*kinds, *excluded_kinds, scan_limit)).fetchall()
+        if len(rows) >= scan_limit:
+            exceeded = True
+            rows = rows[:scan_limit - 1]
         for logical_id, kind, payload_json in rows:
             if logical_id in seen_artifacts:
                 continue
-            if len(artifacts) >= limit:
-                gaps.append("max_artifacts: accepted artifact catalog exceeded configured limit")
-                break
-            payload = json.loads(payload_json)
-            ref = refs.get(logical_id)
-            if ref is None and isinstance(payload, Mapping) and payload.get("path"):
-                ref = dict(payload)
-            if ref is not None and (
-                    ref.get("sha256") != payload.get("sha256")
-                    or ref.get("size_bytes") != payload.get("size_bytes")):
-                raise ValueError("accepted artifact reference does not match catalog identity")
-            artifacts.append({"artifact_identity": logical_id, "kind": payload.get("kind"),
-                              "reference": ref, "build_image": build_images.get(logical_id)})
             seen_artifacts.add(logical_id)
-    artifacts.sort(key=lambda item: item["artifact_identity"])
+            payload = json.loads(payload_json)
+            candidates.append((_artifact_priority(payload.get("kind"), kind), logical_id, payload))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    if len(candidates) > limit or exceeded:
+        gaps.append("max_artifacts: accepted artifact catalog exceeded configured limit")
+        candidates = candidates[:limit]
+    artifacts = []
+    for _priority, logical_id, payload in candidates:
+        ref = refs.get(logical_id)
+        if ref is None and isinstance(payload, Mapping) and payload.get("path"):
+            ref = dict(payload)
+        if ref is not None and (
+                ref.get("sha256") != payload.get("sha256")
+                or ref.get("size_bytes") != payload.get("size_bytes")):
+            raise ValueError("accepted artifact reference does not match catalog identity")
+        artifacts.append({"artifact_identity": logical_id, "kind": payload.get("kind"),
+                          "reference": ref, "build_image": build_images.get(logical_id)})
     if not artifacts:
         gaps.append("accepted_artifacts_unavailable: no native artifact catalog entries")
     return {"artifacts": artifacts, "gaps": sorted(set(gaps)),
@@ -338,20 +393,25 @@ def _approved_data(value: Any, *, depth: int = 0) -> Any:
 class _Sources:
     """Resolve checksums against bounded accepted indices, never a recorded source path."""
 
-    def __init__(self, unit: UnitContext, decision: Mapping[str, Any]):
+    def __init__(self, unit: UnitContext, decision: Mapping[str, Any],
+                 prior: Mapping[str, Any] | None = None):
         self.unit = unit
         self.maximum = min(decision["settings"]["reader"]["max_input_bytes"], 16 * 1024 * 1024)
         self.limit = decision["settings"]["reader"]["max_records"]
         self.rows = []
         self.cache = {}
+        self.cache_bytes = 0
+        self.checksum_cache = {}
         self.by_path = {}
         self.by_sha256 = {}
+        self.sqlite_misses = set()
         self.line_offsets = {}
         self.line_offset_bytes = 0
         self.gaps = []
-        prior, _ = load_verified_manifest(
-            unit.job.run_root, unit.job.run_root / decision["upstream_manifest"]["path"],
-            decision["upstream_manifest"]["sha256"])
+        if prior is None:
+            prior, _ = load_verified_manifest(
+                unit.job.run_root, unit.job.run_root / decision["upstream_manifest"]["path"],
+                decision["upstream_manifest"]["sha256"])
         if (prior["run_id"] != unit.job.run_id
                 or prior["target_snapshot"] != unit.job.source_fingerprint):
             raise FrameworkIntegrityError("accepted source manifest belongs to another run or target")
@@ -382,17 +442,139 @@ class _Sources:
                     self.by_sha256.setdefault(digest, []).append(self.rows[-1])
             if self.gaps:
                 break
+        if not self.gaps:
+            target_only_paths = {
+                row["path"] for row in self.rows if not row["path"].startswith("@generated/")
+            }
+            seen_generated_canonical: set[str] = set()
+            for row in self.rows:
+                if not row["path"].startswith("@generated/"):
+                    continue
+                canonical_ref = row["payload"].get("canonical_artifact_identity")
+                if isinstance(canonical_ref, str) and canonical_ref:
+                    seen_generated_canonical.add(canonical_ref)
+                raw_ws = row["payload"].get("workspace_path")
+                if isinstance(raw_ws, str) and raw_ws:
+                    try:
+                        ws_alias = normalize_relative_path(raw_ws)
+                    except (TypeError, ValueError):
+                        ws_alias = None
+                    if ws_alias and ws_alias not in target_only_paths:
+                        self.by_path.setdefault(ws_alias, []).append(row)
+            self._load_generated_sources(
+                prior, decision, target_only_paths, set(self.by_sha256), seen_generated_canonical,
+            )
+
+    def _load_generated_sources(
+        self,
+        prior: Mapping[str, Any],
+        decision: Mapping[str, Any],
+        target_paths: set[str],
+        target_digests: set[str],
+        seen_canonical: set[str] | None = None,
+    ) -> None:
+        catalog_generated: dict[str, Mapping[str, Any]] = {}
+        gen_kinds = sorted(_GENERATED_SOURCE_KINDS)
+        for shard in prior["indexes"]:
+            if shard["name"] != "artifacts" or not shard.get("shard_id", "").startswith("catalog-"):
+                continue
+            with closing(open_shard(self.unit.job.run_root, shard)) as db:
+                rows = db.execute(
+                    "SELECT identity, payload_json FROM entities WHERE COALESCE(json_extract(payload_json, '$.kind'), '') IN ("
+                    + ",".join("?" for _ in gen_kinds)
+                    + ") ORDER BY identity LIMIT ?",
+                    (*gen_kinds, self.limit + 1),
+                ).fetchall()
+            for identity, payload_json in rows:
+                parsed = json.loads(payload_json)
+                if isinstance(parsed, Mapping):
+                    catalog_generated[identity] = parsed
+        candidates: list[tuple[str, Mapping[str, Any], str | None]] = []
+        if decision.get("language_build_handoff_sha256"):
+            from appsec_review.runtime.consume import has_accepted_upstream
+            if has_accepted_upstream(self.unit.job.run_root, "job_language_build"):
+                language = _read_language_build(self.unit.job.run_root)
+                for receipt in language.get("receipts", ()):
+                    if not isinstance(receipt, Mapping) or not build_succeeded(receipt):
+                        continue
+                    for item in receipt.get("artifacts", ()):
+                        if not isinstance(item, Mapping) or item.get("kind") not in _GENERATED_SOURCE_KINDS:
+                            continue
+                        canonical_id = canonical_artifact_identity(
+                            self.unit.job.source_fingerprint, str(receipt["build_unit_id"]), item,
+                        ).value
+                        rel_target = canonical_id if canonical_id in catalog_generated else None
+                        candidates.append((canonical_id, item, rel_target))
+        for canonical_id in sorted(catalog_generated):
+            candidates.append((canonical_id, catalog_generated[canonical_id], canonical_id))
+        seen_canonical = set() if seen_canonical is None else set(seen_canonical)
+        for canonical_id, raw, rel_target in candidates:
+            if canonical_id in seen_canonical:
+                continue
+            seen_canonical.add(canonical_id)
+            if (raw.get("kind") not in _GENERATED_SOURCE_KINDS
+                    or raw.get("artifact_origin") not in _GENERATED_ARTIFACT_ORIGINS
+                    or not source_in_scope(raw)):
+                continue
+            digest = str(raw.get("sha256", "")).lower()
+            size_bytes = raw.get("size_bytes")
+            if (re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    or type(size_bytes) is not int
+                    or not 0 <= size_bytes <= self.maximum):
+                continue
+            raw_ws = raw.get("workspace_path") or raw.get("path", "")
+            try:
+                workspace_path = normalize_relative_path(str(raw_ws))
+                logical_path = generated_path(canonical_id, workspace_path)
+            except (TypeError, ValueError):
+                continue
+            if len(self.rows) >= self.limit:
+                self.gaps.append("source_inventory_limit")
+                break
+            source_id = LogicalIdentity.derive(
+                EntityKind.SOURCE_FILE, self.unit.job.source_fingerprint,
+                {"path": logical_path, "sha256": digest},
+            ).value
+            backing_path = raw.get("artifact_path")
+            if not backing_path and raw.get("workspace_path") and isinstance(raw.get("path"), str):
+                backing_path = raw.get("path")
+            entry = {
+                "identity": source_id,
+                "path": logical_path,
+                "workspace_path": workspace_path,
+                "sha256": digest,
+                "size_bytes": size_bytes,
+                "artifact_path": backing_path,
+                "payload": {},
+                "generated": True,
+                "relation_target_identity": rel_target,
+            }
+            self.rows.append(entry)
+            self.by_path.setdefault(logical_path, []).append(entry)
+            if workspace_path not in target_paths:
+                self.by_path.setdefault(workspace_path, []).append(entry)
+            if digest not in target_digests:
+                self.by_sha256.setdefault(digest, []).append(entry)
 
     def _bytes(self, row: Mapping[str, Any]) -> bytes:
         digest = row["sha256"]
         if digest in self.cache:
-            return self.cache[digest]
+            data = self.cache.pop(digest)
+            self.cache[digest] = data
+            return data
         root = self.unit.job.run_root
         path = safe_path(root, f"data/shared/objects/{digest}")
         if path.is_file():
             if path.stat().st_size > self.maximum:
                 raise ValueError("accepted source exceeds byte limit")
             data = path.read_bytes()
+        elif row.get("generated") and isinstance(row.get("artifact_path"), str) and row["artifact_path"]:
+            alt = safe_path(root, row["artifact_path"])
+            if not alt.is_file() or alt.stat().st_size > self.maximum:
+                raise ValueError("accepted generated source unavailable")
+            data = alt.read_bytes()
+        elif row.get("generated"):
+            raise ValueError("accepted generated source bytes unavailable")
         elif "source_backing" in row["payload"]:
             from appsec_review.retrieval.source_resolution import read_source_bytes
             data = read_source_bytes(
@@ -402,19 +584,45 @@ class _Sources:
                 limit=self.maximum)
         else:
             # Full source text is run-owned evidence only if its reconstructed bytes match the
-            # accepted file checksum. Truncated text or newline conversion cannot establish this.
-            with closing(open_shard(root, row["shard"])) as db:
-                text = db.execute("SELECT text FROM entities WHERE identity=?", (row["identity"],)).fetchone()[0]
-            data = text.encode("utf-8")
+            # accepted file checksum. Truncated text or newline conversion cannot establish this;
+            # when a target checkout is present (e.g. >128 KiB C sources whose catalog text was
+            # truncated), read hash-verified bytes from target_root.
+            identity_key = row["identity"]
+            if identity_key in self.sqlite_misses:
+                data = b""
+            else:
+                with closing(open_shard(root, row["shard"])) as db:
+                    text = db.execute("SELECT text FROM entities WHERE identity=?", (identity_key,)).fetchone()[0]
+                data = text.encode("utf-8")
+                if len(data) > self.maximum or hashlib.sha256(data).hexdigest() != digest:
+                    self.sqlite_misses.add(identity_key)
+                    data = b""
+            target_root = getattr(self.unit.job, "target_root", None)
+            if not data and isinstance(target_root, Path):
+                from appsec_review.retrieval.source_resolution import read_source_bytes
+                data = read_source_bytes(
+                    root, target_root, target_snapshot=self.unit.job.source_fingerprint,
+                    path=row["path"], sha256=digest, limit=self.maximum)
+        if row.get("generated") and "size_bytes" in row and len(data) != row["size_bytes"]:
+            raise ValueError("accepted generated source size mismatch")
         if len(data) > self.maximum or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("accepted source bytes unavailable or changed")
-        if sum(len(item) for item in self.cache.values()) + len(data) <= self.maximum:
+        if len(data) <= self.maximum:
+            cache_bytes = getattr(self, "cache_bytes", None)
+            if cache_bytes is None:
+                cache_bytes = sum(len(item) for item in self.cache.values())
+            while self.cache and cache_bytes + len(data) > self.maximum:
+                evicted = self.cache.pop(next(iter(self.cache)))
+                cache_bytes -= len(evicted)
             self.cache[digest] = data
+            self.cache_bytes = cache_bytes + len(data)
         return data
 
     def _line_table(self, digest: str, data: bytes) -> array[int] | None:
         if digest in self.line_offsets:
-            return self.line_offsets[digest]
+            offsets = self.line_offsets.pop(digest)
+            self.line_offsets[digest] = offsets
+            return offsets
         offsets = array("Q", [0])
         for match in re.finditer(rb"\r\n|\r|\n", data):
             offsets.append(match.end())
@@ -425,9 +633,11 @@ class _Sources:
         size = len(offsets) * offsets.itemsize
         if size > self.maximum:
             return None
-        if self.line_offset_bytes + size <= self.maximum:
-            self.line_offsets[digest] = offsets
-            self.line_offset_bytes += size
+        while self.line_offsets and self.line_offset_bytes + size > self.maximum:
+            evicted = self.line_offsets.pop(next(iter(self.line_offsets)))
+            self.line_offset_bytes -= len(evicted) * evicted.itemsize
+        self.line_offsets[digest] = offsets
+        self.line_offset_bytes += size
         return offsets
 
     def _bind_row(self, row: Mapping[str, Any], data: bytes, span,
@@ -507,10 +717,16 @@ class _Sources:
         if algorithm == "sha256":
             for row in self.by_sha256.get(span.checksum.lower(), ()):
                 candidates[row["identity"]] = row
-        parts = recorded.split("/")
-        for position in range(len(parts)):
-            for row in self.by_path.get("/".join(parts[position:]), ()):
-                candidates[row["identity"]] = row
+        search_paths = [recorded]
+        if (not recorded.startswith("/") and not re.match(r"^[A-Za-z]:", recorded)
+                and isinstance(comp_dir, str) and comp_dir):
+            search_paths.append(comp_dir.replace("\\", "/").rstrip("/") + "/" + recorded)
+        for candidate_path in search_paths:
+            for variant in (candidate_path, posixpath.normpath(candidate_path)):
+                parts = [seg for seg in variant.split("/") if seg and seg != "."]
+                for position in range(len(parts)):
+                    for row in self.by_path.get("/".join(parts[position:]), ()):
+                        candidates[row["identity"]] = row
         matched = []
         for identity in sorted(candidates):
             row = candidates[identity]
@@ -518,7 +734,19 @@ class _Sources:
                 data = self._bytes(row)
             except (OSError, ValueError):
                 continue
-            if hashlib.new(algorithm, data, usedforsecurity=False).hexdigest() != span.checksum.lower():
+            checksum_cache = getattr(self, "checksum_cache", None)
+            if checksum_cache is None:
+                self.checksum_cache = checksum_cache = {}
+            ck_key = (algorithm, row["sha256"])
+            actual_digest = checksum_cache.get(ck_key)
+            if actual_digest is None:
+                actual_digest = (
+                    row["sha256"] if algorithm == "sha256"
+                    else hashlib.new(algorithm, data, usedforsecurity=False).hexdigest()
+                )
+                if len(checksum_cache) < 65536:
+                    checksum_cache[ck_key] = actual_digest
+            if actual_digest != span.checksum.lower():
                 continue
             bound, bound_gap = self._bind_row(row, data, span, "checksum-verified")
             if bound_gap == "source_line_offset_bound":
@@ -539,6 +767,48 @@ def _allows_linux_workspace_mapping(artifact: Mapping[str, Any]) -> bool:
             and (artifact.get("build_image") or {}).get("executor_kind") != "windows-container")
 
 
+def _record_comp_dir(record) -> str | None:
+    if isinstance(record.data, Mapping):
+        raw = record.data.get("compilation_directory") or record.data.get("comp_dir")
+        if isinstance(raw, str) and raw:
+            return raw
+    return None
+
+
+def _cu_inferred_comp_dir(record) -> str | None:
+    if record.kind is not RecordKind.COMPILATION_UNIT or record.source is None:
+        return None
+    path = record.source.path
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        return None
+    if "/../" in path:
+        return path.split("/../", 1)[0] or "/"
+    if "/./" in path:
+        return path.split("/./", 1)[0] or "/"
+    return posixpath.dirname(path) or "/"
+
+
+def _effective_comp_dir(record, records_by_key: Mapping[str, Any]) -> str | None:
+    direct = _record_comp_dir(record)
+    if direct is not None:
+        return direct
+    seen = {record.key}
+    parent_key = record.parent_key
+    while parent_key is not None and parent_key not in seen:
+        seen.add(parent_key)
+        parent = records_by_key.get(parent_key)
+        if parent is None:
+            break
+        inherited = _record_comp_dir(parent)
+        if inherited is not None:
+            return inherited
+        inferred = _cu_inferred_comp_dir(parent)
+        if inferred is not None:
+            return inferred
+        parent_key = parent.parent_key
+    return None
+
+
 def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mapping[str, Any] | None,
                extraction: Extraction, unit: UnitContext, target: str, sources: _Sources,
                reader_executions=()) -> list[str]:
@@ -547,17 +817,16 @@ def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mappin
     allow_workspace_path = _allows_linux_workspace_mapping(artifact) and (
         debug is None or _allows_linux_workspace_mapping(debug)
     )
+    records_by_key = {}
+    for record in extraction.records:
+        if record.key in records_by_key:
+            raise ValueError("duplicate native debug-symbol record key")
+        records_by_key[record.key] = record
     identities = {}
     source_bindings = {}
     gaps = [_private_text(gap) for gap in extraction.gaps]
     for record in extraction.records:
-        if record.key in identities:
-            raise ValueError("duplicate native debug-symbol record key")
-        comp_dir = None
-        if isinstance(record.data, Mapping):
-            raw_comp_dir = record.data.get("compilation_directory") or record.data.get("comp_dir")
-            if isinstance(raw_comp_dir, str):
-                comp_dir = raw_comp_dir
+        comp_dir = _effective_comp_dir(record, records_by_key)
         binding, gap = (
             sources.resolve(record.source, allow_workspace_path=allow_workspace_path, comp_dir=comp_dir)
             if record.source is not None else (None, None)
@@ -572,43 +841,67 @@ def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mappin
                 "compiler_target": target, "artifact_identity": artifact["artifact_identity"],
                 "record_fingerprint": record_fingerprint(ref["sha256"], debug_ref["sha256"], record.key),
                 "record_kind": record.kind.value})
+    ref_copy = dict(ref)
+    debug_ref_copy = dict(debug_ref)
+    execution_refs = [item["execution"] for item in reader_executions if "execution" in item]
+    reader_id_text = _private_text(extraction.producer or READER_IDENTITY)
+    windows_image = (
+        artifact["build_image"]
+        if (artifact.get("build_image") or {}).get("executor_kind") == "windows-container"
+        else None
+    )
     for record in extraction.records:
-        data = dict(_approved_data(record.data))
+        data = dict(_approved_data(record.data)) if record.data else {}
         # A reader's recorded path or asserted identity cannot create accepted source authority.
         for key in ("source_identity", "location", "evidence", "artifact_identity"):
             data.pop(key, None)
-        payload = {**data, "record_kind": record.kind.value,
-                   "artifact_identity": artifact["artifact_identity"], "artifact_sha256": ref["sha256"],
-                   "debug_sha256": debug_ref["sha256"], "compiler_target": target,
-                   "address_ranges": [asdict(interval) for interval in record.ranges],
-                   "native_key": _private_text(record.key),
-                   "parent_key": _private_text(record.parent_key) if record.parent_key else None,
-                   "evidence": dict(ref), "debug_evidence": dict(debug_ref),
-                   "reader_executions": [item["execution"] for item in reader_executions
-                                         if "execution" in item],
-                   "reader_identity": _private_text(extraction.producer or READER_IDENTITY)}
-        if (artifact.get("build_image") or {}).get("executor_kind") == "windows-container":
-            payload["producer_image"] = artifact["build_image"]
+        is_source_range = record.kind is RecordKind.SOURCE_RANGE
+        if is_source_range:
+            data.pop("source_binding_sha256", None)
+            data.pop("address_kind", None)
+        payload = {
+            **data,
+            "record_kind": record.kind.value,
+            "artifact_identity": artifact["artifact_identity"],
+            "artifact_sha256": ref["sha256"],
+            "debug_sha256": debug_ref["sha256"],
+            "compiler_target": target,
+            "address_ranges": [{"start": interval.start, "end": interval.end} for interval in record.ranges],
+            "native_key": _private_text(record.key),
+            "parent_key": _private_text(record.parent_key) if record.parent_key else None,
+        }
+        if not is_source_range:
+            payload["reader_identity"] = reader_id_text
+            payload["evidence"] = ref_copy
+            payload["debug_evidence"] = debug_ref_copy
+            payload["reader_executions"] = execution_refs
+        if windows_image is not None:
+            payload["producer_image"] = windows_image
         binding = source_bindings[record.key]
         location = None
         source_mapping = binding.get("source_mapping", "checksum-verified") if binding else "unverified"
         if record.source is not None:
             source = record.source
             payload.update({"source_name_sha256": hashlib.sha256(source.path.encode()).hexdigest(),
-                            "line": source.line, "column": source.column, "end_line": source.line,
-                            "source_mapping": source_mapping})
+                            "line": source.line, "source_mapping": source_mapping})
+            if not is_source_range:
+                payload["column"] = source.column
+                payload["end_line"] = source.line
+            elif source.column:
+                payload["column"] = source.column
             if binding:
-                from appsec_review.retrieval.model import SourceLocation
                 payload.update({"source_identity": binding["identity"], "source_path": binding["path"]})
-                location = SourceLocation(
-                    unit.job.source_fingerprint, binding["path"], binding["sha256"],
-                    binding["start_byte"], binding["end_byte"], source.line, source.line,
-                    max(1, source.column), max(1, source.column),
-                    {"artifact_identity": artifact["artifact_identity"], "checksum_kind": source.checksum_kind,
-                     "source_mapping": source_mapping,
-                     **({"source_domain": "generated", "source_backing": binding["payload"]["source_backing"]}
-                        if "source_backing" in binding["payload"] else {})},
-                    f"debug-symbol-{source_mapping}", 1.0)
+                if not (binding.get("generated") and "source_backing" not in binding["payload"]):
+                    from appsec_review.retrieval.model import SourceLocation
+                    location = SourceLocation(
+                        unit.job.source_fingerprint, binding["path"], binding["sha256"],
+                        binding["start_byte"], binding["end_byte"], source.line, source.line,
+                        max(1, source.column), max(1, source.column),
+                        {"artifact_identity": artifact["artifact_identity"], "checksum_kind": source.checksum_kind,
+                         "source_mapping": source_mapping,
+                         **({"source_domain": "generated", "source_backing": binding["payload"]["source_backing"]}
+                            if "source_backing" in binding["payload"] else {})},
+                        f"debug-symbol-{source_mapping}", 1.0)
         identity = identities[record.key]
         name = _private_text(record.name)
         if record.kind is RecordKind.COMPILATION_UNIT:
@@ -617,19 +910,374 @@ def _normalize(builder: IndexBuilder, artifact: Mapping[str, Any], debug: Mappin
             name = binding["path"] if binding else "source-name-sha256:" + hashlib.sha256(record.name.encode()).hexdigest()
         builder.add_entity(EntityRecord(identity, _private_text(record.key), name, name, payload, location))
         builder.add_relation(RelationRecord(RelationKind.DERIVED_FROM, identity.value,
-                            artifact["artifact_identity"], True, 1.0,
-                            payload={"evidence": dict(ref)}))
+                            artifact["artifact_identity"], True, 1.0))
         if binding:
-            builder.add_relation(RelationRecord(RelationKind.OBSERVED_AT, identity.value,
-                                binding["identity"], True, 1.0,
-                                payload={"checksum_kind": record.source.checksum_kind,
-                                         "source_mapping": source_mapping}))
+            relation_target = (binding.get("relation_target_identity")
+                               if binding.get("generated") and "source_backing" not in binding["payload"]
+                               else binding["identity"])
+            if relation_target:
+                builder.add_relation(RelationRecord(RelationKind.OBSERVED_AT, identity.value,
+                                    relation_target, True, 1.0,
+                                    payload={"checksum_kind": record.source.checksum_kind,
+                                             "source_mapping": source_mapping}))
         if record.parent_key in identities:
-            builder.add_relation(RelationRecord(RelationKind.CONTAINS, identities[record.parent_key].value,
-                                identity.value, True, 1.0, payload={"evidence": dict(debug_ref)}))
+            if not is_source_range:
+                builder.add_relation(RelationRecord(RelationKind.CONTAINS, identities[record.parent_key].value,
+                                    identity.value, True, 1.0))
         elif record.parent_key is not None:
             gaps.append("native_parent_unavailable")
     return sorted(set(gaps))
+
+
+def _record_dict(record: Any) -> dict[str, Any]:
+    src = record.source
+    return {
+        "key": record.key,
+        "kind": record.kind.value,
+        "name": record.name,
+        "ranges": [{"start": iv.start, "end": iv.end} for iv in record.ranges],
+        "source": (
+            None
+            if src is None
+            else {
+                "path": src.path,
+                "line": src.line,
+                "column": src.column,
+                "checksum": src.checksum,
+                "checksum_kind": src.checksum_kind,
+            }
+        ),
+        "parent_key": record.parent_key,
+        "data": dict(record.data) if record.data else {},
+    }
+
+
+def _extraction_exceeds_output_bytes(result: Extraction, max_output_bytes: int) -> bool:
+    total = 32 + len(canonical_json(list(result.gaps))) + len(canonical_json(result.producer)) + 2
+    if total > max_output_bytes:
+        return True
+    for idx, record in enumerate(result.records):
+        if idx:
+            total += 1
+        total += len(canonical_json(_record_dict(record)))
+        if total > max_output_bytes:
+            return True
+    return False
+
+
+def _exceeds_lookup_rows(total: int) -> bool:
+    try:
+        check_lookup_rows(total)
+        return False
+    except LookupLimitError:
+        return True
+
+
+def _split_oversized_cu_group(
+    members: list[Any],
+    max_entities: int,
+    record_costs: Mapping[str, int],
+    by_key: Mapping[str, Any],
+) -> list[tuple[list[Any], int]]:
+    cu_root = members[0] if members and members[0].kind is RecordKind.COMPILATION_UNIT else None
+    body = members[1:] if cu_root is not None else list(members)
+    sym_keys = [item.key for item in body if item.kind is RecordKind.SYMBOL]
+    sym_set = set(sym_keys)
+    uf_parent = {key: key for key in sym_keys}
+
+    def uf_find(key: str) -> str:
+        root = key
+        while uf_parent[root] != root:
+            root = uf_parent[root]
+        cur = key
+        while cur != root:
+            nxt = uf_parent[cur]
+            uf_parent[cur] = root
+            cur = nxt
+        return root
+
+    def uf_union(left: str, right: str) -> str:
+        rl, rr = uf_find(left), uf_find(right)
+        if rl != rr:
+            uf_parent[rr] = rl
+        return rl
+
+    sym_intervals = sorted(
+        (iv.start, iv.end, item.key)
+        for item in body
+        if item.kind is RecordKind.SYMBOL
+        for iv in item.ranges
+        if iv.start < iv.end
+    )
+    sym_starts = [entry[0] for entry in sym_intervals]
+    sym_max_ends: list[int] = []
+    running_end = -1
+    for _s, end, _k in sym_intervals:
+        if end > running_end:
+            running_end = end
+        sym_max_ends.append(running_end)
+
+    assigned_sym: dict[str, str] = {}
+    for item in body:
+        if item.kind is RecordKind.SYMBOL:
+            assigned_sym[item.key] = item.key
+            continue
+        cur = item
+        visited = {cur.key}
+        parent_sym: str | None = None
+        while cur.parent_key is not None and cur.parent_key in by_key and cur.parent_key not in visited:
+            visited.add(cur.parent_key)
+            cur = by_key[cur.parent_key]
+            if cur.key in sym_set:
+                parent_sym = cur.key
+                break
+        if parent_sym is not None:
+            assigned_sym[item.key] = parent_sym
+            continue
+        if item.kind is RecordKind.SOURCE_RANGE and sym_intervals:
+            matched: list[str] = []
+            for iv in item.ranges:
+                hi = bisect.bisect_left(sym_starts, iv.end)
+                idx = hi - 1
+                while idx >= 0 and sym_max_ends[idx] > iv.start:
+                    if sym_intervals[idx][1] > iv.start:
+                        matched.append(sym_intervals[idx][2])
+                    idx -= 1
+            if matched:
+                head = matched[0]
+                for other in matched[1:]:
+                    head = uf_union(head, other)
+                assigned_sym[item.key] = head
+
+    buckets: dict[str, list[Any]] = {}
+    misc_items: list[Any] = []
+    for item in body:
+        target = assigned_sym.get(item.key)
+        if target is not None:
+            buckets.setdefault(uf_find(target), []).append(item)
+        else:
+            misc_items.append(item)
+
+    sub_units: list[list[Any]] = [*buckets.values(), *([item] for item in misc_items)]
+    prefix = [cu_root] if cu_root is not None and max_entities > 1 else []
+    prefix_cost = sum(record_costs[item.key] for item in prefix)
+    out: list[tuple[list[Any], int]] = []
+    current = list(prefix)
+    current_cost = prefix_cost
+
+    def flush_current() -> None:
+        nonlocal current, current_cost
+        if len(current) > len(prefix) or (not sub_units and current):
+            check_lookup_rows(current_cost)
+            out.append((current, current_cost))
+            current = list(prefix)
+            current_cost = prefix_cost
+
+    for unit_items in sub_units:
+        unit_cost = sum(record_costs[item.key] for item in unit_items)
+        if len(prefix) + len(unit_items) <= max_entities and not _exceeds_lookup_rows(prefix_cost + unit_cost):
+            if len(current) > len(prefix) and (
+                len(current) + len(unit_items) > max_entities
+                or _exceeds_lookup_rows(current_cost + unit_cost)
+            ):
+                flush_current()
+            current.extend(unit_items)
+            current_cost += unit_cost
+            continue
+        flush_current()
+        fn_non_lines = [item for item in unit_items if item.kind is not RecordKind.SOURCE_RANGE]
+        fn_lines = [item for item in unit_items if item.kind is RecordKind.SOURCE_RANGE]
+        fn_head = [*prefix, *fn_non_lines]
+        fn_head_cost = sum(record_costs[item.key] for item in fn_head)
+        if fn_lines and len(fn_head) < max_entities and not _exceeds_lookup_rows(fn_head_cost):
+            slice_items = list(fn_head)
+            slice_cost = fn_head_cost
+            for line_item in fn_lines:
+                lcost = record_costs[line_item.key]
+                if len(slice_items) >= max_entities or _exceeds_lookup_rows(slice_cost + lcost):
+                    check_lookup_rows(slice_cost)
+                    out.append((slice_items, slice_cost))
+                    slice_items = list(fn_head)
+                    slice_cost = fn_head_cost
+                slice_items.append(line_item)
+                slice_cost += lcost
+            if len(slice_items) > len(fn_head):
+                check_lookup_rows(slice_cost)
+                out.append((slice_items, slice_cost))
+        else:
+            linear = [*prefix, *unit_items] if not prefix else [cu_root, *unit_items]
+            slice_items = []
+            slice_cost = 0
+            for elem in linear:
+                ecost = record_costs[elem.key]
+                if slice_items and (
+                    len(slice_items) >= max_entities or _exceeds_lookup_rows(slice_cost + ecost)
+                ):
+                    check_lookup_rows(slice_cost)
+                    out.append((slice_items, slice_cost))
+                    slice_items = list(prefix) if elem.key not in {x.key for x in prefix} else []
+                    slice_cost = sum(record_costs[x.key] for x in slice_items)
+                slice_items.append(elem)
+                slice_cost += ecost
+            if slice_items:
+                check_lookup_rows(slice_cost)
+                out.append((slice_items, slice_cost))
+    flush_current()
+    return out
+
+
+def _partition_extraction(extraction: Extraction, max_entities: int = _SHARD_MAX_ENTITIES) -> list[tuple[Extraction, int]]:
+    records = extraction.records
+    seen_keys: set[str] = set()
+    record_costs: dict[str, int] = {}
+    total_cost = 0
+    for record in records:
+        if record.key in seen_keys:
+            raise ValueError("duplicate native debug-symbol record key")
+        seen_keys.add(record.key)
+        cost = lookup_cost([{"start": value.start, "end": value.end} for value in record.ranges])
+        check_lookup_rows(cost)
+        record_costs[record.key] = cost
+        total_cost += cost
+    if len(records) <= max_entities and not _exceeds_lookup_rows(total_cost):
+        return [(extraction, total_cost)]
+    by_key = {record.key: record for record in records}
+
+    def root_of(record) -> str:
+        cur = record
+        visited = {cur.key}
+        while cur.parent_key is not None and cur.parent_key in by_key and cur.parent_key not in visited:
+            visited.add(cur.parent_key)
+            cur = by_key[cur.parent_key]
+        return cur.key
+
+    groups: dict[str, list[Any]] = {}
+    standalone_lines: list[Any] = []
+    cu_intervals: list[tuple[int, int, str]] = []
+    for record in records:
+        if record.kind is RecordKind.SOURCE_RANGE and record.parent_key is None:
+            standalone_lines.append(record)
+            continue
+        rkey = root_of(record)
+        groups.setdefault(rkey, []).append(record)
+        for iv in record.ranges:
+            if iv.start < iv.end:
+                cu_intervals.append((iv.start, iv.end, rkey))
+    cu_intervals.sort(key=lambda item: (item[0], item[1], item[2]))
+    starts = [item[0] for item in cu_intervals]
+    max_ends: list[int] = []
+    running = -1
+    for _start, end, _rkey in cu_intervals:
+        if end > running:
+            running = end
+        max_ends.append(running)
+
+    def find_overlapping_root(line_record) -> str | None:
+        if not cu_intervals:
+            return None
+        for iv in line_record.ranges:
+            hi = bisect.bisect_left(starts, iv.end)
+            idx = hi - 1
+            while idx >= 0 and max_ends[idx] > iv.start:
+                if cu_intervals[idx][1] > iv.start:
+                    return cu_intervals[idx][2]
+                idx -= 1
+        return None
+
+    ordered_groups: list[list[Any]] = []
+    group_index: dict[str, int] = {}
+    for rkey, members in groups.items():
+        group_index[rkey] = len(ordered_groups)
+        ordered_groups.append(members)
+    for line_record in standalone_lines:
+        rkey = find_overlapping_root(line_record)
+        if rkey is not None and rkey in group_index:
+            ordered_groups[group_index[rkey]].append(line_record)
+        else:
+            ordered_groups.append([line_record])
+
+    bounded_groups: list[tuple[list[Any], int]] = []
+    for members in ordered_groups:
+        g_cost = sum(record_costs[item.key] for item in members)
+        if len(members) <= max_entities and not _exceeds_lookup_rows(g_cost):
+            check_lookup_rows(g_cost)
+            bounded_groups.append((members, g_cost))
+            continue
+        bounded_groups.extend(_split_oversized_cu_group(members, max_entities, record_costs, by_key))
+
+    chunks: list[tuple[Extraction, int]] = []
+    chunk_records: list[Any] = []
+    chunk_keys: set[str] = set()
+    chunk_cost = 0
+    for members, _g_cost in bounded_groups:
+        new_members = [item for item in members if item.key not in chunk_keys]
+        new_cost = sum(record_costs[item.key] for item in new_members)
+        if chunk_records and (
+            len(chunk_records) + len(new_members) > max_entities
+            or _exceeds_lookup_rows(chunk_cost + new_cost)
+        ):
+            chunks.append((Extraction(tuple(chunk_records), extraction.gaps, extraction.producer), chunk_cost))
+            chunk_records = list(members)
+            chunk_keys = {item.key for item in members}
+            chunk_cost = sum(record_costs[item.key] for item in members)
+            continue
+        chunk_records.extend(new_members)
+        chunk_keys.update(item.key for item in new_members)
+        chunk_cost += new_cost
+    if chunk_records:
+        chunks.append((Extraction(tuple(chunk_records), extraction.gaps, extraction.producer), chunk_cost))
+    return chunks
+
+
+def _links_into_deliverables(
+    run_root: Path,
+    prior: Mapping[str, Any],
+    probes: list[dict[str, Any]],
+) -> dict[str, set[str]]:
+    deliverable_ids = {
+        item["artifact_identity"]
+        for item in probes
+        if not item.get("is_debug")
+        and not item.get("is_not_applicable")
+        and not item.get("gap")
+        and _is_deliverable_artifact(item.get("kind"))
+    }
+    object_ids = {
+        item["artifact_identity"]
+        for item in probes
+        if not item.get("is_debug")
+        and not item.get("is_not_applicable")
+        and _is_object_artifact(item.get("kind"))
+    }
+    if not deliverable_ids or not object_ids:
+        return {}
+    adj: dict[str, set[str]] = {}
+    for shard in prior["indexes"]:
+        if shard["name"] != "artifacts":
+            continue
+        with closing(open_shard(run_root, shard)) as db:
+            rows = db.execute(
+                "SELECT source_id, target_id FROM relations WHERE kind=? AND exact=1 AND ambiguity IS NULL",
+                (RelationKind.LINKS_INTO.value,),
+            ).fetchall()
+        for source_id, target_id in rows:
+            adj.setdefault(source_id, set()).add(target_id)
+    if not adj:
+        return {}
+    linked: dict[str, set[str]] = {}
+    for obj_id in object_ids:
+        seen: set[str] = set()
+        stack = [obj_id]
+        while stack:
+            cur = stack.pop()
+            for nxt in adj.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        targets = seen & deliverable_ids
+        if targets:
+            linked[obj_id] = targets
+    return linked
 
 
 def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
@@ -647,35 +1295,159 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
     settings = decision["settings"]
     probes = [_probe(unit.job.run_root, artifact, settings["reader"]["max_input_bytes"])
               for artifact in decision["artifacts"]]
-    fingerprint = _digest({"schema": RECORD_SCHEMA, "decision": decision["input_fingerprint"],
-                           "lane": lane, "reader_identity": reader_identity,
-                           "probes": [item["probe"] for item in probes]})
-    shard_id = f"symbols-{lane}"
-    path = unit.job.run_root / "data" / "indices" / INDEX_NAME / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
-    builder = IndexBuilder(path, name=INDEX_NAME, fingerprint=fingerprint,
-                           target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
+    base_fingerprint = _digest({"schema": RECORD_SCHEMA, "decision": decision["input_fingerprint"],
+                                "lane": lane, "reader_identity": reader_identity,
+                                "probes": [item["probe"] for item in probes]})
+    shard_dir = (unit.job.run_root / "data" / "indices" / INDEX_NAME / "attempts"
+                 / unit.job.config.job_id / unit.job.attempt_id)
+
+    def _new_builder(idx: int) -> tuple[str, IndexBuilder]:
+        s_id = f"symbols-{lane}" if idx == 0 else f"symbols-{lane}-{idx:04d}"
+        temp_path = shard_dir / f"pending-{idx:04d}.sqlite"
+        return s_id, IndexBuilder(temp_path, name=INDEX_NAME, fingerprint=base_fingerprint,
+                                  target_snapshot=unit.job.source_fingerprint, shard_id=s_id)
+
+    shard_idx = 0
+    current_shard_id, builder = _new_builder(shard_idx)
+    current_shard_lookup = 0
+    current_shard_executions: list[Any] = []
+    sealed_shards: list[tuple[str, str, Path, str]] = []
+    total_records = 0
+    authoritative_coverage: list[tuple[str, str, str | None]] = []
+
+    def _flush_shard() -> None:
+        nonlocal shard_idx, current_shard_id, builder, current_shard_lookup, current_shard_executions
+        shard_fp = _digest({
+            "inputs": base_fingerprint,
+            "shard_id": current_shard_id,
+            **({"reader_executions": current_shard_executions} if extractor is None else {}),
+        })
+        final_path = shard_dir / f"{shard_fp}.sqlite"
+        builder.path, builder.fingerprint = final_path, shard_fp
+        digest = builder.build()
+        sealed_shards.append((current_shard_id, shard_fp, final_path, digest))
+        shard_idx += 1
+        current_shard_id, builder = _new_builder(shard_idx)
+        current_shard_lookup = 0
+        current_shard_executions = []
+
     all_gaps = list(decision["gaps"])
     raw_refs = []
-    sources = _Sources(unit, decision)
+    prior, _ = load_verified_manifest(
+        unit.job.run_root, unit.job.run_root / decision["upstream_manifest"]["path"],
+        decision["upstream_manifest"]["sha256"],
+    )
+    sources = _Sources(unit, decision, prior=prior)
     all_gaps.extend(sources.gaps)
+    object_links = _links_into_deliverables(unit.job.run_root, prior, probes)
+    indexed_deliverables: set[str] = set()
     debug_candidates = [item for item in probes if item.get("is_debug")]
     artifact_count = 0
-    lookup_rows = 0
     reader = extractor
     if reader is None:
         try:
             reader = importlib.import_module("appsec_review.debug_symbols.readers").extract_symbols
         except ImportError:
             all_gaps.append("debug_symbol_reader_unavailable")
-    for artifact in probes:
+
+    max_records_total = settings["reader"].get(
+        "max_records_total",
+        settings.get("max_records_total", settings["reader"]["max_records"]),
+    )
+
+    can_parallelize = (
+        extractor is None
+        and executor_factory is None
+        and decision.get("execution") is not None
+        and settings["enabled"]
+        and reader is not None
+        and getattr(reader, "__module__", "") == "appsec_review.debug_symbols.readers"
+    )
+    companions_default = debug_candidates if target is CompilerTarget.MSVC else [None, *debug_candidates]
+
+    def _invoke_reader(artifact: Mapping[str, Any], candidate: Mapping[str, Any] | None):
+        exporter = None
+        try:
+            binary_path = _verify(unit.job.run_root, artifact["reference"],
+                                  "binary artifact", settings["reader"]["max_input_bytes"])
+            debug_path = (_verify(unit.job.run_root, candidate["reference"], "debug artifact",
+                                  settings["reader"]["max_input_bytes"]) if candidate else None)
+            exporter = (ContainerExporter(
+                unit, decision["execution"], _reader_build_image(artifact.get("build_image")),
+                _digest([artifact["artifact_identity"],
+                         candidate["artifact_identity"] if candidate else None]),
+                executor_factory=executor_factory) if extractor is None else None)
+            result = reader(binary_path, debug_path, target=target, settings=settings["reader"],
+                            **({"exporter": exporter} if exporter is not None else {}))
+            executions = list(exporter.attempts) if exporter is not None else []
+            _verify(unit.job.run_root, artifact["reference"], "binary artifact",
+                    settings["reader"]["max_input_bytes"])
+            if candidate:
+                _verify(unit.job.run_root, candidate["reference"], "debug artifact",
+                        settings["reader"]["max_input_bytes"])
+            return result, executions, None
+        except Exception as exc:
+            return None, list(exporter.attempts) if exporter is not None else [], exc
+
+    prefetched: dict[tuple[str, str | None], tuple[Any, list[Any], Exception | None]] = {}
+
+    def _prefetch_batch(batch: list[dict[str, Any]]) -> None:
+        if not can_parallelize or len(batch) <= 1 or not companions_default:
+            return
+        tasks: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+        for art in batch:
+            if art.get("gap"):
+                continue
+            for cand in companions_default:
+                if cand is not None and cand.get("gap"):
+                    continue
+                tasks.append((art, cand))
+        if len(tasks) <= 1:
+            return
+        workers = min(_PARALLEL_CONTAINER_WORKERS, len(tasks))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                (
+                    (art["artifact_identity"], cand["artifact_identity"] if cand else None),
+                    pool.submit(contextvars.copy_context().run, _invoke_reader, art, cand),
+                )
+                for art, cand in tasks
+            ]
+            for key, fut in futures:
+                prefetched[key] = fut.result()
+
+    non_object_probes = [
+        item for item in probes
+        if not item.get("is_debug") and not item.get("is_not_applicable")
+        and not _is_object_artifact(item.get("kind"))
+    ]
+    _prefetch_batch(non_object_probes)
+    objects_prefetched = False
+
+    for idx, artifact in enumerate(probes):
         if artifact.get("is_debug") or artifact.get("is_not_applicable"):
             continue
+        if _is_object_artifact(artifact.get("kind")):
+            linked_targets = object_links.get(artifact["artifact_identity"])
+            if linked_targets and linked_targets <= indexed_deliverables:
+                continue
+            if not objects_prefetched:
+                objects_prefetched = True
+                remaining_objects = [
+                    item for item in probes[idx:]
+                    if not item.get("is_debug") and not item.get("is_not_applicable")
+                    and _is_object_artifact(item.get("kind"))
+                    and not (object_links.get(item["artifact_identity"])
+                             and object_links[item["artifact_identity"]] <= indexed_deliverables)
+                ]
+                _prefetch_batch(remaining_objects)
         artifact_started = time.monotonic()
         artifact_count += 1
         gaps = []
         extracted = None
         debug = None
         reader_executions = []
+        touched_builders: list[IndexBuilder] = []
         if artifact.get("gap"):
             gaps.append(artifact["gap"])
         elif not settings["enabled"]:
@@ -683,7 +1455,7 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
         elif reader is None:
             gaps.append("debug_symbol_reader_unavailable")
         else:
-            companions = debug_candidates if target is CompilerTarget.MSVC else [None, *debug_candidates]
+            companions = companions_default
             if not companions:
                 gaps.append("missing_debug_artifact")
             indexable_matches = []
@@ -693,25 +1465,15 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                 if candidate is not None and candidate.get("gap"):
                     gaps.append(candidate["gap"])
                     continue
-                exporter = None
+                cache_key = (artifact["artifact_identity"], candidate["artifact_identity"] if candidate else None)
+                if cache_key in prefetched:
+                    result, executions, invoke_exc = prefetched.pop(cache_key)
+                else:
+                    result, executions, invoke_exc = _invoke_reader(artifact, candidate)
+                reader_executions.extend(executions)
                 try:
-                    binary_path = _verify(unit.job.run_root, artifact["reference"],
-                                          "binary artifact", settings["reader"]["max_input_bytes"])
-                    debug_path = (_verify(unit.job.run_root, candidate["reference"], "debug artifact",
-                                          settings["reader"]["max_input_bytes"]) if candidate else None)
-                    exporter = (ContainerExporter(
-                        unit, decision["execution"], _reader_build_image(artifact.get("build_image")),
-                        _digest([artifact["artifact_identity"],
-                                 candidate["artifact_identity"] if candidate else None]),
-                        executor_factory=executor_factory) if extractor is None else None)
-                    result = reader(binary_path, debug_path, target=target, settings=settings["reader"],
-                                    **({"exporter": exporter} if exporter is not None else {}))
-                    executions = exporter.attempts if exporter is not None else []
-                    _verify(unit.job.run_root, artifact["reference"], "binary artifact",
-                            settings["reader"]["max_input_bytes"])
-                    if candidate:
-                        _verify(unit.job.run_root, candidate["reference"], "debug artifact",
-                                settings["reader"]["max_input_bytes"])
+                    if invoke_exc is not None:
+                        raise invoke_exc
                     if not isinstance(result, Extraction):
                         raise FrameworkIntegrityError("invalid extraction contract")
                     if result.records:
@@ -723,23 +1485,16 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                     if len(result.records) > settings["reader"]["max_records"]:
                         gaps.append("max_records")
                         continue
-                    max_records_total = settings["reader"].get(
-                        "max_records_total",
-                        settings.get("max_records_total", settings["reader"]["max_records"]),
-                    )
-                    if len(builder.entities) + len(result.records) > max_records_total:
+                    if total_records + len(result.records) > max_records_total:
                         gaps.append("max_records_total")
                         continue
-                    result_bytes = len(canonical_json(asdict(result)))
-                    if result_bytes > settings["reader"]["max_output_bytes"]:
+                    if _extraction_exceeds_output_bytes(result, settings["reader"]["max_output_bytes"]):
                         gaps.append("max_output_bytes")
                         continue
-                    result_lookup_rows = 0
                     for record in result.records:
-                        result_lookup_rows += lookup_cost([asdict(value) for value in record.ranges])
-                        check_lookup_rows(lookup_rows + result_lookup_rows)
+                        check_lookup_rows(lookup_cost([{"start": value.start, "end": value.end} for value in record.ranges]))
                     if result.records:
-                        indexable_matches.append((result, candidate, executions, result_lookup_rows))
+                        indexable_matches.append((result, candidate, executions))
                         if candidate is None:
                             break
                     else:
@@ -750,66 +1505,111 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                     gaps.append(exc.gap)
                 except Exception as exc:
                     gaps.append(f"reader_failed: {type(exc).__name__}")
-                finally:
-                    if exporter is not None:
-                        reader_executions.extend(exporter.attempts)
             gaps.extend(matched_gaps)
             if len(verified_matches) > 1:
                 gaps.append("ambiguous_debug_artifact")
             elif verified_matches:
                 debug = next(iter(verified_matches.values()))
                 if indexable_matches:
-                    extracted, debug, selected_executions, selected_lookup_rows = indexable_matches[0]
+                    candidate_result, debug, selected_executions = indexable_matches[0]
                     # A bounded/truncated candidate is not disproved by another complete match.
                     retained_gaps = [gap for gap in gaps if gap in _LIMIT_GAPS]
                     try:
-                        gaps = sorted(set(_normalize(
-                            builder, artifact, debug, extracted, unit, target.value, sources,
-                            selected_executions) + matched_gaps + retained_gaps))
-                        lookup_rows += selected_lookup_rows
+                        chunks = _partition_extraction(candidate_result, _SHARD_MAX_ENTITIES)
+                    except LookupLimitError as exc:
+                        gaps.append(exc.gap)
                     except (ValueError, KeyError, TypeError):
                         raise ValueError("invalid normalized debug-symbol records") from None
+                    else:
+                        extracted = candidate_result
+                        norm_gaps: list[str] = []
+                        try:
+                            for chunk_ext, chunk_lookup in chunks:
+                                if builder.entities and (
+                                    len(builder.entities) + len(chunk_ext.records) > _SHARD_MAX_ENTITIES
+                                    or _exceeds_lookup_rows(current_shard_lookup + chunk_lookup)
+                                ):
+                                    _flush_shard()
+                                norm_gaps.extend(_normalize(
+                                    builder, artifact, debug, chunk_ext, unit, target.value, sources,
+                                    selected_executions))
+                                current_shard_lookup += chunk_lookup
+                                current_shard_executions.append(reader_executions)
+                                if builder not in touched_builders:
+                                    touched_builders.append(builder)
+                            total_records += len(extracted.records)
+                            gaps = sorted(set(norm_gaps + matched_gaps + retained_gaps))
+                        except (ValueError, KeyError, TypeError):
+                            raise ValueError("invalid normalized debug-symbol records") from None
         if extracted is None and not gaps:
             gaps.append("debug_symbols_unavailable")
+        if (extracted is not None
+                and _is_deliverable_artifact(artifact.get("kind"))
+                and not (set(gaps) & _LIMIT_GAPS)):
+            indexed_deliverables.add(artifact["artifact_identity"])
         coverage = "partial" if extracted and gaps else "complete" if extracted else "unavailable"
-        builder.add_coverage(artifact["artifact_identity"], coverage, "; ".join(sorted(set(gaps))) or None)
+        gap_str = "; ".join(sorted(set(gaps))) or None
+        authoritative_coverage.append((artifact["artifact_identity"], coverage, gap_str))
+        if touched_builders:
+            for tb in touched_builders:
+                tb.add_coverage(artifact["artifact_identity"], coverage, gap_str)
+        else:
+            builder.add_coverage(artifact["artifact_identity"], coverage, gap_str)
+            current_shard_executions.append(reader_executions)
         all_gaps.extend(f"{artifact['artifact_identity']}: {gap}" for gap in gaps)
-        raw_refs.append({"artifact_identity": artifact["artifact_identity"],
-                         "binary": artifact.get("reference"),
-                         **({"producer_image": artifact["build_image"]} if
-                            (artifact.get("build_image") or {}).get("executor_kind") == "windows-container" else {}),
-                         "debug": debug.get("reference") if debug else None,
-                         "reader_executions": reader_executions,
-                         "reader_records": [asdict(record) for record in extracted.records] if extracted else [],
-                         "status": coverage})
+        capped_records = (extracted.records[:_MAX_RAW_REF_RECORDS] if extracted else ())
+        raw_entry: dict[str, Any] = {
+            "artifact_identity": artifact["artifact_identity"],
+            "binary": artifact.get("reference"),
+            **({"producer_image": artifact["build_image"]}
+               if (artifact.get("build_image") or {}).get("executor_kind") == "windows-container" else {}),
+            "debug": debug.get("reference") if debug else None,
+            "reader_executions": reader_executions,
+            "reader_records": [_record_dict(record) for record in capped_records],
+            "status": coverage,
+        }
+        if extracted and len(extracted.records) > _MAX_RAW_REF_RECORDS:
+            raw_entry["reader_record_count"] = len(extracted.records)
+            raw_entry["reader_records_truncated"] = True
+        raw_refs.append(raw_entry)
         _emit(unit, "DEBUG_SYMBOL_ARTIFACT_COMPLETED" if extracted else "DEBUG_SYMBOL_ARTIFACT_FAILED",
               target=target.value, lane=lane, started=artifact_started, artifact_count=1,
               record_count=len(extracted.records) if extracted else 0, gap_count=len(set(gaps)))
     if not artifact_count:
         all_gaps.append("native_binary_unavailable")
+        authoritative_coverage.append(("native-artifacts", "unavailable", "native_binary_unavailable"))
         builder.add_coverage("native-artifacts", "unavailable", "native_binary_unavailable")
     all_gaps = sorted(set(all_gaps))
-    if extractor is None:
-        # Execution receipts are normalization inputs; distinct attempts must not alias a shard
-        # whose rows still resolve to an earlier attempt's evidence.
-        fingerprint = _digest({"inputs": fingerprint, "reader_executions": [
-            item["reader_executions"] for item in raw_refs]})
-        path = path.with_name(f"{fingerprint}.sqlite")
-        builder.path, builder.fingerprint = path, fingerprint
-    digest = builder.build()
-    identity = IndexIdentity(INDEX_NAME, INDEX_SCHEMA, digest, fingerprint,
-                             path.relative_to(unit.job.run_root).as_posix(),
-                             {"job": JOB_ID, "compiler_target": target.value, "lane": lane,
-                              "reader_identity": reader_identity}, tuple(all_gaps), shard_id)
+    job_fingerprint = (
+        _digest({"inputs": base_fingerprint, "reader_executions": [item["reader_executions"] for item in raw_refs]})
+        if extractor is None else base_fingerprint
+    )
+    if not sealed_shards:
+        final_path = shard_dir / f"{job_fingerprint}.sqlite"
+        builder.path, builder.fingerprint = final_path, job_fingerprint
+        digest = builder.build()
+        sealed_shards.append((current_shard_id, job_fingerprint, final_path, digest))
+    elif builder.entities or builder.coverage:
+        _flush_shard()
+    identities = [
+        asdict(IndexIdentity(
+            INDEX_NAME, INDEX_SCHEMA, s_digest, s_fp,
+            s_path.relative_to(unit.job.run_root).as_posix(),
+            {"job": JOB_ID, "compiler_target": target.value, "lane": lane,
+             "reader_identity": reader_identity},
+            tuple(all_gaps), s_id,
+        ))
+        for s_id, s_fp, s_path, s_digest in sealed_shards
+    ]
     raw = _artifact(unit, "raw-refs.json", {"schema": "appsec-review/debug-symbol-inputs/1",
                                          "compiler_target": target.value, "artifacts": raw_refs})
     coverage_ref = _artifact(unit, "coverage.json", {
         "schema": "appsec-review/debug-symbol-coverage/1", "compiler_target": target.value,
         "coverage": [{"artifact_identity": area, "status": status, "gap": gap}
-                     for area, status, gap in builder.coverage]})
-    return {"status": "COMPLETED", "indexes": [asdict(identity)], "artifact": raw,
+                     for area, status, gap in authoritative_coverage]})
+    return {"status": "COMPLETED", "indexes": identities, "artifact": raw,
             "coverage": coverage_ref,
-            "input_fingerprint": fingerprint, "record_count": len(builder.entities),
+            "input_fingerprint": job_fingerprint, "record_count": total_records,
             "artifact_count": artifact_count, "gaps": all_gaps,
             "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
             "terminal_status": "COMPLETED_WITH_GAPS" if all_gaps else "SUCCEEDED"}

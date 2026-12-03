@@ -1682,14 +1682,14 @@ workers = 2
 
 [jobs.job_debug_symbol_indexing.settings]
 enabled = true
-max_artifacts = 128
+max_artifacts = 1024
 
 [jobs.job_debug_symbol_indexing.settings.reader]
 max_input_bytes = 536870912
-max_output_bytes = 16777216
-max_records = 100000
+max_output_bytes = 268435456
+max_records = 750000
 max_depth = 128
-timeout_seconds = 120
+timeout_seconds = 300
 # Readers run in the accepted compiler image, with the pinned native analysis image
 # as the offline compatibility environment. Host executable paths are not settings.
 

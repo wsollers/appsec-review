@@ -23,11 +23,36 @@ from appsec_review.debug_symbols._reader_binary import ReaderFailure, pdb_identi
 
 _DEFAULTS = {
     "max_input_bytes": 536_870_912,
-    "max_output_bytes": 16_777_216,
-    "max_records": 100_000,
+    "max_output_bytes": 268_435_456,
+    "max_records": 750_000,
     "max_depth": 128,
-    "timeout_seconds": 120,
+    "timeout_seconds": 300,
 }
+
+_COMPACT_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+
+
+def record_to_dict(record: Any) -> dict[str, Any]:
+    src = record.source
+    return {
+        "key": record.key,
+        "kind": record.kind.value,
+        "name": record.name,
+        "ranges": [{"start": iv.start, "end": iv.end} for iv in record.ranges],
+        "source": (
+            None
+            if src is None
+            else {
+                "path": src.path,
+                "line": src.line,
+                "column": src.column,
+                "checksum": src.checksum,
+                "checksum_kind": src.checksum_kind,
+            }
+        ),
+        "parent_key": record.parent_key,
+        "data": dict(record.data) if record.data else {},
+    }
 
 
 class SymbolExporter(Protocol):
@@ -209,10 +234,10 @@ def extract_symbols(
             raise ReaderFailure("tool_timeout")
         if len(records) > limits["max_records"]:
             raise ReaderFailure("record_limit")
+        encode_json = _COMPACT_JSON_ENCODER.encode
         encoded_bytes = 0
         for record in records:
-            encoded_bytes += len(json.dumps(asdict(record), ensure_ascii=False,
-                                            separators=(",", ":")).encode("utf-8")) + 1
+            encoded_bytes += len(encode_json(record_to_dict(record)).encode("utf-8")) + 1
             if encoded_bytes > limits["max_output_bytes"]:
                 raise ReaderFailure("output_limit")
         # Reject observed input drift before publishing records.
