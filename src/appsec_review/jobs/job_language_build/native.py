@@ -70,25 +70,64 @@ def _mapped(workspace: Path, directory: str, value: str) -> dict[str, Any] | Non
     return result
 
 
+_PAIRED_NON_INPUT_FLAGS = frozenset({
+    "-o", "--output", "/Fo", "/Fe", "-MF", "-MT", "-MQ", "-MJ",
+    "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros",
+    "-iprefix", "-iwithprefix", "-iwithprefixbefore", "-isysroot", "--sysroot",
+    "-L", "-B", "-T", "-u", "-e", "-m", "-z", "-soname", "-h", "-rpath", "-rpath-link",
+    "--version-script", "--dynamic-list", "--Map", "-Map", "-x", "-target", "--target",
+    "-arch", "-framework", "-weak_framework", "-install_name", "-compatibility_version",
+    "-current_version", "-exported_symbols_list", "-unexported_symbols_list",
+    "-bundle_loader", "-filelist", "-dependency_info", "-Xlinker", "-Xclang", "-mllvm",
+    "-plugin", "-plugin-opt", "-aux-info", "-dumpbase", "-dumpbase-ext", "-dumpdir",
+    "-specs", "--param",
+})
+
+
+def _is_option_token(value: str) -> bool:
+    return value.startswith(("-", "@")) or (
+        value.startswith(("/Fo", "/Fe", "/Fd", "/Fi", "/Fp")) and len(value) > 3
+    )
+
+
 def _paths(kind: str, argv: Sequence[str]) -> tuple[list[str], list[str]]:
     values = [str(value) for value in argv]
     outputs: list[str] = []
+    consumed: set[int] = set()
     for index, value in enumerate(values[:-1]):
+        if index == 0:
+            continue
+        if index in consumed:
+            continue
         if value in {"-o", "--output", "/Fo", "/Fe"}:
             outputs.append(values[index + 1])
+            consumed.add(index + 1)
         elif value.startswith(("/Fo", "/Fe")) and len(value) > 3:
             outputs.append(value[3:])
         elif value.startswith("-Wl,-Map,"):
             outputs.append(value[len("-Wl,-Map,"):])
+        elif value in _PAIRED_NON_INPUT_FLAGS:
+            consumed.add(index + 1)
+            if (value == "-Xlinker" and values[index + 1] in _PAIRED_NON_INPUT_FLAGS
+                    and index + 3 < len(values) and values[index + 2] == "-Xlinker"):
+                consumed.update({index + 2, index + 3})
     if kind == "archiver":
-        outputs.extend(value for value in values[1:] if PurePosixPath(value).suffix.lower() in {".a", ".lib"})
+        outputs.extend(
+            value for index, value in enumerate(values[1:], start=1)
+            if index not in consumed and not _is_option_token(value)
+            and PurePosixPath(value).suffix.lower() in {".a", ".lib"}
+        )
         outputs = outputs[:1]
     if kind == "code-generator" and not outputs:
         for index, value in enumerate(values[:-1]):
             if value in {"--cpp_out", "--c_out", "-o"}:
                 outputs.append(values[index + 1])
-    inputs = [value for value in values[1:]
-              if PurePosixPath(value).suffix.lower() in _INPUT_SUFFIXES and value not in outputs]
+                consumed.add(index + 1)
+    inputs = [
+        value for index, value in enumerate(values[1:], start=1)
+        if index not in consumed and not _is_option_token(value)
+        and PurePosixPath(value).suffix.lower() in _INPUT_SUFFIXES and value not in outputs
+    ]
     if not outputs and kind in {"compiler", "assembler"}:
         source = next((value for value in inputs if PurePosixPath(value).suffix in _SOURCE_SUFFIXES), None)
         if source:

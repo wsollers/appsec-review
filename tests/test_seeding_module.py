@@ -453,3 +453,71 @@ def test_header_seed_reader_rejects_symlink_aliases_without_reading(
     reads = _observe_file_reads(monkeypatch, tmp_path)
     assert seeding.source_reader(tmp_path)("alias/h.h" if link_directory else "alias") is None
     assert reads == []
+
+
+def test_project_scope_filters_non_cpp_and_uncompiled_sources_before_seed_limit() -> None:
+    mapping = {
+        "root": ".",
+        "files": [
+            {"target_path": ".github/workflows/ci.yml"},
+            {"target_path": "bootstrap/generate.sh"},
+            {"target_path": "tools/helper.py"},
+            {"target_path": "common/unittype.h"},
+            {"target_path": "common/game.c"},
+            {"target_path": "tests/uncompiled_fuzz.c"},
+        ],
+    }
+    scope = seeding.project_scope("unit-1", mapping, compiled_sources={"common/game.c"})
+    paths = [entry["path"] for entry in scope.files]
+    assert paths == ["common/unittype.h", "common/game.c"]
+
+
+def test_select_units_bounds_ubiquitous_header_fanout_while_keeping_direct_tu_seeds(tmp_path: Path) -> None:
+    files = {"common/spechash.h": "int h;\n", "common/spechash.c": '#include "spechash.h"\n'}
+    rows = [_row("common/spechash.c")]
+    for idx in range(15):
+        rel = f"server/mod_{idx:02d}.c"
+        files[rel] = '#include "common/spechash.h"\n'
+        rows.append(_row(rel, "-I/scratch/source"))
+    files["client/direct.c"] = "int main(void) { return 0; }\n"
+    rows.append(_row("client/direct.c"))
+    _sources(tmp_path, files)
+
+    result = units.select_units(
+        rows,
+        [_seed("common/spechash.h"), _seed("client/direct.c")],
+        unit_limit=100,
+        include_scan_files=100,
+        read_text=seeding.source_reader(tmp_path),
+    )
+    header_units = result.by_seed[_seed("common/spechash.h").key]
+    assert len(header_units) == units.DEFAULT_HEADER_UNIT_LIMIT
+    assert 0 in header_units  # common/spechash.c prioritized by same dir + stem
+    assert (len(rows) - 1) in result.by_seed[_seed("client/direct.c").key]
+    assert len(result.selected) == units.DEFAULT_HEADER_UNIT_LIMIT + 1
+    assert any(gap.startswith("header_fanout_bounded:") for gap in result.gaps)
+
+
+def test_unresolved_seed_gap_and_with_reasons_report_exact_reason_counts() -> None:
+    msg = seeding.ledger.unresolved_seed_gap(
+        3,
+        5,
+        {"no_translation_unit": 2, "producer_failed": 1},
+    )
+    assert msg == "seed_unresolved: 3 of 5 seed locations stayed unresolved (2 no_translation_unit, 1 producer_failed)"
+    assert "lie in no function body" not in msg
+
+    base_gap = "seed_unresolved: 2 of 4 seed locations lie in no function body (file scope, macro or generated code)"
+    section = {
+        "seed_limit": 4,
+        "seeds": [
+            {"path": "a.c", "start_line": 1, "end_line": 1, "status": "unresolved"},
+            {"path": "b.c", "start_line": 2, "end_line": 2, "status": "unresolved"},
+            {"path": "c.c", "start_line": 3, "end_line": 3, "status": "resolved"},
+            {"path": "d.c", "start_line": 4, "end_line": 4, "status": "resolved"},
+        ],
+        "gaps": [base_gap, "other_gap"],
+    }
+    updated = seeding.with_reasons(section, {("a.c", 1, 1): "no_translation_unit", ("b.c", 2, 2): "producer_failed"})
+    expected = "seed_unresolved: 2 of 4 seed locations stayed unresolved (1 no_translation_unit, 1 producer_failed)"
+    assert updated["gaps"] == [expected, "other_gap"]

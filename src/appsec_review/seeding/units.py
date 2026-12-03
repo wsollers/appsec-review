@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 import posixpath
 import re
 
@@ -21,9 +22,11 @@ from .plan import SourceScanIncomplete, SourceScanLimit
 SOURCE_ROOT = "/scratch/source/"
 _INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"\n]+)[>"]', re.MULTILINE)
 _INCLUDE_FLAGS = ("-I", "-isystem", "-iquote", "-idirafter")
+DEFAULT_HEADER_UNIT_LIMIT = 8
 UNIT_LIMIT_REACHED = "unit_limit_reached"
 INCLUDE_SCAN_LIMIT = "include_scan_limit_reached"
 NO_UNIT_FOR_SEED = "seed_without_translation_unit"
+HEADER_FANOUT_BOUNDED = "header_fanout_bounded"
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,31 +126,59 @@ class _Scanner:
                     break
         return tuple(resolved)
 
-    def closure(self, main: str, directories: Sequence[str],
-                quote_directories: Sequence[str]) -> frozenset[str]:
-        seen = {main}
-        stack = [main]
+    def closure_with_direct(self, main: str, directories: Sequence[str],
+                            quote_directories: Sequence[str]) -> tuple[frozenset[str], frozenset[str]]:
+        first = frozenset(self.direct(main, directories, quote_directories))
+        seen = {main, *first}
+        stack = list(first)
         while stack:
             current = stack.pop()
             for header in self.direct(current, directories, quote_directories):
                 if header not in seen:
                     seen.add(header)
                     stack.append(header)
-        return frozenset(seen)
+        return frozenset(seen), first
+
+    def closure(self, main: str, directories: Sequence[str],
+                quote_directories: Sequence[str]) -> frozenset[str]:
+        return self.closure_with_direct(main, directories, quote_directories)[0]
 
 
-def select_units(rows: Sequence[Mapping[str, object]], seeds: Iterable[Seed], *, unit_limit: int,
-                 include_scan_files: int, read_text: Callable[[str], str | None]) -> UnitSelection:
+def _header_includer_rank(header_path: str, main_src: str, direct_headers: frozenset[str],
+                          index: int) -> tuple[int, int, int, str, int]:
+    header_dir = posixpath.dirname(header_path)
+    header_stem = PurePosixPath(header_path).stem
+    main_dir = posixpath.dirname(main_src)
+    same_stem = main_dir == header_dir and PurePosixPath(main_src).stem == header_stem
+    is_direct = header_path in direct_headers
+    same_dir = main_dir == header_dir
+    return (0 if same_stem else 1, 0 if is_direct else 1, 0 if same_dir else 1, main_src, index)
+
+
+def select_units(
+    rows: Sequence[Mapping[str, object]],
+    seeds: Iterable[Seed],
+    *,
+    unit_limit: int,
+    include_scan_files: int,
+    read_text: Callable[[str], str | None],
+    header_unit_limit: int | None = DEFAULT_HEADER_UNIT_LIMIT,
+) -> UnitSelection:
     """Row indexes (into ``rows``) whose translation unit can contain each seed, bounded.
 
     ``read_text`` returns a project-relative file's text or ``None``; every invocation, including
     failed candidate probes, counts against ``include_scan_files``. Source contents and misses are
     cached within this selection, not include resolutions, which depend on each row's search paths.
     Rows are scanned in (path, index) order; the unit limit admits matches by (seed rank, seed key)
-    before the retained rows are sorted for replay.
+    before the retained rows are sorted for replay. Each header seed's includer fanout is bounded
+    by ``header_unit_limit`` representative translation units (prioritizing matching stem, direct
+    ``#include`` edges, and co-located directory sources) so ubiquitous headers cannot expand a
+    single header finding into the whole program.
     """
     if unit_limit < 1 or include_scan_files < 0:
         raise ValueError("unit_limit must be positive and include_scan_files not negative")
+    if header_unit_limit is not None and header_unit_limit < 1:
+        raise ValueError("header_unit_limit must be positive when set")
     seed_list = sorted(seeds, key=lambda seed: (seed.rank, seed.key))
     order = sorted(range(len(rows)), key=lambda index: (relative_source(rows[index]), index))
     mains: dict[str, list[int]] = {}
@@ -165,13 +196,42 @@ def select_units(rows: Sequence[Mapping[str, object]], seeds: Iterable[Seed], *,
     scanner = _Scanner(read_text, include_scan_files)
     if pending:
         wanted = {seed.path for seed in pending}
+        includers_by_header: dict[str, list[int]] = {}
+        direct_by_row: dict[int, frozenset[str]] = {}
         for index in order:
-            closure = scanner.closure(relative_source(rows[index]),
-                                      include_directories(rows[index], quoted=False),
-                                      include_directories(rows[index]))
-            for seed in pending:
-                if seed.path in closure and seed.path in wanted:
-                    matches.setdefault(seed.key, []).append(index)
+            closure, first_hop = scanner.closure_with_direct(
+                relative_source(rows[index]),
+                include_directories(rows[index], quoted=False),
+                include_directories(rows[index]),
+            )
+            direct_by_row[index] = first_hop
+            for header_path in wanted & closure:
+                includers_by_header.setdefault(header_path, []).append(index)
+        capped_headers = 0
+        omitted_matches = 0
+        chosen_by_header: dict[str, list[int]] = {}
+        for header_path in sorted(includers_by_header):
+            candidates = includers_by_header[header_path]
+            ranked = sorted(
+                candidates,
+                key=lambda index: _header_includer_rank(
+                    header_path, relative_source(rows[index]), direct_by_row[index], index
+                ),
+            )
+            if header_unit_limit is not None and len(ranked) > header_unit_limit:
+                capped_headers += 1
+                omitted_matches += len(ranked) - header_unit_limit
+                ranked = ranked[:header_unit_limit]
+            chosen_by_header[header_path] = ranked
+        for seed in pending:
+            if seed.path in chosen_by_header:
+                matches[seed.key] = list(chosen_by_header[seed.path])
+        if capped_headers:
+            gaps.append(
+                f"{HEADER_FANOUT_BOUNDED}: {capped_headers} header seed file(s) matched more than "
+                f"{header_unit_limit} translation units; capped to {header_unit_limit} representative "
+                f"unit(s) per header ({omitted_matches} additional includer match(es) omitted)"
+            )
         if scanner.exhausted:
             gaps.append(f"{INCLUDE_SCAN_LIMIT}: include_scan_files {include_scan_files} was reached; header "
                         "seeds may be missing translation units")

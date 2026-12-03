@@ -10,12 +10,13 @@ Contract: ``docs/architecture/seeded-neighborhoods.md`` sections 4 and 7.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .ledger import RESOLVED, SeedPlan, UNRESOLVED, NO_SEEDS_GAP
+from .ledger import RESOLVED, SeedPlan, UNRESOLVED, NO_SEEDS_GAP, unresolved_seed_gap
 
 RECORD_SCHEMA = "appsec-review/seeded-producer-record/1"
 MAX_RECORD_SEEDS = 200
@@ -49,13 +50,32 @@ def with_reasons(section: Mapping[str, Any],
     """Copy of a ledger section whose unresolved entries carry the reason the producer could not resolve them."""
     result = dict(section)
     ledger = []
+    reason_counts: Counter[str] = Counter()
     for entry in section.get("seeds", ()):
         entry = dict(entry)
         if entry["status"] == UNRESOLVED:
             key = (entry["path"], entry["start_line"], entry["end_line"])
-            entry["reason"] = reasons.get(key, REASON_NO_FUNCTION)
+            reason = reasons.get(key, REASON_NO_FUNCTION)
+            entry["reason"] = reason
+            reason_counts[reason] += 1
         ledger.append(entry)
     result["seeds"] = ledger
+    unresolved_count = sum(reason_counts.values())
+    if unresolved_count:
+        updated_gap = unresolved_seed_gap(unresolved_count, len(ledger), reason_counts)
+        raw_gaps = list(section.get("gaps", ()))
+        replaced = False
+        new_gaps: list[str] = []
+        for gap in raw_gaps:
+            if isinstance(gap, str) and gap.startswith("seed_unresolved: "):
+                if not replaced:
+                    new_gaps.append(updated_gap)
+                    replaced = True
+            else:
+                new_gaps.append(gap)
+        if not replaced:
+            new_gaps.insert(0, updated_gap)
+        result["gaps"] = new_gaps
     return result
 
 

@@ -217,3 +217,32 @@ def test_build_outputs_policy_changes_the_language_build_fingerprint() -> None:
         assert _fingerprint(dispatch, accepted, settings, build_outputs=parse_build_outputs(changed)) != baseline
     assert _fingerprint(dispatch, accepted, settings, build_outputs=parse_build_outputs(POLICY.view())) == baseline
 
+
+def test_native_paths_filters_soname_response_files_and_paired_linker_flags() -> None:
+    from appsec_review.jobs.job_language_build.native import _paths
+
+    argv = [
+        "cc",
+        "common/aicore/aisupport.c.o",
+        "-Wl,--as-needed",
+        "-Wl,-soname,libfreeciv.so",
+        "-Xlinker",
+        "-rpath",
+        "-Xlinker",
+        "/usr/lib/libcustom.so",
+        "-MF",
+        "deps/libfreeciv.so.d",
+        "@response.rsp",
+        "/Foignored.o",
+        "utility/libcivutility.a",
+        "-shared",
+        "-o",
+        "libfreeciv.so",
+    ]
+    inputs, outputs = _paths("linker", argv)
+    assert outputs == ["ignored.o", "libfreeciv.so"]
+    assert inputs == ["common/aicore/aisupport.c.o", "utility/libcivutility.a"]
+
+    ar_inputs, ar_outputs = _paths("archiver", ["ar", "csrDT", "-v", "libfc_server.a", "srv_main.c.o", "@objs.rsp"])
+    assert ar_outputs == ["libfc_server.a"]
+    assert ar_inputs == ["srv_main.c.o"]
