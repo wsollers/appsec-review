@@ -597,7 +597,21 @@ def _tu_identity(mapping: Mapping[str, Any], row: Mapping[str, Any]) -> str:
     })).hexdigest()
 
 
-def normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _is_generated_build_source(raw_file: str, scratch_any: str, root: Path,
+                               mapping: Mapping[str, Any],
+                               build_files_by_scratch: Mapping[str, Mapping[str, Any]]) -> bool:
+    if scratch_any in build_files_by_scratch:
+        return True
+    normalized_raw = raw_file.replace("\\", "/")
+    if normalized_raw == "/scratch/source" or normalized_raw.startswith((
+            "/scratch/source/", root.as_posix() + "/source/")):
+        return False
+    source_dir = workspace_root(str(mapping.get("source_dir", mapping["root"])))
+    build_dir = workspace_root(str(mapping.get("build_dir", project_prefix(mapping["root"]) + "build")))
+    return build_dir != source_dir and scratch_any.startswith("/scratch/build/")
+
+
+def _normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     raw_path = _raw_compile_db(root)
     if raw_path.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("compile database exceeds the 16 MiB bound")
@@ -605,7 +619,16 @@ def normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> list[dict[st
     if not isinstance(rows, list) or not rows or len(rows) > 4096:
         raise ValueError("compile database must contain 1..4096 entries")
     target_root = str(mapping["root"])
-    result = []
+    sources_by_scratch: dict[str, list[Mapping[str, Any]]] = {}
+    for item in mapping.get("files", ()):
+        sources_by_scratch.setdefault("/scratch/" + str(item["scratch_path"]), []).append(item)
+    build_files_by_scratch = {
+        "/scratch/" + str(item["scratch_path"]): item
+        for item in mapping.get("build_files", ())
+        if isinstance(item, Mapping) and isinstance(item.get("scratch_path"), str)
+    }
+    result: list[dict[str, Any]] = []
+    skipped_generated: list[str] = []
     for index, row in enumerate(rows):
         if not isinstance(row, Mapping) or not isinstance(row.get("file"), str):
             raise ValueError("compile database row is malformed")
@@ -620,8 +643,14 @@ def normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> list[dict[st
             raise ValueError(f"compile directory is outside accepted source/build context: {row.get('directory')}")
         scratch_source = _compile_path(row["file"], root, mapping, directory=str(row.get("directory", "")),
                                        source_only=True)
-        matches = [item for item in mapping.get("files", ()) if scratch_source == "/scratch/" + item["scratch_path"]]
+        matches = sources_by_scratch.get(scratch_source, ())
         if len(matches) != 1:
+            if not matches:
+                scratch_any = _compile_path(row["file"], root, mapping, directory=str(row.get("directory", "")),
+                                            source_only=False)
+                if _is_generated_build_source(row["file"], scratch_any, root, mapping, build_files_by_scratch):
+                    skipped_generated.append(scratch_any.removeprefix("/scratch/"))
+                    continue
             raise ValueError(f"compile database source is not in the accepted case mapping: {row['file']}")
         source_record = matches[0]
         target_path = source_record["target_path"]
@@ -633,7 +662,15 @@ def normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> list[dict[st
                        "command_sha256": hashlib.sha256(canonical_json({
                            "arguments": arguments, "directory": directory})).hexdigest()})
         result[-1]["compile_unit_id"] = _tu_identity(mapping, result[-1])
-    return sorted(result, key=lambda item: (item["target_path"], item["command_sha256"]))
+    return (
+        sorted(result, key=lambda item: (item["target_path"], item["command_sha256"])),
+        sorted(set(skipped_generated)),
+    )
+
+
+def normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> list[dict[str, Any]]:
+    commands, _ = _normalize_compile_db(root, mapping)
+    return commands
 
 
 def _restore_replay_commands(unit: UnitContext, case_id: str, catalog: Mapping[str, Any]) -> None:
@@ -1862,7 +1899,7 @@ def build_job(*, executor_factory=None) -> Job:
                                              "mapping": prepared[case_id]["artifact"]["sha256"],
                                              "accepted_compile": compiled["build_receipt"].get("native_compile_database"),
                                              "accepted_links": compiled["build_receipt"].get("link_database"),
-                                             "normalizer": "native-compile-link-normalizer/5"})
+                                             "normalizer": "native-compile-link-normalizer/6"})
             reused = _load_checkpoint(unit, case_id, "catalog", identity)
             if reused is not None:
                 _restore_replay_commands(unit, case_id, reused)
@@ -1870,7 +1907,7 @@ def build_job(*, executor_factory=None) -> Job:
                 continue
             root = _case_root(unit, case_id)
             try:
-                commands = normalize_compile_db(root, mapping)
+                commands, skipped_generated = _normalize_compile_db(root, mapping)
                 # tool-native-cpp reads this as the application uid for the AST and IR replays.
                 normalized = root / "normalized-compile-commands.json"
                 tool_input_json(normalized, commands)
@@ -1882,6 +1919,13 @@ def build_job(*, executor_factory=None) -> Job:
                     "gaps": [f"{case_id} compile database invalid: {type(exc).__name__}: {exc}"],
                     "terminal_status": "INVALID_COMPILE_DATABASE"}
                 continue
+            if skipped_generated:
+                unit.job.events.write(
+                    "CPP_GENERATED_COMPILE_UNITS_SKIPPED",
+                    project_key=case_id,
+                    skipped_count=len(skipped_generated),
+                    retained_count=len(commands),
+                )
             outputs = []
             for path in sorted((root / "build").rglob("*")):
                 if not path.is_file() or path.is_symlink() or path.name == "compile_commands.json":
@@ -1906,13 +1950,16 @@ def build_job(*, executor_factory=None) -> Job:
             output_artifact = _json_artifact(unit, root / "artifact-catalog.json", outputs, immutable=True)
             link_artifact = _json_artifact(unit, root / "normalized-link-commands.json", link_commands, immutable=True)
             result = {"project_key": case_id, "mapping": mapping, "compile_commands": commands,
+                      **({"skipped_generated_sources": skipped_generated} if skipped_generated else {}),
                       "compile_database": compile_artifact, "artifact_catalog": output_artifact,
                       "link_database": link_artifact, "link_commands": link_commands,
                       "outputs": outputs, "image_id": compiled["build_receipt"]["image"]["image_id"],
                       "build_receipt": compiled["build_receipt"], "gaps": link_gaps,
                       "checkpointable": not link_gaps,
                       "terminal_status": "SUCCEEDED",
-                      "counts": {"compile_units": len(commands), "objects": sum(x["kind"] == "object" for x in outputs),
+                      "counts": {"compile_units": len(commands),
+                                 **({"skipped_generated_units": len(skipped_generated)} if skipped_generated else {}),
+                                 "objects": sum(x["kind"] == "object" for x in outputs),
                                  "libraries": sum(x["kind"] == "library" for x in outputs),
                                  "executables": sum(x["kind"] == "executable" for x in outputs)}}
             _save_checkpoint(unit, case_id, "catalog", identity, result)

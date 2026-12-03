@@ -41,19 +41,27 @@ from .datasets import CONTRACT, DATASETS
 from .evidence import (
     CATALOGED_KINDS, LINKED_KINDS, any_referenced, referenced, runtime_evidence,
 )
-from .settings import SanitizerBuildSettings, argument_conflicts, instrumented_environment
+from .settings import (
+    SanitizerBuildSettings, adapt_command_arguments, argument_conflicts, instrumented_environment,
+)
 
 
 JOB_ID = "job_sanitizer_build"
 UNIT_SCHEMA = "appsec-review/sanitizer-build-unit/1"
 REPLAY_SCHEMA = "appsec-review/sanitizer-build-replay/1"
 PROTECTED_COMMAND_SCHEMA = "appsec-review/protected-build-command/2"
-IMPLEMENTATION = "appsec-review/sanitizer-build/1"
+IMPLEMENTATION = "appsec-review/sanitizer-build/2"
 OUTPUT_ROOT = ("data", "sanitizer")
 _GAP_LIMIT = 20
 _MISSING_RUNTIME = re.compile(
     rb"(?:cannot find|No such file or directory|library not found for)[^\n]{0,160}?"
     rb"(lib(?:clang_rt\.)?(?:asan|ubsan)[A-Za-z0-9_.+-]*|-l(?:asan|ubsan))")
+_UNDEFINED_SANITIZER_SYMBOL = re.compile(
+    rb"(?:undefined reference to|Undefined symbols[^\n]{0,120}?)\s*[`'\"]?"
+    rb"(___?(?:asan|ubsan|sanitizer)_[A-Za-z0-9_]{1,128})")
+_NINJA_FAILED_TARGET = re.compile(
+    rb"^FAILED:\s+(?:\[code=\d+\]\s+)?([A-Za-z0-9_./+-]{1,160})(?:\s|$)", re.M)
+_MESON_SETUP_ERROR = re.compile(rb"^([A-Za-z0-9_./+-]{1,160}:\d+:\d+):\s+ERROR:\s+", re.M)
 
 
 class FrameworkIntegrityError(ValueError):
@@ -232,26 +240,54 @@ def _bounded(gaps: Sequence[str]) -> list[str]:
     return [*unique[:_GAP_LIMIT], f"{len(unique) - _GAP_LIMIT} further gaps omitted"]
 
 
-def _runtime_reason(stderr: bytes) -> str | None:
-    match = _MISSING_RUNTIME.search(stderr)
-    return (f"the build image lacks the sanitizer runtime {match.group(1).decode('ascii', 'replace')}"
-            if match else None)
+def _runtime_reason(stderr: bytes, stdout: bytes = b"") -> str | None:
+    streams = tuple(stream for stream in (stderr, stdout) if stream)
+    for stream in streams:
+        match = _MISSING_RUNTIME.search(stream)
+        if match is not None:
+            return f"the build image lacks the sanitizer runtime {match.group(1).decode('ascii', 'replace')}"
+    for stream in streams:
+        undef = _UNDEFINED_SANITIZER_SYMBOL.search(stream)
+        if undef is not None:
+            symbol = undef.group(1).decode("ascii", "replace")
+            failed_target = _NINJA_FAILED_TARGET.search(stream)
+            if failed_target is not None:
+                target = failed_target.group(1).decode("ascii", "replace")
+                return f"linking {target} failed with unresolved sanitizer runtime symbol {symbol}"
+            return f"linker reported unresolved sanitizer runtime symbol {symbol}"
+    for stream in streams:
+        meson_err = _MESON_SETUP_ERROR.search(stream)
+        if meson_err is not None:
+            return f"Meson configuration failed at {meson_err.group(1).decode('ascii', 'replace')}"
+        failed_target = _NINJA_FAILED_TARGET.search(stream)
+        if failed_target is not None:
+            return f"Ninja target {failed_target.group(1).decode('ascii', 'replace')} failed"
+    return None
 
 
 def _prepare_source(unit: UnitContext, receipt: Mapping[str, Any], workspace: Path) -> list[str]:
-    """Reset only CMake's cache state at the accepted build directory, never a directory named build."""
+    """Reset only CMake/Meson configure state at the accepted build directory, never a directory named build."""
     _copy_source(unit, receipt, workspace)
-    if receipt.get("build_system") != "cmake":
+    build_system = receipt.get("build_system")
+    if build_system not in {"cmake", "meson"}:
         return []
     recipe = receipt.get("recipe", {})
     build_dir = recipe.get("build_dir")
     if not isinstance(build_dir, str) or not build_dir:
-        raise ValueError("the accepted CMake build directory is unavailable")
+        if build_system == "cmake":
+            raise ValueError("the accepted CMake build directory is unavailable")
+        return []
     build = workspace if build_dir == "." else safe_path(workspace, build_dir)
+    state_names = (
+        ("CMakeCache.txt", "CMakeFiles", ".ninja_deps", ".ninja_log")
+        if build_system == "cmake"
+        else ("meson-private", "meson-info", "meson-logs", "build.ninja",
+              "compile_commands.json", ".ninja_deps", ".ninja_log")
+    )
     removed = []
     # These caches also need resetting for in-source builds. Keep all other accepted source
     # and dependency bytes, including source files that happen to live in the build directory.
-    for name in ("CMakeCache.txt", "CMakeFiles", ".ninja_deps", ".ninja_log"):
+    for name in state_names:
         path = safe_path(workspace, (build / name).relative_to(workspace).as_posix())
         if not path.exists():
             continue
@@ -307,6 +343,13 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
     if conflicts:
         return gap("sanitizer flags cannot be injected through the environment: " +
                    "; ".join(dict.fromkeys(conflicts)))
+    build_system = str(receipt.get("build_system") or "")
+    for command in commands:
+        adapted = adapt_command_arguments(settings, build_system, command["role"], command["argv"])
+        if adapted != command["argv"]:
+            command["accepted_argv_sha256"] = command["argv_sha256"]
+            command["argv"] = adapted
+            command["argv_sha256"] = hashlib.sha256(canonical_json(adapted)).hexdigest()
 
     try:
         root.mkdir(parents=True, exist_ok=False)
@@ -363,7 +406,10 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
         ordinal = command["ordinal"]
         result["commands"].append({
             "ordinal": ordinal, "role": command["role"], "tool": Path(command["argv"][0]).name,
-            "argv_sha256": command["argv_sha256"], "working_directory": command["working_directory"],
+            "argv_sha256": command["argv_sha256"],
+            **({"accepted_argv_sha256": command["accepted_argv_sha256"]}
+               if "accepted_argv_sha256" in command else {}),
+            "working_directory": command["working_directory"],
             "exit_code": outcome.exit_code, "timed_out": outcome.timed_out,
             "duration_ms": int((time.monotonic() - began) * 1000),
             "stdout": _stream(root / "logs" / f"{ordinal:03d}.stdout", outcome.stdout, outcome.stdout_bytes,
@@ -371,7 +417,10 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
             "stderr": _stream(root / "logs" / f"{ordinal:03d}.stderr", outcome.stderr, outcome.stderr_bytes,
                               outcome.stderr_truncated, run_root)})
         if failed:
-            reason = _runtime_reason(outcome.stderr + outcome.stderr_tail)
+            reason = _runtime_reason(
+                outcome.stderr + getattr(outcome, "stderr_tail", b""),
+                outcome.stdout + getattr(outcome, "stdout_tail", b""),
+            )
             gap(f"instrumented build command {ordinal} "
                 f"{'timed out' if outcome.timed_out else f'exited {outcome.exit_code}'}" +
                 (f"; {reason}" if reason else ""), "FAILED")

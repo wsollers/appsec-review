@@ -253,3 +253,40 @@ def test_a_named_sanitizer_runtime_library_counts_as_linked(tmp_path: Path, monk
     assert evidence["sanitizers"]["address"]["runtime_libraries"] == ["libasan.so.8"]
     assert evidence["sanitizers"]["address"]["runtime_referenced"] is True
     assert evidence["sanitizers"]["undefined"]["runtime_referenced"] is False
+
+
+def test_meson_configure_adapts_b_sanitize_and_b_lundef_without_touching_build_commands() -> None:
+    from appsec_review.jobs.job_sanitizer_build.settings import adapt_command_arguments
+
+    both = _settings(sanitizers=["undefined", "address"], required_evidence=["address"])
+    setup_argv = ["meson", "setup", "build", ".", "--backend=ninja", "-Dserver=enabled"]
+    assert adapt_command_arguments(both, "meson", "configure", setup_argv) == [
+        *setup_argv,
+        "-Db_sanitize=address,undefined",
+        "-Db_lundef=false",
+    ]
+    assert adapt_command_arguments(
+        both, "meson", "configure", ["python3", "/usr/bin/meson", "setup", "build", ".", "--", "-v"]
+    ) == [
+        "python3", "/usr/bin/meson", "setup", "build", ".",
+        "-Db_sanitize=address,undefined", "-Db_lundef=false", "--", "-v",
+    ]
+    assert adapt_command_arguments(
+        _settings(sanitizers=["address"], required_evidence=["address"]),
+        "meson", "configure", ["meson", "build", ".", "-Db_lundef=false"]
+    ) == ["meson", "build", ".", "-Db_lundef=false", "-Db_sanitize=address"]
+    assert adapt_command_arguments(both, "meson", "build", ["meson", "compile", "-C", "build"]) == [
+        "meson", "compile", "-C", "build",
+    ]
+    assert adapt_command_arguments(both, "meson", "configure", ["meson", "subprojects", "download"]) == [
+        "meson", "subprojects", "download",
+    ]
+    assert adapt_command_arguments(both, "cmake", "configure", ["cmake", "-S", ".", "-B", "build"]) == [
+        "cmake", "-S", ".", "-B", "build",
+    ]
+
+
+def test_meson_explicit_b_lundef_true_is_flagged_while_false_is_accepted() -> None:
+    assert len(argument_conflicts([["meson", "setup", "build", "-Db_lundef=true"]])) == 1
+    assert len(argument_conflicts([["meson", "setup", "build", "-D", "b_lundef=true"]])) == 1
+    assert argument_conflicts([["meson", "setup", "build", "-Db_lundef=false"]]) == []

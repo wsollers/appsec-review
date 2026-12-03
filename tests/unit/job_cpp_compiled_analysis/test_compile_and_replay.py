@@ -565,3 +565,118 @@ def test_compile_database_normalization_maps_a_project_at_the_target_root(tmp_pa
     assert rows[0]["file"] == "/scratch/source/src/add.c"
     assert "-I/scratch/source/include" in rows[0]["arguments"]
     assert rows[0]["output_path"] == "build/add.o"
+
+
+def test_compile_database_skips_build_generated_sources_while_retaining_checked_in_tus(
+        tmp_path: Path) -> None:
+    from appsec_review.jobs.job_cpp_compiled_analysis.job import _normalize_compile_db
+
+    scratch = tmp_path / "project"
+    (scratch / "build").mkdir(parents=True)
+    (scratch / "source" / "common").mkdir(parents=True)
+    (scratch / "source" / "build").mkdir(parents=True)
+    packets_c = '#include "packets_gen.h"\nint ext_entry(void) { return GEN_PACKET_ID; }\n'
+    kept_c = "int kept_in_repo_build_dir(void) { return 7; }\n"
+    (scratch / "source" / "common" / "packets.c").write_text(packets_c, encoding="utf-8")
+    (scratch / "source" / "build" / "kept.c").write_text(kept_c, encoding="utf-8")
+    (scratch / "build" / "packets_gen.h").write_text("#define GEN_PACKET_ID 42\n", encoding="utf-8")
+    (scratch / "build" / "packets_gen.c").write_text("int generated_packet(void) { return 1; }\n",
+                                                     encoding="utf-8")
+    (scratch / "build" / "compile_commands.json").write_text(json.dumps([
+        {
+            "directory": "/workspace/build",
+            "file": "packets_gen.c",
+            "command": "clang -I. -I../common -c packets_gen.c -o libfreeciv.so.p/meson-generated_.._packets_gen.c.o",
+        },
+        {
+            "directory": "/workspace/build",
+            "file": "/workspace/build/tolua_game_gen.c",
+            "command": "clang -I. -c /workspace/build/tolua_game_gen.c -o libfreeciv.so.p/tolua_game_gen.c.o",
+        },
+        {
+            "directory": "/workspace/build",
+            "file": "../common/packets.c",
+            "command": "clang -I. -I../common -c ../common/packets.c -o libfreeciv.so.p/common_packets.c.o",
+        },
+        {
+            "directory": "/workspace/build",
+            "file": "../build/kept.c",
+            "command": "clang -I. -c ../build/kept.c -o libfreeciv.so.p/build_kept.c.o",
+        },
+    ]), encoding="utf-8")
+    mapping = {
+        "project_key": "freeciv",
+        "project_id": "cpp:.",
+        "case_snapshot": "e" * 64,
+        "root": ".",
+        "source_dir": ".",
+        "build_dir": "build",
+        "files": [
+            {
+                "target_path": "common/packets.c",
+                "scratch_path": "source/common/packets.c",
+                "sha256": hashlib.sha256(packets_c.encode("utf-8")).hexdigest(),
+            },
+            {
+                "target_path": "build/kept.c",
+                "scratch_path": "source/build/kept.c",
+                "sha256": hashlib.sha256(kept_c.encode("utf-8")).hexdigest(),
+            },
+        ],
+        "build_files": [
+            {"scratch_path": "build/packets_gen.c", "sha256": "1" * 64},
+            {"scratch_path": "build/packets_gen.h", "sha256": "2" * 64},
+        ],
+    }
+    rows, skipped = _normalize_compile_db(scratch, mapping)
+    assert [row["target_path"] for row in rows] == ["build/kept.c", "common/packets.c"]
+    assert skipped == ["build/packets_gen.c", "build/tolua_game_gen.c"]
+    packets_row = next(row for row in rows if row["target_path"] == "common/packets.c")
+    assert "-I/scratch/build" in packets_row["arguments"]
+    assert "-I/scratch/source/common" in packets_row["arguments"]
+    image = _image(tmp_path / "image", php=False, python=False)
+    assert _replay(tmp_path, scratch, [packets_row], image, "ast") == 0
+    assert replay_failures(scratch, "ast", [packets_row]) == {}
+
+
+def test_compile_database_handles_in_source_generated_files_and_rejects_unmapped_paths(
+        tmp_path: Path) -> None:
+    from appsec_review.jobs.job_cpp_compiled_analysis.job import _normalize_compile_db
+
+    scratch = tmp_path / "insource"
+    (scratch / "build").mkdir(parents=True)
+    (scratch / "source").mkdir(parents=True)
+    (scratch / "source" / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    mapping = {
+        "project_key": "insource",
+        "project_id": "cpp:.",
+        "case_snapshot": "f" * 64,
+        "root": ".",
+        "source_dir": ".",
+        "build_dir": ".",
+        "files": [{
+            "target_path": "main.c",
+            "scratch_path": "source/main.c",
+            "sha256": hashlib.sha256(b"int main(void) { return 0; }\n").hexdigest(),
+        }],
+        "build_files": [{"scratch_path": "build/parser.tab.c", "sha256": "9" * 64}],
+    }
+    (scratch / "build" / "compile_commands.json").write_text(json.dumps([
+        {"directory": "/workspace", "file": "/workspace/parser.tab.c", "command": "cc -c parser.tab.c"},
+        {"directory": "/workspace", "file": "/workspace/main.c", "command": "cc -c main.c"},
+    ]), encoding="utf-8")
+    rows, skipped = _normalize_compile_db(scratch, mapping)
+    assert [row["target_path"] for row in rows] == ["main.c"]
+    assert skipped == ["build/parser.tab.c"]
+
+    for bad_dir, bad_file in (
+        ("/workspace", "/workspace/ghost.c"),
+        ("/workspace/build", "../ghost.c"),
+        ("/scratch/source", "/scratch/source/ghost.c"),
+        ("/workspace/build", "../../outside.c"),
+    ):
+        (scratch / "build" / "compile_commands.json").write_text(json.dumps([
+            {"directory": bad_dir, "file": bad_file, "command": f"cc -c {bad_file}"},
+        ]), encoding="utf-8")
+        with pytest.raises(ValueError, match="not in the accepted case mapping"):
+            normalize_compile_db(scratch, {**mapping, "build_dir": "build" if bad_dir.endswith("build") else "."})
