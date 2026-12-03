@@ -16,7 +16,7 @@ from appsec_review.runtime.inputs import decode_consumed_handoff as decode_hando
 from appsec_review.jobs.job_language_build.native import tool_kind as native_tool_kind
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime import UnitContext
-from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, protected_json
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.storage.shared import put_bytes, reference, safe_path, verify_reference
 
 from .discovery import _locality
@@ -93,13 +93,14 @@ def accepted_framework(run_root: Path, job_id: str, limit: int) -> tuple[dict[st
     return dict(accepted.handoff), identity
 
 
-_CMAKE_PROBE_PARTS = frozenset({"CMakeScratch", "CMakeTmp"})
+_CMAKE_PROBE_PARTS = frozenset({"CMakeScratch", "CMakeTmp", "meson-private"})
 _CMAKE_PROBE_PREFIXES = (
     "CompilerId", "CMakeCCompilerId", "CMakeCXXCompilerId",
     "CMakeDetermineCompilerABI", "CMakeCompilerABI",
 )
 _CAPABILITY_PROBE_FLAGS = frozenset({
-    "--help", "-help", "-Wl,--help", "--version", "-dumpversion", "-dumpmachine", "-print-search-dirs",
+    "--help", "-help", "-Wl,--help", "--version", "-dumpversion", "-dumpmachine",
+    "-print-search-dirs", "--print-search-dirs",
 })
 _INTERMEDIATE_OBJECT_SUFFIXES = frozenset({".o", ".obj", ".d"})
 _COMMAND_TOOL_KINDS = frozenset({"compiler", "linker-driver", "linker"})
@@ -118,11 +119,28 @@ def _normalize_workspace_rel(value: Any) -> str | None:
 
 
 def _is_internal_build_metadata(path: str) -> bool:
-    return any(part in {"CMakeFiles", ".cmake"} for part in PurePosixPath(path).parts)
+    pure = PurePosixPath(path)
+    return (
+        any(
+            part in {"CMakeFiles", ".cmake", "meson-private", "meson-info", "meson-logs",
+                     ".deps", ".libs", "autom4te.cache"}
+            or part.endswith(".p")
+            for part in pure.parts[:-1]
+        )
+        or pure.name in {
+            "CMakeCache.txt", "compile_commands.json", "build.ninja", ".ninja_deps", ".ninja_log",
+            "config.log", "config.status", "libtool",
+        }
+        or pure.name.startswith("stamp-h")
+        or pure.suffix.lower() in {".o", ".obj", ".lo", ".la", ".d", ".plo", ".tpo"}
+    )
 
 
 def _is_cmake_or_capability_probe(directory: str, argv: Sequence[Any]) -> bool:
-    for token in (directory, *(arg for arg in argv[1:] if isinstance(arg, str))):
+    str_args = [arg for arg in argv[1:] if isinstance(arg, str)]
+    if "-E" in str_args and "-" in str_args:
+        return True
+    for token in (directory, *str_args):
         if token in _CAPABILITY_PROBE_FLAGS:
             return True
         normalized = token.replace("\\", "/")
@@ -133,7 +151,7 @@ def _is_cmake_or_capability_probe(directory: str, argv: Sequence[Any]) -> bool:
             part.startswith(_CMAKE_PROBE_PREFIXES) or "TryCompile" in part for part in parts
         ):
             return True
-        if parts and parts[-1].startswith(_CMAKE_PROBE_PREFIXES):
+        if parts and (parts[-1].startswith(_CMAKE_PROBE_PREFIXES) or parts[-1].startswith("conftest.")):
             return True
     return False
 
@@ -204,6 +222,23 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
     inputs.extend((catalog_ref, partition_ref))
     partition_files = partition.get("files", ())
     target_digests = {item["path"]: item["sha256"] for item in partition_files}
+    target_root = getattr(unit.job, "target_root", None)
+    target_digest_cache: dict[str, str | None] = dict(target_digests)
+
+    def _lookup_target_digest(relative: str) -> str | None:
+        if relative in target_digest_cache:
+            return target_digest_cache[relative]
+        resolved: str | None = None
+        if isinstance(target_root, Path) and target_root.is_dir():
+            try:
+                candidate = safe_path(target_root, relative)
+            except ValueError:
+                candidate = None
+            if candidate is not None and candidate.is_file():
+                resolved = file_sha256(candidate)
+        target_digest_cache[relative] = resolved
+        return resolved
+
     files = [{
         "domain": "target", "root_id": "target", "path": item["path"],
         "sha256": item["sha256"], "size_bytes": item["size_bytes"],
@@ -326,7 +361,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
             modified_localities = {
                 _locality(relative)
                 for relative, digest in manifest_files.items()
-                if target_digests.get(relative) != digest
+                if _lookup_target_digest(relative) != digest
             }
             for relative, digest in sorted(manifest_files.items()):
                 if _locality(relative) not in modified_localities:

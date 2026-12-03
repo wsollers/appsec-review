@@ -420,8 +420,8 @@ def _select_dependency_advisories(shards: ShardSet) -> tuple[Mapping[str, Any], 
 
 
 _PURL_OSV_ECOSYSTEM = {
-    "cargo": "crates.io", "composer": "Packagist", "gem": "RubyGems", "golang": "Go",
-    "maven": "Maven", "npm": "npm", "nuget": "NuGet", "pypi": "PyPI",
+    "cargo": "crates.io", "composer": "Packagist", "gem": "RubyGems", "github": "GitHub Actions",
+    "golang": "Go", "maven": "Maven", "npm": "npm", "nuget": "NuGet", "pypi": "PyPI",
 }
 
 
@@ -440,7 +440,11 @@ def _purl_osv_identity(purl: object, fallback_name: object) -> tuple[str | None,
     if not parts:
         return None, fallback or None, "malformed-purl"
     kind = package_type.casefold()
-    if kind == "maven" and len(parts) >= 2:
+    if kind == "github":
+        if len(parts) < 2:
+            return None, fallback or None, "malformed-purl"
+        name = f"{parts[-2]}/{parts[-1]}"
+    elif kind == "maven" and len(parts) >= 2:
         name = f"{parts[-2]}:{parts[-1]}"
     elif kind == "golang":
         name = "/".join(parts)

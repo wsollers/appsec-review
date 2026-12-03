@@ -81,12 +81,49 @@ def _eligible(path: str) -> bool:
             or name.startswith(("readme", "version", "license", "copying", "notice")))
 
 
-def _catalog_order(file: NativeFile) -> tuple[int, str]:
+_SERIES_SUFFIX = re.compile(r"^([a-z0-9-]+?)-(\d+(?:\.\d+)*)$")
+
+
+def _candidate_name_bases(candidate_name: str) -> tuple[str, str | None]:
+    normalized = _normalized_name(candidate_name)
+    match = _SERIES_SUFFIX.fullmatch(normalized)
+    if match:
+        return normalized, match.group(1)
+    return normalized, None
+
+
+def _names_compatible(fact_name: str, candidate_name: str, release: str | None = None) -> bool:
+    norm_fact = _normalized_name(fact_name)
+    norm_cand, series_base = _candidate_name_bases(candidate_name)
+    if norm_fact == norm_cand:
+        return True
+    if series_base is not None and norm_fact == series_base:
+        series = norm_cand[len(series_base) + 1:]
+        return release is None or release == series or release.startswith(series + ".")
+    return False
+
+
+def _catalog_order(file: NativeFile, candidate_name: str = "") -> tuple[int, str]:
     path = file["path"]
-    name = PurePosixPath(path).name.casefold()
-    priority = (name in {"info.plist", "package.json", "cargo.toml", "pyproject.toml"}
-                or name.startswith(("version", "readme")) or name.endswith(".pc"))
-    return (0 if priority else 1), path
+    pure = PurePosixPath(path)
+    name = pure.name.casefold()
+    if (
+        name in {"info.plist", "package.json", "cargo.toml", "pyproject.toml"}
+        or name.startswith(("version", "readme"))
+        or name.endswith((".pc", "config.cmake", "-config.cmake"))
+    ):
+        return 0, path
+    if pure.suffix.casefold() in {".h", ".hh", ".hpp", ".hxx", ".inc"}:
+        stem = _normalized_name(pure.stem)
+        norm_cand, series_base = _candidate_name_bases(candidate_name) if candidate_name else ("", None)
+        targets = {item for item in (norm_cand, series_base) if item}
+        if (
+            "version" in stem
+            or stem in targets
+            or any(stem.endswith("-" + target) or stem.startswith(target + "-") for target in targets)
+        ):
+            return 1, path
+    return 2, path
 
 
 def _split_curated_group(
@@ -310,8 +347,22 @@ def _facts(read: _Read, name: str, fingerprint: str, bounds: NativeInferenceBoun
             parser.document(read.record, root, lines)
     except ValueError:
         report("unsupported_metadata", path, "literal parser rejected malformed native metadata", ())
-    matching = [fact for fact in parser.facts if fact["name"] is not None
-                and _normalized_name(fact["name"]) == _normalized_name(name)]
+    file_releases: dict[str, list[str]] = defaultdict(list)
+    for fact in parser.facts:
+        if fact["field"] == "release" and fact["name"] is not None:
+            file_releases[_normalized_name(fact["name"])].append(fact["value"])
+    matching = [
+        fact for fact in parser.facts
+        if fact["name"] is not None
+        and _names_compatible(
+            fact["name"],
+            name,
+            fact["value"]
+            if fact["field"] == "release"
+            else (file_releases[_normalized_name(fact["name"])][0]
+                  if len(file_releases[_normalized_name(fact["name"])]) == 1 else None),
+        )
+    ]
     identity_spans = []
     for fact in matching:
         if fact["field"] == "identity":
@@ -574,7 +625,7 @@ class _Investigation:
                    if file_domain == domain and root_id == candidate["root_id"]
                    and _local(path, owner, root, other_roots) and _eligible(path)
                    and (allowed_paths is None or path in allowed_paths)]
-        catalog.sort(key=_catalog_order)
+        catalog.sort(key=lambda file: _catalog_order(file, name))
         if not catalog:
             self.gap("input_missing", scope, "no in-scope metadata in the authenticated catalog")
             return

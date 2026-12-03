@@ -24,9 +24,25 @@ from .resolution import repository_identity
 _HASH = re.compile(r"[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+\-]{0,255}")
 _VERSION = r"\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9][A-Za-z0-9_.+\-]*)?"
+_DOTTED_VERSION = r"\d+\.\d+(?:\.\d+){0,2}(?:[-+][A-Za-z0-9][A-Za-z0-9_.+\-]*)?"
 _VENDOR = frozenset({"vendor", "vendors", "third_party", "third-party", "external",
-                     "deps", "dependencies"})
+                     "deps", "dependencies", "subprojects", "bundled"})
 _HEADERS = frozenset({".h", ".hh", ".hpp", ".hxx", ".inc"})
+_IMPL_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".m", ".mm"})
+_PROJECT_ROOT_BUILD_FILES = frozenset({
+    "cmakelists.txt", "meson.build", "configure.ac", "configure.in",
+    "makefile.am", "makefile", "gnumakefile", "sconstruct", "build", "build.bazel",
+})
+_SUBDIR_BUILD_FILES = frozenset({
+    "makefile.am", "makefile.in", "cmakelists.txt", "meson.build",
+    "build", "build.bazel", "build.gn", "sconscript",
+})
+_FIRST_PARTY_TOP_DIRS = frozenset({"src", "source", "sources", "app", "apps", "cmd", "internal"})
+_FIRST_PARTY_LEAF_DIRS = frozenset({
+    "src", "source", "sources", "app", "apps", "cmd", "server", "client",
+    "common", "core", "tools", "tool", "util", "utils", "utility", "internal",
+})
+_DOC_TOP_DIRS = frozenset({"doc", "docs", "documentation", "man", "po", "translations"})
 _HOSTS = ("github.com", "gitlab.com", "bitbucket.org", "codeberg.org")
 _KNOWN = {
     "ZLIB_VERSION": "zlib", "SQLITE_VERSION": "sqlite",
@@ -52,7 +68,7 @@ _STANDARD_RUNTIME_LIBRARIES = frozenset({
 })
 _DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\b(.*)")
 _DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\s+(.+?)\s*$")
-_TUPLE = re.compile(r"(.+)_VERSION_(MAJOR|MINOR|PATCH|RELEASE|MICRO)")
+_TUPLE = re.compile(r"([A-Za-z0-9_]+?)_VERSION_(MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?")
 _TUPLE_PARTS = {"MAJOR": "MAJOR", "MINOR": "MINOR", "PATCH": "PATCH", "RELEASE": "PATCH", "MICRO": "PATCH"}
 # A ``FOO_VERSION`` macro spelled from the numeric tuple is an alias of it, never evaluated.
 _TUPLE_ALIAS = re.compile(r"(\w+)_VERSION_MAJOR\s*\.\s*\1_VERSION_MINOR\s*\.\s*\1_VERSION_(?:PATCH|RELEASE|MICRO)")
@@ -170,7 +186,7 @@ def _macro_subject(macro: str) -> str | None:
     """The component a release-shaped version macro speaks about, or None for other macros."""
     if macro in _KNOWN:
         return _KNOWN[macro]
-    match = re.fullmatch(r"(.+)_VERSION(?:_(?:MAJOR|MINOR|PATCH|RELEASE|MICRO))?", macro)
+    match = re.fullmatch(r"(.+?)_VERSION(?:_(?:MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?)?", macro)
     return _prefix_name(match[1]) if match else None
 
 
@@ -251,14 +267,35 @@ class _Discovery:
         accepted_files: Mapping[tuple[str, str, str], NativeFile] | None = None,
     ) -> None:
         self.fingerprint = fingerprint
+        self.has_catalog = accepted_files is not None
         self.workspace_prefixes: dict[str, set[str]] = defaultdict(set)
         self.target_prefixes: set[str] = set()
+        self.project_roots: set[tuple[str, str]] = set()
+        self.impl_roots: set[tuple[str, str, str]] = set()
+        self.build_subdirs: set[tuple[str, str, str]] = set()
+        self.native_code_roots: set[tuple[str, str, str]] = set()
         for (domain, root_id, path) in (accepted_files or ()):
             prefixes = _path_prefixes(path)
             if domain == "target" and root_id == "target":
                 self.target_prefixes.update(prefixes)
             elif domain == "workspace":
                 self.workspace_prefixes[root_id].update(prefixes)
+            pure = PurePosixPath(path)
+            parent_dir = str(pure.parent)
+            local_root = _locality(path)
+            basename = pure.name.casefold()
+            suffix = pure.suffix.casefold()
+            if parent_dir == "." and basename in _PROJECT_ROOT_BUILD_FILES:
+                self.project_roots.add((domain, root_id))
+            if suffix in _IMPL_SUFFIXES:
+                self.impl_roots.add((domain, root_id, parent_dir))
+                self.impl_roots.add((domain, root_id, local_root))
+            if parent_dir != "." and basename in _SUBDIR_BUILD_FILES:
+                self.build_subdirs.add((domain, root_id, parent_dir))
+                self.build_subdirs.add((domain, root_id, local_root))
+            if suffix in _HEADERS or basename.endswith((".pc", "config.cmake", "-config.cmake")):
+                self.native_code_roots.add((domain, root_id, parent_dir))
+                self.native_code_roots.add((domain, root_id, local_root))
         self.bounds = bounds
         self.metrics = dict.fromkeys(DISCOVERY_COUNTERS, 0)
         self.omissions = dict.fromkeys((field.name for field in fields(bounds)), 0)
@@ -594,6 +631,45 @@ class _Discovery:
         else:
             self.document(file, root, lines)
 
+    def _is_first_party_document(self, file: NativeFile, root: str) -> bool:
+        if not self.has_catalog or _vendor_root(file["path"]):
+            return False
+        domain, root_id = file["domain"], file["root_id"]
+        if (domain, root_id) in self.project_roots and (domain, root_id, root) not in self.native_code_roots:
+            return True
+        parts = PurePosixPath(file["path"]).parts
+        return (
+            root != "."
+            and bool(parts)
+            and parts[0].casefold() in _DOC_TOP_DIRS
+            and (domain, root_id, root) not in self.native_code_roots
+        )
+
+    def _skip_eligible_file(self, file: NativeFile) -> bool:
+        name = PurePosixPath(file["path"]).name.casefold()
+        if PurePosixPath(name).suffix in _HEADERS or name.endswith((".pc", "config.cmake", "-config.cmake")):
+            return False
+        return self._is_first_party_document(file, self.file_root(file))
+
+    def _is_first_party_module_root(
+        self, domain: str, root_id: str, root: str, facts: Sequence[Mapping[str, Any]],
+    ) -> bool:
+        if not self.has_catalog or root == "." or root.startswith("@command/") or _vendor_root(root + "/_"):
+            return False
+        if any(fact["role"] not in {"path", "license"} for fact in facts):
+            return False
+        if (domain, root_id, root) not in self.impl_roots:
+            return False
+        if (domain, root_id, root) in self.build_subdirs:
+            return True
+        parts = PurePosixPath(root).parts
+        return (
+            (domain, root_id) in self.project_roots
+            and bool(parts)
+            and parts[0].casefold() in _FIRST_PARTY_TOP_DIRS
+            and parts[-1].casefold() in _FIRST_PARTY_LEAF_DIRS
+        )
+
     def file_root(self, file: NativeFile) -> str:
         root = _locality(file["path"])
         possible = self.explicit_roots[file["domain"], file["root_id"]]
@@ -606,7 +682,7 @@ class _Discovery:
     def select_roots(self, files: Sequence[NativeFile]) -> None:
         roots = {(fact["domain"], fact["root_id"], fact["root"]) for fact in self.facts}
         roots.update((file["domain"], file["root_id"], self.file_root(file)) for file in files
-                     if _eligible(file["path"]))
+                     if _eligible(file["path"]) and not self._skip_eligible_file(file))
         ordered = sorted(roots)
         self.allowed_roots = set(ordered[:self.bounds.root_limit])
         self.metrics["roots_inspected"] = len(self.allowed_roots)
@@ -720,6 +796,23 @@ class _Discovery:
                 self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
                                       span, line, affects_release=False)
                 continue
+            if (
+                tuple_match
+                and not macro.endswith("_N")
+                and re.fullmatch(r"[A-Za-z_]\w*\s*\(\s*" + re.escape(macro) + r"_N\s*\)", raw)
+            ):
+                self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
+                                      span, line, affects_release=False)
+                continue
+            base_version_macro = re.fullmatch(r"([A-Za-z0-9_]+?)_VERSION", macro)
+            if (
+                base_version_macro
+                and re.search(r"\b[A-Za-z0-9_]+_VERSION_MAJOR(?:_N)?\b", raw)
+                and re.search(r"\b[A-Za-z0-9_]+_VERSION_MINOR(?:_N)?\b", raw)
+            ):
+                self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
+                                      span, line, affects_release=False)
+                continue
             if tuple_match and re.fullmatch(r"\d+", raw):
                 part = _TUPLE_PARTS[tuple_match[2]]
                 prior = tuples[tuple_match[1]].get(part)
@@ -748,11 +841,20 @@ class _Discovery:
             else:
                 # A dotted release may be followed by a dated or descriptive tail, as in
                 # ``"1.0.6, 6-Sept-2010"``; the leading number is the release, the line is kept.
+                generic = re.fullmatch(r"(.+?)_VERSION(?:_(?:STRING|STR|NUMBER))?", macro)
                 literal = re.fullmatch(r'"(' + _VERSION + r')((?:[\s,;][^"\\]*)?)"', raw)
                 if literal and (not literal[2] or "." in literal[1]):
                     version = literal[1]
-                    generic = re.fullmatch(r"(.+)_VERSION", macro)
                     name = name or (_prefix_name(generic[1]) if generic else None)
+                elif generic:
+                    prefixed = re.fullmatch(
+                        r'"([A-Za-z][A-Za-z0-9_.+\-]*)\s+(?:v|version\s+)?('
+                        + _DOTTED_VERSION + r')(?:[\s,;][^"\\]*)?"',
+                        raw, re.I,
+                    )
+                    if prefixed and _normalized_name(prefixed[1]) == _normalized_name(_prefix_name(generic[1])):
+                        version = prefixed[2]
+                        name = name or _prefix_name(generic[1])
             if name and version:
                 self.emit(file, root, name, "macro_version", line, span, role="header",
                           release=version, strong=macro in _KNOWN)
@@ -762,11 +864,12 @@ class _Discovery:
                 self.unsupported_file(file, "version macro is not a supported literal", span, line,
                                       affects_release=False)
         for prefix, values in sorted(tuples.items()):
-            if set(values) != {"MAJOR", "MINOR", "PATCH"}:
+            if set(values) not in ({"MAJOR", "MINOR", "PATCH"}, {"MAJOR", "MINOR"}):
                 for _, span, line in values.values():
                     self.unsupported_file(file, "incomplete literal version tuple", span, line)
                 continue
-            ordered = [values[part] for part in ("MAJOR", "MINOR", "PATCH")]
+            parts_order = ("MAJOR", "MINOR", "PATCH") if "PATCH" in values else ("MAJOR", "MINOR")
+            ordered = [values[part] for part in parts_order]
             span = (min(value[1][0] for value in ordered), max(value[1][1] for value in ordered),
                     min(value[1][2] for value in ordered), max(value[1][3] for value in ordered))
             literal = "".join(line for line, location in source_lines
@@ -835,6 +938,8 @@ class _Discovery:
 
     def document(self, file: NativeFile, root: str,
                  lines: Sequence[tuple[str, tuple[int, int, int, int]]]) -> None:
+        if self._is_first_party_document(file, root):
+            return
         basename = PurePosixPath(file["path"]).name.casefold()
         if basename.startswith(("license", "copying")):
             self.emit(file, root, None, "license_observation", file["path"], lines[0][1],
@@ -849,15 +954,43 @@ class _Discovery:
             package = re.fullmatch(r"\s*(?:Package|Name)\s*:\s*([A-Za-z0-9_.+\-]+)\s*", line, re.I)
             release = re.fullmatch(r"\s*Version\s*:\s*(" + _VERSION + r")\s*", line, re.I)
             repository = re.fullmatch(r"\s*Repository\s*:\s*(https://\S+)\s*", line, re.I)
-            title = re.fullmatch(r"\s*#*\s*([A-Za-z0-9_.+\-]+)\s+(?:version\s+|v)?("
-                                 + _VERSION + r")\s*", line, re.I)
+            title = re.fullmatch(
+                r"\s{0,3}#*\s*([A-Za-z][A-Za-z0-9_.+\-]*)\s+"
+                r"(?:(?:version\s+|v)(" + _VERSION + r")|(" + _DOTTED_VERSION + r"|\d{4}))\s*",
+                line, re.I,
+            )
+            this_is = (
+                re.fullmatch(
+                    r"\s*This\s+is\s+([A-Za-z][A-Za-z0-9_.]*?)[-\s]+(?:version\s+|v)?("
+                    + _DOTTED_VERSION + r")(?:[,.;]|\s+released\b|\s+modified\b|\s+from\b)[^\r\n]*\s*",
+                    line, re.I,
+                ) or re.fullmatch(
+                    r"\s*This\s+is\s+([A-Za-z][A-Za-z0-9_.]*?)[-\s]+(?:version\s+|v)?("
+                    + _DOTTED_VERSION + r")\s*\.?\s*",
+                    line, re.I,
+                )
+            ) if basename.startswith("version") else None
+            taken_from = (
+                re.fullmatch(
+                    r"\s*Sources?(?:\s+here)?\s+(?:are|is)\s+(?:taken\s+)?from\s+"
+                    r"([A-Za-z][A-Za-z0-9_.+\-]*?)[-\s]+(?:(?:git\s+)?tag\s+|release\s+|version\s+|v)?("
+                    + _DOTTED_VERSION + r")\s*\.?\s*",
+                    line, re.I,
+                )
+                if basename.startswith("version")
+                else None
+            )
             bare = (re.fullmatch(r"\s*(" + _VERSION + r")\s*", line)
                     if basename.startswith("version") else None)
             if package:
                 self.emit(file, root, package[1], "package_declaration", line, span, role="document")
             elif title:
                 self.emit(file, root, title[1], "package_declaration", line, span, role="document",
-                          release=title[2])
+                          release=title[2] or title[3])
+            elif this_is or taken_from:
+                prose = this_is or taken_from
+                self.emit(file, root, prose[1], "package_declaration", line, span, role="document",
+                          release=prose[2])
             elif release or bare:
                 self.emit(file, root, associated, "release_declaration", line, span, role="document",
                           release=(release or bare)[1], identity=False)
@@ -873,6 +1006,9 @@ class _Discovery:
             key = fact["domain"], fact["root_id"], fact["root"]
             if key in self.allowed_roots:
                 grouped[key].append(fact)
+        for key in list(grouped):
+            if self._is_first_party_module_root(key[0], key[1], key[2], grouped[key]):
+                grouped.pop(key)
         for key, facts in grouped.items():
             if key[2] != "." and not any(fact["field"] == "identity" for fact in facts):
                 name = PurePosixPath(key[2]).name
@@ -1135,7 +1271,7 @@ def discover_native_dependencies(
         discovery.artifact(row)
     discovery.select_roots(list(accepted.values()))
     for key, file in sorted(accepted.items()):
-        if not _eligible(file["path"]):
+        if not _eligible(file["path"]) or discovery._skip_eligible_file(file):
             continue
         discovery.metrics["eligible_files"] += 1
         if not discovery.scalar(file["path"], file["path"], path=True):

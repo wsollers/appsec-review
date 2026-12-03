@@ -33,6 +33,7 @@ PURL_TO_OSV_ECOSYSTEM: Mapping[str, str] = {
     "cargo": "crates.io",
     "composer": "Packagist",
     "gem": "RubyGems",
+    "github": "GitHub Actions",
     "golang": "Go",
     "maven": "Maven",
     "npm": "npm",
@@ -49,6 +50,9 @@ DECLARED_TO_OSV_ECOSYSTEM: Mapping[str, str] = {
     "gem": "RubyGems",
     "rubygems": "RubyGems",
     "ruby": "RubyGems",
+    "github": "GitHub Actions",
+    "github actions": "GitHub Actions",
+    "github-actions": "GitHub Actions",
     "go": "Go",
     "golang": "Go",
     "gomod": "Go",
@@ -645,10 +649,17 @@ def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | N
         parts = [unquote(part) for part in path.split("/")]
         if any(not part or part in {".", ".."} or "/" in part for part in parts):
             return None
+        if kind == "github" and len(parts) < 2:
+            return None
         full_name = ":".join(parts) if kind == "maven" else "/".join(parts)
-        if name and _coordinate_name(purl_eco, name) not in {
-            _coordinate_name(purl_eco, full_name), _coordinate_name(purl_eco, parts[-1]),
-        }:
+        allowed_names = {
+            _coordinate_name(purl_eco, full_name),
+            _coordinate_name(purl_eco, parts[-1]),
+        }
+        clean_subpath = unquote(subpath).strip("/") if subpath else ""
+        if clean_subpath:
+            allowed_names.add(_coordinate_name(purl_eco, f"{full_name}/{clean_subpath}"))
+        if name and _coordinate_name(purl_eco, name) not in allowed_names:
             return None
         try:
             qualifiers = parse_qsl(query, keep_blank_values=True, strict_parsing=True)

@@ -54,9 +54,13 @@ CONFIDENCE_CANONICAL, CONFIDENCE_ALTERNATE = "canonical", "alternate_vendor"
 PARSER_IDENTITY = "native-advisory-parser/1"
 NORMALIZER_IDENTITY = "native-advisory-normalizer/1"
 MAPPING_IDENTITY = "native-advisory-dependency-map/1"
-# PURL types the pinned package scanners already match through OSV ecosystems
-# (``indexing.products._PURL_OSV_ECOSYSTEM``); every other type, and a purl-less native row, is this lookup's.
-SCANNER_COVERED_PURL_TYPES = frozenset({"cargo", "composer", "gem", "golang", "maven", "npm", "nuget", "pypi"})
+# PURL types belonging to language/OS/CI package ecosystems rather than native C/C++ CPE range
+# lookup; native C/C++ PURL types (``generic``, ``conan``, ``vcpkg``) and purl-less native rows enter here.
+SCANNER_COVERED_PURL_TYPES = frozenset({
+    "alpm", "apk", "bitnami", "cargo", "cocoapods", "composer", "conda", "cran", "deb",
+    "docker", "ebuild", "gem", "github", "golang", "hackage", "hex", "luarocks", "maven",
+    "npm", "nuget", "oci", "otp", "pub", "pypi", "rpm", "swift",
+})
 STATUS_AFFECTED, STATUS_NOT_AFFECTED, STATUS_UNKNOWN = "affected", "not_affected", "unknown"
 DESCRIPTION_BOUND = 512
 _NAME_BOUND = 128
@@ -189,11 +193,18 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
 
 # --- version comparison -----------------------------------------------------------------------------------
 
+def _strip_v_prefix(text: str) -> str:
+    stripped = text.strip()
+    if len(stripped) >= 2 and stripped[0] in ("v", "V") and stripped[1].isdigit():
+        return stripped[1:]
+    return stripped
+
+
 def version_key(text: Any) -> tuple[tuple[int, ...], str] | None:
     """``(numeric parts, suffix)`` of a dotted-numeric release (1 to 4 parts), else ``None``."""
     if not isinstance(text, str):
         return None
-    text = text.strip()
+    text = _strip_v_prefix(text)
     if not text or text in {"*", "-"}:
         return None
     match = _NUMERIC.match(text)
@@ -216,7 +227,11 @@ def compare_versions(version: str, bound: str) -> int | None:
     style suffix (``1.0.6-r3``, ``1.2.11+dfsg``): its numeric core orders strictly against the bound,
     but a core equal to the bound is uncomparable, because the suffix may carry the fix.
     """
-    left, right = version_key(version), version_key(bound)
+    if not isinstance(bound, str) or (len(bound.strip()) >= 2 and bound.strip()[0] in ("v", "V") and bound.strip()[1].isdigit()):
+        right = None
+    else:
+        right = version_key(bound)
+    left = version_key(version)
     if left is None or right is None or right[1]:
         return None
     order = _compare_cores(left[0], right[0])
@@ -231,7 +246,7 @@ def evaluate_row(version: str, row: Mapping[str, Any]) -> tuple[str, list[str]]:
     if exact == "-":
         return STATUS_UNKNOWN, ["row is an unversioned CPE (version '-')"]
     if exact and exact != "*":
-        if exact.casefold() == version.strip().casefold():
+        if _strip_v_prefix(exact).casefold() == _strip_v_prefix(version).casefold():
             return STATUS_AFFECTED, []
         return STATUS_NOT_AFFECTED, []
     checks = ((row.get("versionStartIncluding"), lambda order: order >= 0, ">="),

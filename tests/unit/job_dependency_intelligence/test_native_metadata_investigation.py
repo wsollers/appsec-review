@@ -1090,3 +1090,41 @@ def test_curated_disjoint_subcomponents_sharing_package_root_investigate_indepen
     )
     assert "ambiguous_root" in kinds(overlap_res)
     assert not overlap_calls and not overlap_model.calls
+
+
+def test_component_named_header_prioritized_and_series_suffixed_name_corroborates():
+    lua_header = (
+        "#define LUA_VERSION_MAJOR_N 5\n"
+        "#define LUA_VERSION_MINOR_N 5\n"
+        "#define LUA_VERSION_RELEASE_N 1\n"
+    )
+    distractors = {
+        f"dependencies/lua-5.5/src/l{stem}.h": f"int lua_{stem}(void);\n"
+        for stem in ("api", "auxlib", "code", "ctype", "debug", "do", "func", "gc", "lex", "limits")
+    }
+    result, candidate, calls = run(
+        {**distractors, "dependencies/lua-5.5/src/lua.h": lua_header},
+        Model(lambda _payload: []),
+        name="lua-5.5",
+        root="dependencies/lua-5.5",
+        bounds=replace(BOUNDS, files_per_root=3),
+    )
+    assert calls[0][2] == "dependencies/lua-5.5/src/lua.h"
+    assert candidate["release"]["status"] == "corroborated"
+    assert candidate["release"]["value"] == "5.5.1"
+    assert candidate["purl"] == "pkg:generic/lua-5.5@5.5.1"
+    assert "version_conflict" not in kinds(result)
+
+    # A mismatched major.minor series (5.1.4 under lua-5.5) must NOT corroborate.
+    mismatch_header = (
+        "#define LUA_VERSION_MAJOR_N 5\n"
+        "#define LUA_VERSION_MINOR_N 1\n"
+        "#define LUA_VERSION_RELEASE_N 4\n"
+    )
+    _, bad_candidate, _ = run(
+        {"dependencies/lua-5.5/src/lua.h": mismatch_header},
+        Model(lambda _payload: []),
+        name="lua-5.5",
+        root="dependencies/lua-5.5",
+    )
+    assert bad_candidate["release"]["status"] != "corroborated"
