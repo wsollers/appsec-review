@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 from pathlib import Path, PurePosixPath
+import posixpath
 import re
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
@@ -109,9 +110,12 @@ class ToolAdapter:
 
     @property
     def parser_identity(self) -> str:
-        if self.tool_id == "tool-cppcheck":
-            return "cppcheck-xml-diagnostics/1"
-        return "syft-package-observations/2" if self.tool_id == "tool-syft" else "undeclared"
+        return {
+            "tool-cppcheck": "cppcheck-xml-diagnostics/1",
+            "tool-syft": "syft-package-observations/2",
+            "tool-zizmor": "zizmor-json-observations/1",
+            "tool-checkov": "checkov-json-observations/1",
+        }.get(self.tool_id, "undeclared")
 
     @property
     def adapter_identity(self) -> str:
@@ -486,8 +490,131 @@ def _hadolint_parser(payload: bytes) -> list[dict[str, Any]]:
     return _list_records(payload, CATEGORY_CONFIG_LINT)
 
 
+_ZIZMOR_NATIVE_KEYS = ("ident", "determinations", "locations", "ignored")
+
+
+def _zizmor_target_path(raw_path: str) -> str:
+    cleaned = raw_path.strip().replace("\\", "/")
+    if cleaned.startswith("//") or ".." in PurePosixPath(cleaned).parts:
+        return cleaned
+    if cleaned.startswith("/target/") and cleaned != "/target/":
+        return posixpath.normpath(cleaned).removeprefix("/target/")
+    if cleaned.startswith("/"):
+        return cleaned
+    if cleaned.startswith("target/") and cleaned != "target/":
+        return posixpath.normpath(cleaned).removeprefix("target/")
+    return posixpath.normpath(cleaned)
+
+
+def _zizmor_native_record(
+    item: Mapping[str, Any],
+    *,
+    prefix: tuple[str | int, ...],
+    index: int,
+) -> dict[str, Any] | None:
+    if "ignored" in item:
+        if type(item["ignored"]) is not bool:
+            raise ValueError(f"Zizmor finding {index} requires a boolean ignored flag")
+        if item["ignored"]:
+            return None
+    rule_id = item.get("ident")
+    message = item.get("desc")
+    determinations = item.get("determinations")
+    raw_severity = determinations.get("severity") if isinstance(determinations, Mapping) else None
+    if not (isinstance(rule_id, str) and rule_id.strip()):
+        raise ValueError(f"Zizmor finding {index} requires a non-empty ident")
+    if not (isinstance(message, str) and message.strip()):
+        raise ValueError(f"Zizmor finding {index} requires a non-empty desc")
+    if not (isinstance(raw_severity, str) and raw_severity.strip()):
+        raise ValueError(f"Zizmor finding {index} requires determinations.severity")
+
+    locations = item.get("locations")
+    if not isinstance(locations, list) or not locations:
+        raise ValueError(f"Zizmor finding {index} requires a non-empty locations list")
+    for loc in locations:
+        if not isinstance(loc, Mapping) or not isinstance(loc.get("symbolic"), Mapping):
+            raise ValueError(f"Zizmor finding {index} has a malformed location entry")
+    primary = [loc for loc in locations if loc["symbolic"].get("kind") == "Primary"]
+    if len(primary) != 1:
+        raise ValueError(f"Zizmor finding {index} requires exactly one Primary location")
+
+    chosen = primary[0]
+    key_obj = chosen["symbolic"].get("key")
+    local = key_obj.get("Local") if isinstance(key_obj, Mapping) else None
+    if not isinstance(local, Mapping):
+        raise ValueError(f"Zizmor finding {index} Primary location requires symbolic.key.Local")
+    verbatim = local.get("verbatim_path")
+    raw_path = verbatim if isinstance(verbatim, str) and verbatim.strip() else local.get("given_path")
+    if not (isinstance(raw_path, str) and raw_path.strip()):
+        raise ValueError(f"Zizmor finding {index} Primary location requires verbatim_path or given_path")
+
+    concrete = chosen.get("concrete")
+    span = concrete.get("location") if isinstance(concrete, Mapping) else None
+    start_pt = span.get("start_point") if isinstance(span, Mapping) else None
+    end_pt = span.get("end_point") if isinstance(span, Mapping) else None
+    if not (isinstance(start_pt, Mapping) and isinstance(end_pt, Mapping)):
+        raise ValueError(f"Zizmor finding {index} Primary location requires concrete start_point and end_point")
+    start_row, start_col = start_pt.get("row"), start_pt.get("column")
+    end_row, end_col = end_pt.get("row"), end_pt.get("column")
+    if any(type(v) is not int or v < 0 for v in (start_row, start_col, end_row, end_col)):
+        raise ValueError(f"Zizmor finding {index} Primary location has invalid point coordinates")
+    if (end_row, end_col) < (start_row, start_col):
+        raise ValueError(f"Zizmor finding {index} Primary location has reversed span coordinates")
+    offset_span = span.get("offset_span")
+    if offset_span is not None:
+        if not isinstance(offset_span, Mapping):
+            raise ValueError(f"Zizmor finding {index} Primary location has invalid offset_span")
+        start_off, end_off = offset_span.get("start"), offset_span.get("end")
+        if any(type(v) is not int or v < 0 for v in (start_off, end_off)) or end_off < start_off:
+            raise ValueError(f"Zizmor finding {index} Primary location has invalid offset_span bounds")
+
+    return {
+        "rule_id": rule_id.strip(),
+        "message": message.strip(),
+        "severity": raw_severity.strip().upper(),
+        "category": CATEGORY_CI_SECURITY,
+        "path": _zizmor_target_path(raw_path),
+        "start_line": start_row + 1,
+        "end_line": end_row + 1,
+        "start_column": start_col + 1,
+        "end_column": end_col + 1,
+        "_native_selector": json_selector(*prefix, index).as_dict(),
+    }
+
+
 def _zizmor_parser(payload: bytes) -> list[dict[str, Any]]:
-    return _list_records(payload, CATEGORY_CI_SECURITY)
+    value = _json(payload)
+    key = next((key for key in ("results", "findings", "comments")
+                if isinstance(value, Mapping) and key in value), "results")
+    items = value if isinstance(value, list) else _collection(value, key, list)
+    prefix: tuple[str | int, ...] = () if isinstance(value, list) else (key,)
+    records: list[dict[str, Any]] = []
+    for index, item in enumerate(items):
+        if any(native_key in item for native_key in _ZIZMOR_NATIVE_KEYS):
+            parsed = _zizmor_native_record(item, prefix=prefix, index=index)
+            if parsed is not None:
+                records.append(parsed)
+            continue
+        if not any(
+            isinstance(item.get(rule_key), (str, int))
+            and not isinstance(item.get(rule_key), bool)
+            and str(item.get(rule_key)).strip()
+            for rule_key in ("rule_id", "RuleID", "check_id", "id", "code")
+        ):
+            raise ValueError(f"Zizmor finding {index} has an unrecognized schema")
+        records.append({
+            **_record(
+                item,
+                rule=("rule_id", "RuleID", "check_id", "id", "code"),
+                message=("message", "Description", "description", "text"),
+                path_keys=("path", "file", "filename", "File"),
+                line_keys=("line", "start_line", "lineNumber", "StartLine"),
+                category=CATEGORY_CI_SECURITY,
+            ),
+            "category": CATEGORY_CI_SECURITY,
+            "_native_selector": json_selector(*prefix, index).as_dict(),
+        })
+    return records
 
 
 def _mobsfscan_parser(payload: bytes) -> list[dict[str, Any]]:
@@ -923,6 +1050,41 @@ def _is_checkov_empty_summary(item: Any) -> bool:
     )
 
 
+def _checkov_finding_path(item: Mapping[str, Any]) -> str | None:
+    """Resolve Checkov's finding path without turning host paths outside ``/target`` into relative paths."""
+    abs_raw = item.get("file_abs_path")
+    if isinstance(abs_raw, str) and abs_raw.strip():
+        abs_norm = abs_raw.strip().replace("\\", "/")
+        if abs_norm.startswith("//"):
+            return abs_norm
+        if abs_norm.startswith("/"):
+            collapsed = posixpath.normpath(abs_norm)
+            if collapsed.startswith("/target/") and collapsed != "/target":
+                return collapsed.removeprefix("/target/")
+            return abs_norm
+        if ".." in PurePosixPath(abs_norm).parts:
+            return abs_norm
+        collapsed_rel = posixpath.normpath(abs_norm)
+        if collapsed_rel.startswith("target/") and collapsed_rel != "target":
+            return collapsed_rel.removeprefix("target/")
+        return collapsed_rel
+
+    rel_raw = item.get("file_path")
+    if isinstance(rel_raw, str) and rel_raw.strip():
+        rel_norm = rel_raw.strip().replace("\\", "/")
+        if rel_norm.startswith("//") or ".." in PurePosixPath(rel_norm).parts:
+            return rel_norm
+        if rel_norm.startswith("/target/") and rel_norm != "/target/":
+            return posixpath.normpath(rel_norm).removeprefix("/target/")
+        if rel_norm.startswith("/"):
+            stripped = rel_norm.lstrip("/")
+            return stripped or rel_norm
+        if rel_norm.startswith("target/") and rel_norm != "target/":
+            return posixpath.normpath(rel_norm).removeprefix("target/")
+        return posixpath.normpath(rel_norm)
+    return None
+
+
 def _checkov_parser(payload: bytes) -> list[dict[str, Any]]:
     value = _json(payload)
     documents = value if isinstance(value, list) else [value]
@@ -932,15 +1094,22 @@ def _checkov_parser(payload: bytes) -> list[dict[str, Any]]:
             continue
         prefix = (document_index,) if isinstance(value, list) else ()
         for index, item in enumerate(document.get("results", {}).get("failed_checks", [])):
-            result.append({**_record(item, rule=("check_id",), message=("check_name",),
-                                  path_keys=("file_path",), line_keys=("file_line_range",),
-                                  category="configuration"),
-                           "_native_selector": json_selector(*prefix, "results", "failed_checks", index).as_dict()})
-    for item in result:
-        if isinstance(item["start_line"], list):
-            lines = item["start_line"]
-            item["start_line"] = lines[0] if lines else 1
-            item["end_line"] = lines[-1] if lines else 1
+            raw_range = item.get("file_line_range")
+            if isinstance(raw_range, list) and raw_range:
+                first = raw_range[0] if type(raw_range[0]) is int else 1
+                last = raw_range[-1] if type(raw_range[-1]) is int else first
+                start_line = max(1, first)
+                end_line = max(start_line, last)
+            else:
+                start_line = end_line = 1
+            result.append({
+                **_record(item, rule=("check_id",), message=("check_name",),
+                          path_keys=(), line_keys=(), category="configuration"),
+                "path": _checkov_finding_path(item),
+                "start_line": start_line,
+                "end_line": end_line,
+                "_native_selector": json_selector(*prefix, "results", "failed_checks", index).as_dict(),
+            })
     for document_index, document in enumerate(documents):
         if _is_checkov_empty_summary(document):
             continue
@@ -967,8 +1136,14 @@ def _checkov_reported_paths(payload: bytes) -> set[str]:
             continue
         results = document.get("results", {})
         for key in ("passed_checks", "failed_checks", "skipped_checks"):
-            reported.update(str(item.get("file_path")) for item in results.get(key, []) or []
-                            if isinstance(item, Mapping) and item.get("file_path"))
+            for item in results.get(key, []) or []:
+                if not isinstance(item, Mapping):
+                    continue
+                resolved = _checkov_finding_path(item)
+                if resolved and not resolved.startswith("/"):
+                    reported.add(resolved)
+                elif isinstance(item.get("file_path"), str) and item["file_path"] and not item.get("file_abs_path"):
+                    reported.add(item["file_path"])
     reported.update(_checkov_parsing_errors(documents))
     return reported
 
