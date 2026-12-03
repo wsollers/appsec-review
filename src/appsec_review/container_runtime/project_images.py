@@ -68,6 +68,187 @@ def derived_base_image_id(image: Mapping[str, Any] | None) -> str | None:
     return base
 
 
+def ensure_retained_project_image(
+    image: Mapping[str, Any] | None,
+    *,
+    metadata_root: Path | None,
+    run_root: Path | None,
+    timeout_seconds: int = 900,
+    output_bytes: int = 1024 * 1024,
+    runner: Runner | None = None,
+    image_verifier: ImageSignatureVerifier | None = None,
+) -> str | None:
+    """Return a live derived project image ID for ``image``, re-materializing across epochs when needed.
+
+    When an earlier failed epoch cleaned up its ephemeral ``appsec-review-project-*`` tag at epoch
+    termination and a subsequent targeted repair epoch retains ``job_language_build``, this helper
+    verifies the run's derived-image ledger, cleanup receipt, pinned base signature, and retained
+    ``project-images`` build context before rebuilding the ephemeral tag and re-registering it in
+    ``derived-images.json`` for end-of-epoch cleanup.
+    """
+    base_id = derived_base_image_id(image)
+    if base_id is None or not isinstance(image, Mapping):
+        return None
+    tag = str(image.get("image_tag") or image.get("tag") or "").strip()
+    recorded_id = str(image.get("image_id") or "").strip()
+    family = str(image.get("family") or "native").strip() or "native"
+    recipe_identity = str(image.get("recipe_identity") or "").strip()
+    if (not tag.startswith("appsec-review-project-")
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", recorded_id)):
+        return None
+    exec_runner = runner or _run
+    verifier = image_verifier if image_verifier is not None else default_image_verifier()
+
+    def _inspect_id(ref: str) -> str | None:
+        code, stdout, _stderr, timed_out = exec_runner(
+            ("docker", "image", "inspect", ref, "--format", "{{.Id}}"), 30
+        )
+        if timed_out or code != 0:
+            return None
+        val = stdout.decode("utf-8", "replace").strip()
+        return val if re.fullmatch(r"sha256:[0-9a-f]{64}", val) else None
+
+    live_at_tag = _inspect_id(tag)
+    if live_at_tag == recorded_id or (live_at_tag is None and _inspect_id(recorded_id) == recorded_id):
+        verifier.verify(base_id, reference=f"base of {tag}")
+        return recorded_id
+
+    if metadata_root is None or run_root is None or not re.fullmatch(r"[0-9a-f]{64}", recipe_identity):
+        return None
+    orch_dir = run_root / "data" / "orchestration"
+    ledger_path = orch_dir / "derived-images.json"
+    cleanup_path = orch_dir / "derived-images-cleanup.json"
+    if not ledger_path.is_file() or ledger_path.is_symlink():
+        return None
+
+    def _ledger_entry() -> Mapping[str, Any] | None:
+        try:
+            doc = json.loads(ledger_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        entries = doc.get("entries") if isinstance(doc, Mapping) else None
+        if not isinstance(entries, list):
+            return None
+        for item in entries:
+            if (isinstance(item, Mapping) and item.get("tag") == tag
+                    and item.get("base_image_id") == base_id):
+                return item
+        return None
+
+    entry = _ledger_entry()
+    if entry is None:
+        return None
+    ledger_id = str(entry.get("image_id") or "")
+    if (live_at_tag is not None and live_at_tag == ledger_id
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", live_at_tag)):
+        verifier.verify(base_id, reference=f"base of {tag}")
+        return live_at_tag
+    if not cleanup_path.is_file() or cleanup_path.is_symlink():
+        return None
+
+    from appsec_review.storage.shared import safe_path
+    manifest_rel = image.get("manifest_path")
+    dockerfile_rel = image.get("dockerfile_path")
+    if not isinstance(manifest_rel, str) or not isinstance(dockerfile_rel, str):
+        return None
+    try:
+        manifest_file = safe_path(metadata_root, manifest_rel)
+        dockerfile_file = safe_path(metadata_root, dockerfile_rel)
+    except ValueError:
+        return None
+    if (not manifest_file.is_file() or manifest_file.is_symlink()
+            or not dockerfile_file.is_file() or dockerfile_file.is_symlink()):
+        return None
+    try:
+        manifest_doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (not isinstance(manifest_doc, Mapping)
+            or manifest_doc.get("schema") != SCHEMA
+            or manifest_doc.get("recipe_identity") != recipe_identity
+            or manifest_doc.get("base_image_id") != base_id
+            or manifest_doc.get("image_tag") != tag):
+        return None
+    if _inspect_id(base_id) != base_id:
+        return None
+    verifier.verify(base_id, reference=f"base of {tag}")
+
+    from appsec_review.runtime import execution_safety as safety
+    from appsec_review.runtime.resources import require_bounded_image_builder
+    from .derived_images import record_run_derived_image
+    from .image_builder import bounded_image_preparation, builder_namespace
+
+    cache_root = manifest_file.parent
+    context_dir = dockerfile_file.parent
+    with FileLock(cache_root / "build.lock"):
+        latest = _ledger_entry()
+        latest_id = str(latest.get("image_id") or "") if latest is not None else ""
+        live_now = _inspect_id(tag)
+        if live_now is not None and (live_now == recorded_id or live_now == latest_id):
+            return live_now
+        safety.check_running()
+        require_bounded_image_builder()
+        raw_dockerfile = dockerfile_file.read_bytes()
+        namespace = builder_namespace()
+        prefix = (namespace or recipe_identity)[:12]
+        base_alias = f"appsec-review-project-base:{prefix}{base_id[7:31]}"
+        bound_dockerfile = f"FROM {base_alias}\n".encode("utf-8") + raw_dockerfile.partition(b"\n")[2]
+        helper_tags: tuple[str, ...] = ()
+        with bounded_image_preparation(identity=recipe_identity, tag=tag,
+                                       timeout_seconds=timeout_seconds) as builder:
+            if builder is not None:
+                for src in sorted(context_dir.rglob("*")):
+                    rel = src.relative_to(context_dir)
+                    if rel.parts == ("Dockerfile",) or src.is_symlink():
+                        continue
+                    dst = builder.context / rel
+                    if src.is_dir():
+                        dst.mkdir(parents=True, exist_ok=True)
+                    elif src.is_file():
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(src, dst)
+                (builder.context / "Dockerfile").write_bytes(bound_dockerfile)
+                code, _stdout, _stderr, timed_out = builder.build(
+                    network="default", image_inputs={base_alias: base_id}
+                )
+            else:
+                tag_code, _, _, tag_timed_out = exec_runner(
+                    ("docker", "image", "tag", base_id, base_alias), 60
+                )
+                if tag_timed_out or tag_code != 0:
+                    return None
+                helper_tags = (base_alias,)
+                remat_df = context_dir / ".Dockerfile.remat"
+                remat_df.write_bytes(bound_dockerfile)
+                try:
+                    build_ctx = context_dir.resolve()
+                    with bounded_file_lock(metadata_root / "project-images" / "docker-build.lock",
+                                           timeout_seconds):
+                        code, _stdout, _stderr, timed_out = exec_runner((
+                            "docker", "buildx", "build", "--load", "--pull=false",
+                            "--network", "default", "--tag", tag,
+                            "--file", str(remat_df.resolve()), str(build_ctx),
+                        ), timeout_seconds)
+                finally:
+                    remat_df.unlink(missing_ok=True)
+        if timed_out or code != 0:
+            return None
+        new_id = _inspect_id(tag)
+        if new_id is None or new_id == base_id:
+            return None
+        if builder is not None and new_id != builder.output_image_id:
+            raise ValueError("bounded builder output image differs from local image binding")
+        record_run_derived_image(
+            run_root,
+            kind=f"project:{family}",
+            tag=tag,
+            image_id=new_id,
+            base_image_id=base_id,
+            helper_tags=helper_tags,
+        )
+        return new_id
+
+
 def _safe_dependency(target_root: Path, relative: str) -> Path:
     logical = PurePosixPath(relative)
     if not logical.parts or logical.is_absolute() or ".." in logical.parts:

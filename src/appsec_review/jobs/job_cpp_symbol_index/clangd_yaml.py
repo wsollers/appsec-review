@@ -167,13 +167,25 @@ def _block(lines: list[tuple[int, str]], index: int, indent: int) -> tuple[Any, 
     return mapping, index
 
 
-def parse_documents(text: str, *, document_limit: int) -> tuple[list[Document], bool, bool]:
-    """Parse clangd YAML; return (documents, truncated_tail, capped)."""
-    documents: list[Document] = []
+@dataclass
+class StreamState:
+    count: int = 0
+    truncated_tail: bool = False
+    capped: bool = False
+
+
+def iter_documents(
+    raw_lines: Iterator[str] | list[str],
+    *,
+    document_limit: int,
+    state: StreamState,
+    parse_tags: frozenset[str] | None = None,
+) -> Iterator[Document]:
+    """Stream clangd YAML documents from ``raw_lines`` without retaining full streams in memory."""
     tag: str | None = None
     body: list[str] = []
-    capped = False
-    for raw in text.splitlines():
+    for line in raw_lines:
+        raw = line.rstrip("\r\n")
         if raw.startswith("--- "):
             if tag is not None:
                 raise ValueError("document started before the previous one ended")
@@ -184,22 +196,36 @@ def parse_documents(text: str, *, document_limit: int) -> tuple[list[Document], 
         elif raw == "...":
             if tag is None:
                 raise ValueError("document end without a start")
-            if len(documents) >= document_limit:
-                capped = True
+            if state.count >= document_limit:
+                state.capped = True
                 tag = None
                 break
+            name = tag[1:]
+            state.count += 1
+            if parse_tags is not None and name not in parse_tags:
+                tag = None
+                body = []
+                continue
             lines = _logical_lines(body)
             value, consumed = _block(lines, 0, 0) if lines else ({}, 0)
             if consumed != len(lines) or not isinstance(value, dict):
                 raise ValueError(f"malformed {tag} document")
-            documents.append(Document(tag[1:], value))
+            yield Document(name, value)
             tag = None
+            body = []
         elif tag is None:
             if raw.strip():
                 raise ValueError("content outside a document")
         else:
             body.append(raw)
-    return documents, tag is not None, capped
+    state.truncated_tail = tag is not None
+
+
+def parse_documents(text: str, *, document_limit: int) -> tuple[list[Document], bool, bool]:
+    """Parse clangd YAML; return (documents, truncated_tail, capped)."""
+    state = StreamState()
+    documents = list(iter_documents(text.splitlines(), document_limit=document_limit, state=state))
+    return documents, state.truncated_tail, state.capped
 
 
 def iter_tagged(documents: list[Document], tag: str) -> Iterator[dict[str, Any]]:

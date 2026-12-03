@@ -32,7 +32,7 @@ from appsec_review.retrieval import (
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_json, verify_run_artifact
 
-from .clangd_yaml import iter_tagged, parse_documents
+from .clangd_yaml import StreamState, iter_documents, iter_tagged, parse_documents
 from .settings import CppSymbolIndexSettings
 from appsec_review.jobs.job_cpp_symbol_index.datasets import CONTRACT, DATASETS
 
@@ -341,7 +341,10 @@ def normalize_scope(
     ambiguous_count = 0
     unresolved_count = 0
     any_nonzero_exit = False
-    batch_documents: list[list[Any]] = []
+    accepted_batches: list[tuple[Path, int, list[Mapping[str, Any]]]] = []
+    merged_symbols: dict[str, Mapping[str, Any]] = {}
+    symbol_order: list[str] = []
+    unaccounted = 0
     remaining_docs = limits["max_documents_per_scope"]
     doc_capped = False
 
@@ -406,28 +409,40 @@ def normalize_scope(
             )
         contexts.extend(batch_contexts)
 
-        text = (run_root / batch_exec["stdout_path"]).read_text(encoding="utf-8", errors="replace")
+        stdout_file = run_root / batch_exec["stdout_path"]
         if remaining_docs <= 0:
-            if text.strip():
-                doc_capped = True
-            batch_documents.append([])
+            with stdout_file.open("r", encoding="utf-8", errors="replace") as handle:
+                if any(line.strip() for line in handle):
+                    doc_capped = True
             continue
+        state = StreamState()
+        batch_symbols: list[Mapping[str, Any]] = []
+        batch_unknown_tags = 0
+        malformed_batch = False
         try:
-            docs, truncated_tail, capped = parse_documents(text, document_limit=remaining_docs)
+            with stdout_file.open("r", encoding="utf-8", errors="replace") as handle:
+                for document in iter_documents(handle, document_limit=remaining_docs, state=state):
+                    if document.tag == "Symbol":
+                        batch_symbols.append(document.value)
+                    elif document.tag != "Refs":
+                        batch_unknown_tags += 1
         except ValueError as exc:
+            malformed_batch = True
             safety.fail(f"clangd output is malformed: {exc}", action="cpp.symbols")
-            docs, truncated_tail, capped = [], False, False
             msg = f"clangd index output is malformed: {exc}"
             if msg not in gaps:
                 gaps.append(msg)
-        if truncated_tail:
+        if malformed_batch:
+            continue
+        if state.truncated_tail:
             safety.fail("clangd output ended inside a document", action="cpp.symbols")
             if "clangd index output ended inside a document" not in gaps:
                 gaps.append("clangd index output ended inside a document")
-        if capped:
+        if state.capped:
             doc_capped = True
-        remaining_docs = max(0, remaining_docs - len(docs))
-        batch_documents.append(docs)
+        remaining_docs = max(0, remaining_docs - state.count)
+        unaccounted += batch_unknown_tags
+        accepted_batches.append((stdout_file, state.count, batch_symbols))
 
     if ambiguous_count:
         gaps.append(f"clangd processing markers cannot distinguish {ambiguous_count} selected compile contexts")
@@ -445,22 +460,15 @@ def normalize_scope(
     if doc_capped:
         gaps.append("clangd index document limit reached")
 
-    unaccounted = sum(
-        document.tag not in {"Symbol", "Refs"}
-        for docs in batch_documents
-        for document in docs
-    )
     if unaccounted:
         gaps.append("clangd index contains unsupported document tags")
     symbols: dict[str, LogicalIdentity] = {}
     sources: dict[str, _SourceBytes] = {}
     external = 0
     candidates: list[tuple[bool, int, str, Mapping[str, Any], Any, Any, Any, str]] = []
-    merged_symbols: dict[str, Mapping[str, Any]] = {}
-    symbol_order: list[str] = []
-    for docs in batch_documents:
+    for _stdout_file, _batch_count, batch_symbols in accepted_batches:
         seen_in_batch: dict[str, Mapping[str, Any]] = {}
-        for value in iter_tagged(docs, "Symbol"):
+        for value in batch_symbols:
             clangd_id = str(value.get("ID", ""))
             if not re.fullmatch(r"[0-9A-F]{16}", clangd_id):
                 unaccounted += 1
@@ -479,6 +487,7 @@ def normalize_scope(
                 symbol_order.append(clangd_id)
             else:
                 merged_symbols[clangd_id] = _merge_symbol_docs(merged_symbols[clangd_id], value)
+        batch_symbols.clear()
 
     for clangd_id in symbol_order:
         value = merged_symbols[clangd_id]
@@ -527,47 +536,52 @@ def normalize_scope(
     edges: dict[tuple[RelationKind, str, str], dict[str, Any]] = {}
     prior_batch_refs: set[tuple[Any, ...]] = set()
     unresolved_refs = 0
-    for docs in batch_documents:
+    ref_tags = frozenset({"Refs"})
+    for stdout_file, batch_count, _cleared_symbols in accepted_batches:
         current_batch_refs: set[tuple[Any, ...]] = set()
-        for value in iter_tagged(docs, "Refs"):
-            if not re.fullmatch(r"[0-9A-F]{16}", str(value.get("ID", ""))) \
-                    or not isinstance(value.get("References"), list):
-                unaccounted += 1
-                if "clangd index contains unsupported reference documents" not in gaps:
-                    gaps.append("clangd index contains unsupported reference documents")
-                continue
-            target = symbols.get(str(value.get("ID", "")))
-            references = value["References"]
-            for reference in references:
-                container = reference.get("Container", {}) if isinstance(reference, Mapping) else {}
-                source = symbols.get(str(container.get("ID", "")) if isinstance(container, Mapping) else "")
-                if target is None or source is None:
-                    unresolved_refs += 1
+        ref_state = StreamState()
+        with stdout_file.open("r", encoding="utf-8", errors="replace") as handle:
+            ref_docs = (doc.value for doc in iter_documents(
+                handle, document_limit=batch_count, state=ref_state, parse_tags=ref_tags))
+            for value in ref_docs:
+                if not re.fullmatch(r"[0-9A-F]{16}", str(value.get("ID", ""))) \
+                        or not isinstance(value.get("References"), list):
+                    unaccounted += 1
+                    if "clangd index contains unsupported reference documents" not in gaps:
+                        gaps.append("clangd index contains unsupported reference documents")
                     continue
-                kind_bits = int(reference.get("Kind", 0)) if str(reference.get("Kind", "0")).isdigit() else 0
-                kind = RelationKind.CALLS if kind_bits & CALL_BIT else RelationKind.REFERENCES
-                if source == target and kind != RelationKind.CALLS:
-                    continue  # declaration/definition self-references are resolved, but not edges
-                key = (kind, source.value, target.value)
-                sig = _ref_signature(reference) if is_batched and isinstance(reference, Mapping) else None
-                if sig is not None:
-                    dedup_key = (*key, *sig)
-                    if dedup_key in prior_batch_refs:
-                        continue
-                    current_batch_refs.add(dedup_key)
-                if key not in edges:
-                    if len(edges) >= limits["max_relations_per_scope"]:
-                        if "clangd relation limit reached" not in gaps:
-                            gaps.append("clangd relation limit reached")
+                target = symbols.get(str(value.get("ID", "")))
+                references = value["References"]
+                for reference in references:
+                    container = reference.get("Container", {}) if isinstance(reference, Mapping) else {}
+                    source = symbols.get(str(container.get("ID", "")) if isinstance(container, Mapping) else "")
+                    if target is None or source is None:
                         unresolved_refs += 1
                         continue
-                    edges[key] = {"occurrences": 0, "locations": []}
-                edge = edges[key]
-                edge["occurrences"] += 1
-                location = _accepted_location(unit, scope, reference.get("Location"), sources, gaps)
-                if location and len(edge["locations"]) < limits["locations_per_relation"]:
-                    edge["locations"].append({key: location[1][key] for key in ("path", "line", "column")}
-                                             | {"ref_kind": kind_bits})
+                    kind_bits = int(reference.get("Kind", 0)) if str(reference.get("Kind", "0")).isdigit() else 0
+                    kind = RelationKind.CALLS if kind_bits & CALL_BIT else RelationKind.REFERENCES
+                    if source == target and kind != RelationKind.CALLS:
+                        continue  # declaration/definition self-references are resolved, but not edges
+                    key = (kind, source.value, target.value)
+                    sig = _ref_signature(reference) if is_batched and isinstance(reference, Mapping) else None
+                    if sig is not None:
+                        dedup_key = (*key, *sig)
+                        if dedup_key in prior_batch_refs:
+                            continue
+                        current_batch_refs.add(dedup_key)
+                    if key not in edges:
+                        if len(edges) >= limits["max_relations_per_scope"]:
+                            if "clangd relation limit reached" not in gaps:
+                                gaps.append("clangd relation limit reached")
+                            unresolved_refs += 1
+                            continue
+                        edges[key] = {"occurrences": 0, "locations": []}
+                    edge = edges[key]
+                    edge["occurrences"] += 1
+                    location = _accepted_location(unit, scope, reference.get("Location"), sources, gaps)
+                    if location and len(edge["locations"]) < limits["locations_per_relation"]:
+                        edge["locations"].append({key: location[1][key] for key in ("path", "line", "column")}
+                                                 | {"ref_kind": kind_bits})
         prior_batch_refs.update(current_batch_refs)
     for (kind, source, target), edge in sorted(edges.items(), key=lambda item: (item[0][0].value, *item[0][1:])):
         builder.add_relation(RelationRecord(kind, source, target, True, 1.0, None,

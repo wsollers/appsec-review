@@ -17,6 +17,7 @@ from .project_images import (
     ProjectImageBuildError,
     ProjectImageResolver,
     derived_base_image_id,
+    ensure_retained_project_image,
     project_dependency_environment,
     project_recipe_identity,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "Mount",
     "ToolImage",
     "derived_base_image_id",
+    "ensure_retained_project_image",
     "load_catalog",
     "profiles_from_settings",
     "project_recipe_identity",

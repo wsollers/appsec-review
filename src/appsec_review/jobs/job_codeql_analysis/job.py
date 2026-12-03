@@ -492,7 +492,8 @@ def _emit_unexecuted(unit: UnitContext, event_type: str, scope: CodeQLScope, *, 
 
 def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: str,
                    runtime_user: str, scope_id: str | None = None,
-                   build_image_derived_from: str | None = None) -> tuple[CodeQLImage, bytes, bytes]:
+                   build_image_derived_from: str | None = None,
+                   build_image_metadata: Mapping[str, Any] | None = None) -> tuple[CodeQLImage, bytes, bytes]:
     settings = _settings(unit)
     with operation_span(unit.job.events, "codeql.runtime_resolution",
                         unit_id=unit.unit_id, scope_id=scope_id) as span:
@@ -502,7 +503,8 @@ def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: s
             output_bytes=settings.output_bytes, releases=_policy(unit).releases,
             run_root=getattr(unit.job, "run_root", None))
         result = resolver.resolve(build_image_tag=build_image_tag, build_image_id=build_image_id,
-                                  runtime_user=runtime_user, build_image_derived_from=build_image_derived_from)
+                                  runtime_user=runtime_user, build_image_derived_from=build_image_derived_from,
+                                  build_image_metadata=build_image_metadata)
         image = result[0]
         if image.preinstalled:
             span.count("preinstalled_runtimes")
@@ -629,10 +631,12 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     language = settings.languages[scope.language]
     receipt = receipts.get(scope.build_unit_id or "")
     build_image_tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
+    scope_image = _scope_image_value(scope, receipts, settings)
     image, _stdout, _stderr = _resolve_image(unit,
         build_image_tag=build_image_tag, build_image_id=build_image_id,
         runtime_user=runtime_user, scope_id=scope.scope_id,
-        build_image_derived_from=derived_base_image_id(_scope_image_value(scope, receipts, settings)))
+        build_image_derived_from=derived_base_image_id(scope_image),
+        build_image_metadata=scope_image)
     root = unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
     root.mkdir(parents=True, exist_ok=True)
     image_artifact = _json_artifact(unit.job.run_root, root / "image.json", asdict(image))

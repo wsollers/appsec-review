@@ -1423,7 +1423,7 @@ def test_cpp_index_scopes_skipped_na_sysroot_rewriting_and_execution_overrides(
     clangd_catalog = cis._catalog_for_tool(repo_root, "tool-clangd-indexer")
     clangd_tool = clangd_catalog.tool("tool-clangd-indexer")
     assert (clangd_tool.cpus, clangd_tool.memory, clangd_tool.pids_limit, clangd_tool.output_bytes) == (
-        "4.0", "4g", 512, 67108864,
+        "4.0", "4g", 512, 268435456,
     )
     csa_catalog = cis._catalog_for_tool(repo_root, "tool-clang-static-analysis")
     csa_tool = csa_catalog.tool("tool-clang-static-analysis")
