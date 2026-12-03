@@ -171,8 +171,10 @@ Store these reports in session artifacts or an explicitly assigned host-local au
 not in the target or another job's publication. The verifier is read-only apart from its own
 reports/cursor. It never changes acceptance, restarts Dagster, or edits runtime data.
 It sends new causal defects to the monitor immediately. For each distinct failing or defective
-job within its user-authorized scope, the monitor stripes the repair onto a dedicated sibling
-`FIX - <XXXX>` chat working in an isolated Linux worktree branched directly off `main` rather than editing the live
+job within its user-authorized scope, the monitor starts a dedicated visible sibling chat titled
+`Fix - 00N - <job_id>` (for example `Fix - 001 - job_clang_static_analysis`, 3-digit zero-padded fix number,
+trimmed to 40 chars only if `create_session`'s `name` limit requires it; never silent inline edits) working in an
+isolated Linux worktree branched directly off `main` rather than editing the live
 run's checkout inline; unresolved expected-gap, target-scope, or policy choices go to the user.
 It must not quietly mark an unexpected gap as expected.
 
@@ -207,29 +209,38 @@ evidence. Follow current `AGENTS.md`: do not invent source locks or run automati
 suites. Do not broaden fixes into audit-wide cleanup or a new recovery framework. Changes to
 budgets, bypasses, scope, or costly extra runs need user direction.
 
-Stripe each job's repair onto a fresh `FIX - <XXXX>` chat and isolated Linux worktree off `main` so the active
-run and its five-minute monitoring keep progressing without touching the bind-mounted main checkout:
+Stripe each job's repair onto a fresh `Fix - 00N - <job_id>` sibling chat and isolated Linux worktree off `main` so
+every repair is visible at a glance in the sidebar and the active run keeps progressing without touching the
+bind-mounted main checkout:
 
 - **Keep the active run progressing untouched:** `/home/wsollers/projects/appsec-review` is
   bind-mounted read-only into Dagster under signed-source verification. Never edit
   `/home/wsollers/projects/appsec-review`, reload Dagster, or cancel unaffected running branches
   while the dispatch is still active. Let unaffected jobs run to completion and let the verifier
   continue auditing newly completed publications.
-- **Launch one `FIX - <XXXX>` sibling chat per affected job:** When the monitor confirms a runtime
-  fault or receives a source-supported causal defect from the verifier for a job not already owned
-  by an active fix chat, send the bounded fault/defect package to the parent kickoff/coordinator
-  chat so the parent calls
-  `create_session(session_kind="chat", name="FIX - <XXXX>", kickoff={"mode": "autopilot", "prompt": "..."})`
-  (`<XXXX>` = short job slug or defect ID, at most 40 characters total; pass
-  `detached=true` only when no parent coordinator chat exists). This keeps every `FIX - <XXXX>`
-  chat as a flat sibling alongside `Verify ...` and `Monitor ... (epoch N)` and isolates each job's
-  diagnosis, edits, and unit tests in its own clean context window.
-- **Spawn each `FIX` worktree independently off `main`:** The coordinator assigns each issue a
-  distinct sequence label (`seq = 01, 02, ...`) and branches **every** `FIX` worktree directly off
+- **Sound an audible klaxon immediately on newly detected faults:** When the monitor first observes
+  any new step/job `FAILURE`, `RUN_FAILED`/`CANCELED` transition, or causal `FAIL` from the
+  verifier (deduplicated by `(dagster_run_id, job_or_step_id)` so each fault sounds once upon
+  detection rather than repeating on subsequent polls), immediately run `scripts/play-klaxon.ps1`
+  on the Windows host (`& "$HOME\.copilot\sounds\play-klaxon.ps1"` or `& ".\scripts\play-klaxon.ps1"`)
+  so the operator hears the fault right away.
+- **Launch one `Fix - 00N - <job_id>` sibling chat per affected job:** When the monitor confirms a
+  runtime fault or receives a source-supported causal defect from the verifier for a job not
+  already owned by an active fix chat, never fix it silently inline. Start a dedicated visible
+  sibling chat titled `Fix - 00N - <job_id>` (for example `Fix - 001 - job_clang_static_analysis`,
+  where `00N` is the 3-digit zero-padded fix sequence `001`, `002`, ... and total `name` length is
+  `<= 40` chars per `create_session`): either the monitor spawns it directly as a top-level root
+  sibling via `create_session(session_kind="chat", detached=true, name="Fix - 00N - <job_id>", kickoff={"model": "gemini-4-carbon", "reasoning_effort": "high", "mode": "autopilot", "prompt": "..."})`,
+  or asks the parent coordinator to call `create_session(session_kind="chat", name="Fix - 00N - <job_id>", ...)`
+  so it sits as a flat sibling alongside `Verify ...` and `Monitor ...` (never nested 3 levels deep
+  under the monitor). This makes every fix immediately visible at a glance and isolates each job's
+  diagnosis, worktree edits, and unit tests in its own clean context window.
+- **Spawn each `Fix - 00N` worktree independently off `main`:** Assign each issue a distinct
+  3-digit sequence (`00N = 001, 002, ...`) and branch **every** worktree directly off
   `/home/wsollers/projects/appsec-review`'s frozen `main` commit (`BASE_SHA`), never chaining
-  `FIX-02` onto an unmerged `FIX-01` branch:
-  `git -C /home/wsollers/projects/appsec-review worktree add /home/wsollers/projects/appsec-review-fix-<run-id>-<seq>-<slug> -b fix/<run-id>-<seq>-<slug> <BASE_SHA>`
-  - Each `FIX - <XXXX>` chat runs Python/pytest inside its own worktree with
+  `002` onto an unmerged `001` branch:
+  `git -C /home/wsollers/projects/appsec-review worktree add /home/wsollers/projects/appsec-review-fix-<run-id>-<00N>-<job_id> -b fix/<run-id>-<00N>-<job_id> <BASE_SHA>`
+  - Each `Fix - 00N - <job_id>` chat runs Python/pytest inside its own worktree with
     `PYTHONPATH="$PWD/src"` using `/home/wsollers/projects/appsec-review/.venv/bin/python`
     (verifying `appsec_review.__file__` resolves inside its worktree; never reinstall into the
     shared `.venv` or edit `/home/wsollers/projects/appsec-review`), fixes the root cause and
@@ -240,11 +251,11 @@ run and its five-minute monitoring keep progressing without touching the bind-mo
 - **Merge back when the run is over, reload, and restart affected whole jobs:** Wait until the
   active Dagster dispatch reaches a confirmed terminal state (reconciled with `verify-repair-stop`
   and with the verifier's completion backlog for that dispatch drained) **and** all dispatched
-  `FIX - <XXXX>` chats for the epoch have reported ready commits. Then, at this explicit terminal
-  run/epoch boundary when no Dagster run is `STARTED`, the serialized integration owner
+  `Fix - 00N - <job_id>` chats for the epoch have reported ready commits. Then, at this explicit
+  terminal run/epoch boundary when no Dagster run is `STARTED`, the serialized integration owner
   (coordinator or retiring monitor, never two sessions concurrently) merges the ready
-  `fix/<run-id>-<seq>-<slug>` branches into `/home/wsollers/projects/appsec-review` (`main`) one at
-  a time (`fix-01` through `fix-NN`, resolving any cross-branch conflict explicitly), runs the
+  `fix/<run-id>-<00N>-<job_id>` branches into `/home/wsollers/projects/appsec-review` (`main`) one
+  at a time (`001` through `00N`, resolving any cross-branch conflict explicitly), runs the
   combined affected focused `<10s` unit tests and `git diff --check` on `main`, removes the merged
   temporary worktrees (`git worktree remove ...`) and `fix/<run-id>-*` branches, reloads signed
   sources (`lifecycle.py reload` / `scripts/stack-restart.sh --code-location-only`), and restarts
@@ -257,17 +268,15 @@ run and its five-minute monitoring keep progressing without touching the bind-mo
   independent failed jobs, pass `--parent-run-id <DAGSTER_RUN_UUID>` with repeated
   `--restart-from-job <JOB_ID>` flags, not their successful common ancestor.
 
-After a restarted job's dispatch is admitted and has real start/claim progress:
+After merging ready `Fix - 00N - <job_id>` branches into `main` and reloading signed sources:
 
-- Spawn a **new sibling monitoring chat** - never nested under the retiring monitor - with complete
-  exact app/dispatch/parent IDs, effective config/source/target identities, selection/retention
-  proof, repair/timing records, expected-gap decisions, outstanding defects, and the verification
-  chat's ID/cursor. Because `create_session` nests non-detached children under whichever session
-  calls it, a child monitor must not call `create_session` with default nesting: instead, send the
-  complete successor kickoff and recovery record to the parent kickoff/coordinator chat so that
-  parent calls `create_session(session_kind="chat", ...)` to create `Monitor ... (epoch N)` as a
-  flat sibling alongside prior epoch monitors and the verifier (or, if no parent coordinator chat
-  exists, pass `detached=true` so the successor is created as a top-level sibling).
+- **Start a fresh top-level Chat context for the restarted epoch** (`create_session(session_kind="chat", detached=true, name="<Target> <run-id> - Epoch M", kickoff={"model": "gemini-4-carbon", "reasoning_effort": "high", "mode": "autopilot", "prompt": "..."})`),
+  or spawn a fresh `Monitor <run-id> (epoch M)` top-level/sibling chat, passing complete exact
+  app/dispatch/parent IDs, `--restart-from-job` boundaries, effective config/source/target
+  identities, selection/retention proof, repair/timing records, expected-gap decisions, next fix
+  sequence counter (`00N`), and the verification chat's ID/cursor. Starting a fresh top-level chat
+  context per epoch restart prevents multi-epoch context compaction bloat while keeping every
+  `Fix - 00N - <job_id>` and `Epoch M` chat visible at a glance in the sidebar.
 - Reuse the existing verification chat and retarget it explicitly; do not start duplicate auditors
   on every rotation. Preserve old attempt reports; a retry never retrospectively clears them.
 - Confirm the successor's identity and five-minute session automation (via the parent coordinator
@@ -382,31 +391,36 @@ the current contract and actual graph; changed/new jobs require fresh examinatio
 Store new verification reports separately, keyed by run/dispatch/job/attempt/handoff hash.
 
 When the monitor detects a confirmed runtime fault or receives a source-supported pipeline defect
-from the verifier for a job, DO NOT edit /home/wsollers/projects/appsec-review or interrupt the
-active Dagster dispatch while other jobs can still make progress. Instead, stripe each affected
-job onto its own fresh sibling chat named "FIX - <XXXX>" (<XXXX> = short job slug or defect ID,
-<=40 chars) and keep monitoring/verifying the active run:
-  1. Ask this parent kickoff/coordinator chat to spawn "FIX - <XXXX>" via
-     create_session(session_kind="chat", name="FIX - <XXXX>", kickoff={"mode": "autopilot", "prompt": "..."})
-     so it sits as a flat sibling alongside Verify and Monitor chats (pass detached=true only when
-     no parent coordinator chat exists). Raise unresolved scope/expected-gap/policy decisions to
-     the user rather than silently accepting bad output; no unrelated tests, broad redesigns, or
-     new budget/bypass decisions.
-  2. Spawn each Linux FIX worktree independently off main in WSL (seq = 01, 02, ...):
-     - Every issue creates /home/wsollers/projects/appsec-review-fix-<run-id>-<seq>-<slug> on
-       branch fix/<run-id>-<seq>-<slug> directly off /home/wsollers/projects/appsec-review's
-       frozen main HEAD (BASE_SHA). Never chain FIX-02 onto an unmerged FIX-01 branch.
-  3. Inside its worktree, each FIX - <XXXX> chat runs focused unit tests with
+from the verifier for a job, DO NOT edit /home/wsollers/projects/appsec-review, fix inline, or
+interrupt the active Dagster dispatch while other jobs can still make progress. Instead, stripe
+each affected job onto its own fresh visible sibling chat named "Fix - 00N - <job_id>" (e.g.,
+"Fix - 001 - job_clang_static_analysis", 3-digit sequence 001, 002, ..., <=40 chars) and keep
+monitoring/verifying the active run:
+  1. Immediately sound the fault klaxon once on the Windows host (`& "$HOME\.copilot\sounds\play-klaxon.ps1"`
+     or `& ".\scripts\play-klaxon.ps1"`, deduplicated per `(dagster_run_id, job_or_step_id)`) so the
+     operator hears the fault as soon as it occurs, and start "Fix - 00N - <job_id>" immediately so it
+     is visible at a glance in the sidebar (monitor calls create_session(session_kind="chat",
+     detached=true, name="Fix - 00N - <job_id>",
+     kickoff={"model": "gemini-4-carbon", "reasoning_effort": "high", "mode": "autopilot", "prompt": "..."}),
+     or asks the parent coordinator to call create_session without detached so it sits flat beside
+     Monitor and Verify -- never nested under Monitor). Raise unresolved scope/expected-gap/policy
+     decisions to the user rather than silently accepting bad output; no unrelated tests, broad
+     redesigns, or new budget/bypass decisions.
+  2. Spawn each Linux Fix worktree independently off main in WSL (00N = 001, 002, ...):
+     - Every issue creates /home/wsollers/projects/appsec-review-fix-<run-id>-<00N>-<job_id> on
+       branch fix/<run-id>-<00N>-<job_id> directly off /home/wsollers/projects/appsec-review's
+       frozen main HEAD (BASE_SHA). Never chain 002 onto an unmerged 001 branch.
+  3. Inside its worktree, each Fix - 00N - <job_id> chat runs focused unit tests with
      PYTHONPATH="$PWD/src" /home/wsollers/projects/appsec-review/.venv/bin/pytest
-     --basetemp=test/tmp/<slug> (verifying appsec_review.__file__ resolves inside that worktree;
+     --basetemp=test/tmp/<00N> (verifying appsec_review.__file__ resolves inside that worktree;
      never reinstall into the shared .venv or modify /home/wsollers/projects/appsec-review), adds
      focused unit regressions (<10s each, shuffled/parallel), checks git diff --check, commits on
-     fix/<run-id>-<seq>-<slug>, reports the exact commit SHA, touched files, whole-job restart
+     fix/<run-id>-<00N>-<job_id>, reports the exact commit SHA, touched files, whole-job restart
      boundary and unit results to the coordinator and monitor, and finishes without a schedule.
   4. When the active Dagster run is OVER (confirmed terminal, verify-repair-stop passed, and the
-     verifier's completion backlog for that dispatch is drained) AND all FIX - <XXXX> chats for the
-     epoch have committed, merge the ready fix/<run-id>-<seq>-<slug> branches into
-     /home/wsollers/projects/appsec-review (main) one at a time (fix-01 .. fix-NN), run combined
+     verifier's completion backlog for that dispatch is drained) AND all Fix - 00N - <job_id> chats
+     for the epoch have committed, merge the ready fix/<run-id>-<00N>-<job_id> branches into
+     /home/wsollers/projects/appsec-review (main) one at a time (001 .. 00N), run combined
      affected focused <10s unit tests and git diff --check on main, remove the merged temporary
      worktrees (git worktree remove ...) and fix/<run-id>-* branches, reload through supported
      signed-source deployment (lifecycle.py reload / stack-restart.sh --code-location-only ... --no-probe),
@@ -415,13 +429,13 @@ job onto its own fresh sibling chat named "FIX - <XXXX>" (<XXXX> = short job slu
      repeating --restart-from-job <JOB_ID> for independent failed jobs; preserve successful upstream
      jobs; no cell/pool salvage, fake pointers or whole-graph fallback).
 
-Once the corrected job has genuinely restarted, rotate to a NEW sibling monitoring chat with the
-exact successor identity, repair and timing evidence - never nested under the retiring monitor.
-Because create_session nests non-detached children under its caller, a child monitor must NOT call
-create_session with default nesting: instead, send the complete successor kickoff and recovery
-evidence to the parent kickoff/coordinator chat so the parent calls create_session(session_kind="chat", ...)
-to spawn Monitor <run-id> (epoch N) as a flat sibling alongside Monitor <run-id> (epoch 1) and the
-verifier (or pass detached=true only when no parent coordinator chat exists). Reuse/retarget the
+Once the ready Fix - 00N - <job_id> branches are merged to main and signed sources are reloaded,
+perform the targeted --parent-run-id restart in a NEW top-level Chat context
+(create_session(session_kind="chat", detached=true, name="<Target> <run-id> - Epoch M",
+kickoff={"model": "gemini-4-carbon", "reasoning_effort": "high", "mode": "autopilot", "prompt": "..."}))
+carrying the exact successor identity, --parent-run-id / --restart-from-job boundary, next Fix
+sequence number (00N), repair/timing evidence, and existing Verify session ID -- avoiding
+multi-epoch context compaction bloat and never nesting under a retiring child chat. Reuse/retarget the
 existing verification chat. Confirm the new monitor and its five-minute schedule are active before
 clearing the old monitor's schedule and ending that old conversation's work. Retain all
 handoff/report history. Never let two monitors write the same checkpoint at once or end before
