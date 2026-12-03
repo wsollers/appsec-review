@@ -345,6 +345,8 @@ def parse_module(text: str, *, root: str = "/scratch/source", block_limit: int =
     for name, header, body in definitions:
         dbg = re.search(r"!dbg !(\d+)", header)
         if dbg is None or meta.kind(dbg.group(1)) != "DISubprogram":
+            if name == "__clang_call_terminate" or name.startswith(("__cxx_global_var_init", "_GLOBAL__sub_I_")):
+                continue
             unparsed.append(f"{name}: no debug subprogram")
             continue
         sp = dbg.group(1)

@@ -4,6 +4,7 @@ from appsec_review.interchange import bounded_gap_messages
 
 from collections.abc import Mapping
 from dataclasses import asdict, replace
+import bisect
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -454,6 +455,13 @@ class _NativeCppCatalog:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._base, name)
+
+    @property
+    def admission_timeout_seconds(self) -> int:
+        base_timeout = int(getattr(self._base, "admission_timeout_seconds", 3600))
+        if base_timeout < 3600:
+            return base_timeout
+        return max(base_timeout, INFER_TIMEOUT_SECONDS + NATIVE_CPP_TIMEOUT_SECONDS + 1800)
 
     def tool(self, tool_id: str) -> ToolImage:
         if tool_id == self._target_tool_id:
@@ -1183,7 +1191,8 @@ def _strip_ansi(text: str) -> str:
 
 
 def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]],
-                    *, allow_partial: bool = False) -> dict[int, str] | None:
+                    *, allow_partial: bool = False,
+                    interruption_reason: str = "timed out") -> dict[int, str] | None:
     """Name each translation unit the AST or IR replay could not compile, from its bounded receipt.
 
     A header the replay image does not carry is named as such, so a missing include path is a
@@ -1247,7 +1256,9 @@ def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]],
     if allow_partial:
         for missing_idx in range(len(commands)):
             if missing_idx not in seen_indices:
-                failures[missing_idx] = f"{commands[missing_idx]['target_path']}: {mode} replay timed out before completion"
+                failures[missing_idx] = (
+                    f"{commands[missing_idx]['target_path']}: {mode} replay {interruption_reason} before completion"
+                )
     if failures:
         safety.fail("replay contains failed compilation commands", action=f"compiled.{mode}")
     return failures
@@ -1442,7 +1453,7 @@ def _load_ast_document(path: Path) -> Mapping[str, Any]:
         if not isinstance(value.get("kind"), str) or not value["kind"]:
             raise ValueError("Clang AST record has no node kind")
         documents.append(value)
-        if len(documents) > 4096:
+        if len(documents) > 65536:
             raise ValueError("Clang AST declaration count exceeds bound")
     if not documents:
         raise ValueError("Clang AST output is empty")
@@ -1478,44 +1489,93 @@ class _AstLocations:
     Macro spelling/expansion alternatives remain raw evidence rather than one invented location.
     """
 
-    def __init__(self, unit: UnitContext, mapping: Mapping[str, Any], command: Mapping[str, Any]):
+    @staticmethod
+    def build_file_lookup(
+        mapping: Mapping[str, Any],
+    ) -> tuple[dict[str, list[Mapping[str, Any]]], dict[str, list[Mapping[str, Any]]]]:
+        by_source: dict[str, list[Mapping[str, Any]]] = {}
+        for row in mapping.get("files", ()):
+            if isinstance(row, Mapping) and "scratch_path" in row:
+                by_source.setdefault("/scratch/" + str(row["scratch_path"]), []).append(row)
+        by_build: dict[str, list[Mapping[str, Any]]] = {}
+        for row in mapping.get("build_files", ()):
+            if isinstance(row, Mapping) and row.get("scratch_path"):
+                by_build.setdefault("/scratch/" + str(row["scratch_path"]), []).append(row)
+        return by_source, by_build
+
+    def __init__(
+        self,
+        unit: UnitContext,
+        mapping: Mapping[str, Any],
+        command: Mapping[str, Any],
+        *,
+        cache: dict[str, tuple[Mapping[str, Any], bytes] | None] | None = None,
+        line_index_cache: dict[str, tuple[list[int], list[int], list[int]]] | None = None,
+        file_lookup: tuple[dict[str, list[Mapping[str, Any]]], dict[str, list[Mapping[str, Any]]]] | None = None,
+    ):
         self.snapshot = unit.job.source_fingerprint
         self.target = unit.job.target_root or Path()
+        self.target_resolved = self.target.resolve()
         self.command = command
         self.files = mapping["files"]
         self.build_files = mapping.get("build_files", ())
         self.case_root = _case_root(unit, str(mapping["project_key"])) if mapping.get("project_key") else None
+        self.case_root_resolved = self.case_root.resolve() if self.case_root is not None else None
         self.current_file: str | None = None
         self.last_file: str | None = None
         self.node_files: list[str | None] = []
-        self.cache: dict[str, tuple[Mapping[str, Any], bytes] | None] = {}
+        self.cache: dict[str, tuple[Mapping[str, Any], bytes] | None] = cache if cache is not None else {}
+        self.line_index_cache: dict[str, tuple[list[int], list[int], list[int]]] = (
+            line_index_cache if line_index_cache is not None else {}
+        )
+        self._files_by_scratch, self._build_by_scratch = (
+            file_lookup if file_lookup is not None else self.build_file_lookup(mapping)
+        )
+
+    def _line_index(self, key: str, data: bytes) -> tuple[list[int], list[int], list[int]]:
+        cached = self.line_index_cache.get(key)
+        if cached is not None:
+            return cached
+        raw_lines = data.splitlines(keepends=True)
+        starts: list[int] = []
+        stripped_lens: list[int] = []
+        cursor = 0
+        for raw_line in raw_lines:
+            starts.append(cursor)
+            stripped_lens.append(len(raw_line.rstrip(b"\r\n")))
+            cursor += len(raw_line)
+        newlines: list[int] = []
+        nl_pos = data.find(b"\n")
+        while nl_pos != -1:
+            newlines.append(nl_pos)
+            nl_pos = data.find(b"\n", nl_pos + 1)
+        built = (starts, stripped_lens, newlines)
+        self.line_index_cache[key] = built
+        return built
 
     def _source(self, raw: str) -> tuple[Mapping[str, Any], bytes] | None:
         path = posixpath.normpath(raw if raw.startswith("/") else
                                  posixpath.join(str(self.command["directory"]), raw))
         if path not in self.cache:
-            matches = [row for row in self.files if path == "/scratch/" + row["scratch_path"]]
+            matches = self._files_by_scratch.get(path, ())
             result = None
             if len(matches) == 1:
                 row = matches[0]
                 source = self.target / row["target_path"]
                 try:
-                    if not source.is_symlink() and source.resolve().is_relative_to(self.target.resolve()):
+                    if not source.is_symlink() and source.resolve().is_relative_to(self.target_resolved):
                         data = source.read_bytes()
                         if hashlib.sha256(data).hexdigest() == row["sha256"]:
                             result = (row, data)
                 except OSError:
                     pass
-            elif not matches and self.case_root is not None:
-                build_matches = [
-                    row for row in self.build_files
-                    if isinstance(row, Mapping) and path == "/scratch/" + str(row.get("scratch_path", ""))
-                ]
+            elif not matches and self.case_root is not None and self.case_root_resolved is not None:
+                build_matches = self._build_by_scratch.get(path, ())
                 if len(build_matches) == 1:
                     row = build_matches[0]
                     candidate = self.case_root / Path(*PurePosixPath(str(row["scratch_path"])).parts)
                     try:
-                        if not candidate.is_symlink() and candidate.resolve().is_relative_to(self.case_root.resolve()):
+                        if not candidate.is_symlink() and candidate.resolve().is_relative_to(self.case_root_resolved):
                             data = candidate.read_bytes()
                             if hashlib.sha256(data).hexdigest() == row.get("sha256"):
                                 result = (row, data)
@@ -1605,17 +1665,19 @@ class _AstLocations:
         if any(key in selected and value is None for key, value in
                (("offset", offset), ("line", line), ("col", column))):
             return None, "invalid source coordinates"
+        cache_key = str(row.get("sha256") or row.get("scratch_path") or selected_file)
+        starts, stripped_lens, newlines = self._line_index(cache_key, data)
         if offset is None:
             if line is None or column is None:
                 return None, "source line/column and byte offset are incomplete"
-            lines = data.splitlines(keepends=True)
-            if not 1 <= line <= len(lines) or column > len(lines[line - 1].rstrip(b"\r\n")) + 1:
+            if not 1 <= line <= len(starts) or column > stripped_lens[line - 1] + 1:
                 return None, "source line/column lies outside accepted bytes"
-            offset = sum(map(len, lines[:line - 1])) + column - 1
+            offset = starts[line - 1] + column - 1
         if offset > len(data):
             return None, "source byte offset lies outside accepted bytes"
-        actual_line = data.count(b"\n", 0, offset) + 1
-        actual_column = offset - data.rfind(b"\n", 0, offset)
+        nl_idx = bisect.bisect_left(newlines, offset)
+        actual_line = nl_idx + 1
+        actual_column = offset - (newlines[nl_idx - 1] if nl_idx > 0 else -1)
         if (line is not None and line != actual_line) or (column is not None and column != actual_column):
             return None, "source line/column conflicts with byte offset"
         token = integer("tokLen", 0)
@@ -1629,11 +1691,14 @@ class _AstLocations:
             # carry no target_root SourceLocation and must not be reported as unresolved.
             return None, None
         last = max(offset, stop - 1)
+        last_nl_idx = bisect.bisect_left(newlines, last)
+        end_line = last_nl_idx + 1
+        end_column = last - (newlines[last_nl_idx - 1] if last_nl_idx > 0 else -1)
         producer = {"loc": dict(loc), "range": dict(span), "resolved_file": selected_file,
                     "compile_unit_id": self.command["compile_unit_id"]}
         return SourceLocation(self.snapshot, row["target_path"], row["sha256"], offset, stop,
-                              actual_line, data.count(b"\n", 0, last) + 1, actual_column,
-                              last - data.rfind(b"\n", 0, last), producer,
+                              actual_line, end_line, actual_column,
+                              end_column, producer,
                               "clang-source-position", 1.0), None
 
 
@@ -1660,6 +1725,17 @@ def _add_ast_entities(unit: UnitContext, case_id: str, catalog: Mapping[str, Any
     root = _case_root(unit, case_id)
     count = 0
     seen_entities: set[str] = set()
+    shared_source_cache: dict[str, tuple[Mapping[str, Any], bytes] | None] = {}
+    shared_line_cache: dict[str, tuple[list[int], list[int], list[int]]] = {}
+    shared_lookup = _AstLocations.build_file_lookup(catalog["mapping"])
+    accepted_paths = (
+        {"/scratch/" + row["scratch_path"] for row in catalog["mapping"]["files"]}
+        | {
+            "/scratch/" + str(row["scratch_path"])
+            for row in catalog["mapping"].get("build_files", ())
+            if isinstance(row, Mapping) and isinstance(row.get("scratch_path"), str)
+        }
+    )
     for index, command in enumerate(catalog["compile_commands"]):
         if index in failures:
             gaps.append(failures[index])
@@ -1675,19 +1751,16 @@ def _add_ast_entities(unit: UnitContext, case_id: str, catalog: Mapping[str, Any
             continue
         if parsed_units is not None:
             parsed_units[index] = set()
-        locations = _AstLocations(unit, catalog["mapping"], command)
+        locations = _AstLocations(
+            unit, catalog["mapping"], command,
+            cache=shared_source_cache,
+            line_index_cache=shared_line_cache,
+            file_lookup=shared_lookup,
+        )
         admitted = set(command.get("ast_linkages", ()))
         admitted_subtree: set[int] = set()
         excluded: set[int] = set()
         location_gaps: set[str] = set()
-        accepted_paths = (
-            {"/scratch/" + row["scratch_path"] for row in catalog["mapping"]["files"]}
-            | {
-                "/scratch/" + str(row["scratch_path"])
-                for row in catalog["mapping"].get("build_files", ())
-                if isinstance(row, Mapping) and isinstance(row.get("scratch_path"), str)
-            }
-        )
         retained = filtered = 0
         for node in _walk_ast(document, limit=None):
             location, location_gap = locations.resolve(node)
@@ -1751,7 +1824,14 @@ def _add_ast_entities(unit: UnitContext, case_id: str, catalog: Mapping[str, Any
     return count
 
 
-def _ir_source(unit: UnitContext, mapping: Mapping[str, Any], command: Mapping[str, Any], function):
+def _ir_source(
+    unit: UnitContext,
+    mapping: Mapping[str, Any],
+    command: Mapping[str, Any],
+    function,
+    *,
+    resolver: _AstLocations | None = None,
+):
     """Admit debug paths through the accepted mapping and bytes, not a TU/display-name fallback."""
     relative = function.path
     if relative.startswith("/"):
@@ -1760,11 +1840,14 @@ def _ir_source(unit: UnitContext, mapping: Mapping[str, Any], command: Mapping[s
         raw = posixpath.join("/scratch", relative)
     else:
         raw = posixpath.join("/scratch/source", relative)
-    resolver = _AstLocations(unit, mapping, command)
-    source = resolver._source(raw)
+    active_resolver = resolver if resolver is not None else _AstLocations(unit, mapping, command)
+    source = active_resolver._source(raw)
     if source is None:
+        normalized = posixpath.normpath(raw)
+        if normalized.startswith(("/scratch/sysroot/", "/usr/", "/lib/")):
+            return False, None, None
         return False, None, f"ir_source_unresolved: {function.linkage_name}: {relative}"
-    location, gap = resolver.resolve({"loc": {"file": raw, "line": function.start_line, "col": 1}})
+    location, gap = active_resolver.resolve({"loc": {"file": raw, "line": function.start_line, "col": 1}})
     if location is not None:
         location = replace(location, mapping_method="ir-debug-info")
     return True, location, f"ir_location_unresolved: {function.linkage_name}: {gap}" if gap else None
@@ -1787,6 +1870,9 @@ def _ir_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execu
     failures = dict(failures or {})
     commands, mapping = catalog["compile_commands"], catalog["mapping"]
     parsed, locations = [], {}
+    shared_source_cache: dict[str, tuple[Mapping[str, Any], bytes] | None] = {}
+    shared_line_cache: dict[str, tuple[list[int], list[int], list[int]]] = {}
+    shared_lookup = _AstLocations.build_file_lookup(mapping)
     for index, command in enumerate(commands):
         if index in failures:
             gaps.append(failures[index])
@@ -1800,8 +1886,14 @@ def _ir_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execu
         if module.unparsed:
             failures[index] = f"{command['target_path']}: LLVM IR could not be fully parsed: " + "; ".join(module.unparsed[:10])
             gaps.append(failures[index])
+        resolver = _AstLocations(
+            unit, mapping, command,
+            cache=shared_source_cache,
+            line_index_cache=shared_line_cache,
+            file_lookup=shared_lookup,
+        )
         for fn in module.functions:
-            admitted, location, gap = _ir_source(unit, mapping, command, fn)
+            admitted, location, gap = _ir_source(unit, mapping, command, fn, resolver=resolver)
             if gap:
                 gaps.append(gap)
             if admitted:
@@ -1809,6 +1901,7 @@ def _ir_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execu
                 locations[(index, fn.linkage_name)] = location
             if fn.truncated:
                 gaps.append(f"export_truncated: {fn.linkage_name} flow detail: {', '.join(fn.truncated)}")
+    gaps = list(dict.fromkeys(gaps))
     cfgs = cfgs or {}
     source_cfg, ambiguous_cfg, missing_cfg = seeded._match_cfgs(
         parsed, {(pos, fn.linkage_name) for pos, fn in parsed}, cfgs)
@@ -1980,44 +2073,99 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         for item in catalog["mapping"].get("files", ())
         if str(item.get("scratch_path", "")).startswith("source/")
     }
+    by_build = {
+        str(item["scratch_path"]): item
+        for item in catalog["mapping"].get("build_files", ())
+        if isinstance(item, Mapping) and str(item.get("scratch_path", "")).startswith("build/")
+    }
+    verified_targets: dict[str, tuple[str, int]] = {}
+    seen_identities: set[str] = set()
+    target_root = unit.job.target_root or Path()
+    case_root = _case_root(unit, case_id)
     count = 0
     unresolved_observations = 0
     for ordinal, record in enumerate(records):
         raw_path = str(record.get("file", "")).replace("\\", "/")
-        relative = raw_path.removeprefix("/target/")
-        relative = relative[len("source/"):] if relative.startswith("source/") else ""
+        stripped = raw_path.removeprefix("/target/").removeprefix("/scratch/")
+        relative = stripped[len("source/"):] if stripped.startswith("source/") else ""
         source = by_relative.get(relative)
-        if source is None:
+        build_source = by_build.get(stripped) if source is None and stripped.startswith("build/") else None
+        if source is None and build_source is None:
             unresolved_observations += 1
             gaps.append(f"Infer observation path did not resolve to accepted source: {raw_path[:512]}")
             continue
-        target_path = str(source["target_path"])
-        target_file = (unit.job.target_root or Path()) / Path(*PurePosixPath(target_path).parts)
-        if not target_file.is_file() or target_file.is_symlink() or file_sha256(target_file) != source["sha256"]:
-            raise ValueError(f"Infer observation source changed after accepted mapping: {target_path}")
         line = int(record.get("line", 1)) if str(record.get("line", "1")).isdigit() else 1
         column = int(record.get("column", 1)) if str(record.get("column", "1")).isdigit() else 1
+        if source is not None:
+            target_path = str(source["target_path"])
+            source_sha256 = str(source["sha256"])
+            verified = verified_targets.get(target_path)
+            if verified is None:
+                target_file = target_root / Path(*PurePosixPath(target_path).parts)
+                if not target_file.is_file() or target_file.is_symlink():
+                    raise ValueError(f"Infer observation source changed after accepted mapping: {target_path}")
+                data = target_file.read_bytes()
+                actual_sha256 = hashlib.sha256(data).hexdigest()
+                if actual_sha256 != source_sha256:
+                    raise ValueError(f"Infer observation source changed after accepted mapping: {target_path}")
+                verified = (actual_sha256, len(data))
+                verified_targets[target_path] = verified
+            obs_location: SourceLocation | None = SourceLocation(
+                unit.job.source_fingerprint, target_path, verified[0], 0, verified[1],
+                max(1, line), max(1, line), max(1, column), max(1, column), None, "exact-path", 1.0,
+            )
+        else:
+            assert build_source is not None
+            scratch_rel = str(build_source["scratch_path"])
+            target_path = f"@generated/{scratch_rel}"
+            source_sha256 = str(build_source["sha256"])
+            if target_path not in verified_targets:
+                gen_file = case_root / Path(*PurePosixPath(scratch_rel).parts)
+                if not gen_file.is_file() or gen_file.is_symlink() or file_sha256(gen_file) != source_sha256:
+                    raise ValueError(f"Infer observation source changed after accepted mapping: {scratch_rel}")
+                verified_targets[target_path] = (source_sha256, 0)
+            obs_location = None
         bug_type = str(record.get("bug_type") or "INFER_OBSERVATION")[:256]
         qualifier = str(record.get("qualifier") or bug_type)[:16384]
-        native = str(record.get("key") or record.get("hash") or f"{bug_type}:{ordinal}")[:2048]
-        identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION,
-            catalog["mapping"]["case_snapshot"], {"project_id": catalog["mapping"]["project_id"],
-            "tool": "infer", "bug_type": bug_type, "path": target_path, "line": line,
-            "column": column, "native": native})
+        severity = str(record.get("severity") or "UNKNOWN")[:64]
+        category = str(record.get("category") or "")[:256]
+        procedure = str(record.get("procedure") or "")[:2048]
         trace = []
         for step in record.get("bug_trace", ())[:100] if isinstance(record.get("bug_trace"), list) else ():
             if isinstance(step, Mapping):
                 trace.append({"line": step.get("line_number"), "column": step.get("column_number"),
                               "description": str(step.get("description", ""))[:4096]})
+        raw_hash = str(record.get("hash") or "")[:256]
+        raw_key = str(record.get("key") or "")[:2048]
+        evidence_sha256 = hashlib.sha256(canonical_json({
+            "bug_type": bug_type,
+            "path": target_path,
+            "line": line,
+            "column": column,
+            "procedure": procedure,
+            "severity": severity,
+            "category": category,
+            "qualifier": qualifier,
+            "trace": trace,
+            "hash": raw_hash,
+            "key": raw_key,
+        })).hexdigest()
+        native = str(raw_hash or raw_key or f"{bug_type}:{ordinal}")[:2048]
+        identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION,
+            catalog["mapping"]["case_snapshot"], {"project_id": catalog["mapping"]["project_id"],
+            "tool": "infer", "bug_type": bug_type, "path": target_path, "line": line,
+            "column": column, "native": native, "evidence_sha256": evidence_sha256})
+        if identity.value in seen_identities:
+            continue
+        seen_identities.add(identity.value)
         builder.add_entity(EntityRecord(identity, native, bug_type, qualifier,
             {"tool": "infer", "tool_version": execution["tool_version"], "rule_id": bug_type,
-             "severity": str(record.get("severity") or "UNKNOWN")[:64],
-             "category": str(record.get("category") or "")[:256],
-             "procedure": str(record.get("procedure") or "")[:2048],
+             "severity": severity,
+             "category": category,
+             "procedure": procedure,
              "project_id": catalog["mapping"]["project_id"], "target_path": target_path,
-             "source_sha256": source["sha256"], "trace": trace, "shard_id": shard},
-            _location(unit.job.source_fingerprint, unit.job.target_root or Path(),
-                      target_path, line, column)))
+             "source_sha256": source_sha256, "trace": trace, "shard_id": shard},
+            obs_location))
         count += 1
     unique_gaps = list(dict.fromkeys(gaps))
     infer_failed = bool(execution.get("timed_out") or oom_killed or subprocess_signal is not None or not report_valid)
@@ -2665,8 +2813,10 @@ def build_job(*, executor_factory=None) -> Job:
                             if failures is None:
                                 tool_gap = f"{case_id} {name} replay receipt unusable"
                         else:
+                            reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
                             salvaged = replay_failures(_case_root(unit, case_id), name,
-                                                       cataloged["compile_commands"], allow_partial=True)
+                                                       cataloged["compile_commands"], allow_partial=True,
+                                                       interruption_reason=reason_word)
                             if salvaged is not None and len(salvaged) < len(cataloged["compile_commands"]):
                                 failures = salvaged
                                 partial_timeout = True

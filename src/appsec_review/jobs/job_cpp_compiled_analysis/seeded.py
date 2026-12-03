@@ -183,7 +183,7 @@ def _source_cfgs(unit: UnitContext, case_id: str, root: Path, subset: Sequence[M
     found: dict[int, list[SourceCfg]] = {}
     if execution["timed_out"] or execution["oom_killed"]:
         reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
-        salvaged = base.replay_failures(root, "cfg", subset, allow_partial=True)
+        salvaged = base.replay_failures(root, "cfg", subset, allow_partial=True, interruption_reason=reason_word)
         if salvaged is not None and len(salvaged) < len(subset):
             completed = len(subset) - len(salvaged)
             gaps.append(
@@ -229,6 +229,14 @@ def _match_cfgs(local: Sequence[tuple[int, IrFunction]], members: set[tuple[int,
     matched: dict[tuple[int, str], SourceCfg] = {}
     ambiguous: set[str] = set()
     missing: set[str] = set()
+    ir_counts: dict[tuple[int, str], int] = {}
+    for pos, fn in local:
+        key = (pos, _tail(fn.name))
+        ir_counts[key] = ir_counts.get(key, 0) + 1
+    cfg_by_pos_name: dict[tuple[int, str], list[SourceCfg]] = {}
+    for pos, rows in cfgs.items():
+        for cfg in rows:
+            cfg_by_pos_name.setdefault((pos, cfg.name), []).append(cfg)
     for pos, fn in local:
         if (pos, fn.linkage_name) not in members:
             continue
@@ -236,11 +244,11 @@ def _match_cfgs(local: Sequence[tuple[int, IrFunction]], members: set[tuple[int,
             missing.add(fn.name)
             continue
         wanted = _tail(fn.name)
-        same_ir = [other for other_pos, other in local if other_pos == pos and _tail(other.name) == wanted]
-        same_cfg = [cfg for cfg in cfgs[pos] if cfg.name == wanted]
-        if len(same_ir) == 1 and len(same_cfg) == 1:
+        same_ir_count = ir_counts.get((pos, wanted), 0)
+        same_cfg = cfg_by_pos_name.get((pos, wanted), ())
+        if same_ir_count == 1 and len(same_cfg) == 1:
             matched[(pos, fn.linkage_name)] = same_cfg[0]
-        elif len(same_ir) > 1 or len(same_cfg) > 1:
+        elif same_ir_count > 1 or len(same_cfg) > 1:
             ambiguous.add(fn.name)
         else:
             missing.add(fn.name)
@@ -293,7 +301,7 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
     else:
         reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
         tool_gap = f"{case_id} ir {reason_word}"
-        salvaged = base.replay_failures(root, "ir", subset, allow_partial=True)
+        salvaged = base.replay_failures(root, "ir", subset, allow_partial=True, interruption_reason=reason_word)
         if salvaged is not None and len(salvaged) < len(subset):
             failures = salvaged
             partial_timeout = True
@@ -336,8 +344,21 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
                                   + "; ".join(module.unparsed[:10]))
             gaps.append(failures[position])
     local, locations = [], {}
+    shared_source_cache: dict[str, Any] = {}
+    shared_line_cache: dict[str, Any] = {}
+    shared_lookup = base._AstLocations.build_file_lookup(mapping)
+    resolvers_by_pos: dict[int, Any] = {}
     for pos, fn in parsed:
-        admitted, location, gap = base._ir_source(unit, mapping, subset[pos], fn)
+        resolver = resolvers_by_pos.get(pos)
+        if resolver is None:
+            resolver = base._AstLocations(
+                unit, mapping, subset[pos],
+                cache=shared_source_cache,
+                line_index_cache=shared_line_cache,
+                file_lookup=shared_lookup,
+            )
+            resolvers_by_pos[pos] = resolver
+        admitted, location, gap = base._ir_source(unit, mapping, subset[pos], fn, resolver=resolver)
         if gap:
             gaps.append(gap)
         if admitted:
@@ -371,15 +392,19 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
             callee = call_target(pos, call.callee_linkage, call.callee)
             callees.setdefault(caller, set()).add(callee)
             callers.setdefault(callee, set()).add(caller)
+    functions_by_pos_path: dict[tuple[int, str], list[IrFunction]] = {}
+    for fn_pos, fn in local:
+        functions_by_pos_path.setdefault((fn_pos, fn.path), []).append(fn)
     seed_functions: dict[tuple[str, int, int], list[str]] = {}
     for seed in scope_seeds.seeds:
         for pos in range(len(subset)):
-            functions = [fn for fn_pos, fn in local if fn_pos == pos]
+            functions = functions_by_pos_path.get((pos, seed.path))
+            if not functions:
+                continue
             found = _seed_function(functions, seed)
             if found is not None:
                 seed_functions.setdefault(seed.key, []).append(_function_key(subset[pos], found.linkage_name))
-            elif any(fn.path == seed.path and fn.start_line <= seed.end_line and
-                     seed.start_line <= fn.end_line for fn in functions):
+            elif any(fn.start_line <= seed.end_line and seed.start_line <= fn.end_line for fn in functions):
                 gaps.append(f"seed_function_ambiguous: {seed.path}:{seed.start_line} in "
                             f"{subset[pos]['compile_unit_id']} has no unique innermost definition")
     for key, indexes in selection.by_seed.items():
@@ -430,6 +455,7 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
         depth=settings.depth, seed_limit=settings.seed_limit, scope_seeds=scope_seeds, plan=plan,
         seed_functions=document, neighborhood=hood), reasons)
     gaps.extend(gap for gap in section["gaps"] if gap not in gaps)
+    gaps[:] = list(dict.fromkeys(gaps))
     builder, path, fingerprint, shard = base._new_builder(
         unit, "analysis", case_id, "ir", artifacts, gaps, tool_identity, mapping["case_snapshot"])
     snapshot = unit.job.source_fingerprint
@@ -574,7 +600,7 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
     else:
         reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
         tool_gap = f"{case_id} ast {reason_word}"
-        salvaged = base.replay_failures(root, "ast", subset, allow_partial=True)
+        salvaged = base.replay_failures(root, "ast", subset, allow_partial=True, interruption_reason=reason_word)
         if salvaged is not None and len(salvaged) < len(subset):
             failures = salvaged
             partial_timeout = True
@@ -606,11 +632,17 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
     document = {"columns": ["seed_path", "seed_start_line", "seed_end_line", "function_name"],
                 "rows": []}
 
+    rows_by_linkage: dict[str, set[int]] = {}
+    for pos, linkages in parsed_units.items():
+        row_idx = selected[pos]
+        for linkage in linkages:
+            rows_by_linkage.setdefault(linkage, set()).add(row_idx)
+
     def dumped_rows(name):
         linkage = handoff.get("functions", {}).get(name, {}).get("linkage_name")
         if not isinstance(linkage, str) or not linkage:
             return set()
-        return {selected[pos] for pos, linkages in parsed_units.items() if linkage in linkages}
+        return rows_by_linkage.get(linkage, set())
 
     for seed in scope_seeds.seeds:
         for name in functions.get(seed.key, ()):

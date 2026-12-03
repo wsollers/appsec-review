@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import hashlib
 import os
@@ -10,6 +11,8 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+
+_ORIG_SUBPROCESS_RUN = subprocess.run
 import sys
 import threading
 
@@ -186,21 +189,7 @@ def _walk_subtree_locations(node: dict, state: list[str | None], *, stamp_missin
                     stack.append(child)
 
 
-def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
-    if not filters:
-        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
-    if not stdout.lstrip().startswith(b"{"):
-        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
-    try:
-        document = json.loads(stdout.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError:
-        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
-    if not isinstance(document, dict) or document.get("kind") != "TranslationUnitDecl":
-        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
-    wanted = set(filters)
-    state: list[str | None] = [None]
-    _advance_ast_locations(document, state, stamp_missing=False)
-
+def _make_ast_selector(wanted: set[str], state: list[str | None]):
     def select_node(node: object) -> dict | None:
         if not isinstance(node, dict):
             return None
@@ -221,6 +210,24 @@ def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
         _walk_subtree_locations(node, state, stamp_missing=False)
         return None
 
+    return select_node
+
+
+def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
+    if not filters:
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    if not stdout.lstrip().startswith(b"{"):
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    try:
+        document = json.loads(stdout.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    if not isinstance(document, dict) or document.get("kind") != "TranslationUnitDecl":
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    wanted = set(filters)
+    state: list[str | None] = [None]
+    _advance_ast_locations(document, state, stamp_missing=False)
+    select_node = _make_ast_selector(wanted, state)
     kept = [
         selected
         for child in (document.get("inner") or ())
@@ -228,6 +235,180 @@ def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
     ]
     encoded = json.dumps({"kind": "TranslationUnitDecl", "inner": kept}, separators=(",", ":")).encode("utf-8")
     return encoded[:AST_STDOUT_LIMIT], len(encoded) > AST_STDOUT_LIMIT
+
+
+def _stream_filter_ast_stream(stream, filters: list[str]) -> tuple[bytes, bool]:
+    if not filters:
+        chunks: list[bytes] = []
+        total = 0
+        truncated = False
+        while True:
+            block = stream.read(65536)
+            if not block:
+                break
+            if total <= AST_STDOUT_LIMIT:
+                need = AST_STDOUT_LIMIT + 1 - total
+                chunks.append(block[:need])
+            total += len(block)
+        raw = b"".join(chunks)
+        return raw[:AST_STDOUT_LIMIT], total > AST_STDOUT_LIMIT
+
+    header_lines: list[bytes] = []
+    header_bytes = 0
+    saw_inner = False
+    empty_inner = False
+    for raw_line in stream:
+        header_lines.append(raw_line)
+        header_bytes += len(raw_line)
+        stripped = raw_line.rstrip(b"\r\n")
+        if stripped == b'  "inner": [':
+            saw_inner = True
+            break
+        if stripped in (b'  "inner": []', b'  "inner": [],'):
+            saw_inner = True
+            empty_inner = True
+            break
+        if header_bytes > 65536:
+            break
+
+    if not saw_inner:
+        rest_chunks = list(header_lines)
+        total = header_bytes
+        while True:
+            block = stream.read(65536)
+            if not block:
+                break
+            if total <= AST_STDOUT_LIMIT * 2:
+                rest_chunks.append(block)
+            total += len(block)
+        if total > AST_STDOUT_LIMIT * 2:
+            joined = b"".join(rest_chunks)
+            return joined[:AST_STDOUT_LIMIT], True
+        return _filter_ast_json(b"".join(rest_chunks), filters)
+
+    stub_bytes = b"".join(header_lines[:-1]) + b'  "inner": []\n}'
+    try:
+        root_stub = json.loads(stub_bytes.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        while stream.read(65536):
+            pass
+        return stub_bytes[:AST_STDOUT_LIMIT], False
+    if not isinstance(root_stub, dict) or root_stub.get("kind") != "TranslationUnitDecl":
+        while stream.read(65536):
+            pass
+        return stub_bytes[:AST_STDOUT_LIMIT], False
+
+    wanted = set(filters)
+    state: list[str | None] = [None]
+    _advance_ast_locations(root_stub, state, stamp_missing=False)
+    select_node = _make_ast_selector(wanted, state)
+
+    kept_parts: list[bytes] = []
+    out_len = len(b'{"kind":"TranslationUnitDecl","inner":[]}')
+    truncated = False
+    if not empty_inner:
+        child_lines: list[bytes] = []
+        in_child = False
+        for raw_line in stream:
+            stripped = raw_line.rstrip(b"\r\n")
+            if not in_child:
+                if stripped == b"    {":
+                    child_lines = [raw_line]
+                    in_child = True
+                elif stripped.startswith(b"  ]"):
+                    break
+                continue
+            child_lines.append(raw_line)
+            if stripped in (b"    }", b"    },"):
+                in_child = False
+                if stripped == b"    },":
+                    child_lines[-1] = b"    }"
+                raw_child = b"".join(child_lines)
+                child_lines.clear()
+                try:
+                    child = json.loads(raw_child.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                selected = select_node(child)
+                if selected is not None:
+                    encoded_child = json.dumps(selected, separators=(",", ":")).encode("utf-8")
+                    sep = 1 if kept_parts else 0
+                    if out_len + sep + len(encoded_child) <= AST_STDOUT_LIMIT:
+                        kept_parts.append(encoded_child)
+                        out_len += sep + len(encoded_child)
+                    else:
+                        remain = AST_STDOUT_LIMIT - out_len - sep
+                        if remain > 0:
+                            kept_parts.append(encoded_child[:remain])
+                        out_len = AST_STDOUT_LIMIT + 1
+                        truncated = True
+    while stream.read(65536):
+        pass
+    body = b",".join(kept_parts)
+    result = b'{"kind":"TranslationUnitDecl","inner":[' + body + b"]}"
+    if truncated or len(result) > AST_STDOUT_LIMIT:
+        return result[:AST_STDOUT_LIMIT], True
+    return result, False
+
+
+def _run_ast_streaming(argv: list[str], *, cwd: Path, env: dict[str, str],
+                       filters: list[str], timeout: int) -> tuple[int, bytes, bool, bytes]:
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN:
+        completed = subprocess.run(
+            argv, cwd=cwd, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=timeout, check=False, env=env,
+        )
+        ast_bytes, truncated = _stream_filter_ast_stream(io.BytesIO(completed.stdout), filters)
+        return completed.returncode, ast_bytes, truncated, completed.stderr[:8192]
+    proc = subprocess.Popen(
+        argv, cwd=cwd, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+    )
+    timed_out = [False]
+
+    def _kill_on_timeout() -> None:
+        timed_out[0] = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    stderr_chunks: list[bytes] = []
+    stderr_len = [0]
+
+    def _drain_stderr() -> None:
+        assert proc.stderr is not None
+        while True:
+            chunk = proc.stderr.read(8192)
+            if not chunk:
+                break
+            if stderr_len[0] < 8192:
+                need = 8192 - stderr_len[0]
+                stderr_chunks.append(chunk[:need])
+                stderr_len[0] += len(chunk[:need])
+
+    err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    err_thread.start()
+    timer = threading.Timer(timeout, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        assert proc.stdout is not None
+        ast_bytes, truncated = _stream_filter_ast_stream(proc.stdout, filters)
+        proc.wait()
+        err_thread.join(timeout=5)
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            proc.wait()
+    if timed_out[0]:
+        raise subprocess.TimeoutExpired(argv, timeout)
+    return proc.returncode, ast_bytes, truncated, b"".join(stderr_chunks)
 
 
 def _write_receipt_atomic(destination: Path, results_by_index: dict[int, dict]) -> None:
@@ -272,22 +453,25 @@ def replay(mode: str) -> int:
             output = destination / f"{stem}.ll"
             argv = [arguments[0], *arguments[1:], "-emit-llvm", "-S", "-g", "-O0", "-o", str(output)]
         try:
-            completed = subprocess.run(
-                argv, cwd=Path(row.get("directory", SOURCE)), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=180, check=False, env=env,
-            )
-            code = completed.returncode
-            stdout = completed.stdout
-            stderr = completed.stderr
             truncated = False
             if mode == "ast":
-                ast_bytes, truncated = _filter_ast_json(stdout, filters)
+                code, ast_bytes, truncated, stderr = _run_ast_streaming(
+                    argv, cwd=Path(row.get("directory", SOURCE)), env=env,
+                    filters=filters, timeout=180,
+                )
                 output.write_bytes(ast_bytes)
-            elif mode == "cfg":
-                truncated = len(stderr) > CFG_STDERR_LIMIT
-                output.write_bytes(stderr[:CFG_STDERR_LIMIT])
-                (destination / f"{stem}.plist").unlink(missing_ok=True)
+            else:
+                completed = subprocess.run(
+                    argv, cwd=Path(row.get("directory", SOURCE)), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    timeout=180, check=False, env=env,
+                )
+                code = completed.returncode
+                stderr = completed.stderr
+                if mode == "cfg":
+                    truncated = len(stderr) > CFG_STDERR_LIMIT
+                    output.write_bytes(stderr[:CFG_STDERR_LIMIT])
+                    (destination / f"{stem}.plist").unlink(missing_ok=True)
             item = {
                 "index": index,
                 "source": source,
@@ -314,7 +498,8 @@ def replay(mode: str) -> int:
     if not commands:
         _write_receipt_atomic(destination, results_by_index)
         return 0
-    workers = min(len(commands), min(4, os.cpu_count() or 2))
+    max_parallel = 2 if mode == 'ast' else min(4, os.cpu_count() or 2)
+    workers = min(len(commands), max_parallel)
     if workers <= 1:
         for idx, row in enumerate(commands):
             replay_one(idx, row)

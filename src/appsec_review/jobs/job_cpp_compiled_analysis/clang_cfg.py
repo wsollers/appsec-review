@@ -23,7 +23,7 @@ import re
 
 MAX_ELEMENTS = 40          # statements kept per block
 MAX_TEXT = 240             # characters of one rendered statement or condition
-MAX_FUNCTIONS = 4000       # functions read from one translation unit's dump
+MAX_FUNCTIONS = 16000      # functions read from one translation unit's dump
 NO_BLOCK_LINES_GAP = "source_cfg_no_block_lines: Clang's CFG dump carries no source positions; blocks are not mapped to lines"
 
 _BLOCK = re.compile(r"^ \[B(?P<id>\d+)(?: \((?P<role>ENTRY|EXIT)\))?\]$")
@@ -32,8 +32,9 @@ _TERMINATOR = re.compile(r"^   T: (?P<text>.*)$")
 _EDGES = re.compile(r"^   (?P<kind>Preds|Succs) \((?P<count>\d+)\):(?P<ids>(?: B\d+)*)\s*$")
 _REF = re.compile(r"\[B(?P<block>\d+)\.(?P<index>\d+)\]")
 _CAST = re.compile(r"^\[B\d+\.\d+\] \(\w*Cast\w*(?:, [^)]*)*\)$|^\[B\d+\.\d+\] \(ImplicitCastExpr, .*\)$")
-_QUALIFIERS = re.compile(r"\s+(?:const|volatile|noexcept(?:\([^)]*\))?|override|final|&&|&)\s*$")
-_IDENT = re.compile(r"((?:[~A-Za-z_]\w*(?:<[^()]*>)?::)*(?:operator\s*\S+|~?[A-Za-z_]\w*))\s*$")
+_QUALIFIERS = re.compile(r"(?:\s*=(?:\s*(?:default|delete|0))|\s+(?:const|volatile|noexcept(?:\([^)]*\))?|override|final|&&|&))\s*$")
+_IDENT = re.compile(r"((?:[~A-Za-z_]\w*(?:<[^()]*>)?::)*(?:operator\s+(?:[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*(?:\s+[A-Za-z_*&]+)*)|operator\s*\S+|~?[A-Za-z_]\w*))\s*$")
+_PAREN_IDENT = re.compile(r"\(\s*([~A-Za-z_]\w*)\s*\)\s*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,9 +93,62 @@ class _Raw:
     succs: list[str] = field(default_factory=list)
 
 
+def _strip_trailing_template_args(head: str) -> str:
+    """Strip trailing C++ template specialization arguments ``f<T, (lambda ...)>`` before ``(``."""
+    s = head.rstrip()
+    if not s.endswith(">"):
+        return head
+    # Do not strip operator-> or operator>> or operator>= or operator<=>
+    if re.search(r"operator\s*(?:->|>>|>=|<=>|>)\s*$", s):
+        return head
+    angle = 0
+    paren = 0
+    for idx in range(len(s) - 1, -1, -1):
+        ch = s[idx]
+        if ch == ")":
+            paren += 1
+        elif ch == "(":
+            if paren > 0:
+                paren -= 1
+        elif paren == 0:
+            if ch == ">":
+                angle += 1
+            elif ch == "<":
+                angle -= 1
+                if angle == 0:
+                    prefix = s[:idx].rstrip()
+                    if prefix.endswith("template"):
+                        return head
+                    return prefix
+    return head
+
+
+def _strip_trailing_return_type(text: str) -> str:
+    """Strip C++11 trailing return type ``auto f(...) -> Ret`` outside ``(...)``."""
+    angle = 0
+    paren = 0
+    for idx in range(len(text) - 1, 1, -1):
+        ch = text[idx]
+        if ch == ")":
+            paren += 1
+        elif ch == "(":
+            if paren > 0:
+                paren -= 1
+        elif paren == 0:
+            if ch == ">":
+                if text[idx - 1] == "-" and angle == 0 and text[idx - 2].isspace():
+                    prefix = text[: idx - 1].rstrip()
+                    if prefix.endswith(")") or _QUALIFIERS.search(prefix):
+                        return prefix
+                angle += 1
+            elif ch == "<" and angle > 0:
+                angle -= 1
+    return text
+
+
 def _signature_parts(signature: str) -> tuple[str, str, int] | None:
     """(qualified name, tail name, parameter count) of a function head such as ``static int f(int a)``."""
-    text = signature.strip()
+    text = _strip_trailing_return_type(signature.strip())
     while True:
         stripped = _QUALIFIERS.sub("", text)
         if stripped == text:
@@ -112,7 +166,8 @@ def _signature_parts(signature: str) -> tuple[str, str, int] | None:
             break
     if start < 1:
         return None
-    match = _IDENT.search(text[:start])
+    head = _PAREN_IDENT.sub(r"\1", _strip_trailing_template_args(text[:start]))
+    match = _IDENT.search(head)
     if not match:
         return None
     inner = text[start + 1:-1].strip()
@@ -217,10 +272,26 @@ def parse_cfgs(text: str, *, block_limit: int = 2000) -> CfgModule:
                 functions.append(_build(raw, order, signature, parts, block_limit))
         signature, raw, order, current = None, {}, [], None
 
-    for line in text.splitlines():
+    lines = text.splitlines()
+    next_nonblank: list[str | None] = [None] * len(lines)
+    upcoming: str | None = None
+    for idx in range(len(lines) - 1, -1, -1):
+        next_nonblank[idx] = upcoming
+        if lines[idx].strip():
+            upcoming = lines[idx]
+
+    for idx, line in enumerate(lines):
         if not line.strip():
             continue
         if not line.startswith(" "):
+            following = next_nonblank[idx]
+            if (
+                current is not None
+                and "B0" not in raw
+                and _signature_parts(line) is None
+                and not (following is not None and _BLOCK.match(following))
+            ):
+                continue
             close()
             signature = line
             continue
