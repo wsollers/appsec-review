@@ -780,6 +780,123 @@ def test_conflicting_catalog_records_are_integrity_errors_before_model_or_reads(
     assert not calls and not model.calls
 
 
+def test_boilerplate_license_clauses_omitted_without_bounds_gap_and_model_failure_retries_docs():
+    zlib_header = (
+        "/* Copyright (c) 2012 Marcus Geelnard\n"
+        " * This software is provided 'as-is', without any express or implied warranty.\n"
+        " * In no event will the authors be held liable for any damages arising from the use of this software.\n"
+        " * Permission is granted to anyone to use this software for any purpose,\n"
+        " * including commercial applications, and to alter it and redistribute it\n"
+        " * freely, subject to the following restrictions:\n"
+        " * 1. The origin of this software must not be misrepresented; you must not\n"
+        " *    claim that you wrote the original software.\n"
+        " * 2. Altered source versions must be plainly marked as such, and must not be\n"
+        " *    misrepresented as being the original software.\n"
+        " * 3. This notice may not be removed or altered from any source distribution.\n"
+        " */\n"
+        "#define FOO_VERSION_MAJOR 1\n"
+        "#define FOO_VERSION_MINOR 2\n"
+    )
+    seen_metadata_payloads = []
+
+    def propose_ok(stage, payload):
+        if stage == "plan":
+            return {
+                "schema": PLAN_SCHEMA,
+                "candidate_id": payload["candidate_id"],
+                "files": payload["available_files"],
+                "version_patterns": [],
+            }
+        seen_metadata_payloads.append(payload)
+        return {
+            "schema": METADATA_SCHEMA,
+            "candidate_id": payload["candidate_id"],
+            "claims": [
+                {
+                    "field": "supplier",
+                    "value": "Marcus Geelnard",
+                    "citations": [
+                        {
+                            "path": "vendor/foo/foo.h",
+                            "start_line": 1,
+                            "end_line": 1,
+                            "quote": "/* Copyright (c) 2012 Marcus Geelnard\n",
+                        }
+                    ],
+                },
+                # Attempting to span omitted boilerplate lines 2..11 is rejected:
+                {
+                    "field": "license_declared",
+                    "value": "Zlib",
+                    "citations": [
+                        {
+                            "path": "vendor/foo/foo.h",
+                            "start_line": 1,
+                            "end_line": 3,
+                            "quote": (
+                                "/* Copyright (c) 2012 Marcus Geelnard\n"
+                                " * This software is provided 'as-is', without any express or implied warranty.\n"
+                                " * In no event will the authors be held liable for any damages arising from the use of this software.\n"
+                            ),
+                        }
+                    ],
+                },
+            ],
+        }
+
+    result, candidate, _ = run({"vendor/foo/foo.h": zlib_header}, propose_ok)
+    shown_numbers = [row["line"] for row in seen_metadata_payloads[0]["files"][0]["lines"]]
+    assert 1 in shown_numbers and 13 in shown_numbers and 14 in shown_numbers
+    assert set(range(2, 12)).isdisjoint(shown_numbers)
+    assert "bounds" not in kinds(result)
+    assert candidate["release"] == {
+        "value": "1.2",
+        "status": "corroborated",
+        "evidence_ids": candidate["release"]["evidence_ids"],
+        "alternatives": [],
+    }
+    assert candidate["metadata"]["sbom_claims"]["supplier"]["evidence_ids"]
+    assert candidate["metadata"]["sbom_claims"]["license_declared"]["evidence_ids"] == []
+
+    # Mixed [README, foo.h] where first metadata request raises model_failure (e.g. HTTP 422):
+    metadata_attempts = []
+
+    def propose_422_then_ok(stage, payload):
+        if stage == "plan":
+            return {
+                "schema": PLAN_SCHEMA,
+                "candidate_id": payload["candidate_id"],
+                "files": payload["available_files"],
+                "version_patterns": [],
+            }
+        metadata_attempts.append([f["path"] for f in payload["files"]])
+        if len(metadata_attempts) == 1:
+            raise NativeInferenceError("model_failure", "422 Unprocessable Content")
+        return {
+            "schema": METADATA_SCHEMA,
+            "candidate_id": payload["candidate_id"],
+            "claims": [
+                {
+                    "field": "upstream",
+                    "value": "https://github.com/example/foo",
+                    "citations": [citation(payload, path="vendor/foo/README")],
+                }
+            ],
+        }
+
+    _, retry_candidate, _ = run(
+        {
+            "vendor/foo/README": "Name: foo\nRepository: https://github.com/example/foo\n",
+            "vendor/foo/foo.h": '#define FOO_VERSION "1.2.3"\n',
+        },
+        propose_422_then_ok,
+    )
+    assert metadata_attempts == [["vendor/foo/README", "vendor/foo/foo.h"], ["vendor/foo/README"]]
+    assert retry_candidate["upstream"]["value"] == "https://github.com/example/foo"
+    assert retry_candidate["upstream"]["status"] == "corroborated"
+
+
+
 @pytest.mark.parametrize("text", [
     '/* Example only:\n#define FOO_VERSION "1.2.3"\n*/\n',
     '// not a physical newline:\u2028#define FOO_VERSION "1.2.3"\n',

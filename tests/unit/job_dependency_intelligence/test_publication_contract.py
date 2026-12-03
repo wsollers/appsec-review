@@ -136,6 +136,40 @@ def test_optional_scopes_and_partial_build_allow_catalog_discovery(tmp_path):
     assert discovery["terminal_status"] == "COMPLETED_WITH_GAPS"
 
 
+def test_admitted_optional_cpp_compiled_analysis_recorded_in_upstream_handoffs(tmp_path):
+    ctx = _context(tmp_path / "unadmitted")
+    _framework(ctx.run_root, "job_cpp_compiled_analysis", {}, [], attempt="attempt_0001")
+    cpp_sha = accepted_upstream(ctx.run_root, "job_cpp_compiled_analysis").sha256
+
+    # Unadmitted optional handoff on disk is NOT recorded in upstream_handoffs:
+    job = build_job()
+    with _owner_scope(ctx), input_read_scope(ctx) as unadmitted_reads:
+        unadmitted_loaded = job.units[0].handler(_unit(ctx, "inputs.load_accepted", {}))
+    assert "job_cpp_compiled_analysis" not in unadmitted_loaded["upstream_handoffs"]
+    assert "job_cpp_compiled_analysis" not in {
+        row["producer"] for row in unadmitted_reads.document()["reads"] if row["output_kind"] == "handoff"
+    }
+
+    # Admitted optional handoff IS recorded in upstream_handoffs and observed:
+    pinned_base = _context(tmp_path / "admitted")
+    _framework(pinned_base.run_root, "job_cpp_compiled_analysis", {}, [], attempt="attempt_0001")
+    pinned_cpp_sha = accepted_upstream(pinned_base.run_root, "job_cpp_compiled_analysis").sha256
+    pinned_ctx = replace(
+        pinned_base,
+        upstream_handoffs={**pinned_base.upstream_handoffs, "job_cpp_compiled_analysis": pinned_cpp_sha},
+    )
+    with _owner_scope(pinned_ctx), input_read_scope(pinned_ctx) as admitted_reads:
+        admitted_loaded = job.units[0].handler(_unit(pinned_ctx, "inputs.load_accepted", {}))
+    assert admitted_loaded["upstream_handoffs"]["job_cpp_compiled_analysis"] == pinned_cpp_sha
+    assert set(admitted_loaded["upstream_handoffs"]) == {*_REQUIRED, "job_cpp_compiled_analysis"}
+    admitted_envelopes = {
+        row["producer"]: row
+        for row in admitted_reads.document()["reads"]
+        if row["output_kind"] == "handoff"
+    }
+    assert admitted_envelopes["job_cpp_compiled_analysis"]["handoff_sha256"] == pinned_cpp_sha
+
+
 def _snapshot(tmp_path, *, matching=True, summary="first"):
     database = tmp_path / "osv.sqlite"
     _build_osv_sqlite(database, [{

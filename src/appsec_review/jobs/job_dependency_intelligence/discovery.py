@@ -74,6 +74,25 @@ _TUPLE_PARTS = {"MAJOR": "MAJOR", "MINOR": "MINOR", "PATCH": "PATCH", "RELEASE":
 _TUPLE_ALIAS = re.compile(r"(\w+)_VERSION_MAJOR\s*\.\s*\1_VERSION_MINOR\s*\.\s*\1_VERSION_(?:PATCH|RELEASE|MICRO)")
 # The only version-macro prefixes allowed to spell a component name differently (kept tiny).
 _MACRO_PREFIX_ALIASES = {"bz": "bzip2"}
+_NON_COMPONENT_VERSION_PREFIXES = frozenset({
+    "next_stable", "prev_stable", "previous_stable", "current_stable", "latest_stable",
+})
+_INTERNAL_BUILD_DIR_PARTS = frozenset({
+    "CMakeFiles", ".cmake", "meson-private", "meson-info", "meson-logs",
+    ".deps", ".libs", "autom4te.cache",
+})
+
+
+def _is_internal_build_path(path: str) -> bool:
+    if _vendor_root(path) or _vendor_root(path + "/_"):
+        return False
+    return any(
+        part in _INTERNAL_BUILD_DIR_PARTS
+        or part.endswith(".p")
+        or part.startswith(".appsec-review-build-scratch")
+        for part in PurePosixPath(path).parts
+        if part != "."
+    )
 
 
 def _relative(value: object, *, dot: bool = False) -> str:
@@ -187,7 +206,9 @@ def _macro_subject(macro: str) -> str | None:
     if macro in _KNOWN:
         return _KNOWN[macro]
     match = re.fullmatch(r"(.+?)_VERSION(?:_(?:MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?)?", macro)
-    return _prefix_name(match[1]) if match else None
+    if not match or match[1].casefold() in _NON_COMPONENT_VERSION_PREFIXES:
+        return None
+    return _prefix_name(match[1])
 
 
 def _option_prefix(value: str, option: str, *, msvc: bool) -> bool:
@@ -274,7 +295,11 @@ class _Discovery:
         self.impl_roots: set[tuple[str, str, str]] = set()
         self.build_subdirs: set[tuple[str, str, str]] = set()
         self.native_code_roots: set[tuple[str, str, str]] = set()
+        self.seen_path_hints: set[tuple[str, str, str, str, bytes]] = set()
+        self.command_build_dirs: set[tuple[str, str, str]] = set()
         for (domain, root_id, path) in (accepted_files or ()):
+            if _is_internal_build_path(path):
+                continue
             prefixes = _path_prefixes(path)
             if domain == "target" and root_id == "target":
                 self.target_prefixes.update(prefixes)
@@ -500,17 +525,49 @@ class _Discovery:
                 if not path:
                     self.gap("unsupported_metadata", command_root, "path flag has no argument")
                 else:
-                    evidence = self.structured(row, "path_hint", path, suffix)
+                    raw_cmd_dir = row.get("directory", ".")
+                    cmd_dir_mapped = (
+                        self.mapped_path(row, ".")
+                        if isinstance(raw_cmd_dir, str) and raw_cmd_dir != "."
+                        else None
+                    )
+                    cmd_dir: str | None = None
+                    if cmd_dir_mapped is not None:
+                        c_domain, c_root_id, c_dir = cmd_dir_mapped
+                        cmd_dir = c_dir
+                        if (
+                            c_dir != "."
+                            and not _vendor_root(c_dir + "/_")
+                            and "_deps" not in PurePosixPath(c_dir).parts
+                            and (c_domain, c_root_id, c_dir) not in self.build_subdirs
+                            and ("target", "target", c_dir) not in self.build_subdirs
+                            and (not self.target_prefixes or c_dir not in self.target_prefixes)
+                        ):
+                            self.command_build_dirs.add((c_domain, c_root_id, c_dir))
                     mapped = self.mapped_path(row, path)
-                    if mapped and evidence:
+                    if mapped:
                         domain, root_id, root = mapped
                         root = _vendor_root(root + "/_") or root
+                        if _is_internal_build_path(root) or self._is_out_of_tree_build_root(
+                            domain, root_id, root, cmd_dir=cmd_dir
+                        ):
+                            index += 1
+                            continue
                         self.explicit_roots[domain, root_id].add(root)
                         name = PurePosixPath(root).name
                         if name != ".":
-                            self.fact(domain=domain, root_id=root_id, root=root, name=name,
-                                      role="path", evidence_id=evidence,
-                                      observation={"kind": "path_hint", "value": path, **context})
+                            hint_key = (domain, root_id, root, path, canonical_json(context))
+                            if hint_key not in self.seen_path_hints:
+                                evidence = self.structured(row, "path_hint", path, suffix)
+                                if evidence:
+                                    self.seen_path_hints.add(hint_key)
+                                    self.fact(domain=domain, root_id=root_id, root=root, name=name,
+                                              role="path", evidence_id=evidence,
+                                              observation={"kind": "path_hint", "value": path, **context})
+                        else:
+                            self.structured(row, "path_hint", path, suffix)
+                    else:
+                        self.structured(row, "path_hint", path, suffix)
                 index += 1
                 continue
             names: list[tuple[str, str, str]] = []
@@ -645,11 +702,50 @@ class _Discovery:
             and (domain, root_id, root) not in self.native_code_roots
         )
 
+    def _is_out_of_tree_build_root(
+        self, domain: str, root_id: str, root: str, *, cmd_dir: str | None = None,
+    ) -> bool:
+        if (
+            not self.has_catalog
+            or root == "."
+            or root.startswith("@command/")
+            or _vendor_root(root + "/_")
+            or "_deps" in PurePosixPath(root).parts
+        ):
+            return False
+        if (domain, root_id) not in self.project_roots and ("target", "target") not in self.project_roots:
+            return False
+        if (domain, root_id, root) in self.build_subdirs or ("target", "target", root) in self.build_subdirs:
+            return False
+        if self.target_prefixes and root in self.target_prefixes:
+            return False
+        if cmd_dir is not None and (root == cmd_dir or root.startswith(f"{cmd_dir}/")):
+            return True
+        if any(
+            root == bdir or root.startswith(f"{bdir}/")
+            for (d, r, bdir) in self.command_build_dirs
+            if d == domain and r == root_id
+        ):
+            return True
+        parts = PurePosixPath(root).parts
+        return (
+            domain == "workspace"
+            and bool(self.target_prefixes)
+            and bool(parts)
+            and parts[0] not in self.target_prefixes
+            and parts[0].casefold() in {"build", "_build", "builddir", "out"}
+        )
+
     def _skip_eligible_file(self, file: NativeFile) -> bool:
+        if _is_internal_build_path(file["path"]):
+            return True
+        file_root = self.file_root(file)
+        if self._is_out_of_tree_build_root(file["domain"], file["root_id"], file_root):
+            return True
         name = PurePosixPath(file["path"]).name.casefold()
         if PurePosixPath(name).suffix in _HEADERS or name.endswith((".pc", "config.cmake", "-config.cmake")):
             return False
-        return self._is_first_party_document(file, self.file_root(file))
+        return self._is_first_party_document(file, file_root)
 
     def _is_first_party_module_root(
         self, domain: str, root_id: str, root: str, facts: Sequence[Mapping[str, Any]],
@@ -658,13 +754,27 @@ class _Discovery:
             return False
         if any(fact["role"] not in {"path", "license"} for fact in facts):
             return False
-        if (domain, root_id, root) not in self.impl_roots:
-            return False
-        if (domain, root_id, root) in self.build_subdirs:
+        in_project = (domain, root_id) in self.project_roots or ("target", "target") in self.project_roots
+        if (
+            (domain, root_id, root) in self.build_subdirs
+            or ("target", "target", root) in self.build_subdirs
+        ) and ((domain, root_id, root) in self.impl_roots or in_project):
             return True
         parts = PurePosixPath(root).parts
+        if (
+            in_project
+            and len(parts) >= 2
+            and parts[-1].casefold() in {"include", "includes", "headers"}
+            and (
+                (domain, root_id, "/".join(parts[:-1])) in (self.impl_roots | self.build_subdirs)
+                or ("target", "target", "/".join(parts[:-1])) in (self.impl_roots | self.build_subdirs)
+            )
+        ):
+            return True
+        if (domain, root_id, root) not in self.impl_roots:
+            return False
         return (
-            (domain, root_id) in self.project_roots
+            in_project
             and bool(parts)
             and parts[0].casefold() in _FIRST_PARTY_TOP_DIRS
             and parts[-1].casefold() in _FIRST_PARTY_LEAF_DIRS
@@ -772,6 +882,12 @@ class _Discovery:
                 continue
             macro, raw = match.groups()
             if macro not in _KNOWN and not re.search(r"(?:^|_)VERSION(?:_|$)", macro):
+                continue
+            generic_prefix = re.fullmatch(
+                r"(.+?)_VERSION(?:_(?:STRING|STR|NUMBER|MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?)?",
+                macro,
+            )
+            if generic_prefix and generic_prefix[1].casefold() in _NON_COMPONENT_VERSION_PREFIXES:
                 continue
             raw = raw.strip()
             subject = _macro_subject(macro)
@@ -1066,11 +1182,27 @@ class _Discovery:
                                and fact["role"] not in {"path", "link", "artifact"})]
                 supporting = [fact for fact in self.support if fact["domain"] == domain
                               and fact["root_id"] == root_id and fact["root"] == root]
-                evidence_ids = sorted({fact["evidence_id"] for fact in [*related, *supporting]})
-                if len(evidence_ids) > self.bounds.evidence_per_candidate:
+                conflict_eids = self.conflict_evidence[domain, root_id, root]
+                eid_tier: dict[str, int] = {}
+                for fact in [*related, *supporting]:
+                    eid = fact["evidence_id"]
+                    if eid in conflict_eids or fact.get("field") in {"release", "upstream"}:
+                        tier = 0
+                    elif fact.get("role") not in {None, "path", "link", "artifact"}:
+                        tier = 1
+                    elif fact.get("role") in {"link", "artifact"}:
+                        tier = 2
+                    elif fact not in related:
+                        tier = 3
+                    else:
+                        tier = 4
+                    if eid not in eid_tier or tier < eid_tier[eid]:
+                        eid_tier[eid] = tier
+                ranked_eids = sorted(eid_tier, key=lambda eid: (eid_tier[eid], eid))
+                if len(ranked_eids) > self.bounds.evidence_per_candidate:
                     self.omit("evidence_per_candidate", root,
-                              len(evidence_ids) - self.bounds.evidence_per_candidate)
-                evidence_ids = evidence_ids[:self.bounds.evidence_per_candidate]
+                              len(ranked_eids) - self.bounds.evidence_per_candidate)
+                evidence_ids = sorted(ranked_eids[:self.bounds.evidence_per_candidate])
                 complete_related = related
                 related = [fact for fact in related if fact["evidence_id"] in evidence_ids]
                 if not related:

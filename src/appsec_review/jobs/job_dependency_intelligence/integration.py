@@ -118,15 +118,24 @@ def _normalize_workspace_rel(value: Any) -> str | None:
     return "/".join(parts)
 
 
+_INTERNAL_BUILD_DIR_PARTS = frozenset({
+    "CMakeFiles", ".cmake", "meson-private", "meson-info", "meson-logs",
+    ".deps", ".libs", "autom4te.cache",
+})
+
+
+def _is_internal_build_dir_part(part: str) -> bool:
+    return (
+        part in _INTERNAL_BUILD_DIR_PARTS
+        or part.endswith(".p")
+        or part.startswith(".appsec-review-build-scratch")
+    )
+
+
 def _is_internal_build_metadata(path: str) -> bool:
     pure = PurePosixPath(path)
     return (
-        any(
-            part in {"CMakeFiles", ".cmake", "meson-private", "meson-info", "meson-logs",
-                     ".deps", ".libs", "autom4te.cache"}
-            or part.endswith(".p")
-            for part in pure.parts[:-1]
-        )
+        any(_is_internal_build_dir_part(part) for part in pure.parts)
         or pure.name in {
             "CMakeCache.txt", "compile_commands.json", "build.ninja", ".ninja_deps", ".ninja_log",
             "config.log", "config.status", "libtool",
@@ -145,7 +154,10 @@ def _is_cmake_or_capability_probe(directory: str, argv: Sequence[Any]) -> bool:
             return True
         normalized = token.replace("\\", "/")
         parts = [part for part in normalized.split("/") if part and part != "."]
-        if any(part in _CMAKE_PROBE_PARTS for part in parts):
+        if any(
+            part in _CMAKE_PROBE_PARTS or part.startswith(".appsec-review-build-scratch")
+            for part in parts
+        ):
             return True
         if "CMakeFiles" in parts and any(
             part.startswith(_CMAKE_PROBE_PREFIXES) or "TryCompile" in part for part in parts

@@ -156,6 +156,16 @@ def _accepted_job(run_root: Path, job_id: str) -> tuple[dict[str, Any], str]:
     return dict(accepted.handoff), accepted.sha256
 
 
+def _optional_accepted_sha(
+    run_root: Path, admitted_pins: Mapping[str, str], job_id: str,
+) -> str | None:
+    from appsec_review.runtime.consume import accepted_upstream
+    if admitted_pins and job_id not in admitted_pins:
+        return None
+    accepted = accepted_upstream(run_root, job_id, required=False)
+    return accepted.sha256 if accepted is not None else None
+
+
 def _target_dependencies(run_root: Path) -> tuple[list[dict[str, Any]], str]:
     handoff, sha = _accepted_job(run_root, "job_target_catalog")
     published = handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
@@ -321,12 +331,20 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             raise ValueError("dependency-intelligence target differs from accepted language builds")
         receipts = [dict(item) for item in language.get("receipts", ())]
         native_inputs = collect_inputs(unit, receipts)
+        upstream_handoffs = {
+            "job_target_catalog": catalog_sha,
+            "job_language_build": language["language_build_handoff_sha256"],
+            "job_artifact_indexing": artifact_sha,
+            "job_evidence_collection": evidence_sha,
+        }
+        cpp_compiled_sha = _optional_accepted_sha(
+            unit.job.run_root, unit.job.upstream_handoffs, "job_cpp_compiled_analysis"
+        )
+        if cpp_compiled_sha is not None:
+            upstream_handoffs["job_cpp_compiled_analysis"] = cpp_compiled_sha
         return {**native_inputs, "declared": declared, "packages": packages,
                 "receipts": receipts,
-                "upstream_handoffs": {"job_target_catalog": catalog_sha,
-                                      "job_language_build": language["language_build_handoff_sha256"],
-                                      "job_artifact_indexing": artifact_sha,
-                                      "job_evidence_collection": evidence_sha},
+                "upstream_handoffs": upstream_handoffs,
                 "gaps": list(language.get("gaps", ())), "terminal_status": "SUCCEEDED"}
 
     def detect(unit: UnitContext) -> Mapping[str, Any]:
