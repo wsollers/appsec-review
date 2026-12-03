@@ -611,7 +611,12 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
         accepted = _accepted_artifacts(unit.job.run_root)
         if accepted["source_fingerprint"] != unit.job.source_fingerprint:
             raise FrameworkIntegrityError("artifact-security target snapshot differs from language-build")
-        return {**accepted, "artifact_count": len(accepted["artifacts"]), "terminal_status": "SUCCEEDED"}
+        load_gaps = list(dict.fromkeys([
+            *accepted["producer_gaps"],
+            *(gap for artifact in accepted["artifacts"] if (gap := delivery_gap(artifact))),
+        ]))
+        return {**accepted, "artifact_count": len(accepted["artifacts"]), "gaps": load_gaps,
+                "terminal_status": "COMPLETED_WITH_GAPS" if load_gaps else "SUCCEEDED"}
 
     def analyze(capability: str):
         def handler(unit: UnitContext) -> Mapping[str, Any]:

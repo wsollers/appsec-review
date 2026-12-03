@@ -1152,3 +1152,101 @@ def test_cve_bin_tool_accepted_exit_requires_native_report(
         captured_stdout, captured_stderr = scan["raw_artifacts"]
         assert (run_root / captured_stdout["path"]).read_bytes() == stdout
         assert (run_root / captured_stderr["path"]).read_bytes() == stderr
+
+
+def test_load_accepted_artifacts_declares_upstream_gaps_once_across_parallel_analyzers(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Upstream producer_gaps declared on load.accepted_artifacts are not multiplied across analyze.* units."""
+    from appsec_review.runtime.handoff import build_outcomes
+    from appsec_review.storage.validation import validation_scope
+
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    fp = "a" * 64
+    art_shard = run_root / "data/indices/artifacts/s.sqlite"
+    art_sha = IndexBuilder(art_shard, name="artifacts", fingerprint="b" * 64, target_snapshot=fp, shard_id="s").build()
+    art_idx = IndexIdentity(
+        "artifacts", INDEX_SCHEMA, art_sha, "b" * 64, art_shard.relative_to(run_root).as_posix(), {"job": "j"}, (), "s",
+    )
+    art_manifest = run_root / "data/indices/manifests/art.json"
+    write_manifest(art_manifest, run_id=run_root.name, target_snapshot=fp, target_root=run_root, indexes=[art_idx])
+    art_manifest_ref = {"path": art_manifest.relative_to(run_root).as_posix(), "sha256": file_sha256(art_manifest)}
+
+    elf_row = _seed_artifact(run_root, "data/build/u/unknown.elf")
+    elf_unknown_delivery = {
+        **elf_row,
+        "canonical_identity": canonical_artifact_identity(fp, "u1", elf_row).value,
+    }
+    expected_delivery_gap = security.delivery_gap(elf_unknown_delivery)
+    assert expected_delivery_gap is not None
+    upstream_gaps = [
+        "build-unit-a: missing native binary output",
+        "build-unit-b: archive member limit reached",
+    ]
+    monkeypatch.setattr(
+        security,
+        "_accepted_artifacts",
+        lambda _root: {
+            "source_fingerprint": fp,
+            "language_build_handoff_sha256": "b" * 64,
+            "artifact_index": art_manifest_ref,
+            "artifacts": [elf_unknown_delivery],
+            "producer_gaps": [*upstream_gaps, upstream_gaps[0]],
+        },
+    )
+
+    job = build_job()
+    outputs: dict[str, dict] = {}
+    attempt_root = run_root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001"
+    for unit in job.units:
+        ctx, _ = _unit_context(
+            run_root,
+            unit_id=unit.unit_id,
+            source_fingerprint=fp,
+            declared_releases=False,
+            outputs=outputs,
+        )
+        with publication_scope_for_owner(SharedArtifacts.for_job(ctx.job)):
+            result = dict(unit.handler(ctx))
+        outputs[unit.unit_id] = result
+        step, task = unit.unit_id.split(".")
+        task_dir = attempt_root / "steps" / step / "tasks" / task
+        atomic_json(task_dir / "result.json", result)
+        atomic_json(
+            task_dir / "status.json",
+            {
+                "unit_id": unit.unit_id,
+                "step_id": step,
+                "task_id": task,
+                "status": "SUCCEEDED",
+                "result_sha256": file_sha256(task_dir / "result.json"),
+            },
+        )
+
+    expected_load_gaps = [*upstream_gaps, expected_delivery_gap]
+    assert outputs["load.accepted_artifacts"]["gaps"] == expected_load_gaps
+    assert outputs["load.accepted_artifacts"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert sum(expected_delivery_gap in outputs[f"analyze.{cap}"]["gaps"] for cap in security.CAPABILITIES) == len(
+        security.CAPABILITIES
+    )
+    assert set(expected_load_gaps) <= set(outputs["acceptance.publish_handoff"]["gaps"])
+
+    with validation_scope(run_root):
+        outcomes = build_outcomes(
+            run_root,
+            run_id=run_root.name,
+            job_id="job_artifact_security_analysis",
+            attempt_id="attempt_0001",
+            target_snapshot=fp,
+            unit_ids=[u.unit_id for u in job.units],
+            unit_dependencies={u.unit_id: list(u.dependencies) for u in job.units},
+        )
+    delivery_records = [gap for gap in outcomes["gaps"] if gap["reason"] == expected_delivery_gap]
+    assert [(gap["unit_id"], gap["reason"]) for gap in delivery_records] == [
+        ("load.accepted_artifacts", expected_delivery_gap)
+    ]
+    upstream_records = [gap for gap in outcomes["gaps"] if gap["reason"] in upstream_gaps]
+    assert sorted((gap["unit_id"], gap["reason"]) for gap in upstream_records) == sorted(
+        ("load.accepted_artifacts", reason) for reason in upstream_gaps
+    )
