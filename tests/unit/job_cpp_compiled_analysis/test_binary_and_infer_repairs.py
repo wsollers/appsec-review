@@ -131,13 +131,14 @@ def test_binary_index_rejects_missing_or_failed_tool_receipts_fail_closed(tmp_pa
     assert any("nm failed with exit 1" in gap for gap in result["gaps"])
 
 
-def test_binary_index_emits_truncation_gap_at_exact_10000_symbols(tmp_path: Path) -> None:
+def test_binary_index_emits_truncation_gap_at_symbol_limit_and_allows_10000_symbols(tmp_path: Path) -> None:
     run_root, unit, case_root = _binary_unit(tmp_path)
     build_dir = case_root / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
     obj = build_dir / "huge.o"
     obj.write_bytes(b"\x7fELFhuge")
 
+    # 10,000 symbols (like libfc_server.a) must succeed cleanly without truncation under the 250,000 cap.
     records_path = case_root / "analysis" / "binary" / "records.json"
     records_path.parent.mkdir(parents=True, exist_ok=True)
     records_path.write_text(json.dumps([{
@@ -158,10 +159,23 @@ def test_binary_index_emits_truncation_gap_at_exact_10000_symbols(tmp_path: Path
         "image_id": "sha256:" + "d" * 64,
         "exit_code": 0,
     }
-    result = cpp_job._binary_index(unit, "case-1", catalog, execution)
-    assert result["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert result["symbol_count"] == 10000
-    assert any("symbols truncated at 10000" in gap for gap in result["gaps"])
+    clean_result = cpp_job._binary_index(unit, "case-1", catalog, execution)
+    assert clean_result["terminal_status"] == "SUCCEEDED"
+    assert clean_result["symbol_count"] == 10000
+    assert clean_result["gaps"] == []
+
+    # Reaching BINARY_SYMBOL_LIMIT (or nm output_truncated=True) emits an explicit truncation gap.
+    records_path.write_text(json.dumps([{
+        "path": "build/huge.o",
+        "sha256": file_sha256(obj),
+        "kind": "object",
+        "symbols": [f"0000000000000000 T sym_{i}" for i in range(12)],
+        "metadata": "ELF Header:\n",
+        "tools": _ok_tools(nm_truncated=True),
+    }]), encoding="utf-8")
+    trunc_result = cpp_job._binary_index(unit, "case-1", catalog, execution)
+    assert trunc_result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert any("nm output truncated" in gap for gap in trunc_result["gaps"])
 
 
 def test_binary_index_filters_cmakefiles_bookkeeping_before_4096_cap(tmp_path: Path) -> None:

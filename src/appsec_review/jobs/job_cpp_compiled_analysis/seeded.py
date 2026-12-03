@@ -40,7 +40,7 @@ from appsec_review.storage import canonical_json, tool_input_json
 from .clang_cfg import NO_BLOCK_LINES_GAP, SourceCfg, parse_cfgs
 from .llvm_ir import IrFunction
 
-SEEDED_IMPL = "cpp-seeded-compiled/6"
+SEEDED_IMPL = "cpp-seeded-compiled/7"
 MAX_IR_BYTES = 64 * 1024 * 1024
 MAX_CFG_BYTES = 16 * 1024 * 1024
 REPLAY = {"ir": "replay-ir.json", "ast": "replay-ast.json", "cfg": "replay-cfg.json"}
@@ -62,7 +62,14 @@ def settings_of(unit: UnitContext) -> SeededSettings:
 def plan_for(unit: UnitContext, catalogs: Mapping[str, Mapping[str, Any]],
              settings: SeededSettings) -> seeding.SeedPlan:
     """Seeds of every buildable project in one pass over the accepted observation shards."""
-    scopes = [seeding.project_scope(case_id, value["mapping"]) for case_id, value in sorted(catalogs.items())]
+    scopes = [
+        seeding.project_scope(
+            case_id,
+            value["mapping"],
+            compiled_sources={str(cmd["target_path"]) for cmd in value.get("compile_commands", ())},
+        )
+        for case_id, value in sorted(catalogs.items())
+    ]
     return seeding.seed_plan(unit.job, scopes, settings)
 
 
@@ -158,12 +165,16 @@ def _tail(name: str) -> str:
     return name.rsplit("::", 1)[-1]
 
 
+def _is_build_relative(path: str) -> bool:
+    return bool(path) and (path == "build" or path.startswith("build/"))
+
+
 def _source_cfgs(unit: UnitContext, case_id: str, root: Path, subset: Sequence[Mapping[str, Any]],
                  settings: SeededSettings, executor_factory: Any, gaps: list[str]
                  ) -> tuple[dict[int, list[SourceCfg]], Mapping[str, Any] | None, Mapping[str, Any] | None]:
     """Replay the selected units for ``debug.DumpCFG`` text: (cfgs per unit position, replay and run artifacts).
 
-    Any failure is a named gap and an empty result; the IR flow graph is published either way.
+    Any failure is a named gap; completed translation units are salvaged on timeout/OOM when available.
     """
     base = _base()
     shutil.rmtree(root / "analysis" / "cfg", ignore_errors=True)
@@ -171,16 +182,26 @@ def _source_cfgs(unit: UnitContext, case_id: str, root: Path, subset: Sequence[M
     execution = base._run_tool(unit, case_id, ("cfg",), executor_factory, label="cfg")
     found: dict[int, list[SourceCfg]] = {}
     if execution["timed_out"] or execution["oom_killed"]:
-        gaps.append(f"source_cfg_unavailable: {case_id} cfg replay "
-                    f"{'timed out' if execution['timed_out'] else 'ran out of memory'}")
-        return found, replay, execution
-    failures = base.replay_failures(root, "cfg", subset)
-    if failures is None:
-        gaps.append(f"source_cfg_unavailable: {case_id} cfg replay receipt unusable (exit {execution['exit_code']})")
-        return found, replay, execution
-    if execution["exit_code"] not in (0, 2) or (execution["exit_code"] != 0 and not failures):
-        gaps.append(f"source_cfg_unavailable: {case_id} cfg replay failed with exit {execution['exit_code']}")
-        return found, replay, execution
+        reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
+        salvaged = base.replay_failures(root, "cfg", subset, allow_partial=True)
+        if salvaged is not None and len(salvaged) < len(subset):
+            completed = len(subset) - len(salvaged)
+            gaps.append(
+                f"source_cfg_unavailable: {case_id} cfg replay {reason_word} after completing "
+                f"{completed} of {len(subset)} translation unit(s)"
+            )
+            failures: dict[int, str] | None = salvaged
+        else:
+            gaps.append(f"source_cfg_unavailable: {case_id} cfg replay {reason_word}")
+            return found, replay, execution
+    else:
+        failures = base.replay_failures(root, "cfg", subset)
+        if failures is None:
+            gaps.append(f"source_cfg_unavailable: {case_id} cfg replay receipt unusable (exit {execution['exit_code']})")
+            return found, replay, execution
+        if execution["exit_code"] not in (0, 2) or (execution["exit_code"] != 0 and not failures):
+            gaps.append(f"source_cfg_unavailable: {case_id} cfg replay failed with exit {execution['exit_code']}")
+            return found, replay, execution
     for position, command in enumerate(subset):
         if position in failures:
             gaps.append("source_cfg_unavailable: " + failures[position])
@@ -262,12 +283,25 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
                          "seeded IR execution failed", action="cpp.ir")
     tool_gap = None if execution["exit_code"] == 0 else f"{case_id} ir failed with exit {execution['exit_code']}"
     failures: dict[int, str] | None = None
+    partial_timeout = False
     if not execution["timed_out"] and not execution["oom_killed"]:
         failures = base.replay_failures(root, "ir", subset)
         if execution["exit_code"] == 2 and failures:
             tool_gap = None
         elif tool_gap and failures:
             tool_gap += "; " + "; ".join(list(failures.values())[:5])
+    else:
+        reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
+        tool_gap = f"{case_id} ir {reason_word}"
+        salvaged = base.replay_failures(root, "ir", subset, allow_partial=True)
+        if salvaged is not None and len(salvaged) < len(subset):
+            failures = salvaged
+            partial_timeout = True
+            tool_gap = None
+            gaps.append(
+                f"{case_id} ir {reason_word} after completing "
+                f"{len(subset) - len(salvaged)} of {len(subset)} translation unit(s)"
+            )
     if failures is None and tool_gap is None:
         safety.fail("seeded IR omitted its replay outcomes", action="cpp.ir")
         tool_gap = f"{case_id} ir replay receipt unusable"
@@ -356,9 +390,17 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
                          depth=settings.depth, function_limit=settings.function_limit, observed=defs)
     members = walked.distance
     gaps.extend(gap for gap in walked.gaps if gap not in gaps)
-    cfg_gaps: list[str] = []
-    cfgs, cfg_replay, cfg_execution = _source_cfgs(unit, case_id, root, subset, settings, executor_factory, cfg_gaps)
     selected_defs = {key: defs[key] for key in walked.functions if key in defs}
+    cfg_positions = sorted({pos for pos, _ in selected_defs.values()})
+    cfg_gaps: list[str] = []
+    if cfg_positions:
+        cfg_subset = [subset[pos] for pos in cfg_positions]
+        raw_cfgs, cfg_replay, cfg_execution = _source_cfgs(
+            unit, case_id, root, cfg_subset, settings, executor_factory, cfg_gaps
+        )
+        cfgs = {cfg_positions[idx]: rows for idx, rows in raw_cfgs.items()}
+    else:
+        cfgs, cfg_replay, cfg_execution = {}, None, None
     source_cfg, cfg_ambiguous, cfg_missing = _match_cfgs(
         local, {(pos, fn.linkage_name) for pos, fn in selected_defs.values()}, cfgs)
     if cfg_execution is not None:
@@ -395,13 +437,15 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
     entity_ids: dict[str, str] = {}
     for name, (pos, fn) in selected_defs.items():
         target_path = _function_path(mapping["root"], fn)
-        if target_path is None or not (target / target_path).is_file():
+        location = locations[(pos, fn.linkage_name)]
+        if _is_build_relative(fn.path) and location is None:
+            pass
+        elif target_path is None or not (target / target_path).is_file():
             continue
         compile_unit = subset[pos]["compile_unit_id"]
         identity_value = LogicalIdentity.derive(EntityKind.IR_ENTITY, mapping["case_snapshot"],
             {"compile_unit_id": compile_unit, "function": fn.linkage_name,
              "definition_line": fn.start_line})
-        location = locations[(pos, fn.linkage_name)]
         builder.add_entity(EntityRecord(identity_value, f"{pos}:{fn.linkage_name}", fn.name,
             f"define {fn.linkage_name}",
             {"kind": "function", "linkage_name": fn.linkage_name, "internal": fn.internal,
@@ -462,9 +506,10 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
                # project-relative [path, first line, last line] of each neighborhood function: lets a
                # line-located producer (Clang-Tidy, the Static Analyzer) label what is inside it.
                "ranges": {key: [fn.path, fn.start_line, max(fn.end_line, fn.start_line)]
-                          for key, (_, fn) in selected_defs.items() if fn.start_line > 0}}
+                          for key, (_, fn) in selected_defs.items()
+                          if fn.start_line > 0 and not _is_build_relative(fn.path)}}
     return finish(section, builder=builder, path=path, fingerprint=fingerprint, shard=shard,
-                  checkpointable=not failures and not cfg_gaps and not cfg_missing,
+                  checkpointable=not failures and not cfg_gaps and not cfg_missing and not partial_timeout,
                   extras={"entity_count": len(builder.entities), "basic_block_count": blocks,
                           "call_edge_count": edges, "source_cfg_count": len(source_cfg), "handoff": handoff,
                           "handoff_sha256": hashlib.sha256(canonical_json(handoff)).hexdigest()})
@@ -519,12 +564,25 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
                          "seeded AST execution failed", action="cpp.ast")
     tool_gap = None if execution["exit_code"] == 0 else f"{case_id} ast failed with exit {execution['exit_code']}"
     failures: dict[int, str] | None = None
+    partial_timeout = False
     if not execution["timed_out"] and not execution["oom_killed"]:
         failures = base.replay_failures(root, "ast", subset)
         if execution["exit_code"] == 2 and failures:
             tool_gap = None
         elif tool_gap and failures:
             tool_gap += "; " + "; ".join(list(failures.values())[:5])
+    else:
+        reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
+        tool_gap = f"{case_id} ast {reason_word}"
+        salvaged = base.replay_failures(root, "ast", subset, allow_partial=True)
+        if salvaged is not None and len(salvaged) < len(subset):
+            failures = salvaged
+            partial_timeout = True
+            tool_gap = None
+            gaps.append(
+                f"{case_id} ast {reason_word} after completing "
+                f"{len(subset) - len(salvaged)} of {len(subset)} translation unit(s)"
+            )
     if failures is None and tool_gap is None:
         safety.fail("seeded AST omitted its replay outcomes", action="cpp.ast")
         tool_gap = f"{case_id} ast replay receipt unusable"
@@ -588,4 +646,4 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
     return _publish(unit, case_id, "ast", cataloged, builder=builder, path=path, fingerprint=fingerprint,
                     shard=shard, gaps=gaps, section=section, coverage="partial",
                     extras={"entity_count": count},
-                    checkpointable=not failures and record.REASON_RUN_FAILED not in reasons.values())
+                    checkpointable=not failures and not partial_timeout and record.REASON_RUN_FAILED not in reasons.values())

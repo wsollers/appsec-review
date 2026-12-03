@@ -655,7 +655,9 @@ def test_compile_relationship_gap_reaches_branch_and_published_summary(tmp_path)
     unit._store["compiled.projects"] = output
     published = handlers["acceptance.publish_handoff"](unit)
     summary = json.loads((unit.job.run_root / published["artifact"]["path"]).read_text())
-    assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert published["terminal_status"] == "SUCCEEDED"
+    assert published["gaps"] == []
+    assert summary["completion_status"] == "COMPLETED_WITH_GAPS"
     assert any("no exact compile-output" in gap for gap in summary["gaps"])
 
 
@@ -769,7 +771,9 @@ def test_partially_missing_link_inputs_keep_valid_edges_and_publish_the_gap(tmp_
     unit._store["compiled.projects"] = output
     published = handlers["acceptance.publish_handoff"](unit)
     summary = json.loads((unit.job.run_root / published["artifact"]["path"]).read_text())
-    assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert published["terminal_status"] == "SUCCEEDED"
+    assert published["gaps"] == []
+    assert summary["completion_status"] == "COMPLETED_WITH_GAPS"
     assert any("build/missing.o" in gap for gap in summary["gaps"])
 
 
@@ -978,11 +982,14 @@ def test_full_whole_program_pipeline_units_and_publish(tmp_path: Path) -> None:
     assert bin_reused["projects"]["proj-app"]["checkpoint_reused"] is True
 
     pub_out = run_unit("acceptance.publish_handoff")
-    assert pub_out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    # Dispositions carry GAP on non-SUCCEEDED non-checkpointable entries (replaces integration claim #3!)
-    gap_disps = [d for d in pub_out["dispositions"] if d.get("disposition") == "GAP"]
+    pub_summary = json.loads((base.job.run_root / pub_out["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert pub_out["terminal_status"] == "SUCCEEDED"
+    assert pub_out["gaps"] == []
+    assert pub_summary["completion_status"] == "COMPLETED_WITH_GAPS"
+    # Branch dispositions carry GAP on non-SUCCEEDED non-checkpointable entries without re-emitting gaps!
+    gap_disps = [d for d in pub_out["branch_dispositions"] if d.get("disposition") == "GAP"]
     assert gap_disps
-    succ_disps = [d for d in pub_out["dispositions"] if d["terminal_status"] == "SUCCEEDED"]
+    succ_disps = [d for d in pub_out["branch_dispositions"] if d["terminal_status"] == "SUCCEEDED"]
     assert all("disposition" not in d for d in succ_disps)
     # Prior non-cpp shard kept, stale cpp shard replaced!
     published_manifest = json.loads((base.job.run_root / pub_out["index_manifest"]["path"]).read_text(encoding="utf-8"))
@@ -1372,7 +1379,7 @@ def test_infer_bounds_pathological_procedures_and_records_explicit_gaps(
     assert argv[argv.index("--pulse-max-heap") + 1] == str(cpp_job.INFER_PULSE_MAX_HEAP_WORDS)
     assert argv[argv.index("--timeout") + 1] == "60"
     assert argv[argv.index("--compaction-if-heap-greater-equal-to-GB") + 1] == "1"
-    assert "--keep-going" not in argv
+    assert "--keep-going" in argv
     assert req.memory == "4g"
     assert dict(req.environment) == {"OCAMLRUNPARAM": "o=40"}
 

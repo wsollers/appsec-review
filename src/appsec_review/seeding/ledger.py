@@ -553,6 +553,35 @@ def whole_program_section() -> dict[str, Any]:
             "seeds": [], "status_counts": {}, "gaps": []}
 
 
+_CANONICAL_UNRESOLVED_REASONS = (
+    "no_function",
+    "no_translation_unit",
+    "producer_failed",
+    "not_run",
+    "not_applicable",
+)
+
+
+def unresolved_seed_gap(
+    unresolved_count: int,
+    total_count: int,
+    reason_counts: Mapping[str, int] | None = None,
+) -> str:
+    """Summarize why unresolved seeds stayed unresolved without misattributing non-function causes."""
+    active = {str(key): int(val) for key, val in (reason_counts or {}).items() if int(val) > 0}
+    if not active or set(active) == {"no_function"}:
+        return (
+            f"seed_unresolved: {unresolved_count} of {total_count} seed locations lie in no "
+            "function body (file scope, macro or generated code)"
+        )
+    ordered = [
+        *[key for key in _CANONICAL_UNRESOLVED_REASONS if key in active],
+        *sorted(key for key in active if key not in _CANONICAL_UNRESOLVED_REASONS),
+    ]
+    detail = ", ".join(f"{active[key]} {key}" for key in ordered)
+    return f"seed_unresolved: {unresolved_count} of {total_count} seed locations stayed unresolved ({detail})"
+
+
 def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan: SeedPlan,
                    seed_functions: Mapping[str, Any] | None = None,
                    neighborhood: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -590,8 +619,7 @@ def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan
     if scope_seeds.dropped:
         gaps.append(f"seed_limit_exceeded: {scope_seeds.dropped} of {scope_seeds.total} seeds dropped")
     if counts[UNRESOLVED]:
-        gaps.append(f"seed_unresolved: {counts[UNRESOLVED]} of {len(ledger)} seed locations lie in no "
-                    "function body (file scope, macro or generated code)")
+        gaps.append(unresolved_seed_gap(counts[UNRESOLVED], len(ledger)))
     if ledger and not counts[RESOLVED]:
         gaps.append("seeded neighborhood is empty: no seed location resolves to a function definition")
     gaps.extend(plan.shared_gaps())

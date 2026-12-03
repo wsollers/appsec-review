@@ -13,7 +13,11 @@ import shlex
 import shutil
 from typing import Any
 from appsec_review import seeding
-from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
+from appsec_review.container_runtime import (
+    BuildContainerExecutor, BuildProfile, ContainerExecutor, ExecutionRequest,
+    ToolImage, derived_base_image_id, load_catalog,
+)
+from appsec_review.container_runtime.executor import SignatureVerificationError, default_image_verifier
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
 from appsec_review.jobs.build_outcome import build_succeeded
@@ -41,10 +45,21 @@ AST_CALLABLE_KINDS = frozenset({"FunctionDecl", "CXXMethodDecl", "CXXConversionD
                                "CXXConstructorDecl", "CXXDestructorDecl"})
 AST_ENTITY_KINDS = AST_CALLABLE_KINDS | {"VarDecl", "RecordDecl", "CallExpr", "DeclRefExpr",
                                         "FieldDecl", "ParmVarDecl", "TypedefDecl"}
-BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/4", "ast": "clang-ast/7",
-                   "ir": "llvm-ir/4",
-                   "infer": "infer-cpp-adapter/3",
-                   "binary": "elf-symbols/4"}
+BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/5", "ast": "clang-ast/8",
+                   "ir": "llvm-ir/5",
+                   "infer": "infer-cpp-adapter/4",
+                   "binary": "elf-symbols/5"}
+BINARY_SYMBOL_LIMIT = 250_000
+BINARY_RECORDS_MAX_BYTES = 128 * 1024 * 1024
+NATIVE_CPP_CPUS = "4"
+NATIVE_CPP_MEMORY = "4g"
+NATIVE_CPP_TIMEOUT_SECONDS = 1800
+NATIVE_CPP_PIDS_LIMIT = 512
+_DEFAULT_CONTAINER_EXECUTOR = ContainerExecutor
+_SKIPPED_UPSTREAM_STATUSES = frozenset({
+    "SKIPPED_NA", "NOT_APPLICABLE", "SKIPPED_POLICY", "CONFIGURED_DISABLED",
+})
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 INFER_MEMORY_LIMIT = "4g"
 # 192 Mi words * 8 bytes/word = 1.5 GiB on 64-bit Linux, leaving 2.5 GiB inside the 4g cgroup
 # for single-instruction allocation spikes, SQLite WAL, OCaml runtime pools, and Clang capture.
@@ -163,11 +178,305 @@ def _save_checkpoint(unit: UnitContext, case_id: str, stage: str, identity: str,
                  "project_key": case_id, "stage": stage, "result": dict(result)})
 
 
+_SYSROOT_EXPORT_SCRIPT = """\
+import os, shutil
+
+MAX_FILES = 50000
+MAX_BYTES = 512 * 1024 * 1024
+MAX_FILE_BYTES = 8 * 1024 * 1024
+files = 0
+total = 0
+
+def copy_entry(src, dst):
+    global files, total
+    if files >= MAX_FILES or total >= MAX_BYTES:
+        return
+    try:
+        real = os.path.realpath(src)
+        if not (real == "/usr" or real.startswith("/usr/")) or not os.path.isfile(real):
+            return
+        size = os.path.getsize(real)
+        if size > MAX_FILE_BYTES or total + size > MAX_BYTES:
+            return
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(real, dst)
+        os.chmod(dst, 0o644)
+        files += 1
+        total += size
+    except OSError:
+        return
+
+inc = "/usr/include"
+if os.path.isdir(inc):
+    for root, dirs, names in os.walk(inc, followlinks=True):
+        rel = os.path.relpath(root, inc)
+        parts = [] if rel == "." else rel.split(os.sep)
+        if "c++" in parts:
+            dirs[:] = []
+            continue
+        dirs.sort()
+        for name in sorted(names):
+            copy_entry(os.path.join(root, name), os.path.join("/workspace/usr/include", rel, name))
+
+lib = "/usr/lib"
+if os.path.isdir(lib):
+    for root, dirs, names in os.walk(lib, followlinks=False):
+        rel = os.path.relpath(root, lib)
+        parts = [] if rel == "." else rel.split(os.sep)
+        if parts and (parts[0] == "gcc" or parts[0].startswith("llvm-")):
+            dirs[:] = []
+            continue
+        dirs.sort()
+        if any(part in ("include", "mkspecs") for part in parts):
+            for name in sorted(names):
+                copy_entry(os.path.join(root, name), os.path.join("/workspace/usr/lib", rel, name))
+"""
+
+
+def _scrub_staged_sysroot(sysroot_dir: Path) -> str | None:
+    if not sysroot_dir.exists():
+        return None
+    if sysroot_dir.is_symlink():
+        sysroot_dir.unlink(missing_ok=True)
+        return None
+    for entry in sorted(sysroot_dir.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+        try:
+            if entry.is_symlink() or (not entry.is_file() and not entry.is_dir()):
+                entry.unlink(missing_ok=True)
+            elif entry.is_file():
+                entry.chmod(0o644)
+            elif entry.is_dir():
+                if not any(entry.iterdir()):
+                    entry.rmdir()
+                else:
+                    entry.chmod(0o755)
+        except OSError:
+            continue
+    usr_dir = sysroot_dir / "usr"
+    if not usr_dir.is_dir():
+        shutil.rmtree(sysroot_dir, ignore_errors=True)
+        return None
+    hasher = hashlib.sha256()
+    file_count = 0
+    for path in sorted(usr_dir.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            rel = path.relative_to(sysroot_dir).as_posix()
+            hasher.update(rel.encode("utf-8") + b"\x00")
+            hasher.update(hashlib.sha256(path.read_bytes()).digest() + b"\n")
+            file_count += 1
+    if file_count == 0:
+        shutil.rmtree(sysroot_dir, ignore_errors=True)
+        return None
+    return hasher.hexdigest()
+
+
+def _sysroot_digest(case_root: Path) -> str | None:
+    marker = case_root / "sysroot" / ".sysroot-sha256"
+    if marker.is_file() and not marker.is_symlink():
+        value = marker.read_text(encoding="utf-8", errors="replace").strip()
+        if re.fullmatch(r"[0-9a-f]{64}", value):
+            return value
+    return _scrub_staged_sysroot(case_root / "sysroot")
+
+
+def _receipt_build_image(receipt: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(receipt, Mapping):
+        return None
+    merged: dict[str, Any] = {}
+    for key in ("accepted_image", "image"):
+        candidate = receipt.get(key)
+        if isinstance(candidate, Mapping):
+            merged.update(candidate)
+    tag = merged.get("image_tag") or merged.get("tag")
+    image_id = merged.get("image_id")
+    if not isinstance(tag, str) or not tag or not isinstance(image_id, str) or not image_id:
+        return None
+    merged["tag"] = tag
+    merged["image_tag"] = tag
+    merged.setdefault("family", receipt.get("family") or merged.get("profile") or "native")
+    merged.setdefault("user", "1000:1000")
+    return merged
+
+
+def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
+                        repository_root: Path | None = None,
+                        runner=None, image_verifier=None) -> str | None:
+    """Stage ``/usr/include`` and ``/usr/lib`` header trees from the build image into ``case_root/sysroot``.
+
+    Handles missing or untagged ephemeral derived images gracefully by falling back to the
+    pinned native build image when available, or returning ``None`` in offline environments.
+    """
+    if uses_windows_container(receipt):
+        return None
+    image = _receipt_build_image(receipt)
+    if image is None:
+        return None
+    base_id = derived_base_image_id(image)
+    profile_name = str(image.get("family") or "native")
+    user = str(image.get("user") or "1000:1000")
+    try:
+        candidates: list[BuildProfile] = [BuildProfile(
+            name=profile_name,
+            tag=str(image["tag"]),
+            image_id=str(image["image_id"]),
+            user=user,
+            derived_from_image_id=base_id,
+        )]
+    except ValueError:
+        return None
+    if base_id is not None:
+        base_tag = "appsec-review/build-native:1.0.0"
+        if repository_root is not None and (repository_root / "containers" / "catalog.toml").is_file():
+            import tomllib
+            try:
+                catalog_doc = tomllib.loads((repository_root / "containers" / "catalog.toml").read_text(encoding="utf-8"))
+                for entry in catalog_doc.get("images", ()):
+                    if isinstance(entry, Mapping) and entry.get("id") == f"build-{profile_name}" and entry.get("tag"):
+                        base_tag = str(entry["tag"])
+                        break
+            except (OSError, ValueError):
+                pass
+        try:
+            candidates.append(BuildProfile(name=profile_name, tag=base_tag, image_id=base_id, user=user))
+        except ValueError:
+            pass
+    sysroot_dir = case_root / "sysroot"
+    for profile in candidates:
+        shutil.rmtree(sysroot_dir, ignore_errors=True)
+        sysroot_dir.mkdir(parents=True, exist_ok=True)
+        executor = BuildContainerExecutor(
+            profile, timeout_seconds=120, output_bytes=4 * 1024 * 1024,
+            network="none", runner=runner, image_verifier=image_verifier,
+        )
+        try:
+            executor.resolve()
+            outcome = executor.execute(
+                ["/usr/bin/python3", "-c", _SYSROOT_EXPORT_SCRIPT],
+                workspace=sysroot_dir, working_directory=".", environment={},
+            )
+        except (KeyError, RuntimeError, ValueError, TimeoutError, OSError, SignatureVerificationError):
+            shutil.rmtree(sysroot_dir, ignore_errors=True)
+            continue
+        if outcome.exit_code != 0 or outcome.timed_out or outcome.oom_killed:
+            shutil.rmtree(sysroot_dir, ignore_errors=True)
+            continue
+        digest = _scrub_staged_sysroot(sysroot_dir)
+        if digest is not None:
+            marker = sysroot_dir / ".sysroot-sha256"
+            marker.write_text(digest + "\n", encoding="utf-8")
+            marker.chmod(0o644)
+            return digest
+    shutil.rmtree(sysroot_dir, ignore_errors=True)
+    return None
+
+
+class _NativeCppCatalog:
+    """Apply C++ replay resource bounds and optional verified derived-image override without mutating catalog files."""
+
+    def __init__(self, base_catalog: Any, override_tool: ToolImage):
+        self._base = base_catalog
+        self._override = override_tool
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+    def tool(self, tool_id: str) -> ToolImage:
+        if tool_id == "tool-native-cpp":
+            return self._override
+        return self._base.tool(tool_id)
+
+
+class _NativeCppExecutor(ContainerExecutor):
+    """Run ``tool-native-cpp`` with staged ``native.py``, raised bounds, and live derived build images when present."""
+
+    def __init__(self, catalog: Any, run_root: Path, *, repository_root: Path,
+                 build_receipt: Mapping[str, Any] | None = None, **kwargs: Any):
+        base_tool = catalog.tool("tool-native-cpp")
+        upgraded = replace(
+            base_tool,
+            cpus=NATIVE_CPP_CPUS,
+            memory=NATIVE_CPP_MEMORY,
+            timeout_seconds=max(base_tool.timeout_seconds, NATIVE_CPP_TIMEOUT_SECONDS),
+            pids_limit=max(base_tool.pids_limit, NATIVE_CPP_PIDS_LIMIT),
+        )
+        self._fallback_tool = upgraded
+        self._derived_base_id: str | None = None
+        self.repository_root = repository_root
+        image = _receipt_build_image(build_receipt)
+        base_id = derived_base_image_id(image) if (isinstance(image, Mapping)
+                                                   and not uses_windows_container(build_receipt or {})) else None
+        active_tool = upgraded
+        if isinstance(image, Mapping) and base_id is not None and image.get("tag") and image.get("image_id"):
+            self._derived_base_id = base_id
+            active_tool = replace(
+                upgraded,
+                tag=str(image["tag"]),
+                expected_image_id=str(image["image_id"]),
+                user=str(image.get("user") or upgraded.user),
+            )
+        super().__init__(_NativeCppCatalog(catalog, active_tool), run_root, **kwargs)
+
+    def resolve_image(self, tool: ToolImage) -> str:
+        if tool.tool_id == "tool-native-cpp" and self._derived_base_id is not None:
+            outcome = self._run_control(("docker", "image", "inspect", tool.tag, "--format", "{{.Id}}"))
+            image_id = outcome.stdout.decode("utf-8", "replace").strip() if outcome.exit_code == 0 and not outcome.timed_out else ""
+            if image_id and image_id == tool.expected_image_id and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+                # Check that the derived image carries clang-18 (or fall back to pinned tool-native-cpp + /scratch/sysroot).
+                probe = self._run_control(("docker", "run", "--rm", "--network", "none", "--entrypoint", "/usr/bin/test",
+                                           image_id, "-x", "/usr/bin/clang-18"))
+                if probe.exit_code == 0 and not probe.timed_out:
+                    verifier = self._image_verifier if self._image_verifier is not None else default_image_verifier()
+                    verifier.verify(self._derived_base_id, reference=f"base of {tool.tag}")
+                    return image_id
+            # Derived image was untagged or lacks clang-18: fall back seamlessly to pinned tool-native-cpp.
+            self._derived_base_id = None
+            self.catalog = _NativeCppCatalog(self.catalog._base, self._fallback_tool)
+            return super().resolve_image(self._fallback_tool)
+        return super().resolve_image(tool)
+
+    def execute(self, request: ExecutionRequest):
+        if request.tool_id == "tool-native-cpp" and request.argv and request.argv[0] == "/opt/appsec/native.py":
+            driver_src = self.repository_root / "containers" / "tools" / "native-cpp" / "native.py"
+            if driver_src.is_file() and not driver_src.is_symlink():
+                scratch = request.scratch_root.resolve()
+                scratch.mkdir(parents=True, exist_ok=True)
+                staged_driver = scratch / "_native_driver.py"
+                shutil.copyfile(driver_src, staged_driver)
+                staged_driver.chmod(0o644)
+                request = replace(
+                    request,
+                    argv=("/usr/bin/python3", "/scratch/_native_driver.py", *request.argv[1:]),
+                    memory=request.memory or NATIVE_CPP_MEMORY,
+                )
+        return super().execute(request)
+
+
+def _lookup_build_receipt(unit: UnitContext, case_id: str) -> Mapping[str, Any] | None:
+    for upstream_id in ("catalog.projects", "prepare.projects"):
+        try:
+            projects = unit.output(upstream_id).get("projects", {})
+        except Exception:
+            continue
+        if isinstance(projects, Mapping):
+            entry = projects.get(case_id)
+            if isinstance(entry, Mapping) and isinstance(entry.get("build_receipt"), Mapping):
+                return entry["build_receipt"]
+    return None
+
+
 def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_factory=None,
               label: str = "") -> Mapping[str, Any]:
     root = _case_root(unit, case_id)
-    executor = (executor_factory(unit) if executor_factory is not None else
-                ContainerExecutor(load_catalog(unit.job.repository_root), unit.job.run_root))
+    if executor_factory is not None:
+        executor = executor_factory(unit)
+    elif ContainerExecutor is _DEFAULT_CONTAINER_EXECUTOR:
+        executor = _NativeCppExecutor(
+            load_catalog(unit.job.repository_root), unit.job.run_root,
+            repository_root=unit.job.repository_root,
+            build_receipt=_lookup_build_receipt(unit, case_id),
+        )
+    else:
+        executor = ContainerExecutor(load_catalog(unit.job.repository_root), unit.job.run_root)
     result = executor.execute(ExecutionRequest(
         tool_id="tool-native-cpp", argv=("/opt/appsec/native.py", *argv),
         target_root=unit.job.target_root or unit.job.repository_root, scratch_root=root,
@@ -201,7 +510,30 @@ def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_f
 
 
 def _infer_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
-    return container_compile_database(catalog["mapping"]["root"], catalog["compile_commands"])
+    rows = container_compile_database(catalog["mapping"]["root"], catalog["compile_commands"])
+    flags = ("--sysroot=", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I")
+    for row in rows:
+        args = row.get("arguments")
+        if not isinstance(args, list):
+            continue
+        rewritten: list[str] = []
+        for idx, token in enumerate(args):
+            prev = args[idx - 1] if idx > 0 else ""
+            if prev in {"-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I", "--sysroot"}:
+                if token == "/scratch/sysroot" or token.startswith("/scratch/sysroot/"):
+                    rewritten.append("/target/sysroot" + token[len("/scratch/sysroot"):])
+                    continue
+            matched = next((flag for flag in flags if token.startswith(flag) and len(token) > len(flag)), None)
+            if matched is not None:
+                rest = token[len(matched):]
+                sep = "=" if rest.startswith("=") and not matched.endswith("=") else ""
+                val = rest[len(sep):]
+                if val == "/scratch/sysroot" or val.startswith("/scratch/sysroot/"):
+                    rewritten.append(matched + sep + "/target/sysroot" + val[len("/scratch/sysroot"):])
+                    continue
+            rewritten.append(token)
+        row["arguments"] = rewritten
+    return rows
 
 
 _INFER_SUBPROCESS_SIGNAL_RE = re.compile(
@@ -373,6 +705,7 @@ def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         tool_id="tool-infer",
         argv=(
             "/opt/infer/bin/infer", "run", "--no-progress-bar",
+            "--keep-going",
             "--jobs", "1",
             "--pulse-max-heap", str(INFER_PULSE_MAX_HEAP_WORDS),
             "--timeout", INFER_PROCEDURE_TIMEOUT_SECONDS,
@@ -491,6 +824,20 @@ def _compile_path(value: str, root: Path, mapping: Mapping[str, Any], *, directo
     return value
 
 
+def _rewrite_sysroot_include(flag: str, path_value: str, has_sysroot: bool) -> tuple[str, str]:
+    if not has_sysroot or flag == "--sysroot":
+        return flag, path_value
+    norm = posixpath.normpath(path_value.replace("\\", "/"))
+    if (norm.startswith(("/usr/include/c++", "/usr/lib/gcc", "/usr/lib/llvm-"))
+            or re.match(r"^/usr/include/[^/]+/c\+\+(/|$)", norm)):
+        return flag, path_value
+    if norm == "/usr/include":
+        return "-idirafter", "/scratch/sysroot/usr/include"
+    if norm.startswith(("/usr/include/", "/usr/lib/")):
+        return flag, "/scratch/sysroot" + norm
+    return flag, path_value
+
+
 def _sanitize_arguments(row: Mapping[str, Any], case_root: Path, source_path: str,
                         target_root: str = "", *, mapping: Mapping[str, Any] | None = None) -> list[str]:
     raw = _raw_arguments(row)
@@ -498,9 +845,11 @@ def _sanitize_arguments(row: Mapping[str, Any], case_root: Path, source_path: st
     result = [compiler]
     skip_next = False
     context = mapping or {"root": target_root}
+    has_sysroot = (case_root / "sysroot" / "usr").is_dir()
     path_flags = ("-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I", "--sysroot")
     paired = {*path_flags, "-x", "--target"}
     drop_paired = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
+    color_flags = {"-fcolor-diagnostics", "-fno-color-diagnostics", "-fdiagnostics-color", "-fno-diagnostics-color"}
     for value in raw[1:]:
         if skip_next:
             skip_next = False
@@ -510,21 +859,47 @@ def _sanitize_arguments(row: Mapping[str, Any], case_root: Path, source_path: st
             continue
         if value in {"-c", "-M", "-MM", "-MD", "-MMD", "-MP"}:
             continue
+        if value in color_flags or value.startswith("-fdiagnostics-color="):
+            continue
         if value in paired:
             result.append(value)
             continue
         if result[-1] in paired:
-            result.append(_compile_path(value, case_root, context, directory=str(row.get("directory", "")))
-                          if result[-1] in path_flags else value)
+            if result[-1] in path_flags:
+                mapped = _compile_path(value, case_root, context, directory=str(row.get("directory", "")))
+                new_flag, mapped = _rewrite_sysroot_include(result[-1], mapped, has_sysroot)
+                result[-1] = new_flag
+                result.append(mapped)
+            else:
+                result.append(value)
             continue
         flag = next((flag for flag in path_flags if value.startswith(flag) and len(value) > len(flag)), None)
         if flag:
             separator = "=" if value[len(flag):].startswith("=") else ""
-            result.append(flag + separator + _compile_path(value[len(flag) + len(separator):],
-                          case_root, context, directory=str(row.get("directory", ""))))
+            mapped = _compile_path(value[len(flag) + len(separator):],
+                                   case_root, context, directory=str(row.get("directory", "")))
+            new_flag, mapped = _rewrite_sysroot_include(flag, mapped, has_sysroot)
+            if new_flag != flag:
+                separator = ""
+            result.append(new_flag + separator + mapped)
             continue
         if value.startswith(("-D", "-U", "-std=", "-f", "-m", "-W", "--target=")):
             result.append(value)
+    if has_sysroot and (case_root / "sysroot" / "usr" / "include").is_dir():
+        sysroot_inc = case_root / "sysroot" / "usr" / "include"
+        for child in sorted(sysroot_inc.iterdir(), key=lambda p: p.name):
+            if child.is_dir() and not child.is_symlink() and "linux-gnu" in child.name:
+                arch_flag = f"-idirafter/scratch/sysroot/usr/include/{child.name}"
+                if arch_flag not in result:
+                    result.append(arch_flag)
+        base_flag = "-idirafter/scratch/sysroot/usr/include"
+        if base_flag not in result and not (
+            len(result) >= 2 and any(
+                result[idx] == "-idirafter" and result[idx + 1] == "/scratch/sysroot/usr/include"
+                for idx in range(len(result) - 1)
+            )
+        ):
+            result.append(base_flag)
     result.append(source_path)
     return result
 
@@ -698,11 +1073,18 @@ _MISSING_HEADER = (
 )
 
 
-def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]]) -> dict[int, str] | None:
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]],
+                    *, allow_partial: bool = False) -> dict[int, str] | None:
     """Name each translation unit the AST or IR replay could not compile, from its bounded receipt.
 
     A header the replay image does not carry is named as such, so a missing include path is a
     visible gap rather than an empty index. Returns ``None`` when the receipt is unusable.
+    When ``allow_partial`` is True (timeout/OOM salvage), completed translation units recorded
+    before the interruption are retained and missing units are marked timed out.
     """
     from appsec_review.runtime import execution_safety as safety
     path = root / "analysis" / mode / "receipt.json"
@@ -715,21 +1097,36 @@ def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]]) ->
         safety.retain_failure(f"compiled.{mode}", exc)
         safety.fail("required replay receipt is malformed", action=f"compiled.{mode}")
         return None
-    if not isinstance(records, list) or len(records) != len(commands):
+    if not isinstance(records, list):
+        safety.fail("replay receipt does not cover its commands", action=f"compiled.{mode}")
+        return None
+    if not allow_partial and len(records) != len(commands):
+        safety.fail("replay receipt does not cover its commands", action=f"compiled.{mode}")
+        return None
+    if allow_partial and (not records or len(records) > len(commands)):
         safety.fail("replay receipt does not cover its commands", action=f"compiled.{mode}")
         return None
     failures: dict[int, str] = {}
-    for index, (record, command) in enumerate(zip(records, commands)):
-        if (not isinstance(record, Mapping) or type(record.get("index")) is not int or record["index"] != index
-                or ("source" in record and "file" in command and record["source"] != command["file"])):
+    seen_indices: set[int] = set()
+    for expected_pos, record in enumerate(records):
+        if not isinstance(record, Mapping) or type(record.get("index")) is not int:
             safety.fail("replay receipt command identity is invalid", action=f"compiled.{mode}")
             return None
+        index = record["index"]
+        if not (0 <= index < len(commands)) or index in seen_indices or (not allow_partial and index != expected_pos):
+            safety.fail("replay receipt command identity is invalid", action=f"compiled.{mode}")
+            return None
+        command = commands[index]
+        if "source" in record and "file" in command and record["source"] != command["file"]:
+            safety.fail("replay receipt command identity is invalid", action=f"compiled.{mode}")
+            return None
+        seen_indices.add(index)
         if record.get("output_truncated"):
             failures[index] = f"{command['target_path']}: {mode} replay output was truncated"
             continue
         if type(record.get("exit_code")) is int and record["exit_code"] == 0 and not record.get("timeout"):
             continue
-        stderr = str(record.get("stderr", ""))[:8192]
+        stderr = _strip_ansi(str(record.get("stderr", ""))[:8192])
         prefix = f"{command['target_path']}: {mode} replay"
         missing = next((match.group(1) for pattern in _MISSING_HEADER
                         for match in [pattern.search(stderr)] if match), None)
@@ -739,9 +1136,13 @@ def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]]) ->
             failures[index] = (f"{prefix} header not found in tool-native-cpp: {missing} "
                                "(an include path the build image had is absent from the replay image)")
         else:
-            first = next((line.strip() for line in stderr.splitlines() if "error" in line), "")
+            first = next((line.strip() for line in stderr.splitlines() if "error" in line.lower()), "")
             failures[index] = f"{prefix} failed with exit {record.get('exit_code')}" + (
                 f": {first[:512]}" if first else "")
+    if allow_partial:
+        for missing_idx in range(len(commands)):
+            if missing_idx not in seen_indices:
+                failures[missing_idx] = f"{commands[missing_idx]['target_path']}: {mode} replay timed out before completion"
     if failures:
         safety.fail("replay contains failed compilation commands", action=f"compiled.{mode}")
     return failures
@@ -977,6 +1378,8 @@ class _AstLocations:
         self.target = unit.job.target_root or Path()
         self.command = command
         self.files = mapping["files"]
+        self.build_files = mapping.get("build_files", ())
+        self.case_root = _case_root(unit, str(mapping["project_key"])) if mapping.get("project_key") else None
         self.current_file: str | None = None
         self.last_file: str | None = None
         self.node_files: list[str | None] = []
@@ -998,6 +1401,21 @@ class _AstLocations:
                             result = (row, data)
                 except OSError:
                     pass
+            elif not matches and self.case_root is not None:
+                build_matches = [
+                    row for row in self.build_files
+                    if isinstance(row, Mapping) and path == "/scratch/" + str(row.get("scratch_path", ""))
+                ]
+                if len(build_matches) == 1:
+                    row = build_matches[0]
+                    candidate = self.case_root / Path(*PurePosixPath(str(row["scratch_path"])).parts)
+                    try:
+                        if not candidate.is_symlink() and candidate.resolve().is_relative_to(self.case_root.resolve()):
+                            data = candidate.read_bytes()
+                            if hashlib.sha256(data).hexdigest() == row.get("sha256"):
+                                result = (row, data)
+                    except OSError:
+                        pass
             self.cache[path] = result
         return self.cache[path]
 
@@ -1101,6 +1519,10 @@ class _AstLocations:
         stop = offset + (token or 0)
         if stop > len(data):
             return None, "source token lies outside accepted bytes"
+        if "target_path" not in row:
+            # Generated build-directory file verified against mapping["build_files"]; valid coordinates
+            # carry no target_root SourceLocation and must not be reported as unresolved.
+            return None, None
         last = max(offset, stop - 1)
         producer = {"loc": dict(loc), "range": dict(span), "resolved_file": selected_file,
                     "compile_unit_id": self.command["compile_unit_id"]}
@@ -1153,7 +1575,14 @@ def _add_ast_entities(unit: UnitContext, case_id: str, catalog: Mapping[str, Any
         admitted_subtree: set[int] = set()
         excluded: set[int] = set()
         location_gaps: set[str] = set()
-        accepted_paths = {"/scratch/" + row["scratch_path"] for row in catalog["mapping"]["files"]}
+        accepted_paths = (
+            {"/scratch/" + row["scratch_path"] for row in catalog["mapping"]["files"]}
+            | {
+                "/scratch/" + str(row["scratch_path"])
+                for row in catalog["mapping"].get("build_files", ())
+                if isinstance(row, Mapping) and isinstance(row.get("scratch_path"), str)
+            }
+        )
         retained = filtered = 0
         for node in _walk_ast(document, limit=None):
             location, location_gap = locations.resolve(node)
@@ -1220,7 +1649,12 @@ def _add_ast_entities(unit: UnitContext, case_id: str, catalog: Mapping[str, Any
 def _ir_source(unit: UnitContext, mapping: Mapping[str, Any], command: Mapping[str, Any], function):
     """Admit debug paths through the accepted mapping and bytes, not a TU/display-name fallback."""
     relative = function.path
-    raw = relative if relative.startswith("/") else posixpath.join("/scratch/source", relative)
+    if relative.startswith("/"):
+        raw = relative
+    elif relative == "build" or relative.startswith("build/"):
+        raw = posixpath.join("/scratch", relative)
+    else:
+        raw = posixpath.join("/scratch/source", relative)
     resolver = _AstLocations(unit, mapping, command)
     source = resolver._source(raw)
     if source is None:
@@ -1391,6 +1825,8 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         matches = re.findall(r"Found ([0-9]+) source files? to analyze", log_text)
         if matches:
             captured_count = int(matches[-1])
+        elif "There was nothing to analyze" in log_text:
+            captured_count = 0
     stats_path = root / "analysis" / "infer-run" / "infer-out" / "stats" / "stats.jsonl"
     stats_text = ""
     if stats_path.is_file() and not stats_path.is_symlink() and stats_path.stat().st_size <= 4 * 1024 * 1024:
@@ -1514,8 +1950,9 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
 def _binary_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execution: Mapping[str, Any]) -> Mapping[str, Any]:
     records_path = _case_root(unit, case_id) / "analysis" / "binary" / "records.json"
     gaps = []
+    records_invalid = False
     try:
-        if records_path.is_symlink() or records_path.stat().st_size > 64 * 1024 * 1024:
+        if records_path.is_symlink() or records_path.stat().st_size > BINARY_RECORDS_MAX_BYTES:
             raise ValueError("binary record set is unsafe or over bound")
         records = json.loads(records_path.read_text(encoding="utf-8"))
         if not isinstance(records, list) or any(not isinstance(item, Mapping) for item in records):
@@ -1524,8 +1961,10 @@ def _binary_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], e
         from appsec_review.runtime import execution_safety as safety
         safety.fail("binary analysis output is unavailable or malformed", action="cpp.binary")
         records, gaps = [], ["binary/symbol analysis produced no valid bounded record set"]
-    if execution.get("exit_code", 0) != 0:
-        gaps.append(f"binary inspection exited with status {execution['exit_code']}")
+        records_invalid = True
+    exit_code = execution.get("exit_code", 0)
+    if exit_code not in (0, 2):
+        gaps.append(f"binary inspection exited with status {exit_code}")
     expected = {item["path"]: item for item in catalog.get("outputs", ())}
     observed = set()
     filtered_records = [
@@ -1582,9 +2021,9 @@ def _binary_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], e
             safety.fail(f"binary tool receipt missing or failed for {record['path']}", action="cpp.binary")
             continue
         nm_receipt = tools["nm"]
-        if (len(record["symbols"]) >= 10000 or bool(record.get("symbols_truncated"))
+        if (len(record["symbols"]) >= BINARY_SYMBOL_LIMIT or bool(record.get("symbols_truncated"))
                 or bool(nm_receipt.get("output_truncated"))):
-            gaps.append(f"{record['path']}: symbols truncated at 10000")
+            gaps.append(f"{record['path']}: symbols truncated at {BINARY_SYMBOL_LIMIT}")
         kind = {"object": EntityKind.OBJECT_FILE, "library": EntityKind.LIBRARY,
                 "executable": EntityKind.EXECUTABLE}.get(record.get("kind"), EntityKind.EVIDENCE_ARTIFACT)
         artifact = LogicalIdentity.derive(kind, catalog["mapping"]["case_snapshot"],
@@ -1599,7 +2038,7 @@ def _binary_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], e
                                         str(record.get("metadata", ""))[:131072],
                                         {**record, "project_id": catalog["mapping"]["project_id"],
                                                    "artifact_id": artifact.value, "shard_id": shard}))
-        for symbol_index, line in enumerate(record.get("symbols", ())[:10000]):
+        for symbol_index, line in enumerate(record.get("symbols", ())[:BINARY_SYMBOL_LIMIT]):
             name = str(line).split(" ", 1)[0]
             symbol = LogicalIdentity.derive(EntityKind.SYMBOL, catalog["mapping"]["case_snapshot"],
                                              {"artifact_id": artifact.value, "native": line,
@@ -1615,6 +2054,8 @@ def _binary_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], e
             symbols += 1
     if set(expected) - observed:
         gaps.append("binary inspection omitted accepted artifacts: " + ", ".join(sorted(set(expected) - observed)[:20]))
+    if exit_code == 2 and not gaps and not records_invalid and len(filtered_records) == len(records):
+        gaps.append("binary inspection exited with status 2")
     builder.add_coverage("symbols-and-hardening", "partial" if gaps else "complete", "; ".join(gaps) or None)
     result = dict(_finish_index(unit, builder, path, fingerprint, shard, "compiled", "binary", gaps))
     result.update(entity_count=len(observed), symbol_count=symbols, checkpointable=not gaps)
@@ -1634,16 +2075,53 @@ def _validate_config(context, _result) -> None:
         raise ValueError("C++ acceptance task configuration is invalid")
 
 
+def _is_skipped_upstream_receipt(receipt: Mapping[str, Any]) -> bool:
+    return (
+        str(receipt.get("terminal_status") or "") in _SKIPPED_UPSTREAM_STATUSES
+        or str(receipt.get("disposition") or "") in _SKIPPED_UPSTREAM_STATUSES
+    )
+
+
+def _skipped_native_units(accepted: Mapping[str, Any]) -> list[dict[str, Any]]:
+    skipped: list[dict[str, Any]] = []
+    for receipt in accepted.get("receipts", ()):
+        if not isinstance(receipt, Mapping) or not _is_skipped_upstream_receipt(receipt):
+            continue
+        if receipt.get("family") != "native" and not isinstance(receipt.get("native_compile_database"), Mapping):
+            continue
+        reason_code = receipt.get("reason_code") or next(
+            (
+                item.get("reason_code")
+                for item in receipt.get("processing_decisions", ())
+                if isinstance(item, Mapping) and item.get("reason_code")
+            ),
+            None,
+        )
+        skipped.append({
+            "build_unit_id": str(receipt.get("build_unit_id", "")),
+            "root": str(receipt.get("root", "")),
+            "build_system": receipt.get("build_system"),
+            "terminal_status": str(receipt.get("terminal_status") or receipt.get("disposition") or "SKIPPED_NA"),
+            "disposition": str(receipt.get("disposition") or receipt.get("terminal_status") or "SKIPPED_NA"),
+            **({"reason_code": str(reason_code)} if reason_code else {}),
+        })
+    return skipped
+
+
 def native_analysis_actions(accepted: Mapping[str, Any], target_root: Path) -> list[dict[str, Any]]:
     """Select every accepted build whose C/C++ compiles the native analysis lane replays.
 
     Native units qualify by family. Any other family qualifies when its single execution
     capture recorded compiles of the unit's ``native_components`` (node-gyp, phpize,
     setuptools, clang --target=wasm32); those compiles are the project's compile database.
+    Intentionally skipped upstream receipts (``SKIPPED_NA`` secondary authority, policy-skipped)
+    are excluded rather than treated as failed builds.
     """
     actions = []
     target = target_root.resolve(strict=True)
     for receipt in accepted["receipts"]:
+        if _is_skipped_upstream_receipt(receipt):
+            continue
         # Native units, and any family build whose native_components compiled C/C++ under
         # its single execution capture (node-gyp, phpize, setuptools, clang wasm32).
         component_database = receipt.get("native_compile_database")
@@ -1745,6 +2223,7 @@ def build_job(*, executor_factory=None) -> Job:
             raise ValueError("C++ analysis target snapshot differs from accepted language build")
         target = (unit.job.target_root or Path()).resolve(strict=True)
         actions = native_analysis_actions(accepted, target)
+        skipped_units = _skipped_native_units(accepted)
         keys = [str(item["project_key"]) for item in actions]
         if len(set(keys)) != len(keys):
             raise ValueError("accepted C/C++ project identities are not unique")
@@ -1754,12 +2233,14 @@ def build_job(*, executor_factory=None) -> Job:
         if not actions:
             document = {"schema": SCHEMA, "lane": "cpp", "project_count": 0,
                         "topology": {"cmake": 0, "make": 0, "autotools": 0, "meson": 0, "msbuild": 0}, "actions": [],
+                        **({"not_applicable_units": skipped_units} if skipped_units else {}),
                         "source_fingerprint": unit.job.source_fingerprint}
             artifact = _json_artifact(unit, unit.unit_root / "accepted-cpp-plan.json", document)
             return {"artifact": artifact, "plan": document, "terminal_status": "NOT_APPLICABLE",
                     "gaps": []}
         document = {"schema": SCHEMA, "lane": "cpp", "project_count": len(actions),
                     "topology": counts, "actions": actions,
+                    **({"not_applicable_units": skipped_units} if skipped_units else {}),
                     "source_fingerprint": unit.job.source_fingerprint}
         artifact = _json_artifact(unit, unit.unit_root / "accepted-cpp-plan.json", document)
         return {"artifact": artifact, "plan": document, "terminal_status": "SUCCEEDED"}
@@ -1767,11 +2248,16 @@ def build_job(*, executor_factory=None) -> Job:
     def prepare(unit: UnitContext) -> Mapping[str, Any]:
         actions = unit.output("plan.accepted_cpp_plan")["plan"]["actions"]
         projects = {}
+        stage_live_sysroot = (
+            executor_factory is None
+            and ContainerExecutor is _DEFAULT_CONTAINER_EXECUTOR
+            and (unit.job.repository_root / "containers" / "catalog.toml").is_file()
+        )
         for action in actions:
             project_key = str(action["project_key"])
             receipt = action["receipt"]
             case_root = _case_root(unit, project_key)
-            for name in ("source", "build", "analysis", "checkpoints"):
+            for name in ("source", "build", "sysroot", "analysis", "checkpoints"):
                 if (case_root / name).exists():
                     shutil.rmtree(case_root / name)
             if (uses_windows_container(receipt)
@@ -1864,10 +2350,15 @@ def build_job(*, executor_factory=None) -> Job:
                        "family": action.get("family", "native"),
                        "native_components": list(action.get("native_components", ())),
                        "compile_database_origin": action.get("compile_database_origin", "build-system")}
+            sysroot_sha256 = (
+                stage_build_sysroot(case_root, receipt, repository_root=unit.job.repository_root)
+                if stage_live_sysroot else None
+            )
             artifact = _json_artifact(unit, _case_root(unit, project_key) / "source-mapping.json", mapping,
                                       immutable=True)
             projects[project_key] = {"mapping": mapping, "artifact": artifact,
                                      "project_key": project_key, "profile": action["build_system"],
+                                     **({"sysroot_sha256": sysroot_sha256} if sysroot_sha256 else {}),
                                      "build_receipt": receipt, "terminal_status": receipt.get("terminal_status"),
                                      "gaps": list(receipt.get("gaps", ()))}
             unit.job.events.write("CPP_BUILD_PROJECT_PREPARED", project_key=project_key,
@@ -1894,18 +2385,19 @@ def build_job(*, executor_factory=None) -> Job:
                 if bookkeeping_reason(str(row.get("output_path", ""))) is None
                 and all(bookkeeping_reason(str(src)) is None for src in row.get("input_paths", ()))
             ]
+            root = _case_root(unit, case_id)
             identity = _checkpoint_identity(unit, case_id, "catalog",
                                             {"language_build": compiled["build_receipt"]["fingerprint"],
                                              "mapping": prepared[case_id]["artifact"]["sha256"],
+                                             "sysroot": compiled.get("sysroot_sha256") or _sysroot_digest(root),
                                              "accepted_compile": compiled["build_receipt"].get("native_compile_database"),
                                              "accepted_links": compiled["build_receipt"].get("link_database"),
-                                             "normalizer": "native-compile-link-normalizer/6"})
+                                             "normalizer": "native-compile-link-normalizer/7"})
             reused = _load_checkpoint(unit, case_id, "catalog", identity)
             if reused is not None:
                 _restore_replay_commands(unit, case_id, reused)
                 projects[case_id] = reused
                 continue
-            root = _case_root(unit, case_id)
             try:
                 commands, skipped_generated = _normalize_compile_db(root, mapping)
                 # tool-native-cpp reads this as the application uid for the AST and IR replays.
@@ -2042,22 +2534,31 @@ def build_job(*, executor_factory=None) -> Job:
                                          f"{case_id} {name} execution failed", action=f"cpp.{name}")
                     tool_gap = (None if execution["exit_code"] == 0 else
                                 f"{case_id} {name} failed with exit {execution['exit_code']}")
+                    partial_timeout = False
                     if execution["timed_out"] or execution["oom_killed"]:
                         tool_gap = f"{case_id} {name} {'timed out' if execution['timed_out'] else 'ran out of memory'}"
                     elif name == "binary" and execution["exit_code"] == 2:
                         tool_gap = None  # The bounded per-artifact receipts describe partial inspection.
                     failures: dict[int, str] | None = None
-                    if name in {"ast", "ir"} and not execution["timed_out"] and not execution["oom_killed"]:
-                        failures = replay_failures(_case_root(unit, case_id), name,
-                                                   cataloged["compile_commands"])
-                        # The driver exits 2 when some units failed: index the others and name
-                        # each failed unit, instead of discarding the whole branch.
-                        if execution["exit_code"] == 2 and failures:
-                            tool_gap = None
-                        elif tool_gap and failures:
-                            tool_gap += "; " + "; ".join(list(failures.values())[:5])
-                        if failures is None:
-                            tool_gap = f"{case_id} {name} replay receipt unusable"
+                    if name in {"ast", "ir"}:
+                        if not execution["timed_out"] and not execution["oom_killed"]:
+                            failures = replay_failures(_case_root(unit, case_id), name,
+                                                       cataloged["compile_commands"])
+                            # The driver exits 2 when some units failed: index the others and name
+                            # each failed unit, instead of discarding the whole branch.
+                            if execution["exit_code"] == 2 and failures:
+                                tool_gap = None
+                            elif tool_gap and failures:
+                                tool_gap += "; " + "; ".join(list(failures.values())[:5])
+                            if failures is None:
+                                tool_gap = f"{case_id} {name} replay receipt unusable"
+                        else:
+                            salvaged = replay_failures(_case_root(unit, case_id), name,
+                                                       cataloged["compile_commands"], allow_partial=True)
+                            if salvaged is not None and len(salvaged) < len(cataloged["compile_commands"]):
+                                failures = salvaged
+                                partial_timeout = True
+                                tool_gap = None
                     if tool_gap:
                         builder, path, fingerprint, shard = _new_builder(
                             unit, "compiled" if name == "binary" else "analysis", case_id, name,
@@ -2068,15 +2569,19 @@ def build_job(*, executor_factory=None) -> Job:
                         result = _finish_index(unit, builder, path, fingerprint, shard,
                                                builder.name, name, [tool_gap])
                     elif name == "ast":
-                        result = _ast_index(unit, case_id, cataloged, execution, failures)
+                        result = dict(_ast_index(unit, case_id, cataloged, execution, failures))
+                        if partial_timeout:
+                            result["checkpointable"] = False
                     elif name == "ir":
                         from .llvm_ir import MAX_BLOCKS
                         flow_settings = replace(seeded_settings, block_limit=seeded_settings.block_limit or MAX_BLOCKS)
                         cfg_gaps = []
                         cfgs, _, _ = seeded._source_cfgs(unit, case_id, _case_root(unit, case_id),
                             cataloged["compile_commands"], flow_settings, executor_factory, cfg_gaps)
-                        result = _ir_index(unit, case_id, cataloged, execution, failures, cfgs=cfgs,
-                                           cfg_gaps=cfg_gaps, block_limit=flow_settings.block_limit)
+                        result = dict(_ir_index(unit, case_id, cataloged, execution, failures, cfgs=cfgs,
+                                                cfg_gaps=cfg_gaps, block_limit=flow_settings.block_limit))
+                        if partial_timeout:
+                            result["checkpointable"] = False
                     else:
                         result = _binary_index(unit, case_id, cataloged, execution)
                 _save_checkpoint(unit, case_id, f"branch-{name}", identity, result)
@@ -2118,16 +2623,25 @@ def build_job(*, executor_factory=None) -> Job:
         load_verified_manifest(unit.job.run_root, destination, file_sha256(destination))
         unique_gaps = list(dict.fromkeys(gaps))
         project_count = unit.output("plan.accepted_cpp_plan")["plan"]["project_count"]
+        completion_status = (
+            "NOT_APPLICABLE" if project_count == 0
+            else "COMPLETED_WITH_GAPS" if unique_gaps
+            else "SUCCEEDED"
+        )
         summary = {"schema": SCHEMA, "project_count": project_count, "branch_count": len(BRANCHES),
                    "physical_shard_count": len(identities), "gaps": unique_gaps,
-                   "dispositions": dispositions}
+                   "dispositions": dispositions, "branch_dispositions": handoff_dispositions,
+                   "completion_status": completion_status}
         summary_artifact = _json_artifact(unit, unit.unit_root / "cpp-compiled-summary.json", summary)
         unit.job.events.write("CPP_COMPILED_ANALYSIS_COMPLETED", project_count=project_count,
                               shard_count=len(identities), gap_count=len(unique_gaps))
+        # Publication itself succeeded; job-level outcomes.json already aggregates gaps and
+        # partial dispositions declared by upstream catalog/branch units without re-declaring them here.
         return {"schema": SCHEMA, "artifact": summary_artifact,
                 "index_manifest": _artifact(unit.job.run_root, destination),
-                "item_count": len(identities), "gaps": unique_gaps, "dispositions": handoff_dispositions,
-                "terminal_status": "COMPLETED_WITH_GAPS" if unique_gaps else "SUCCEEDED"}
+                "item_count": len(identities), "gaps": [],
+                "branch_dispositions": handoff_dispositions,
+                "terminal_status": "NOT_APPLICABLE" if project_count == 0 else "SUCCEEDED"}
 
     units: list[Unit] = [Unit("plan.accepted_cpp_plan", plan)]
     units.append(Unit("prepare.projects", prepare, ("plan.accepted_cpp_plan",)))

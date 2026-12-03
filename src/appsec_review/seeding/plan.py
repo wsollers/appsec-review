@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.seeding import SeededSettings
@@ -14,11 +14,31 @@ from appsec_review.storage.shared import safe_path
 from .ledger import SeedPlan, extract_seeds
 from .record import ProjectScope
 
+CPP_SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".c++", ".cp", ".m", ".mm"})
+CPP_HEADER_SUFFIXES = frozenset({
+    ".h", ".hh", ".hpp", ".hxx", ".h++", ".hp", ".inc", ".inl", ".ipp", ".tpp", ".txx",
+})
+CPP_SEED_SUFFIXES = CPP_SOURCE_SUFFIXES | CPP_HEADER_SUFFIXES
 
-def project_scope(case_id: str, mapping: Mapping[str, Any]) -> ProjectScope:
-    """One accepted C/C++ project as a seed scope: seeds are project-relative, files are every source."""
-    return ProjectScope(case_id, str(mapping["root"]),
-                        tuple({"path": str(item["target_path"])} for item in mapping.get("files", ())))
+
+def project_scope(
+    case_id: str,
+    mapping: Mapping[str, Any],
+    *,
+    compiled_sources: Iterable[str] | None = None,
+) -> ProjectScope:
+    """One accepted C/C++ project as a seed scope: seeds are restricted to C/C++ sources and headers."""
+    compiled = {str(path) for path in compiled_sources} if compiled_sources is not None else None
+    files = []
+    for item in mapping.get("files", ()):
+        target_path = str(item["target_path"])
+        suffix = PurePosixPath(target_path).suffix.lower()
+        if suffix not in CPP_SEED_SUFFIXES:
+            continue
+        if compiled and suffix in CPP_SOURCE_SUFFIXES and target_path not in compiled:
+            continue
+        files.append({"path": target_path})
+    return ProjectScope(case_id, str(mapping["root"]), tuple(files))
 
 
 def seed_plan(job: Any, scopes: Sequence[ProjectScope], settings: SeededSettings) -> SeedPlan:

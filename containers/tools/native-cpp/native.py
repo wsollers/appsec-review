@@ -2,6 +2,7 @@
 """Bounded native build/AST/IR/symbol driver. Target inputs are data, never commands."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import hashlib
 import os
@@ -10,11 +11,26 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 
 ROOT = Path("/scratch")
 SOURCE = ROOT / "source"
 BUILD = ROOT / "build"
 OUT = ROOT / "analysis"
+SYMBOL_LINE_LIMIT = 250_000
+NM_STDOUT_LIMIT = 32 * 1024 * 1024
+READELF_STDOUT_LIMIT = 16 * 1024 * 1024
+AST_STDOUT_LIMIT = 64 * 1024 * 1024
+CFG_STDERR_LIMIT = 16 * 1024 * 1024
+_AST_CONTAINERS = frozenset({
+    "NamespaceDecl", "LinkageSpecDecl", "CXXRecordDecl", "RecordDecl",
+    "ClassTemplateDecl", "ClassTemplateSpecializationDecl",
+    "FunctionTemplateDecl", "ExportDecl", "ExternCContextDecl",
+})
+_COLOR_FLAGS = frozenset({
+    "-fcolor-diagnostics", "-fno-color-diagnostics",
+    "-fdiagnostics-color", "-fno-diagnostics-color",
+})
 
 
 def run(argv: list[str], *, cwd: Path, timeout: int = 540) -> int:
@@ -117,13 +133,123 @@ def load_commands(mode: str = "") -> list[dict]:
     return value
 
 
+def _sanitize_replay_args(arguments: list[str]) -> list[str]:
+    cleaned = [
+        arg for arg in arguments
+        if arg not in _COLOR_FLAGS and not arg.startswith("-fdiagnostics-color=")
+    ]
+    if len(cleaned) >= 2:
+        return [*cleaned[:-1], "-fno-color-diagnostics", cleaned[-1]]
+    return [*cleaned, "-fno-color-diagnostics"]
+
+
+def _advance_ast_locations(node: dict, state: list[str | None], *, stamp_missing: bool) -> None:
+    span = node.get("range") if isinstance(node.get("range"), dict) else {}
+    for point, present in (
+        (node.get("loc"), "loc" in node),
+        (span.get("begin"), "range" in node),
+        (span.get("end"), "range" in node),
+    ):
+        if not present:
+            continue
+        if not isinstance(point, dict):
+            state[0] = None
+            continue
+        if "spellingLoc" in point or "expansionLoc" in point:
+            for key in ("spellingLoc", "expansionLoc"):
+                bare = point.get(key)
+                if not isinstance(bare, dict):
+                    state[0] = None
+                elif isinstance(bare.get("file"), str) and bare["file"]:
+                    state[0] = bare["file"]
+                elif stamp_missing and state[0] is not None and (
+                    "offset" in bare or ("line" in bare and "col" in bare)
+                ):
+                    bare["file"] = state[0]
+        elif isinstance(point.get("file"), str) and point["file"]:
+            state[0] = point["file"]
+        elif stamp_missing and state[0] is not None and (
+            "offset" in point or ("line" in point and "col" in point)
+        ):
+            point["file"] = state[0]
+
+
+def _walk_subtree_locations(node: dict, state: list[str | None], *, stamp_missing: bool) -> None:
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        _advance_ast_locations(current, state, stamp_missing=stamp_missing)
+        inner = current.get("inner")
+        if isinstance(inner, list):
+            for child in reversed(inner):
+                if isinstance(child, dict):
+                    stack.append(child)
+
+
+def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
+    if not filters:
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    if not stdout.lstrip().startswith(b"{"):
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    try:
+        document = json.loads(stdout.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    if not isinstance(document, dict) or document.get("kind") != "TranslationUnitDecl":
+        return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
+    wanted = set(filters)
+    state: list[str | None] = [None]
+    _advance_ast_locations(document, state, stamp_missing=False)
+
+    def select_node(node: object) -> dict | None:
+        if not isinstance(node, dict):
+            return None
+        name = str(node.get("name") or "")
+        tail = name.rsplit("::", 1)[-1] if name else ""
+        mangled = str(node.get("mangledName") or "")
+        if (name and name in wanted) or (tail and tail in wanted) or (mangled and mangled in wanted):
+            _walk_subtree_locations(node, state, stamp_missing=True)
+            return node
+        if node.get("kind") in _AST_CONTAINERS and isinstance(node.get("inner"), list):
+            _advance_ast_locations(node, state, stamp_missing=True)
+            kept_children = [
+                kept for child in node["inner"] if (kept := select_node(child)) is not None
+            ]
+            if kept_children:
+                return {**node, "inner": kept_children}
+            return None
+        _walk_subtree_locations(node, state, stamp_missing=False)
+        return None
+
+    kept = [
+        selected
+        for child in (document.get("inner") or ())
+        if (selected := select_node(child)) is not None
+    ]
+    encoded = json.dumps({"kind": "TranslationUnitDecl", "inner": kept}, separators=(",", ":")).encode("utf-8")
+    return encoded[:AST_STDOUT_LIMIT], len(encoded) > AST_STDOUT_LIMIT
+
+
+def _write_receipt_atomic(destination: Path, results_by_index: dict[int, dict]) -> None:
+    ordered = [results_by_index[idx] for idx in sorted(results_by_index)]
+    tmp_path = destination / f".receipt.{os.getpid()}.{threading.get_ident()}.tmp"
+    tmp_path.write_text(json.dumps(ordered, sort_keys=True), encoding="utf-8")
+    os.replace(tmp_path, destination / "receipt.json")
+
+
 def replay(mode: str) -> int:
     commands = load_commands(mode)
     destination = OUT / mode
     destination.mkdir(parents=True, exist_ok=True)
-    results = []
-    for index, row in enumerate(commands):
-        arguments = list(row["arguments"])
+    results_by_index: dict[int, dict] = {}
+    receipt_lock = threading.Lock()
+    env = {
+        "PATH": os.environ["PATH"], "HOME": "/tmp", "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8", "TZ": "UTC",
+    }
+
+    def replay_one(index: int, row: dict) -> dict:
+        arguments = _sanitize_replay_args(list(row["arguments"]))
         source = row["file"]
         stem = f"tu-{index:04d}"
         filters = [str(name) for name in row.get("ast_filters") or () if str(name)] if mode == "ast" else []
@@ -131,45 +257,74 @@ def replay(mode: str) -> int:
         filters = filters[:400]
         if mode == "ast":
             output = destination / f"{stem}.json"
-            argvs = [[*arguments, "-Xclang", "-ast-dump=json",
-                      *(["-Xclang", "-ast-dump-filter", "-Xclang", name] if name else []),
-                      "-fsyntax-only"] for name in (filters or [""])]
+            argv = [*arguments, "-Xclang", "-ast-dump=json", "-fsyntax-only"]
         elif mode == "cfg":
             # Source-level clang::CFG text (debug.DumpCFG) for the unit; the plist the analyzer writes
             # is discarded. The checker prints to stderr, which is what is retained.
             output = destination / f"{stem}.cfg.txt"
-            argvs = [[arguments[0], *arguments[1:], "--analyze", "-Xanalyzer", "-analyzer-checker=debug.DumpCFG",
-                      "-Xanalyzer", "-analyzer-output=text", "-o", str(destination / f"{stem}.plist")]]
+            argv = [
+                arguments[0], *arguments[1:], "--analyze",
+                "-Xanalyzer", "-analyzer-checker=debug.DumpCFG",
+                "-Xanalyzer", "-analyzer-output=text",
+                "-o", str(destination / f"{stem}.plist"),
+            ]
         else:
             output = destination / f"{stem}.ll"
-            argvs = [[arguments[0], *arguments[1:], "-emit-llvm", "-S", "-g", "-O0", "-o", str(output)]]
+            argv = [arguments[0], *arguments[1:], "-emit-llvm", "-S", "-g", "-O0", "-o", str(output)]
         try:
-            code, stdout, stderr = 0, b"", b""
-            for argv in argvs:
-                completed = subprocess.run(argv, cwd=Path(row.get("directory", SOURCE)), stdin=subprocess.DEVNULL,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           timeout=180, check=False, env={"PATH": os.environ["PATH"],
-                                           "HOME": "/tmp", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
-                                           "TZ": "UTC"})
-                code = code or completed.returncode
-                stdout += completed.stdout
-                stderr += completed.stderr
+            completed = subprocess.run(
+                argv, cwd=Path(row.get("directory", SOURCE)), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=180, check=False, env=env,
+            )
+            code = completed.returncode
+            stdout = completed.stdout
+            stderr = completed.stderr
+            truncated = False
             if mode == "ast":
-                output.write_bytes(stdout[:64 * 1024 * 1024])
+                ast_bytes, truncated = _filter_ast_json(stdout, filters)
+                output.write_bytes(ast_bytes)
             elif mode == "cfg":
-                output.write_bytes(stderr[:16 * 1024 * 1024])
+                truncated = len(stderr) > CFG_STDERR_LIMIT
+                output.write_bytes(stderr[:CFG_STDERR_LIMIT])
                 (destination / f"{stem}.plist").unlink(missing_ok=True)
-            results.append({"index": index, "source": source, "exit_code": code,
-                            "output": output.relative_to(ROOT).as_posix(),
-                            "output_truncated": filters_truncated or (
-                                len(stdout) > 64 * 1024 * 1024 if mode == "ast" else
-                                len(stderr) > 16 * 1024 * 1024 if mode == "cfg" else False),
-                            "stderr": stderr.decode("utf-8", "replace")[:8192]})
+            item = {
+                "index": index,
+                "source": source,
+                "exit_code": code,
+                "output": output.relative_to(ROOT).as_posix(),
+                "output_truncated": filters_truncated or truncated,
+                "stderr": stderr.decode("utf-8", "replace")[:8192],
+            }
         except subprocess.TimeoutExpired:
-            results.append({"index": index, "source": source, "exit_code": None,
-                            "output": output.relative_to(ROOT).as_posix(), "timeout": True})
-    (destination / "receipt.json").write_text(json.dumps(results, sort_keys=True), encoding="utf-8")
-    return 0 if all(item.get("exit_code") == 0 for item in results) else 2
+            if mode == "cfg":
+                (destination / f"{stem}.plist").unlink(missing_ok=True)
+            item = {
+                "index": index,
+                "source": source,
+                "exit_code": None,
+                "output": output.relative_to(ROOT).as_posix(),
+                "timeout": True,
+            }
+        with receipt_lock:
+            results_by_index[index] = item
+            _write_receipt_atomic(destination, results_by_index)
+        return item
+
+    if not commands:
+        _write_receipt_atomic(destination, results_by_index)
+        return 0
+    workers = min(len(commands), min(4, os.cpu_count() or 2))
+    if workers <= 1:
+        for idx, row in enumerate(commands):
+            replay_one(idx, row)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(replay_one, idx, row) for idx, row in enumerate(commands)]
+            for future in futures:
+                future.result()
+    _write_receipt_atomic(destination, results_by_index)
+    return 0 if all(item.get("exit_code") == 0 for item in results_by_index.values()) else 2
 
 
 def symbols() -> int:
@@ -184,16 +339,17 @@ def symbols() -> int:
             continue
         kind = "object" if path.suffix == ".o" else "library" if path.suffix in {".a", ".so"} else "executable"
         tools, streams = {}, {}
-        for tool, args, limit in (("nm", ["-P", "--defined-only"], 4 * 1024 * 1024),
-                                  ("readelf", ["-h", "-l", "-d"], 1024 * 1024)):
+        for tool, args, limit in (("nm", ["-P", "--defined-only"], NM_STDOUT_LIMIT),
+                                  ("readelf", ["-h", "-l", "-d"], READELF_STDOUT_LIMIT)):
             try:
                 completed = subprocess.run([tool, *args, str(path)], capture_output=True, check=False, timeout=180)
                 stdout, stderr = completed.stdout, completed.stderr
+                nm_lines = stdout.splitlines() if tool == "nm" else []
                 tools[tool] = {"exit_code": completed.returncode, "timeout": False,
                                "stderr": stderr.decode("utf-8", "replace")[:8192],
                                "stderr_truncated": len(stderr) > 8192,
                                "output_truncated": len(stdout) > limit or (
-                                   tool == "nm" and len(stdout.splitlines()) > 10000)}
+                                   tool == "nm" and len(nm_lines) > SYMBOL_LINE_LIMIT)}
                 streams[tool] = stdout[:limit].decode("utf-8", "replace")
             except (subprocess.TimeoutExpired, OSError) as exc:
                 tools[tool] = {"exit_code": None, "timeout": isinstance(exc, subprocess.TimeoutExpired),
@@ -201,7 +357,7 @@ def symbols() -> int:
                 streams[tool] = ""
         records.append({"path": path.relative_to(ROOT).as_posix(), "kind": kind,
                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                        "symbols": streams["nm"].splitlines()[:10000],
+                        "symbols": streams["nm"].splitlines()[:SYMBOL_LINE_LIMIT],
                         "metadata": streams["readelf"], "tools": tools})
     (destination / "records.json").write_text(json.dumps(records, sort_keys=True), encoding="utf-8")
     return 2 if any(receipt["exit_code"] != 0 or receipt.get("output_truncated")
