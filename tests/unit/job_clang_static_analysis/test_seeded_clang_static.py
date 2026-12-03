@@ -397,3 +397,186 @@ def test_whole_program_mode_is_unchanged_by_the_seeded_hooks(tmp_path: Path) -> 
     executor = sc.StaticExecutor(staged.run_root)
     result, _ = _run(staged, executor, seeded_settings=None)
     assert len(executor.calls[0][1]) == 12 and "seeded" not in result["index_identity"]["producer"]
+
+
+def test_project_of_excludes_non_cpp_and_uncompiled_sources_while_retaining_headers(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from appsec_review.jobs import cpp_seeded
+
+    staged = sc.stage(tmp_path)
+    base_scope = sc.index_scope(staged)
+    extra_files = (
+        *base_scope.files,
+        {"target_path": "proj/.github/workflows/ci.yml", "scratch_path": "source/.github/workflows/ci.yml", "sha256": "1" * 64},
+        {"target_path": "proj/scripts/gen.sh", "scratch_path": "source/scripts/gen.sh", "sha256": "2" * 64},
+        {"target_path": "proj/client/gui-gtk/uncompiled.c", "scratch_path": "source/client/gui-gtk/uncompiled.c", "sha256": "3" * 64},
+        {"target_path": "proj/common/packets.def", "scratch_path": "source/common/packets.def", "sha256": "4" * 64},
+        {"target_path": "proj/common/generated.inc", "scratch_path": "source/common/generated.inc", "sha256": "5" * 64},
+    )
+    augmented = replace(base_scope, files=extra_files)
+    proj = cpp_seeded.project_of(augmented)
+    admitted = {entry["path"] for entry in proj.files}
+    assert "proj/.github/workflows/ci.yml" not in admitted
+    assert "proj/scripts/gen.sh" not in admitted
+    assert "proj/client/gui-gtk/uncompiled.c" not in admitted
+    assert "proj/common/packets.def" in admitted
+    assert "proj/common/generated.inc" in admitted
+    assert "proj/include/util.h" in admitted
+    assert "proj/src/net.cpp" in admitted
+
+
+def test_host_side_batching_partial_timeout_salvage_and_outcomes_dedup(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import appsec_review.jobs.job_clang_static_analysis.job as csa_job
+    from appsec_review.runtime.handoff import build_outcomes
+
+    monkeypatch.setattr(csa_job, "MAX_UNITS_PER_BATCH", 5)
+    staged = sc.stage(tmp_path)
+    scope = sc.index_scope(staged)
+    unit = staged.unit("analyze.scopes", {}, job_id=csa_job.JOB_ID)
+    unit.job.config.settings.update(sc.STATIC_SETTINGS)
+
+    class BatchTimeoutExecutor(sc.StaticExecutor):
+        def __init__(self) -> None:
+            super().__init__(staged.run_root)
+            self.tidy_batches = 0
+
+        def execute(self, request):
+            result = super().execute(request)
+            if request.argv[1] == "tidy":
+                self.tidy_batches += 1
+                if self.tidy_batches == 3:
+                    # Simulate container timeout mid-batch after writing 1 of 2 TUs incrementally
+                    doc_path = request.scratch_root / "tidy.json"
+                    doc = json.loads(doc_path.read_text(encoding="utf-8"))
+                    doc["units"] = doc["units"][:1]
+                    doc_path.write_text(json.dumps(doc), encoding="utf-8")
+                    from dataclasses import replace
+                    return replace(result, exit_code=124, timed_out=True)
+            return result
+
+    executor = BatchTimeoutExecutor()
+    analyzed_scope = csa_job._analyze_scope(unit, scope, lambda _u: executor)
+    # 12 TUs / batch size 5 -> 3 batches per engine -> 6 total container runs
+    assert len(executor.calls) == 6
+    assert analyzed_scope["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert "clang-tidy timed out" in analyzed_scope["gaps"]
+    # Observations from batches 1 & 2 and analyzer batches 1-3 are preserved!
+    assert analyzed_scope["observation_count"] > 0
+
+    # Verify P5b: publish_handoff emits empty step gaps while preserving summary gaps & COMPLETED_WITH_GAPS outcome
+    handlers = {u.unit_id: u.handler for u in csa_job.build_job(executor_factory=lambda _u: executor).units}
+    accepted = {
+        "handoff": {"source_fingerprint": sc.SNAPSHOT},
+        "handoff_sha256": "a" * 64,
+        "manifest": {
+            "path": staged.manifest_path.relative_to(staged.run_root).as_posix(),
+            "sha256": staged.manifest_sha,
+        },
+    }
+    monkeypatch.setattr(csa_job, "accepted_cpp_scopes", lambda _r: (accepted, [scope], {}))
+    loaded = handlers["load.accepted_cpp"](unit)
+    analyzed = {
+        "scopes": [analyzed_scope],
+        "scope_count": 1,
+        "gaps": [f"{scope.case_id}: {g}" for g in analyzed_scope["gaps"]],
+        "not_applicable_scopes": [],
+        "terminal_status": "COMPLETED_WITH_GAPS",
+    }
+    pub_unit = staged.unit(
+        "acceptance.publish_handoff",
+        {"load.accepted_cpp": loaded, "analyze.scopes": analyzed},
+        job_id=csa_job.JOB_ID,
+    )
+    pub_unit.job.config.settings.update(sc.STATIC_SETTINGS)
+    published = handlers["acceptance.publish_handoff"](pub_unit)
+    assert published["terminal_status"] == "SUCCEEDED"
+    assert published["gaps"] == []
+    summary = json.loads((staged.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert summary["gaps"] == analyzed["gaps"]
+
+    from appsec_review.storage import canonical_json
+    for u_id, res in (
+        ("load.accepted_cpp", loaded),
+        ("analyze.scopes", analyzed),
+        ("acceptance.publish_handoff", published),
+    ):
+        step_name, task_name = u_id.split(".")
+        t_dir = staged.run_root / "data" / "jobs" / csa_job.JOB_ID / "attempts" / "attempt_0001" / "steps" / step_name / "tasks" / task_name
+        t_dir.mkdir(parents=True, exist_ok=True)
+        res_path = t_dir / "result.json"
+        res_path.write_bytes(canonical_json(res))
+        (t_dir / "status.json").write_bytes(
+            canonical_json(
+                {
+                    "unit_id": u_id,
+                    "step_id": step_name,
+                    "task_id": task_name,
+                    "status": "SUCCEEDED",
+                    "result_sha256": sc.file_sha256(res_path),
+                }
+            )
+        )
+    outcomes = build_outcomes(
+        staged.run_root,
+        run_id="run",
+        job_id=csa_job.JOB_ID,
+        attempt_id="attempt_0001",
+        target_snapshot=sc.SNAPSHOT,
+        unit_ids=("load.accepted_cpp", "analyze.scopes", "acceptance.publish_handoff"),
+    )
+    assert outcomes["coverage"]["disposition"] == "partial"
+    assert len(outcomes["gaps"]) == len(analyzed["gaps"])
+
+
+def test_container_mode_stages_updated_wrapper_into_scratch_and_cleans_up(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import appsec_review.jobs.job_clang_static_analysis.job as csa_job
+
+    staged = sc.stage(tmp_path)
+    scope = sc.index_scope(staged)
+    unit = staged.unit("analyze.scopes", {}, job_id=csa_job.JOB_ID)
+    unit.job.config.settings.update(sc.STATIC_SETTINGS)
+    repo_root = Path(unit.job.repository_root)
+    repo_root.joinpath("containers/tools/clang-static-analysis").mkdir(parents=True, exist_ok=True)
+    wrapper_src = Path(__file__).resolve().parents[3] / "containers/tools/clang-static-analysis/clang-static.py"
+    if repo_root.resolve() != wrapper_src.parents[3].resolve():
+        repo_root.joinpath("containers/tools/clang-static-analysis/clang-static.py").write_bytes(
+            wrapper_src.read_bytes()
+        )
+        repo_root.joinpath("containers/tools/clang-static-analysis/tool.toml").write_bytes(
+            wrapper_src.with_name("tool.toml").read_bytes()
+        )
+        repo_root.joinpath("deploy/dagster").mkdir(parents=True, exist_ok=True)
+
+    from dataclasses import replace as dc_replace
+    from appsec_review.jobs.cpp_index_scopes import execute_scope_tool as real_execute
+
+    monkeypatch.setattr(csa_job, "tool_identity", lambda repo, tid: {"tool_id": tid})
+    seen_argvs: list[list[str]] = []
+    seen_scratches: list[Path] = []
+
+    class StagedStaticExecutor(sc.StaticExecutor):
+        def execute(self, request):
+            seen_argvs.append(list(request.argv))
+            seen_scratches.append(request.scratch_root)
+            staged_wrapper = request.scratch_root / "clang-static.py"
+            assert staged_wrapper.is_file()
+            assert staged_wrapper.read_bytes() == wrapper_src.read_bytes()
+            return super().execute(dc_replace(request, argv=request.argv[1:]))
+
+    inner_exec = StagedStaticExecutor(staged.run_root)
+
+    def fake_execute_scope_tool(u, sc_arg, tool_id, argv, scratch, exec_factory, **kwargs):
+        assert exec_factory is None
+        return real_execute(u, sc_arg, tool_id, argv, scratch, lambda _u: inner_exec, **kwargs)
+
+    monkeypatch.setattr(csa_job, "execute_scope_tool", fake_execute_scope_tool)
+    result = csa_job._analyze_scope(unit, scope, None)
+    assert result["terminal_status"] == "SUCCEEDED"
+    assert len(seen_argvs) == 2
+    assert seen_argvs[0][:3] == ["/usr/bin/python3", "/scratch/clang-static.py", "tidy"]
+    assert seen_argvs[1][:3] == ["/usr/bin/python3", "/scratch/clang-static.py", "analyze"]
+    assert all(not (s / "clang-static.py").exists() for s in seen_scratches)

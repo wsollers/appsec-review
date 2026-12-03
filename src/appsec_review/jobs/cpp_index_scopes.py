@@ -10,12 +10,13 @@ mapping before a tool runs.
 from __future__ import annotations
 
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import posixpath
 from pathlib import Path, PurePosixPath
 import shutil
+from types import MappingProxyType
 from typing import Any, Mapping
 
 from appsec_review.retrieval.index import load_verified_manifest
@@ -93,8 +94,42 @@ def workspace_root(root: str) -> str:
     return "/workspace/" + prefix.rstrip("/") if prefix else "/workspace"
 
 
+def _sysroot_include_dirs(sysroot_dir: Path, mount_root: str) -> list[str]:
+    usr_include = sysroot_dir / "usr" / "include"
+    if not usr_include.is_dir():
+        return []
+    multiarch = sorted(
+        entry.name
+        for entry in usr_include.iterdir()
+        if not entry.is_symlink()
+        and entry.is_dir()
+        and ("-linux" in entry.name or (entry / "bits").is_dir() or (entry / "sys").is_dir())
+    )
+    dirs = [f"{mount_root}/sysroot/usr/include/{arch}" for arch in multiarch]
+    dirs.append(f"{mount_root}/sysroot/usr/include")
+    return dirs
+
+
+def _existing_include_dirs(arguments: list[str]) -> set[str]:
+    present: set[str] = set()
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token in {"-I", "-isystem", "-idirafter"} and index + 1 < len(arguments):
+            present.add(arguments[index + 1].rstrip("/"))
+            index += 2
+            continue
+        for prefix in ("-isystem", "-idirafter", "-I"):
+            if token.startswith(prefix) and len(token) > len(prefix):
+                present.add(token[len(prefix):].rstrip("/"))
+                break
+        index += 1
+    return present
+
+
 def container_compile_database(root: str, compile_commands: Any,
-                               source_mount: str = SOURCE_MOUNT) -> list[dict[str, Any]]:
+                               source_mount: str = SOURCE_MOUNT, *,
+                               case_root: Path | None = None) -> list[dict[str, Any]]:
     """Rewrite accepted compile commands to read-only container paths under ``source_mount``.
 
     Preserve the accepted working directory. Rebase path operands only; macro values containing
@@ -102,10 +137,20 @@ def container_compile_database(root: str, compile_commands: Any,
     """
     prefix = project_prefix(root)
     mount_root = source_mount.rsplit("/", 1)[0]
+    sysroot_dir = case_root / "sysroot" if case_root is not None else None
+    has_sysroot = sysroot_dir is not None and sysroot_dir.is_dir()
+    sysroot_includes = _sysroot_include_dirs(sysroot_dir, mount_root) if has_sysroot and sysroot_dir is not None else []
+    sysroot_top_includes = frozenset(sysroot_includes)
+
     def mounted(value: str) -> str:
-        for prefix, destination in (("/scratch/source", source_mount), ("/scratch/build", f"{mount_root}/build")):
-            if value == prefix or value.startswith(prefix + "/"):
-                return destination + value[len(prefix):]
+        for old_prefix, destination in (("/scratch/source", source_mount),
+                                        ("/scratch/build", f"{mount_root}/build"),
+                                        ("/scratch/sysroot", f"{mount_root}/sysroot")):
+            if value == old_prefix or value.startswith(old_prefix + "/"):
+                return destination + value[len(old_prefix):]
+        if has_sysroot and sysroot_dir is not None and value.startswith("/usr/"):
+            if (sysroot_dir / value.lstrip("/")).exists():
+                return f"{mount_root}/sysroot{value}"
         return value
 
     flags = ("--sysroot=", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I")
@@ -116,14 +161,37 @@ def container_compile_database(root: str, compile_commands: Any,
                 posixpath.normpath(target_path) != target_path or ".." in PurePosixPath(target_path).parts):
             raise ValueError("compile unit is outside the accepted project root")
         relative = target_path[len(prefix):]
+        is_cxx = PurePosixPath(relative).suffix.lower() in _CXX_SUFFIXES
         arguments = []
         for index, value in enumerate(command["arguments"]):
             value = str(value)
             flag = next((flag for flag in flags if value.startswith(flag)), "")
             rewritten = flag + mounted(value[len(flag):]) if flag else mounted(value)
             if index == 0:
-                rewritten = "clang++" if PurePosixPath(relative).suffix.lower() in _CXX_SUFFIXES else "clang"
+                rewritten = "clang++" if is_cxx else "clang"
             arguments.append(rewritten)
+        if is_cxx and sysroot_top_includes:
+            normalized_args: list[str] = []
+            idx = 0
+            while idx < len(arguments):
+                arg = arguments[idx]
+                if arg == "-isystem" and idx + 1 < len(arguments) and arguments[idx + 1].rstrip("/") in sysroot_top_includes:
+                    normalized_args.extend(("-idirafter", arguments[idx + 1]))
+                    idx += 2
+                    continue
+                if arg.startswith("-isystem") and arg[len("-isystem"):].rstrip("/") in sysroot_top_includes:
+                    normalized_args.append(f"-idirafter{arg[len('-isystem'):]}")
+                    idx += 1
+                    continue
+                normalized_args.append(arg)
+                idx += 1
+            arguments = normalized_args
+        if sysroot_includes:
+            present = _existing_include_dirs(arguments)
+            for include_dir in sysroot_includes:
+                if include_dir.rstrip("/") not in present:
+                    arguments.extend(("-idirafter", include_dir))
+                    present.add(include_dir.rstrip("/"))
         directory = mounted(str(command.get("directory", "/scratch/source")))
         if not any(directory == mount or directory.startswith(mount + "/")
                    for mount in (source_mount, f"{mount_root}/build")) or posixpath.normpath(directory) != directory:
@@ -151,7 +219,7 @@ class IndexScope:
     def container_compile_database(self) -> list[dict[str, Any]]:
         """Container compile database of the Clang-supported compile units only."""
         supported, _ = partition_compile_commands(self.compile_commands)
-        return container_compile_database(self.root, supported)
+        return container_compile_database(self.root, supported, case_root=self.case_root)
 
     def unsupported_compile_units(self) -> tuple[InputDecision, ...]:
         return partition_compile_commands(self.compile_commands)[1]
@@ -216,6 +284,8 @@ def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexSc
     scopes: list[IndexScope] = []
     unavailable: dict[str, str] = {}
     for case_id, catalog in sorted(catalogs.items()):
+        if catalog.get("terminal_status") in {"SKIPPED_NA", "NOT_APPLICABLE"}:
+            continue
         if catalog.get("terminal_status") != "SUCCEEDED":
             gaps = list(catalog.get("gaps", ()))
             unavailable[case_id] = str(gaps[0]) if gaps else "accepted C++ build catalog is unavailable"
@@ -228,6 +298,31 @@ def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexSc
 
 
 # Shared per-scope execution, checkpoint, and shard helpers for independent indexing jobs.
+
+def _elevated_tool(tool: Any) -> Any:
+    execution = tool.metadata.get("execution") if isinstance(getattr(tool, "metadata", None), Mapping) else None
+    if not isinstance(execution, Mapping):
+        return tool
+    return replace(
+        tool,
+        cpus=str(execution.get("cpus", tool.cpus)),
+        memory=str(execution.get("memory", tool.memory)),
+        pids_limit=int(execution.get("pids_limit", tool.pids_limit)),
+        timeout_seconds=int(execution.get("timeout_seconds", tool.timeout_seconds)),
+        output_bytes=int(execution.get("output_bytes", tool.output_bytes)),
+    )
+
+
+def _catalog_for_tool(repository_root: Path, tool_id: str) -> Any:
+    from appsec_review.container_runtime import load_catalog
+
+    catalog = load_catalog(repository_root)
+    tool = catalog.tool(tool_id)
+    elevated = _elevated_tool(tool)
+    if elevated is tool:
+        return catalog
+    return replace(catalog, tools=MappingProxyType({**catalog.tools, tool_id: elevated}))
+
 
 def tool_identity(repository_root: Path, tool_id: str) -> dict[str, Any]:
     """Catalog identity of a pinned tool image, or an explicit injected-executor marker."""
@@ -257,7 +352,7 @@ def execute_scope_tool(unit: Any, scope: IndexScope, tool_id: str, argv: tuple[s
     ``documents`` are written as ``/scratch/<name>`` JSON (name -> value), for tool requests such
     as the SVF module plan.
     """
-    from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
+    from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest
     from appsec_review.storage import tool_input_json
 
     if scratch.exists():
@@ -275,7 +370,7 @@ def execute_scope_tool(unit: Any, scope: IndexScope, tool_id: str, argv: tuple[s
             raise ValueError(f"scope tool document name is not a plain scratch file name: {name!r}")
         tool_input_json(scratch / name, document)
     executor = (executor_factory(unit) if executor_factory is not None else
-                ContainerExecutor(load_catalog(unit.job.repository_root), unit.job.run_root))
+                ContainerExecutor(_catalog_for_tool(unit.job.repository_root, tool_id), unit.job.run_root))
     result = executor.execute(ExecutionRequest(tool_id=tool_id, argv=argv,
                                                target_root=scope.case_root, scratch_root=scratch,
                                                file_size_limit_bytes=file_size_limit_bytes))

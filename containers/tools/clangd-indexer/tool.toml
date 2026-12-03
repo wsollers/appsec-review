@@ -42,3 +42,10 @@ max_members = 1024
 max_expanded_bytes = 536870912
 max_member_compression_ratio = 50.0
 max_archive_expansion_ratio = 4.0
+
+[execution]
+cpus = "4.0"
+memory = "4g"
+pids_limit = 512
+timeout_seconds = 600
+output_bytes = 67108864

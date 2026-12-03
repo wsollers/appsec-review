@@ -255,3 +255,40 @@ def test_one_plist_trace_cut_does_not_suppress_later_text_diagnostics(monkeypatc
     monkeypatch.setattr(driver, "_run", run)
     records, truncated, _ = driver.analyze(database, "core", [])
     assert truncated and [record["message"] for record in records] == ["first", "second"]
+
+
+def test_parallel_workers_preserve_unit_order_and_write_incremental_output(monkeypatch, tmp_path):
+    import time
+
+    driver = _driver()
+    database = _database(tmp_path, 4)
+    monkeypatch.setenv("APPSEC_CLANG_WORKERS", "4")
+
+    def run(argv, **kwargs):
+        unit_file = argv[-1]
+        if unit_file.endswith("unit0.cpp"):
+            time.sleep(0.03)
+        return 0, f"{unit_file}:1:1: warning: msg-{Path(unit_file).stem} [bugprone-test]\n", False
+
+    monkeypatch.setattr(driver, "_run", run)
+    output = tmp_path / "tidy.json"
+    units: list[dict] = []
+    records, truncated, code = driver.tidy(database, "bugprone-*", units, output_path=output)
+    assert code == 0 and not truncated
+    assert [u["file"] for u in units] == [f"/target/source/unit{i}.cpp" for i in range(4)]
+    assert [r["message"] for r in records] == [f"msg-unit{i}" for i in range(4)]
+    written = json.loads(output.read_text(encoding="utf-8"))
+    assert [u["file"] for u in written["units"]] == [f"/target/source/unit{i}.cpp" for i in range(4)]
+
+
+def test_per_unit_watchdog_timeout_terminates_hung_subprocess():
+    import sys
+
+    driver = _driver()
+    code, text, truncated = driver._run(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        timeout=0.05,
+    )
+    assert code == 124
+    assert not truncated
+    assert "analysis timed out" in text

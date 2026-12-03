@@ -40,6 +40,7 @@ TOOL_ID = "tool-clang-static-analysis"
 OUTPUT_SCHEMA = "appsec-review/clang-static-output/1"
 ADAPTER = "clang-static-adapter/9"
 ENGINES = ("clang-tidy", "clang-static-analyzer")
+MAX_UNITS_PER_BATCH = 32
 _CHECKER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*")
 
 
@@ -326,11 +327,16 @@ def _resolved_trace(scope: IndexScope, record: Mapping[str, Any], gaps: list[str
     return notes, ranges
 
 
-def _engine_argv(engine: str, settings: Mapping[str, Any]) -> tuple[str, ...]:
+def _engine_argv(engine: str, settings: Mapping[str, Any], *,
+                 max_diagnostics: int | None = None,
+                 staged_script: bool = False) -> tuple[str, ...]:
     action = "tidy" if engine == "clang-tidy" else "analyze"
     selection = settings["clang_tidy_checks"] if action == "tidy" else settings["clang_analyzer_checkers"]
-    return ("/opt/appsec/clang-static.py", action, "/scratch/compile_commands.json",
-            f"/scratch/{action}.json", str(settings["max_diagnostics_per_scope"]), ",".join(selection))
+    limit = settings["max_diagnostics_per_scope"] if max_diagnostics is None else max_diagnostics
+    prefix = (("/usr/bin/python3", "/scratch/clang-static.py")
+              if staged_script else ("/opt/appsec/clang-static.py",))
+    return (*prefix, action, "/scratch/compile_commands.json",
+            f"/scratch/{action}.json", str(limit), ",".join(selection))
 
 
 def _not_applicable_scope(scope: IndexScope) -> dict[str, Any]:
@@ -388,15 +394,26 @@ def _source_of(container_path: str) -> str:
     return container_path[len(prefix):] if container_path.startswith(prefix) else container_path
 
 
+def _staged_wrapper(unit: UnitContext, executor_factory: Any) -> Path | None:
+    if executor_factory is not None:
+        return None
+    candidate = unit.job.repository_root / "containers" / "tools" / "clang-static-analysis" / "clang-static.py"
+    return candidate if candidate.is_file() and not candidate.is_symlink() else None
+
+
 def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
                    run: seeded.Run | None = None) -> dict[str, Any]:
     settings = _settings(unit)
     root = (unit.job.run_root / "data" / "clang-static" / scope.scope_id /
             "attempts" / unit.job.attempt_id)
+    wrapper = _staged_wrapper(unit, executor_factory)
+    tool_meta = (tool_identity(unit.job.repository_root, TOOL_ID)
+                 if executor_factory is None else {"tool_id": TOOL_ID, "injected_executor": True})
+    if wrapper is not None:
+        tool_meta = {**tool_meta, "wrapper_sha256": file_sha256(wrapper)}
     values: dict[str, Any] = {
         "schema": CLANG_STATIC_HANDOFF_SCHEMA, "adapter": ADAPTER, "scope": scope.as_dict(),
-        "settings": settings, "tool": tool_identity(unit.job.repository_root, TOOL_ID)
-        if executor_factory is None else {"tool_id": TOOL_ID, "injected_executor": True},
+        "settings": settings, "tool": tool_meta,
     }
     if run is not None:
         values.update(seeded.identity_values(run.settings, run.scope_seeds, run.hood, run.plan))
@@ -447,96 +464,153 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
         row = {**row, "source_sha256": accepted["sha256"]}
         expected_units.setdefault(_compile_unit_identity(row), row)
     rows = list(expected_units.values())
+    batches: list[list[dict[str, Any]]] = (
+        [rows[idx:idx + MAX_UNITS_PER_BATCH] for idx in range(0, len(rows), MAX_UNITS_PER_BATCH)]
+        if rows else [[]]
+    )
+    multi_batch = len(batches) > 1
     retained: dict[str, dict[str, Any]] = {}
     for engine in engines:
-        scratch = evidence_root / ("tidy" if engine == "clang-tidy" else "analyze")
-        try:
-            execution = execute_scope_tool(
-                unit, scope, TOOL_ID, _engine_argv(engine, settings), scratch, executor_factory,
-                file_size_limit_bytes=settings["max_output_bytes"] + 1, compile_rows=rows,
-            )
-        except Exception as exc:
-            from appsec_review.runtime import execution_safety as safety
-            safety.fail(f"{engine} failed: {type(exc).__name__}", action="clang.execution")
-            gaps.append(f"{engine} tool/image unavailable: {type(exc).__name__}: {exc}")
-            engine_failed.add(engine)
-            continue
-        executions[engine] = execution
-        raw_artifacts.extend((execution["receipt"], execution["compile_database"]))
-        raw_artifacts.extend(artifact(unit.job.run_root, unit.job.run_root / execution[key])
-                             for key in ("stdout_path", "stderr_path"))
-        from appsec_review.runtime import execution_safety as safety
-        safety.failed_result(
-            execution["timed_out"] or execution["oom_killed"] or execution["file_size_limit_reached"]
-            or execution["stdout_truncated"] or execution["stderr_truncated"]
-            or execution["exit_code"] != 0,
-            f"{engine} execution failed or exceeded its bounds", action="clang.execution")
-        if execution["timed_out"]:
-            gaps.append(f"{engine} timed out")
-            engine_failed.add(engine)
-            continue
-        if execution["oom_killed"]:
-            gaps.append(f"{engine} was OOM-killed")
-            engine_failed.add(engine)
-            continue
-        if execution["file_size_limit_reached"] or execution["stdout_truncated"] or execution["stderr_truncated"]:
-            gaps.append(f"{engine} output was truncated or exceeded its execution bound")
-            engine_failed.add(engine)
-            continue
-        output_path = scratch / ("tidy.json" if engine == "clang-tidy" else "analyze.json")
-        units = _read_units(output_path, max_bytes=settings["max_output_bytes"])
-        bad = [item for item in units or () if item["exit_code"] is not None and item["exit_code"] != 0]
-        from appsec_review.runtime import execution_safety as safety
-        safety.failed_result(bool(bad) or execution["exit_code"] != 0,
-                             f"{engine} failed on a translation unit", action="clang.execution")
-        if execution["exit_code"] != 0 and not (run is not None and bad):
-            gaps.append(f"{engine} exited with status {execution['exit_code']}")
-            engine_failed.add(engine)
-            continue
-        by_identity: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
-        for item in units or ():
-            by_identity[item["compile_unit_id"]].append(item)
+        action = "tidy" if engine == "clang-tidy" else "analyze"
         successful_units[engine] = set()
-        for compile_id, row in sorted(expected_units.items()):
-            path = row["file"]
-            outcomes = by_identity.get(compile_id, [])
-            if len(outcomes) != 1 or outcomes[0]["exit_code"] is None or outcomes[0]["file"] != path:
-                incomplete_units.add((engine, _source_of(path)))
-                gaps.append(f"{engine} incomplete compile-unit outcomes for {path} ({compile_id}): "
-                            f"expected exactly one matching valid record, got {len(outcomes)}")
-            elif outcomes[0]["exit_code"] == 0:
-                successful_units[engine].add(compile_id)
-            else:
-                rel = _source_of(path)
-                item = outcomes[0]
-                failed_units[(engine, rel)] = item["message"] or f"exit {item['exit_code']}"
-                gaps.append(f"{engine} failed on {project_prefix(scope.root)}{rel}: {failed_units[(engine, rel)]}")
-        unexpected = set(by_identity) - set(expected_units)
-        if unexpected:
-            gaps.append(f"{engine} compile-unit outcomes included missing or unselected identities")
-            incomplete_engines.add(engine)
-            expected_files = {row["file"] for row in expected_units.values()}
-            for compile_id in unexpected:
-                for item in by_identity[compile_id]:
-                    if item["file"] in expected_files:
-                        incomplete_units.add((engine, _source_of(item["file"])))
-        if units is None or any(item[0] == engine for item in incomplete_units):
-            incomplete_engines.add(engine)
-        if engine in incomplete_engines:
-            safety.fail(f"{engine} compile-unit outcomes were incomplete or malformed", action="clang.output")
-        parsed, parse_gaps = _read_output(output_path, engine=engine,
-                                          max_bytes=settings["max_output_bytes"],
-                                          max_diagnostics=settings["max_diagnostics_per_scope"])
-        gaps.extend(parse_gaps)
-        if parse_gaps and not parsed:
+        engine_records: list[dict[str, Any]] = []
+        engine_had_valid_batch = False
+        for batch_index, batch_rows in enumerate(batches):
+            scratch = evidence_root / (f"{action}-{batch_index:04d}" if multi_batch else action)
+            exec_key = f"{engine}:{batch_index:04d}" if multi_batch else engine
+            batch_expected = {_compile_unit_identity(row): row for row in batch_rows}
+            remaining_diags = max(1, settings["max_diagnostics_per_scope"] - len(engine_records))
+            try:
+                execution = execute_scope_tool(
+                    unit, scope, TOOL_ID,
+                    _engine_argv(engine, settings, max_diagnostics=remaining_diags,
+                                 staged_script=wrapper is not None),
+                    scratch, executor_factory,
+                    file_size_limit_bytes=settings["max_output_bytes"] + 1,
+                    compile_rows=batch_rows,
+                    inputs={"clang-static.py": wrapper} if wrapper is not None else None,
+                )
+            except Exception as exc:
+                from appsec_review.runtime import execution_safety as safety
+                safety.fail(f"{engine} failed: {type(exc).__name__}", action="clang.execution")
+                gaps.append(f"{engine} tool/image unavailable: {type(exc).__name__}: {exc}")
+                for row in batch_rows:
+                    incomplete_units.add((engine, _source_of(row["file"])))
+                if not multi_batch:
+                    engine_failed.add(engine)
+                else:
+                    incomplete_engines.add(engine)
+                continue
+            finally:
+                if wrapper is not None:
+                    (scratch / "clang-static.py").unlink(missing_ok=True)
+            executions[exec_key] = execution
+            if multi_batch and batch_index == 0:
+                executions[engine] = execution
+            raw_artifacts.extend((execution["receipt"], execution["compile_database"]))
+            raw_artifacts.extend(artifact(unit.job.run_root, unit.job.run_root / execution[key])
+                                 for key in ("stdout_path", "stderr_path"))
+            from appsec_review.runtime import execution_safety as safety
+            safety.failed_result(
+                execution["timed_out"] or execution["oom_killed"] or execution["file_size_limit_reached"]
+                or execution["stdout_truncated"] or execution["stderr_truncated"]
+                or execution["exit_code"] != 0,
+                f"{engine} execution failed or exceeded its bounds", action="clang.execution")
+            output_path = scratch / f"{action}.json"
+            if execution["oom_killed"]:
+                gaps.append(f"{engine} was OOM-killed")
+                for row in batch_rows:
+                    incomplete_units.add((engine, _source_of(row["file"])))
+                if not multi_batch:
+                    engine_failed.add(engine)
+                else:
+                    incomplete_engines.add(engine)
+                continue
+            if execution["file_size_limit_reached"] or execution["stdout_truncated"] or execution["stderr_truncated"]:
+                gaps.append(f"{engine} output was truncated or exceeded its execution bound")
+                for row in batch_rows:
+                    incomplete_units.add((engine, _source_of(row["file"])))
+                if not multi_batch:
+                    engine_failed.add(engine)
+                else:
+                    incomplete_engines.add(engine)
+                continue
+            units = _read_units(output_path, max_bytes=settings["max_output_bytes"])
+            if execution["timed_out"]:
+                gaps.append(f"{engine} timed out")
+                incomplete_engines.add(engine)
+                if not units:
+                    for row in batch_rows:
+                        incomplete_units.add((engine, _source_of(row["file"])))
+                    if not multi_batch:
+                        engine_failed.add(engine)
+                    continue
+            bad = [item for item in units or () if item["exit_code"] is not None and item["exit_code"] != 0]
+            safety.failed_result(bool(bad) or execution["exit_code"] != 0,
+                                 f"{engine} failed on a translation unit", action="clang.execution")
+            if not execution["timed_out"] and execution["exit_code"] != 0 and not (run is not None and bad):
+                gaps.append(f"{engine} exited with status {execution['exit_code']}")
+                for row in batch_rows:
+                    incomplete_units.add((engine, _source_of(row["file"])))
+                if not multi_batch:
+                    engine_failed.add(engine)
+                else:
+                    incomplete_engines.add(engine)
+                continue
+            by_identity: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+            for item in units or ():
+                by_identity[item["compile_unit_id"]].append(item)
+            for compile_id, row in sorted(batch_expected.items()):
+                path = row["file"]
+                outcomes = by_identity.get(compile_id, [])
+                if len(outcomes) != 1 or outcomes[0]["exit_code"] is None or outcomes[0]["file"] != path:
+                    incomplete_units.add((engine, _source_of(path)))
+                    gaps.append(f"{engine} incomplete compile-unit outcomes for {path} ({compile_id}): "
+                                f"expected exactly one matching valid record, got {len(outcomes)}")
+                elif outcomes[0]["exit_code"] == 0:
+                    successful_units[engine].add(compile_id)
+                else:
+                    rel = _source_of(path)
+                    item = outcomes[0]
+                    failed_units[(engine, rel)] = item["message"] or f"exit {item['exit_code']}"
+                    gaps.append(f"{engine} failed on {project_prefix(scope.root)}{rel}: {failed_units[(engine, rel)]}")
+            unexpected = set(by_identity) - set(batch_expected)
+            if unexpected:
+                gaps.append(f"{engine} compile-unit outcomes included missing or unselected identities")
+                incomplete_engines.add(engine)
+                expected_files = {row["file"] for row in batch_expected.values()}
+                for compile_id in unexpected:
+                    for item in by_identity[compile_id]:
+                        if item["file"] in expected_files:
+                            incomplete_units.add((engine, _source_of(item["file"])))
+            if units is None or any(item[0] == engine for item in incomplete_units):
+                incomplete_engines.add(engine)
+            if engine in incomplete_engines:
+                safety.fail(f"{engine} compile-unit outcomes were incomplete or malformed", action="clang.output")
+            parsed, parse_gaps = _read_output(output_path, engine=engine,
+                                              max_bytes=settings["max_output_bytes"],
+                                              max_diagnostics=remaining_diags)
+            gaps.extend(parse_gaps)
+            if not parse_gaps or parsed:
+                engine_had_valid_batch = True
+            elif not multi_batch:
+                engine_failed.add(engine)
+            if output_path.is_file() and not output_path.is_symlink() and output_path.stat().st_size <= settings["max_output_bytes"]:
+                raw_artifacts.append(artifact(unit.job.run_root, output_path))
+                if parsed:
+                    for record in parsed:
+                        record["_native_key"] = exec_key
+                    native = _retain_output(unit, output_path, execution, parsed, parse_gaps)
+                    if native is not None:
+                        retained[exec_key] = native
+            if len(engine_records) + len(parsed) > settings["max_diagnostics_per_scope"]:
+                allowed = settings["max_diagnostics_per_scope"] - len(engine_records)
+                parsed = parsed[:max(0, allowed)]
+                gaps.append(f"{engine} output was truncated by its bounded wrapper")
+            engine_records.extend(parsed)
+        if multi_batch and not engine_had_valid_batch and not successful_units[engine]:
             engine_failed.add(engine)
-        if output_path.is_file() and not output_path.is_symlink() and output_path.stat().st_size <= settings["max_output_bytes"]:
-            raw_artifacts.append(artifact(unit.job.run_root, output_path))
-            if parsed:
-                native = _retain_output(unit, output_path, execution, parsed, parse_gaps)
-                if native is not None:
-                    retained[engine] = native
-        records.extend(parsed)
+        records.extend(engine_records)
 
     section = ledger = compact = None
     if run is not None:
@@ -618,7 +692,7 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
                    "trace_length": record["trace_length"], "trace_retained_count": len(trace),
                    "trace_truncated": record["trace_truncated"], "trace_omissions": record["trace_omissions"],
                    "fix_it": bool(record.get("fix_it"))}
-        native_output = retained.get(record["engine"])
+        native_output = retained.get(str(record.get("_native_key", record["engine"])))
         payload["common"] = common_metadata(
             payload,
             evidence_refs=((select_native(native_output, selector).as_dict(),)
@@ -734,9 +808,11 @@ def build_job(*, executor_factory: Any = None) -> Job:
                               "counts": counts, "scopes": analyzed["scopes"],
                               "not_applicable_scopes": skipped,
                               "unavailable": loaded["unavailable"], "gaps": analyzed["gaps"]})
+        publish_status = ("NOT_APPLICABLE" if analyzed["terminal_status"] == "NOT_APPLICABLE"
+                          else "SUCCEEDED")
         return {"schema": CLANG_STATIC_HANDOFF_SCHEMA, "artifact": artifact(unit.job.run_root, summary),
                 "index_manifest": manifest, "item_count": counts["observations"], "counts": counts,
-                "gaps": analyzed["gaps"], "terminal_status": analyzed["terminal_status"]}
+                "gaps": [], "terminal_status": publish_status}
 
     units = (
         Unit("load.accepted_cpp", load),

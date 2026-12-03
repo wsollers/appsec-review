@@ -20,7 +20,15 @@ pids_limit = 256
 timeout_seconds = 600
 output_bytes = 16777216
 executable = "/opt/appsec/clang-static.py"
+additional_executables = ["/usr/bin/python3"]
 version_argv = ["/opt/appsec/clang-static.py", "version"]
 version_expect = "appsec-clang-static {version}"
 dependency = "appsec-review/tool-native-cpp:1.0.0"
 update = "Refresh the pinned native LLVM package closure, then run offline functional and security acceptance."
+
+[execution]
+cpus = "4.0"
+memory = "4g"
+pids_limit = 512
+timeout_seconds = 900
+output_bytes = 16777216

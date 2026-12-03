@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -41,6 +42,7 @@ SCHEMA = "appsec-review/cpp-symbol-index/1"
 TOOL_ID = "tool-clangd-indexer"
 NORMALIZER = "clangd-yaml-normalizer/4"
 CALL_BIT = 16  # clangd RefKind::Call
+MAX_UNITS_PER_BATCH = 40
 # clangd's all-TUs executor writes these lines from parallel threads, so they interleave by line
 # and may carry another thread's fragment as a prefix; none requires a leading line boundary.
 _PROCESSED = re.compile(
@@ -208,8 +210,8 @@ def _symbol_identity(scope: IndexScope, clangd_id: str) -> LogicalIdentity:
                                    "clangd_id": clangd_id})
 
 
-def _compile_contexts(scope: IndexScope) -> list[dict[str, Any]]:
-    contexts = {}
+def _compile_context_rows(scope: IndexScope) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    contexts: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     commands, _ = partition_compile_commands(scope.compile_commands)
     for command, row in zip(commands, scope.container_compile_database(), strict=True):
         accepted = scope.accepted_file(row["file"])
@@ -223,15 +225,99 @@ def _compile_contexts(scope: IndexScope) -> list[dict[str, Any]]:
                 "target_path": str(command["target_path"]),
                 "arguments": [str(value) for value in command["arguments"]]},
             "source_sha256": accepted["sha256"]})
-        contexts[identity] = {"compile_unit_id": identity, "file": row["file"],
-                              "source_sha256": accepted["sha256"]}
+        contexts[identity] = (
+            {"compile_unit_id": identity, "file": row["file"], "source_sha256": accepted["sha256"]},
+            row,
+        )
     return [contexts[key] for key in sorted(contexts)]
 
 
-def normalize_scope(unit: UnitContext, scope: IndexScope, execution: Mapping[str, Any],
-                    limits: Mapping[str, int], builder: IndexBuilder, shard: str,
-                    dispositions: SourceDispositions | None = None) -> dict[str, Any]:
-    """Normalize one clangd YAML index into the builder; return counts and gaps.
+def _compile_contexts(scope: IndexScope) -> list[dict[str, Any]]:
+    return [context for context, _ in _compile_context_rows(scope)]
+
+
+def _partition_batches(
+    pairs: Sequence[tuple[dict[str, Any], dict[str, Any]]],
+    *,
+    max_units: int | None = None,
+) -> list[list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """Partition compile contexts into bounded batches with unique file paths per batch."""
+    limit = MAX_UNITS_PER_BATCH if max_units is None else max_units
+    batches: list[list[tuple[dict[str, Any], dict[str, Any]]]] = []
+    batch_files: list[set[str]] = []
+    for context, row in pairs:
+        path = str(context["file"])
+        placed = False
+        for idx, files in enumerate(batch_files):
+            if len(batches[idx]) < limit and path not in files:
+                batches[idx].append((context, row))
+                files.add(path)
+                placed = True
+                break
+        if not placed:
+            batches.append([(context, row)])
+            batch_files.append({path})
+    return batches
+
+
+def _ref_count_int(value: Any) -> int:
+    raw = str(value.get("References", "0")) if isinstance(value, Mapping) else "0"
+    return int(raw) if raw.isdigit() else 0
+
+
+def _merge_symbol_docs(existing: Mapping[str, Any], incoming: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge cross-batch clangd Symbol records sharing a 64-bit USR ID."""
+    if existing == incoming:
+        return dict(existing)
+    merged = dict(existing)
+    if not merged.get("Definition") and incoming.get("Definition"):
+        merged["Definition"] = incoming["Definition"]
+    if not merged.get("CanonicalDeclaration") and incoming.get("CanonicalDeclaration"):
+        merged["CanonicalDeclaration"] = incoming["CanonicalDeclaration"]
+    existing_info = merged.get("SymInfo") if isinstance(merged.get("SymInfo"), Mapping) else {}
+    incoming_info = incoming.get("SymInfo") if isinstance(incoming.get("SymInfo"), Mapping) else {}
+    if incoming_info and not existing_info:
+        merged["SymInfo"] = dict(incoming_info)
+    elif incoming_info and existing_info:
+        merged["SymInfo"] = {
+            **incoming_info,
+            **{k: v for k, v in existing_info.items() if v not in ("", None)},
+        }
+    for key in ("Name", "Scope", "Signature", "ReturnType", "Type", "TemplateSpecializationArgs"):
+        if not merged.get(key) and incoming.get(key):
+            merged[key] = incoming[key]
+    total_refs = _ref_count_int(existing) + _ref_count_int(incoming)
+    if total_refs or "References" in merged or "References" in incoming:
+        merged["References"] = str(total_refs)
+    return merged
+
+
+def _ref_signature(reference: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    location = reference.get("Location")
+    if not isinstance(location, Mapping):
+        return None
+    start = location.get("Start") if isinstance(location.get("Start"), Mapping) else {}
+    end = location.get("End") if isinstance(location.get("End"), Mapping) else {}
+    return (
+        str(location.get("FileURI", "")),
+        str(start.get("Line", "")),
+        str(start.get("Column", "")),
+        str(end.get("Line", "")),
+        str(end.get("Column", "")),
+        str(reference.get("Kind", "0")),
+    )
+
+
+def normalize_scope(
+    unit: UnitContext,
+    scope: IndexScope,
+    execution: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+    limits: Mapping[str, int],
+    builder: IndexBuilder,
+    shard: str,
+    dispositions: SourceDispositions | None = None,
+) -> dict[str, Any]:
+    """Normalize one or more clangd YAML batch runs into the builder; return counts and gaps.
 
     Symbols are admitted first-party first (T-5016): when ``max_symbols_per_scope`` is reached, the
     symbols left out are counted per disposition (``excluded_symbols_by_disposition``), and only a
@@ -240,91 +326,162 @@ def normalize_scope(unit: UnitContext, scope: IndexScope, execution: Mapping[str
     from appsec_review.runtime import execution_safety as safety
     gaps: list[str] = []
     run_root = unit.job.run_root
-    diagnostics_truncated = execution.get("stderr_truncated", False)
-    safety.failed_result(execution["timed_out"] or execution["oom_killed"]
-                         or execution["exit_code"] != 0 or execution["stdout_truncated"]
-                         or diagnostics_truncated,
-                         "clangd diagnostics were truncated" if diagnostics_truncated
-                         else "clangd execution failed or truncated its index", action="cpp.symbols")
-    if execution["timed_out"]:
-        gaps.append("clangd-indexer timed out")
-    elif execution["oom_killed"]:
-        gaps.append("clangd-indexer was OOM-killed")
-    elif execution["exit_code"] != 0:
-        gaps.append(f"clangd-indexer exited with status {execution['exit_code']}")
-    if execution["stdout_truncated"]:
-        gaps.append("clangd index output exceeded the tool output bound and was truncated")
-    if diagnostics_truncated:
-        gaps.append("clangd diagnostics exceeded the tool output bound and were truncated")
-    stderr = (run_root / execution["stderr_path"]).read_text(encoding="utf-8", errors="replace")
-    processed = {match.group(1) for match in _PROCESSED.finditer(stderr)}
-    contexts = _compile_contexts(scope)
-    context_counts = Counter(row["file"] for row in contexts)
-    expected = set(context_counts)
-    ambiguous = {path for path, count in context_counts.items() if count > 1}
-    ambiguous_count = sum(context_counts[path] for path in ambiguous)
-    if ambiguous:
+    is_batched = not isinstance(execution, Mapping)
+    batch_Specs: list[tuple[list[dict[str, Any]], Mapping[str, Any]]] = (
+        [(list(item["contexts"]), item["execution"]) for item in execution]
+        if is_batched
+        else [(_compile_contexts(scope), execution)]
+    )
+
+    contexts: list[dict[str, Any]] = []
+    all_unresolved_headers: set[str] = set()
+    all_unresolved_unit_labels: list[str] = []
+    processed_count = 0
+    omitted_count = 0
+    ambiguous_count = 0
+    unresolved_count = 0
+    any_nonzero_exit = False
+    batch_documents: list[list[Any]] = []
+    remaining_docs = limits["max_documents_per_scope"]
+    doc_capped = False
+
+    for batch_contexts, batch_exec in batch_Specs:
+        any_nonzero_exit = any_nonzero_exit or batch_exec["exit_code"] != 0
+        diagnostics_truncated = batch_exec.get("stderr_truncated", False)
+        safety.failed_result(
+            batch_exec["timed_out"] or batch_exec["oom_killed"]
+            or batch_exec["exit_code"] != 0 or batch_exec["stdout_truncated"]
+            or diagnostics_truncated,
+            "clangd diagnostics were truncated" if diagnostics_truncated
+            else "clangd execution failed or truncated its index",
+            action="cpp.symbols",
+        )
+        if batch_exec["timed_out"] and "clangd-indexer timed out" not in gaps:
+            gaps.append("clangd-indexer timed out")
+        elif batch_exec["oom_killed"] and "clangd-indexer was OOM-killed" not in gaps:
+            gaps.append("clangd-indexer was OOM-killed")
+        elif (not batch_exec["timed_out"] and not batch_exec["oom_killed"]
+              and batch_exec["exit_code"] != 0):
+            msg = f"clangd-indexer exited with status {batch_exec['exit_code']}"
+            if msg not in gaps:
+                gaps.append(msg)
+        if batch_exec["stdout_truncated"]:
+            msg = "clangd index output exceeded the tool output bound and was truncated"
+            if msg not in gaps:
+                gaps.append(msg)
+        if diagnostics_truncated:
+            msg = "clangd diagnostics exceeded the tool output bound and were truncated"
+            if msg not in gaps:
+                gaps.append(msg)
+
+        stderr = (run_root / batch_exec["stderr_path"]).read_text(encoding="utf-8", errors="replace")
+        processed = {match.group(1) for match in _PROCESSED.finditer(stderr)}
+        context_counts = Counter(row["file"] for row in batch_contexts)
+        expected = set(context_counts)
+        ambiguous = {path for path, count in context_counts.items() if count > 1}
+        batch_ambiguous = sum(context_counts[path] for path in ambiguous)
+        ambiguous_count += batch_ambiguous
+        missing = sorted(expected - processed)
+        if missing:
+            safety.fail("clangd omitted required translation units", action="cpp.symbols")
+        omitted_count += sum(context_counts[path] for path in missing)
+        unresolved_headers, unresolved_units = unresolved_system_headers(stderr, expected)
+        all_unresolved_headers.update(unresolved_headers)
+        for u_path in unresolved_units:
+            label = _unit_label(u_path)
+            if label not in all_unresolved_unit_labels:
+                all_unresolved_unit_labels.append(label)
+        errored = {match.group(1) for match in _ERROR_PROCESSING.finditer(stderr)} & expected
+        not_processed = (
+            expected if diagnostics_truncated
+            else set(missing) | set(unresolved_units) | errored | ambiguous
+        )
+        processed_count += sum(row["file"] not in not_processed for row in batch_contexts)
+        unresolved_count += sum(row["file"] in unresolved_units for row in batch_contexts)
+        for row in batch_contexts:
+            row.update(
+                processing_marker_observed=row["file"] in processed,
+                configuration_ambiguous=row["file"] in ambiguous,
+                processed=row["file"] not in not_processed,
+            )
+        contexts.extend(batch_contexts)
+
+        text = (run_root / batch_exec["stdout_path"]).read_text(encoding="utf-8", errors="replace")
+        if remaining_docs <= 0:
+            if text.strip():
+                doc_capped = True
+            batch_documents.append([])
+            continue
+        try:
+            docs, truncated_tail, capped = parse_documents(text, document_limit=remaining_docs)
+        except ValueError as exc:
+            safety.fail(f"clangd output is malformed: {exc}", action="cpp.symbols")
+            docs, truncated_tail, capped = [], False, False
+            msg = f"clangd index output is malformed: {exc}"
+            if msg not in gaps:
+                gaps.append(msg)
+        if truncated_tail:
+            safety.fail("clangd output ended inside a document", action="cpp.symbols")
+            if "clangd index output ended inside a document" not in gaps:
+                gaps.append("clangd index output ended inside a document")
+        if capped:
+            doc_capped = True
+        remaining_docs = max(0, remaining_docs - len(docs))
+        batch_documents.append(docs)
+
+    if ambiguous_count:
         gaps.append(f"clangd processing markers cannot distinguish {ambiguous_count} selected compile contexts")
-    missing = sorted(expected - processed)
-    if missing:
-        safety.fail("clangd omitted required translation units", action="cpp.symbols")
-    # A unit clangd parsed without its system headers, or reported "Error while processing", is
-    # not processed: its index lacks every declaration behind the failing include.
-    unresolved_headers, unresolved_units = unresolved_system_headers(stderr, expected)
-    errored = {match.group(1) for match in _ERROR_PROCESSING.finditer(stderr)} & expected
-    not_processed = expected if diagnostics_truncated else set(missing) | set(unresolved_units) | errored | ambiguous
-    processed_count = sum(row["file"] not in not_processed for row in contexts)
-    unresolved_count = sum(row["file"] in unresolved_units for row in contexts)
-    for row in contexts:
-        row.update(processing_marker_observed=row["file"] in processed,
-                   configuration_ambiguous=row["file"] in ambiguous,
-                   processed=row["file"] not in not_processed)
-    if unresolved_headers:
-        gaps.append(f"system_headers_unresolved: {_bounded(unresolved_headers, _GAP_HEADERS)} not found "
-                    f"in {unresolved_count} of {len(contexts)} translation units"
-                    + (f" ({_bounded([_unit_label(unit) for unit in unresolved_units], _GAP_UNITS)})"
-                       if unresolved_units else ""))
-    if not_processed:
+    sorted_unresolved_headers = sorted(all_unresolved_headers)
+    if sorted_unresolved_headers:
+        gaps.append(
+            f"system_headers_unresolved: {_bounded(sorted_unresolved_headers, _GAP_HEADERS)} not found "
+            f"in {unresolved_count} of {len(contexts)} translation units"
+            + (f" ({_bounded(all_unresolved_unit_labels, _GAP_UNITS)})"
+               if all_unresolved_unit_labels else "")
+        )
+    if processed_count < len(contexts):
         gaps.append(f"clangd-indexer processed {processed_count} of {len(contexts)} "
                     "translation units")
-    text = (run_root / execution["stdout_path"]).read_text(encoding="utf-8", errors="replace")
-    try:
-        documents, truncated_tail, capped = parse_documents(
-            text, document_limit=limits["max_documents_per_scope"])
-    except ValueError as exc:
-        from appsec_review.runtime import execution_safety as safety
-        safety.fail(f"clangd output is malformed: {exc}", action="cpp.symbols")
-        documents, truncated_tail, capped = [], False, False
-        gaps.append(f"clangd index output is malformed: {exc}")
-    if truncated_tail:
-        from appsec_review.runtime import execution_safety as safety
-        safety.fail("clangd output ended inside a document", action="cpp.symbols")
-        gaps.append("clangd index output ended inside a document")
-    if capped:
+    if doc_capped:
         gaps.append("clangd index document limit reached")
 
-    unaccounted = sum(document.tag not in {"Symbol", "Refs"} for document in documents)
+    unaccounted = sum(
+        document.tag not in {"Symbol", "Refs"}
+        for docs in batch_documents
+        for document in docs
+    )
     if unaccounted:
         gaps.append("clangd index contains unsupported document tags")
     symbols: dict[str, LogicalIdentity] = {}
     sources: dict[str, _SourceBytes] = {}
     external = 0
     candidates: list[tuple[bool, int, str, Mapping[str, Any], Any, Any, Any, str]] = []
-    seen_ids: dict[str, Mapping[str, Any]] = {}
-    for value in iter_tagged(documents, "Symbol"):
-        clangd_id = str(value.get("ID", ""))
-        if not re.fullmatch(r"[0-9A-F]{16}", clangd_id):
-            unaccounted += 1
-            if "clangd index contains unsupported symbol IDs" not in gaps:
-                gaps.append("clangd index contains unsupported symbol IDs")
-            continue
-        if clangd_id in seen_ids:
-            if value != seen_ids[clangd_id]:
+    merged_symbols: dict[str, Mapping[str, Any]] = {}
+    symbol_order: list[str] = []
+    for docs in batch_documents:
+        seen_in_batch: dict[str, Mapping[str, Any]] = {}
+        for value in iter_tagged(docs, "Symbol"):
+            clangd_id = str(value.get("ID", ""))
+            if not re.fullmatch(r"[0-9A-F]{16}", clangd_id):
                 unaccounted += 1
-                if "clangd duplicate symbol IDs have unmerged records" not in gaps:
-                    gaps.append("clangd duplicate symbol IDs have unmerged records")
-            continue
-        seen_ids[clangd_id] = value
+                if "clangd index contains unsupported symbol IDs" not in gaps:
+                    gaps.append("clangd index contains unsupported symbol IDs")
+                continue
+            if clangd_id in seen_in_batch:
+                if value != seen_in_batch[clangd_id]:
+                    unaccounted += 1
+                    if "clangd duplicate symbol IDs have unmerged records" not in gaps:
+                        gaps.append("clangd duplicate symbol IDs have unmerged records")
+                continue
+            seen_in_batch[clangd_id] = value
+            if clangd_id not in merged_symbols:
+                merged_symbols[clangd_id] = value
+                symbol_order.append(clangd_id)
+            else:
+                merged_symbols[clangd_id] = _merge_symbol_docs(merged_symbols[clangd_id], value)
+
+    for clangd_id in symbol_order:
+        value = merged_symbols[clangd_id]
         definition = _accepted_location(unit, scope, value.get("Definition"), sources, gaps)
         declaration = _accepted_location(unit, scope, value.get("CanonicalDeclaration"), sources, gaps)
         chosen = definition or declaration
@@ -368,56 +525,68 @@ def normalize_scope(unit: UnitContext, scope: IndexScope, execution: Mapping[str
     if excluded_by_disposition.get(FIRST_PARTY):
         gaps.append("clangd symbol limit reached")
     edges: dict[tuple[RelationKind, str, str], dict[str, Any]] = {}
+    prior_batch_refs: set[tuple[Any, ...]] = set()
     unresolved_refs = 0
-    for value in iter_tagged(documents, "Refs"):
-        if not re.fullmatch(r"[0-9A-F]{16}", str(value.get("ID", ""))) \
-                or not isinstance(value.get("References"), list):
-            unaccounted += 1
-            if "clangd index contains unsupported reference documents" not in gaps:
-                gaps.append("clangd index contains unsupported reference documents")
-            continue
-        target = symbols.get(str(value.get("ID", "")))
-        references = value["References"]
-        for reference in references:
-            container = reference.get("Container", {}) if isinstance(reference, Mapping) else {}
-            source = symbols.get(str(container.get("ID", "")) if isinstance(container, Mapping) else "")
-            if target is None or source is None:
-                unresolved_refs += 1
+    for docs in batch_documents:
+        current_batch_refs: set[tuple[Any, ...]] = set()
+        for value in iter_tagged(docs, "Refs"):
+            if not re.fullmatch(r"[0-9A-F]{16}", str(value.get("ID", ""))) \
+                    or not isinstance(value.get("References"), list):
+                unaccounted += 1
+                if "clangd index contains unsupported reference documents" not in gaps:
+                    gaps.append("clangd index contains unsupported reference documents")
                 continue
-            kind_bits = int(reference.get("Kind", 0)) if str(reference.get("Kind", "0")).isdigit() else 0
-            kind = RelationKind.CALLS if kind_bits & CALL_BIT else RelationKind.REFERENCES
-            if source == target and kind != RelationKind.CALLS:
-                continue  # declaration/definition self-references are resolved, but not edges
-            key = (kind, source.value, target.value)
-            if key not in edges:
-                if len(edges) >= limits["max_relations_per_scope"]:
-                    if "clangd relation limit reached" not in gaps:
-                        gaps.append("clangd relation limit reached")
+            target = symbols.get(str(value.get("ID", "")))
+            references = value["References"]
+            for reference in references:
+                container = reference.get("Container", {}) if isinstance(reference, Mapping) else {}
+                source = symbols.get(str(container.get("ID", "")) if isinstance(container, Mapping) else "")
+                if target is None or source is None:
                     unresolved_refs += 1
                     continue
-                edges[key] = {"occurrences": 0, "locations": []}
-            edge = edges[key]
-            edge["occurrences"] += 1
-            location = _accepted_location(unit, scope, reference.get("Location"), sources, gaps)
-            if location and len(edge["locations"]) < limits["locations_per_relation"]:
-                edge["locations"].append({key: location[1][key] for key in ("path", "line", "column")}
-                                         | {"ref_kind": kind_bits})
+                kind_bits = int(reference.get("Kind", 0)) if str(reference.get("Kind", "0")).isdigit() else 0
+                kind = RelationKind.CALLS if kind_bits & CALL_BIT else RelationKind.REFERENCES
+                if source == target and kind != RelationKind.CALLS:
+                    continue  # declaration/definition self-references are resolved, but not edges
+                key = (kind, source.value, target.value)
+                sig = _ref_signature(reference) if is_batched and isinstance(reference, Mapping) else None
+                if sig is not None:
+                    dedup_key = (*key, *sig)
+                    if dedup_key in prior_batch_refs:
+                        continue
+                    current_batch_refs.add(dedup_key)
+                if key not in edges:
+                    if len(edges) >= limits["max_relations_per_scope"]:
+                        if "clangd relation limit reached" not in gaps:
+                            gaps.append("clangd relation limit reached")
+                        unresolved_refs += 1
+                        continue
+                    edges[key] = {"occurrences": 0, "locations": []}
+                edge = edges[key]
+                edge["occurrences"] += 1
+                location = _accepted_location(unit, scope, reference.get("Location"), sources, gaps)
+                if location and len(edge["locations"]) < limits["locations_per_relation"]:
+                    edge["locations"].append({key: location[1][key] for key in ("path", "line", "column")}
+                                             | {"ref_kind": kind_bits})
+        prior_batch_refs.update(current_batch_refs)
     for (kind, source, target), edge in sorted(edges.items(), key=lambda item: (item[0][0].value, *item[0][1:])):
         builder.add_relation(RelationRecord(kind, source, target, True, 1.0, None,
                                             {"producer": "clangd", **edge}))
     unique = list(dict.fromkeys(gaps))
-    if execution["exit_code"] != 0 and not symbols:
+    if any_nonzero_exit and not symbols:
         status = "unavailable"
     else:
         status = "partial" if unique else "complete"
     builder.add_coverage(f"clangd:{scope.project_id}"[:256], status, "; ".join(unique[:10]) or None)
+    contexts_by_id = {row["compile_unit_id"]: row for row in contexts}
+    ordered_contexts = [contexts_by_id[k] for k in sorted(contexts_by_id)]
     return {"symbols": len(symbols), "external_symbols": external, "relations": len(edges),
-            "unresolved_references": unresolved_refs, "translation_units": len(contexts),
+            "unresolved_references": unresolved_refs, "translation_units": len(ordered_contexts),
             "processed_translation_units": processed_count,
-            "omitted_translation_units": sum(context_counts[path] for path in missing),
-            "ambiguous_translation_units": ambiguous_count, "compile_contexts": contexts,
+            "omitted_translation_units": omitted_count,
+            "ambiguous_translation_units": ambiguous_count, "compile_contexts": ordered_contexts,
             "unaccounted_documents": unaccounted,
-            "unresolved_system_headers": unresolved_headers,
+            "unresolved_system_headers": sorted_unresolved_headers,
             "translation_units_with_unresolved_headers": unresolved_count,
             "gaps": unique, "coverage": status,
             "symbols_by_disposition": dict(sorted(symbols_by_disposition.items())),
@@ -477,7 +646,8 @@ def _index_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any) ->
                               required=("execution.receipt", "execution.compile_database"))
     if reused is not None:
         try:
-            _execution_artifacts(unit.job.run_root, reused["execution"])
+            for item in reused.get("executions", (reused["execution"],)):
+                _execution_artifacts(unit.job.run_root, item)
         except (OSError, ValueError) as exc:
             raise CheckpointIntegrityError(f"{scope.scope_id}: invalid clangd execution evidence: {exc}") from exc
         return reused
@@ -489,36 +659,69 @@ def _index_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any) ->
             break
         except FileExistsError:
             generation += 1
-    execution = execute_scope_tool(
-        unit, scope, TOOL_ID,
-        ("/opt/clangd/clangd_23.1.0/bin/clangd-indexer", "--executor=all-TUs", "--format=yaml",
-         "/scratch/compile_commands.json"), evidence_root / "run", executor_factory)
-    execution["raw_artifacts"] = _execution_artifacts(unit.job.run_root, execution)
+    argv = ("/opt/clangd/clangd_23.1.0/bin/clangd-indexer", "--executor=all-TUs", "--format=yaml",
+            "/scratch/compile_commands.json")
+    pairs = _compile_context_rows(scope)
+    batches = _partition_batches(pairs)
+    multi_batch = len(batches) > 1
+    batch_executions: list[dict[str, Any]] = []
+    batch_specs: list[dict[str, Any]] = []
+    artifacts: list[Mapping[str, Any]] = [dict(scope.compile_database)]
+    for batch_idx, batch in enumerate(batches):
+        if multi_batch:
+            batch_exec = execute_scope_tool(
+                unit, scope, TOOL_ID, argv, evidence_root / f"run-{batch_idx:04d}", executor_factory,
+                compile_rows=[row for _, row in batch],
+            )
+        else:
+            batch_exec = execute_scope_tool(
+                unit, scope, TOOL_ID, argv, evidence_root / "run", executor_factory,
+            )
+        batch_exec["raw_artifacts"] = _execution_artifacts(unit.job.run_root, batch_exec)
+        batch_executions.append(batch_exec)
+        batch_specs.append({"contexts": [dict(ctx) for ctx, _ in batch], "execution": batch_exec})
+        artifacts.extend((batch_exec["receipt"], batch_exec["compile_database"],
+                          *batch_exec["raw_artifacts"].values()))
+    execution = batch_executions[0]
     shard = f"clangd-{scope.scope_id}"
-    artifacts = [execution["receipt"], execution["compile_database"], dict(scope.compile_database),
-                 *execution["raw_artifacts"].values()]
+    tool_fp: dict[str, Any] = {
+        "tool": TOOL_ID,
+        "image": execution["image_id"],
+        "image_digest": execution["image_digest"],
+    }
+    if multi_batch:
+        tool_fp["batches"] = [
+            {"image": item["image_id"], "image_digest": item["image_digest"]}
+            for item in batch_executions
+        ]
     fingerprint = index_fingerprint(
         name="analysis", target_snapshot=scope.case_snapshot, producer_artifacts=artifacts,
-        tool_identity={"tool": TOOL_ID, "image": execution["image_id"],
-                       "image_digest": execution["image_digest"]},
+        tool_identity=tool_fp,
         parser_identity="clangd-yaml-parser/1", normalizer_identity=NORMALIZER,
         mapping_identity="cpp-source-mapping/3")
     path = (unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id /
             f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite")
     builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
-    counts = normalize_scope(unit, scope, execution, limits, builder, shard, dispositions=dispositions)
+    counts = normalize_scope(
+        unit, scope, batch_specs if multi_batch else execution, limits, builder, shard,
+        dispositions=dispositions,
+    )
     sha, _ = builder.build_or_reuse()
     index = IndexIdentity("analysis", "appsec-review/retrieval-index/2", sha, fingerprint,
                           path.relative_to(unit.job.run_root).as_posix(),
                           {"job": JOB_ID, "unit": unit.unit_id, "scope_id": scope.scope_id},
                           tuple(counts["gaps"]), shard)
-    result = {"scope_id": scope.scope_id, "case_id": scope.case_id, "project_id": scope.project_id,
-              "execution": execution,
-              "accepted_compile_database": dict(scope.compile_database),
-              "index_identity": asdict(index), "counts": counts, "gaps": counts["gaps"],
-              "not_applicable_inputs": scope.not_applicable_inputs(),
-              "terminal_status": "COMPLETED_WITH_GAPS" if counts["gaps"] else "SUCCEEDED"}
+    result: dict[str, Any] = {
+        "scope_id": scope.scope_id, "case_id": scope.case_id, "project_id": scope.project_id,
+        "execution": execution,
+        "accepted_compile_database": dict(scope.compile_database),
+        "index_identity": asdict(index), "counts": counts, "gaps": counts["gaps"],
+        "not_applicable_inputs": scope.not_applicable_inputs(),
+        "terminal_status": "COMPLETED_WITH_GAPS" if counts["gaps"] else "SUCCEEDED",
+    }
+    if multi_batch:
+        result["executions"] = batch_executions
     save_scope_checkpoint(evidence_root / "checkpoint.json", identity, result)
     save_scope_checkpoint(root / "checkpoint.json", identity, result)
     return result
@@ -579,10 +782,12 @@ def build_job(*, executor_factory=None) -> Job:
                                    "not_applicable_scopes": skipped,
                                    "gaps": indexed["gaps"]})
         unit.job.events.write("CPP_SYMBOL_INDEX_COMPLETED", **counts, gap_count=len(indexed["gaps"]))
+        publish_status = ("NOT_APPLICABLE" if indexed["terminal_status"] == "NOT_APPLICABLE"
+                          else "SUCCEEDED")
         return {"schema": SCHEMA, "artifact": artifact(unit.job.run_root, summary_path),
                 "index_manifest": manifest,
-                "item_count": counts["symbols"], "counts": counts, "gaps": indexed["gaps"],
-                "terminal_status": indexed["terminal_status"]}
+                "item_count": counts["symbols"], "counts": counts, "gaps": [],
+                "terminal_status": publish_status}
 
     units = (
         Unit("load.accepted_cpp", load),

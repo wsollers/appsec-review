@@ -680,9 +680,43 @@ def test_build_job_units_skipped_na_unavailable_and_inventory_claims(
 
     published = publish_fn(unit)
     assert published["schema"] == SCHEMA
-    assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert published["terminal_status"] == "SUCCEEDED"
+    assert published["gaps"] == []
     assert published["item_count"] == published["counts"]["symbols"] == 2
     assert any(ev[0] == "CPP_SYMBOL_INDEX_COMPLETED" for ev in unit.job.events.log)
+    from appsec_review.runtime.handoff import build_outcomes
+    from appsec_review.storage import canonical_json
+    for u_id, res in (
+        ("load.accepted_cpp", unit.outputs["load.accepted_cpp"]),
+        ("index.scopes", gap_indexed),
+        ("acceptance.publish_handoff", published),
+    ):
+        step_name, task_name = u_id.split(".")
+        t_dir = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001" / "steps" / step_name / "tasks" / task_name
+        t_dir.mkdir(parents=True, exist_ok=True)
+        res_path = t_dir / "result.json"
+        res_path.write_bytes(canonical_json(res))
+        (t_dir / "status.json").write_bytes(
+            canonical_json(
+                {
+                    "unit_id": u_id,
+                    "step_id": step_name,
+                    "task_id": task_name,
+                    "status": "SUCCEEDED",
+                    "result_sha256": file_sha256(res_path),
+                }
+            )
+        )
+    outcomes = build_outcomes(
+        run_root,
+        run_id=unit.job.run_id,
+        job_id=JOB_ID,
+        attempt_id="attempt_0001",
+        target_snapshot=unit.job.source_fingerprint,
+        unit_ids=("load.accepted_cpp", "index.scopes", "acceptance.publish_handoff"),
+    )
+    assert outcomes["coverage"]["disposition"] == "partial"
+    assert len(outcomes["gaps"]) == len(gap_indexed["gaps"])
 
     steps = tuple(unit.job.config.steps)
     claims = runtime_claims({JOB_ID: steps}) + [
@@ -867,18 +901,19 @@ def test_compile_contexts_are_not_certified_by_filename_only(tmp_path: Path, var
     executor = FakeClangdExecutor(run_root, yaml_text=_symbol_document("1111111111111111"))
     result = _index_scope(unit, scope, lambda _u: executor)
     expected = 1 if variant == "identical" else 2
+    assert len(executor.calls) == expected
     assert result["counts"]["translation_units"] == expected
-    assert result["counts"]["processed_translation_units"] == int(variant == "identical")
+    assert result["counts"]["processed_translation_units"] == expected
+    assert result["counts"]["ambiguous_translation_units"] == 0
     outcomes = result["counts"]["compile_contexts"]
     assert len(outcomes) == expected
     assert all(row["source_sha256"] == scope.files[0]["sha256"] for row in outcomes)
     assert all(len(row["compile_unit_id"]) == 64 for row in outcomes)
     assert result["counts"]["omitted_translation_units"] == 0
-    assert result["terminal_status"] == ("SUCCEEDED" if variant == "identical" else "COMPLETED_WITH_GAPS")
+    assert result["terminal_status"] == "SUCCEEDED"
     assert len(_published_rows(run_root, result, "entities")) == 1
     if variant != "identical":
-        assert result["counts"]["ambiguous_translation_units"] == 2
-        assert "clangd processing markers cannot distinguish 2 selected compile contexts" in result["gaps"]
+        assert len(result["executions"]) == 2
         assert {row["compile_unit_id"] for row in outcomes} == {
             job_mod.checkpoint_identity({
                 "schema": "appsec-review/clangd-compile-unit/1", **row,
@@ -886,6 +921,21 @@ def test_compile_contexts_are_not_certified_by_filename_only(tmp_path: Path, var
                 "accepted_command": command,
             }) for command, row in zip((first, second), scope.container_compile_database(), strict=True)
         }
+        # Direct unbatched normalize_scope still refuses filename-only certification if two
+        # contexts for the same file share one clangd execution.
+        unbatched_builder = IndexBuilder(
+            tmp_path / f"unbatched-{variant}.sqlite",
+            name="analysis",
+            fingerprint="f" * 64,
+            target_snapshot=unit.job.source_fingerprint,
+            shard_id="unbatched",
+        )
+        unbatched = normalize_scope(
+            unit, scope, result["execution"], job_mod._settings(unit), unbatched_builder, "unbatched"
+        )
+        assert unbatched["ambiguous_translation_units"] == 2
+        assert unbatched["processed_translation_units"] == 0
+        assert "clangd processing markers cannot distinguish 2 selected compile contexts" in unbatched["gaps"]
 
 
 @pytest.mark.parametrize("shape", ("unknown-tag", "symbol-id", "refs-list", "duplicate", "identical"))
@@ -1117,7 +1167,8 @@ def test_truncated_diagnostics_never_certify_processed_coverage(tmp_path: Path) 
     summary = json.loads((run_root / published["artifact"]["path"]).read_text())
     assert summary["counts"]["processed_translation_units"] == 0
     assert summary["gaps"] == result["gaps"]
-    assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert published["terminal_status"] == "SUCCEEDED"
+    assert published["gaps"] == []
 
 
 @pytest.mark.parametrize("diagnostic", ("clean", "included", "direct", "error", "prefix"))
@@ -1148,3 +1199,234 @@ def test_translation_unit_paths_with_spaces_are_matched_exactly(tmp_path: Path, 
         assert result["counts"]["translation_units_with_unresolved_headers"] == 1
         assert "a b.cpp" in next(g for g in result["gaps"] if g.startswith("system_headers_unresolved:"))
     assert result["terminal_status"] == ("SUCCEEDED" if diagnostic == "clean" else "COMPLETED_WITH_GAPS")
+
+
+def test_batched_clangd_merges_declaration_and_definition_symbols_and_dedups_header_refs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(job_mod, "MAX_UNITS_PER_BATCH", 2)
+    sources = {
+        "native/common.h": "int shared();\ninline int wrap() { return shared(); }\n",
+        "native/u0.cpp": '#include "common.h"\nint caller0() { return shared(); }\n',
+        "native/u1.cpp": '#include "common.h"\nint caller1() { return shared(); }\n',
+        "native/u2.cpp": '#include "common.h"\nint shared() { return 42; }\n',
+    }
+    commands = [
+        {"target_path": f"native/u{idx}.cpp", "directory": "/scratch/source",
+         "arguments": ["clang++", f"/scratch/source/u{idx}.cpp"]}
+        for idx in range(3)
+    ]
+    run_root, _, scope, unit = _make_scope_and_unit(tmp_path, sources=sources, compile_commands=commands)
+
+    batch0_yaml = (
+        "--- !Symbol\n"
+        "ID: AAAAAAAAAAAAAAAA\n"
+        "Name: shared\n"
+        "SymInfo:\n  Kind: Function\n  Lang: Cpp\n"
+        "CanonicalDeclaration:\n"
+        "  FileURI: file:///target/source/common.h\n"
+        "  Start:\n    Line: 0\n    Column: 4\n"
+        "  End:\n    Line: 0\n    Column: 10\n"
+        "References: 2\n"
+        "...\n"
+        "--- !Symbol\n"
+        "ID: BBBBBBBBBBBBBBBB\n"
+        "Name: wrap\n"
+        "SymInfo:\n  Kind: Function\n  Lang: Cpp\n"
+        "Definition:\n"
+        "  FileURI: file:///target/source/common.h\n"
+        "  Start:\n    Line: 1\n    Column: 11\n"
+        "  End:\n    Line: 1\n    Column: 15\n"
+        "References: 1\n"
+        "...\n"
+        "--- !Symbol\n"
+        "ID: CCCCCCCCCCCCCCCC\n"
+        "Name: caller0\n"
+        "SymInfo:\n  Kind: Function\n  Lang: Cpp\n"
+        "Definition:\n"
+        "  FileURI: file:///target/source/u0.cpp\n"
+        "  Start:\n    Line: 1\n    Column: 4\n"
+        "  End:\n    Line: 1\n    Column: 11\n"
+        "...\n"
+        "--- !Refs\n"
+        "ID: AAAAAAAAAAAAAAAA\n"
+        "References:\n"
+        "  - Kind: 20\n"
+        "    Location:\n"
+        "      FileURI: file:///target/source/common.h\n"
+        "      Start:\n        Line: 1\n        Column: 27\n"
+        "      End:\n        Line: 1\n        Column: 33\n"
+        "    Container:\n      ID: BBBBBBBBBBBBBBBB\n"
+        "  - Kind: 20\n"
+        "    Location:\n"
+        "      FileURI: file:///target/source/u0.cpp\n"
+        "      Start:\n        Line: 1\n        Column: 23\n"
+        "      End:\n        Line: 1\n        Column: 29\n"
+        "    Container:\n      ID: CCCCCCCCCCCCCCCC\n"
+        "...\n"
+    )
+    batch1_yaml = (
+        "--- !Symbol\n"
+        "ID: AAAAAAAAAAAAAAAA\n"
+        "Name: shared\n"
+        "SymInfo:\n  Kind: Function\n  Lang: Cpp\n"
+        "CanonicalDeclaration:\n"
+        "  FileURI: file:///target/source/common.h\n"
+        "  Start:\n    Line: 0\n    Column: 4\n"
+        "  End:\n    Line: 0\n    Column: 10\n"
+        "Definition:\n"
+        "  FileURI: file:///target/source/u2.cpp\n"
+        "  Start:\n    Line: 1\n    Column: 4\n"
+        "  End:\n    Line: 1\n    Column: 10\n"
+        "Signature: ()\n"
+        "ReturnType: int\n"
+        "References: 1\n"
+        "...\n"
+        "--- !Symbol\n"
+        "ID: BBBBBBBBBBBBBBBB\n"
+        "Name: wrap\n"
+        "SymInfo:\n  Kind: Function\n  Lang: Cpp\n"
+        "Definition:\n"
+        "  FileURI: file:///target/source/common.h\n"
+        "  Start:\n    Line: 1\n    Column: 11\n"
+        "  End:\n    Line: 1\n    Column: 15\n"
+        "References: 1\n"
+        "...\n"
+        "--- !Refs\n"
+        "ID: AAAAAAAAAAAAAAAA\n"
+        "References:\n"
+        "  - Kind: 20\n"
+        "    Location:\n"
+        "      FileURI: file:///target/source/common.h\n"
+        "      Start:\n        Line: 1\n        Column: 27\n"
+        "      End:\n        Line: 1\n        Column: 33\n"
+        "    Container:\n      ID: BBBBBBBBBBBBBBBB\n"
+        "...\n"
+    )
+
+    class BatchedExecutor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def execute(self, request):
+            yaml_out = batch0_yaml if self.calls == 0 else batch1_yaml
+            self.calls += 1
+            return FakeClangdExecutor(run_root, yaml_text=yaml_out).execute(request)
+
+    exec_instance = BatchedExecutor()
+    result = _index_scope(unit, scope, lambda _u: exec_instance)
+    assert exec_instance.calls == 2
+    assert result["terminal_status"] == "SUCCEEDED"
+    assert result["counts"]["translation_units"] == 3
+    assert result["counts"]["processed_translation_units"] == 3
+    assert result["counts"]["symbols"] == 3
+    assert result["counts"]["relations"] == 2
+
+    entities = {
+        row["name"]: json.loads(row["payload_json"])
+        for row in _published_rows(run_root, result, "entities")
+    }
+    shared_payload = entities["shared"]
+    assert shared_payload["declaration"]["path"] == "native/common.h"
+    assert shared_payload["definition"]["path"] == "native/u2.cpp"
+    assert shared_payload["return_type"] == "int"
+    assert shared_payload["reference_count"] == 3
+
+    relations = [json.loads(row["payload_json"]) for row in _published_rows(run_root, result, "relations")]
+    header_edges = [rel for rel in relations if rel["locations"][0]["path"] == "native/common.h"]
+    assert len(header_edges) == 1 and header_edges[0]["occurrences"] == 1
+
+    # Checkpoint reuse verifies every batch execution receipt/stream
+    reused = _index_scope(unit, scope, lambda _u: pytest.fail("checkpoint should reuse"))
+    assert reused["checkpoint_reused"] is True
+    second_stdout = run_root / result["executions"][1]["stdout_path"]
+    second_stdout.unlink()
+    with pytest.raises(job_mod.CheckpointIntegrityError):
+        _index_scope(unit, scope, lambda _u: exec_instance)
+
+
+def test_cpp_index_scopes_skipped_na_sysroot_rewriting_and_execution_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from appsec_review.jobs import cpp_index_scopes as cis
+
+    # 1. Q3a: SKIPPED_NA / NOT_APPLICABLE secondary units are ignored without adding unavailable gaps
+    fake_accepted = {
+        "handoff": {"source_fingerprint": "f" * 64},
+        "handoff_sha256": "a" * 64,
+        "manifest": {"path": "m.json", "sha256": "b" * 64},
+        "result": {
+            "outputs": {
+                "catalog.projects": {
+                    "projects": {
+                        "secondary-autotools": {"terminal_status": "SKIPPED_NA", "gaps": ["covered by root"]},
+                        "other-na": {"terminal_status": "NOT_APPLICABLE", "gaps": []},
+                        "broken-unit": {"terminal_status": "FAILED", "gaps": ["configure failed"]},
+                    }
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(cis, "load_accepted_cpp", lambda _root: fake_accepted)
+    _, scopes, unavailable = cis.accepted_cpp_scopes(tmp_path)
+    assert scopes == []
+    assert unavailable == {"broken-unit": "configure failed"}
+
+    # 2. P2/Q2: /scratch/sysroot + /usr/include mapping + -idirafter sysroot order for C and C++
+    case_root = tmp_path / "case"
+    (case_root / "sysroot" / "usr" / "include" / "x86_64-linux-gnu" / "sys").mkdir(parents=True)
+    (case_root / "sysroot" / "usr" / "include" / "gtk-4.0" / "gtk").mkdir(parents=True)
+    (case_root / "sysroot" / "usr" / "include" / "curl").mkdir(parents=True)
+    rows = cis.container_compile_database(
+        "native",
+        [
+            {
+                "target_path": "native/gui.c",
+                "directory": "/scratch/build",
+                "arguments": [
+                    "gcc",
+                    "-I/scratch/sysroot/usr/include/gtk-4.0",
+                    "-I/usr/include/curl",
+                    "-c",
+                    "/scratch/source/gui.c",
+                ],
+            },
+            {
+                "target_path": "native/qt_app.cpp",
+                "directory": "/scratch/build",
+                "arguments": [
+                    "g++",
+                    "-isystem",
+                    "/scratch/sysroot/usr/include",
+                    "-c",
+                    "/scratch/source/qt_app.cpp",
+                ],
+            },
+        ],
+        case_root=case_root,
+    )
+    c_args = rows[0]["arguments"]
+    assert "-I/target/sysroot/usr/include/gtk-4.0" in c_args
+    assert "-I/target/sysroot/usr/include/curl" in c_args
+    idx_multi = c_args.index("/target/sysroot/usr/include/x86_64-linux-gnu")
+    idx_usr = c_args.index("/target/sysroot/usr/include")
+    assert c_args[idx_multi - 1] == "-idirafter"
+    assert c_args[idx_usr - 1] == "-idirafter"
+    assert idx_multi < idx_usr
+
+    cxx_args = rows[1]["arguments"]
+    assert "-isystem" not in cxx_args
+    assert cxx_args[cxx_args.index("/target/sysroot/usr/include") - 1] == "-idirafter"
+
+    # 3. [execution] overrides in tool.toml elevate runtime container limits without altering tool_identity
+    repo_root = Path(__file__).resolve().parents[3]
+    clangd_catalog = cis._catalog_for_tool(repo_root, "tool-clangd-indexer")
+    clangd_tool = clangd_catalog.tool("tool-clangd-indexer")
+    assert (clangd_tool.cpus, clangd_tool.memory, clangd_tool.pids_limit, clangd_tool.output_bytes) == (
+        "4.0", "4g", 512, 67108864,
+    )
+    csa_catalog = cis._catalog_for_tool(repo_root, "tool-clang-static-analysis")
+    csa_tool = csa_catalog.tool("tool-clang-static-analysis")
+    assert (csa_tool.cpus, csa_tool.memory, csa_tool.pids_limit, csa_tool.timeout_seconds) == (
+        "4.0", "4g", 512, 900,
+    )
