@@ -4,7 +4,7 @@ from appsec_review.interchange import bounded_gap_messages
 
 from collections.abc import Iterable, Mapping, Sequence
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -52,8 +52,8 @@ from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.runtime import execution_safety as safety
 
 from .planning import (
-    CodeQLPlan, CodeQLScope, build_codeql_plan, export_lock_mismatches, plan_graph_exports,
-    replay_commands,
+    CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path, export_lock_mismatches,
+    plan_graph_exports, replay_commands,
 )
 from appsec_review import seeding
 from .sarif import NORMALIZER_IDENTITY, normalize_sarif, scope_first_party
@@ -1036,6 +1036,44 @@ def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, r
     return value
 
 
+def _filter_prepared_outside_seeds(
+    prepared: seeding.PreparedSeeds,
+    plan_value: CodeQLPlan,
+) -> seeding.PreparedSeeds:
+    """Drop outside seed locations on files without an applicable CodeQL extractor (e.g. ``.sh`` scripts)."""
+    if not prepared.outside_locations:
+        return prepared
+    active_languages = {scope.language for scope in plan_value.scopes} | {
+        str(raw.get("language"))
+        for raw in plan_value.decisions
+        if isinstance(raw, Mapping) and raw.get("action") in {"run", "gap"}
+    }
+    na_languages = {
+        str(item.get("language"))
+        for item in plan_value.non_applicable
+        if isinstance(item, Mapping) and item.get("language")
+    }
+    eligible_inventory = set(plan_value.extractor_inventory)
+
+    def _eligible(path: str) -> bool:
+        language = codeql_language_for_path(path)
+        if language is None:
+            return False
+        if language in active_languages:
+            return True
+        if language in na_languages:
+            return False
+        return language in eligible_inventory
+
+    filtered = tuple(item for item in prepared.outside_locations if _eligible(item[0]))
+    if filtered == prepared.outside_locations:
+        return prepared
+    identity = hashlib.sha256(
+        canonical_json({"base_identity": prepared.identity, "outside_locations": filtered})
+    ).hexdigest()
+    return replace(prepared, identity=identity, outside_locations=filtered)
+
+
 def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
                extra_observation_shards: Sequence[Mapping[str, Any]] = (),
                prepared: seeding.PreparedSeeds | None = None) -> seeding.SeedPlan:
@@ -1447,9 +1485,6 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
         provenance_receipt = validate_observation_provenance(
             unit.job.run_root, validated_payloads, parser_identity=NORMALIZER_IDENTITY,
             events=getattr(unit.job, "events", None), unit_id=unit.unit_id)
-        if observation_count == 0 and not excluded_results:
-            gaps.append(f"CodeQL {query_id} query suite completed with zero observations; "
-                        "this is not a clean classification")
     else:
         builder.add_coverage(f"codeql-{scope.language}", "unavailable", "; ".join(bounded_gap_messages(gaps, 10)))
     if query.get("terminal_status") == "SUCCEEDED":
@@ -1693,9 +1728,15 @@ def build_job() -> Job:
                 with shared_seed_lock:
                     if shared_seeds is None:
                         try:
-                            shared_seeds = seeding.prepare_seeds(
-                                unit.job.run_root, unit.output("plan.inventory").get("upstream_manifests", ()),
-                                plan_value.scopes, include_structural_fallbacks=True)
+                            shared_seeds = _filter_prepared_outside_seeds(
+                                seeding.prepare_seeds(
+                                    unit.job.run_root,
+                                    unit.output("plan.inventory").get("upstream_manifests", ()),
+                                    plan_value.scopes,
+                                    include_structural_fallbacks=True,
+                                ),
+                                plan_value,
+                            )
                         except seeding.SeedIntegrityError as exc:
                             raise FrameworkIntegrityError(str(exc)) from exc
                 with normalized_lock:
@@ -1820,14 +1861,17 @@ def build_job() -> Job:
                     export_by_scope[item["scope_id"]]
                     for item in matching if item["scope_id"] in export_by_scope
                 ]
-                exports_ok = all(
-                    item.get("export_status") in {"SUCCEEDED", "NOT_APPLICABLE"} and not item.get("gaps")
+                exports_succeeded = all(
+                    item.get("export_status") in {"SUCCEEDED", "NOT_APPLICABLE"}
                     for item in matching_exports
                 )
+                exports_complete = exports_succeeded and not any(
+                    item.get("gaps") for item in matching_exports
+                )
                 decision = finalize_processing(
-                    decision, succeeded=bool(matching) and exports_ok and all(
+                    decision, succeeded=bool(matching) and exports_succeeded and all(
                         item["terminal_status"] == "SUCCEEDED" for item in matching),
-                    evidence_complete=bool(matching) and exports_ok and not any(
+                    evidence_complete=bool(matching) and exports_complete and not any(
                         item.get("gaps") for item in matching),
                     toolchain_available=bool(plan_value.extractor_inventory),
                 )

@@ -257,11 +257,15 @@ def test_export_seed_ownership_uses_whole_plan_and_only_own_normalizations(tmp_p
         builder.add_entity(EntityRecord(identity, source["path"], "fixture", "fixture",
             {"tool_id": "tool-semgrep", "category": "source_sast", "native_severity": "HIGH"},
             SourceLocation(snapshot, source["path"], source["sha256"], 0, 9, 1, 1, 1, 10, {}, "exact", 1.0)))
+    shell_identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, snapshot, {"shell": True})
+    builder.add_entity(EntityRecord(shell_identity, "shell", "bash.curl", "shell script finding",
+        {"tool_id": "tool-semgrep", "category": "source_sast", "native_severity": "MEDIUM"},
+        SourceLocation(snapshot, "scripts/ci-build.sh", "c" * 64, 0, 1, 1, 1, 1, 2, {}, "exact", 1.0)))
     if outside:
         identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, snapshot, {"outside": True})
         builder.add_entity(EntityRecord(identity, "outside", "outside", "outside",
             {"tool_id": "tool-semgrep", "category": "source_sast"},
-            SourceLocation(snapshot, "unplanned.txt", "b" * 64, 0, 1, 1, 1, 1, 2, {}, "exact", 1.0)))
+            SourceLocation(snapshot, "unplanned.py", "b" * 64, 0, 1, 1, 1, 1, 2, {}, "exact", 1.0)))
     sha = builder.build()
     shard = IndexIdentity("observations", "appsec-review/retrieval-index/2", sha, "a" * 64,
                           path.relative_to(root).as_posix(), {"job": "job_evidence_collection"}, (), "static-fixture")
@@ -312,6 +316,99 @@ def test_export_seed_ownership_uses_whole_plan_and_only_own_normalizations(tmp_p
         assert exported["seeded"]["accounting"]["shared"] == shared
         assert exported["seeded"]["status_counts"].get("file_not_in_database", 0) == int(outside)
     assert published["terminal_status"] == ("COMPLETED_WITH_GAPS" if outside else "SUCCEEDED")
+    if not outside:
+        assert published["gaps"] == []
+        assert all(item["reason_code"] == "PROCESSING_SUCCEEDED" for item in published["processing_decisions"])
+
+
+@pytest.mark.parametrize("export_case", ["clean", "unresolved_seed", "failed_export"])
+def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_execution(
+    tmp_path, monkeypatch, export_case,
+):
+    from appsec_review.jobs.job_codeql_analysis.planning import codeql_language_for_path
+
+    assert codeql_language_for_path("scripts/ci-build.sh") is None
+    assert codeql_language_for_path("build.gradle.kts") is None
+    assert codeql_language_for_path(".github/workflows/ci.yml") == "actions"
+    assert codeql_language_for_path("common/generate_packets.py") == "python"
+    assert codeql_language_for_path("server/srv_main.c") == "cpp"
+
+    unit, plan = _fixture(tmp_path, paths=("utility/generate_specenum.py",))
+    settings = unit.job.config.typed_settings
+    image = CodeQLImage("appsec-review/codeql-runtime-image/2", "fixture", settings.source_image_id,
+                        settings.source_image_id, "fixture:1", settings.source_image_id, "fixture:1",
+                        "10001:10001", None, None, False, "manifest.json")
+    monkeypatch.setattr(codeql, "_resolve_image", lambda *args, **kwargs: (image, b"", b""))
+    monkeypatch.setattr(codeql, "_make_workspace_accessible", lambda *args, **kwargs: None)
+
+    unresolved_seed = export_case == "unresolved_seed"
+    resolved_map = {} if unresolved_seed else {("generate_specenum.py", 1, 1): ["gen"]}
+    neighborhood_rows = [] if unresolved_seed else [["gen", "generate_specenum.py", 1, 1, 0]]
+
+    class CleanZeroObsEngine(SeededExecutor):
+        def __init__(self, **_kwargs):
+            super().__init__(resolved_map, neighborhood_rows, language="python")
+
+        def execute(self, action, argv, *, scratch_root):
+            if action == "export" and export_case == "failed_export":
+                atomic_json(scratch_root / "executions/export/receipt.json", {
+                    "schema": "appsec-review/codeql-execution/2", "action": "export"})
+                return SimpleNamespace(exit_code=2, timed_out=False, duration_ms=1,
+                                       stdout_truncated=False, stderr_truncated=False)
+            if action in {"compile", "export"}:
+                return super().execute(action, argv, scratch_root=scratch_root)
+            if action == "database":
+                database = scratch_root / "database"
+                database.mkdir(parents=True)
+                (database / "codeql-database.yml").write_text("primaryLanguage: python\n")
+            elif action == "query":
+                atomic_json(scratch_root / "sarif/results.sarif", {
+                    "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})
+            else:
+                raise AssertionError(f"unexpected engine action: {action}")
+            atomic_json(scratch_root / f"executions/{action}/receipt.json", {
+                "schema": "appsec-review/codeql-execution/2", "action": action})
+            return SimpleNamespace(exit_code=0, timed_out=False, duration_ms=1,
+                                   stdout_truncated=False, stderr_truncated=False)
+
+    monkeypatch.setattr(codeql, "CodeQLExecutor", CleanZeroObsEngine)
+    root, snapshot = unit.job.run_root, unit.job.source_fingerprint
+    source = plan.scopes[0].files[0]
+    obs_path = root / "data/indices/observations/upstream-seed.sqlite"
+    builder = IndexBuilder(obs_path, name="observations", shard_id="upstream-seed",
+                           target_snapshot=snapshot, fingerprint="b" * 64)
+    identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, snapshot, {"path": source["path"]})
+    builder.add_entity(EntityRecord(identity, source["path"], "semgrep.py", "seed",
+        {"tool_id": "tool-semgrep", "category": "source_sast", "native_severity": "LOW"},
+        SourceLocation(snapshot, source["path"], source["sha256"], 0, 9, 1, 1, 1, 10, {}, "exact", 1.0)))
+    obs_sha = builder.build()
+    shard = IndexIdentity("observations", "appsec-review/retrieval-index/2", obs_sha, "b" * 64,
+                          obs_path.relative_to(root).as_posix(), {"job": "job_evidence_collection"}, (), "upstream-seed")
+    manifest = root / "data/indices/manifests/static-seed.json"
+    write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=snapshot,
+                   target_root=unit.job.target_root, indexes=[shard])
+    ref = reference(root, manifest)
+    _publish_input(unit, "job_evidence_collection", {"publish.main": {"index_manifest": ref}},
+                   artifacts=[reference(root, obs_path)])
+    unit._stored["plan.inventory"]["upstream_manifests"].append(ref)
+
+    output, published = _execute_publish(unit)
+    assert output["observation_count"] == 0
+    assert output["scopes"][0]["gaps"] == []
+    decision, = published["processing_decisions"]
+    if export_case == "failed_export":
+        assert decision["reason_code"] == "PROCESSING_FAILED"
+        assert decision["disposition"] == "GAP"
+        assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    elif export_case == "unresolved_seed":
+        assert decision["reason_code"] == "EVIDENCE_INCOMPLETE"
+        assert decision["disposition"] == "GAP"
+        assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
+    else:
+        assert decision["reason_code"] == "PROCESSING_SUCCEEDED"
+        assert decision["disposition"] == "SUCCEEDED"
+        assert published["gaps"] == []
+        assert published["terminal_status"] == "SUCCEEDED"
 
 
 @pytest.mark.parametrize("missing", [*REQUIRED, "catalog_documents", "language_build_receipts"])

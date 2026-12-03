@@ -268,7 +268,17 @@ def test_normalize_sarif_rejects_bad_contract_and_records_malformed_run_and_flow
         result_limit=10,
     )
     assert empty_obs == []
-    assert empty_gaps == ["CodeQL query suite completed with zero observations; this is not a clean classification"]
+    assert empty_gaps == []
+
+    no_runs_obs, no_runs_gaps = normalize_sarif(
+        {"version": "2.1.0", "runs": []},
+        files=FILES,
+        root=".",
+        query_identity="q1",
+        result_limit=10,
+    )
+    assert no_runs_obs == []
+    assert no_runs_gaps == ["SARIF document contained no runs"]
 
     doc = {
         "version": "2.1.0",
