@@ -22,6 +22,7 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _VERDICTS = {"PASS", "FAIL", "BLOCKED", "NOT_APPLICABLE"}
 _MAX_JOBS = 200
 _MAX_ATTEMPTS = 32
+_MAX_OUTCOMES_BYTES = 64 * 1024 * 1024
 
 
 def _matches(pattern: re.Pattern[str], value: object) -> bool:
@@ -134,7 +135,7 @@ def _publication(root: Path, job: str, attempt: str, pin: str | None) -> dict[st
     try:
         if ref["path"] != f"{base}/outcomes.json" or safe_path(root, ref["path"]).stat().st_size != ref["size_bytes"]:
             raise ValueError("handoff outcomes reference mismatch")
-        outcomes, sha = _record(root, ref["path"], expected=ref["sha256"])
+        outcomes, sha = _record(root, ref["path"], expected=ref["sha256"], limit=_MAX_OUTCOMES_BYTES)
         if (outcomes.get("schema") != OUTCOMES_SCHEMA or outcomes.get("coverage") != handoff["coverage"]
                 or not isinstance(outcomes.get("gaps"), list) or len(outcomes["gaps"]) != handoff["coverage"]["gap_count"]
                 or any(outcomes.get(k) != handoff[k] for k in ("run_id", "job_id", "attempt_id", "target_snapshot"))):

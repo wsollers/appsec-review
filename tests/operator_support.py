@@ -136,11 +136,25 @@ def plan_data(*jobs: str) -> dict[str, Any]:
     return {"runOrError": {"__typename": "Run", "executionPlan": {"steps": [{"key": f"{job}__begin"} for job in jobs]}}}
 
 
+def sensors_data(statuses: dict[str, str] | None = None) -> dict[str, Any]:
+    state = {name: "RUNNING" for name in ops.ERROR_SENSORS}
+    if statuses:
+        state.update(statuses)
+    return {"repositoriesOrError": {"__typename": "RepositoryConnection", "nodes": [{
+        "name": "__repository__", "location": {"name": "appsec_review"},
+        "sensors": [{"name": name, "sensorState": {"status": status}} for name, status in sorted(state.items())],
+    }]}}
+
+
+def start_sensor_data(name: str = "wave1_failure_state", status: str = "RUNNING") -> dict[str, Any]:
+    return {"startSensor": {"__typename": "Sensor", "name": name, "sensorState": {"status": status}}}
+
+
 class FakeDagster:
     """A localhost GraphQL server answering by operation name from scripted response lists."""
 
     def __init__(self) -> None:
-        self.routes: dict[str, list[dict[str, Any]]] = {}
+        self.routes: dict[str, list[dict[str, Any]]] = {"OpsSensors": [sensors_data()], "OpsStartSensor": [start_sensor_data()]}
         self.requests: list[tuple[str, dict[str, Any]]] = []
         outer = self
 

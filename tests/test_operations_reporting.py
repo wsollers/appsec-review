@@ -577,3 +577,48 @@ def test_late_progress_does_not_override_authoritative_resource_outcomes(tmp_pat
     report = follower.snapshot(now=datetime.fromisoformat(started["timestamp"]) + timedelta(days=1))
     assert report["resources"][0]["cleanup"] == cleanup
     assert report["alerts"] == []
+
+
+def test_verdict_accepts_authenticated_outcomes_above_default_json_limit(tmp_path):
+    from appsec_review.observability.monitor_inputs import MAX_JSON_BYTES
+    from appsec_review.storage import atomic_json, file_sha256
+
+    root = tmp_path / "runs" / "2026-01-01-0004"
+    record = _published_attempt(root, "job_fixture", CHILD)
+    base = root / "data" / "jobs" / "job_fixture" / "attempts" / "attempt_0001"
+    outcomes_path = base / "outcomes.json"
+    outcomes_doc = json.loads(outcomes_path.read_text(encoding="utf-8"))
+    outcomes_doc["units"][0]["padding"] = "x" * (MAX_JSON_BYTES + 65536)
+    atomic_json(outcomes_path, outcomes_doc)
+    assert outcomes_path.stat().st_size > MAX_JSON_BYTES
+    outcomes_sha = file_sha256(outcomes_path)
+    outcomes_size = outcomes_path.stat().st_size
+
+    handoff_path = base / "handoff.json"
+    handoff_doc = json.loads(handoff_path.read_text(encoding="utf-8"))
+    handoff_doc["outcomes"] = {"path": handoff_doc["outcomes"]["path"], "sha256": outcomes_sha, "size_bytes": outcomes_size}
+    for item in handoff_doc["artifacts"]:
+        if item["path"] == handoff_doc["outcomes"]["path"]:
+            item["sha256"] = outcomes_sha
+            item["size_bytes"] = outcomes_size
+    atomic_json(handoff_path, handoff_doc)
+    handoff_sha = file_sha256(handoff_path)
+
+    published_doc = json.loads((base / "published.json").read_text(encoding="utf-8"))
+    published_doc["handoff_sha256"] = handoff_sha
+    atomic_json(base / "published.json", published_doc)
+    latest_doc = json.loads((base.parents[1] / "latest.json").read_text(encoding="utf-8"))
+    latest_doc["handoff_sha256"] = handoff_sha
+    atomic_json(base.parents[1] / "latest.json", latest_doc)
+
+    updated = {**record, "handoff_sha256": handoff_sha, "outcomes_sha256": outcomes_sha}
+    _completion(root, [updated], "SUCCEEDED")
+    audit = _audit(tmp_path / "large-audit.json", root, [{**updated, "verdict": "PASS"}])
+    evidence = OperatorFollower(root).snapshot(
+        dispatches=[dispatch(root, "SUCCESS", CHILD)],
+        verifier_manifest=audit,
+    )["dispatches"][0]["evidence"]
+    row, = evidence["jobs"]
+    assert row["verifier_verdict"] == "PASS"
+    assert evidence["verifier_verdict_counts"] == {"PASS": 1}
+    assert "gap" not in row and "verification_gap" not in row

@@ -94,6 +94,16 @@ RUN_QUERY = """query OpsRun($runId: ID!) { runOrError(runId: $runId) {
   ... on RunNotFoundError { message } ... on PythonError { message } } }"""
 PLAN_QUERY = """query OpsPlan($runId: ID!) { runOrError(runId: $runId) {
   __typename ... on Run { executionPlan { steps { key } } } } }"""
+ERROR_SENSORS = ("wave1_canceled_state", "wave1_failure_state", "wave1_step_failure_state")
+SENSORS_QUERY = """query OpsSensors { repositoriesOrError {
+  __typename ... on RepositoryConnection {
+    nodes { name location { name } sensors { name sensorState { status } } } }
+  ... on PythonError { message } } }"""
+START_SENSOR_MUTATION = """mutation OpsStartSensor($sensorSelector: SensorSelector!) {
+  startSensor(sensorSelector: $sensorSelector) {
+    __typename ... on Sensor { name sensorState { status } }
+    ... on SensorNotFoundError { message } ... on UnauthorizedError { message }
+    ... on PythonError { message } } }"""
 
 
 class OpsError(Exception):
@@ -416,6 +426,56 @@ def check_overlay(containers: list[Container]) -> bool:
     return True
 
 
+def ensure_error_sensors(url: str, *, retries: int = 10, delay: float = 1.0) -> bool:
+    """Ensure mandatory error-state sensors are RUNNING (Dagster keeps persisted STOPPED states across reloads)."""
+    last_error = "code location appsec_review is not connected"
+    location = None
+    for attempt in range(max(1, retries)):
+        try:
+            result = graphql(url, SENSORS_QUERY)["repositoriesOrError"]
+            if result.get("__typename") != "RepositoryConnection":
+                last_error = result.get("message") or "Dagster repository query failed"
+            else:
+                location = next(
+                    (node for node in result.get("nodes", [])
+                     if (node.get("location") or {}).get("name") == "appsec_review"),
+                    None,
+                )
+                if location is not None:
+                    break
+                last_error = "code location appsec_review is not connected"
+        except OpsError as error:
+            last_error = str(error)
+        if attempt + 1 < retries:
+            time.sleep(delay)
+    if location is None:
+        say(f"  error sensors  FAILED: {last_error}")
+        return False
+    repo_name = location.get("name") or "__repository__"
+    by_name = {item["name"]: (item.get("sensorState") or {}).get("status") for item in location.get("sensors") or []}
+    missing = [name for name in ERROR_SENSORS if name not in by_name]
+    if missing:
+        say(f"  error sensors  FAILED: missing {', '.join(missing)}")
+        return False
+    started: list[str] = []
+    for name in ERROR_SENSORS:
+        if by_name[name] == "RUNNING":
+            continue
+        selector = {"repositoryLocationName": "appsec_review", "repositoryName": repo_name, "sensorName": name}
+        try:
+            res = graphql(url, START_SENSOR_MUTATION, {"sensorSelector": selector})["startSensor"]
+        except OpsError as error:
+            say(f"  error sensors  FAILED: could not start {name}: {error}")
+            return False
+        if res.get("__typename") != "Sensor" or (res.get("sensorState") or {}).get("status") != "RUNNING":
+            say(f"  error sensors  FAILED: could not start {name}: {res.get('message') or res.get('__typename')}")
+            return False
+        started.append(name)
+    note = f"started {', '.join(started)}" if started else "all running"
+    say(f"  error sensors  ok ({note})")
+    return True
+
+
 def refresh_advice() -> str:
     if actual_platform() == "windows":
         return ("sign in again inside the container: docker compose --env-file deploy/dagster/.env "
@@ -524,11 +584,12 @@ def bring_up(args: argparse.Namespace, project: str, containers: list[Container]
     say("health:")
     healthy, containers = check_health(project)
     overlay_ok = check_overlay(containers)
+    sensors_ok = ensure_error_sensors(url) if healthy else False
     probe_ok = True
     if not args.no_probe:
         probe_ok = probe_model(containers)
     say(f"Dagster UI: {args.url.removesuffix('/graphql')}")
-    return OK if healthy and overlay_ok and probe_ok else FAILED
+    return OK if healthy and overlay_ok and sensors_ok and probe_ok else FAILED
 
 
 def cmd_stack_start(args: argparse.Namespace) -> int:
@@ -552,7 +613,9 @@ def cmd_stack_restart(args: argparse.Namespace) -> int:
             return OK
         say("health:")
         healthy, containers = check_health(project)
-        return OK if healthy and check_overlay(containers) else FAILED
+        overlay_ok = check_overlay(containers)
+        sensors_ok = ensure_error_sensors(args.url) if healthy else False
+        return OK if healthy and overlay_ok and sensors_ok else FAILED
     if stack_running(containers) and lifecycle("stop", settings, args.dry_run) != 0:
         raise OpsError("lifecycle stop failed")
     return bring_up(args, project, stack_containers(project), build=False, action="restart the stack")
