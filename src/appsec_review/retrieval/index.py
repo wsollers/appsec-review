@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.retrieval.model import EntityRecord, RelationRecord, canonical_json, sanitize_producer_data
 from appsec_review.storage import atomic_json, file_sha256
@@ -153,7 +153,7 @@ class _SelectedReceiptPolicy:
             if self.replay is not None:
                 _preflight_payload(root, value, self)
             else:
-                database, _, _ = _selected_payload(root, value, self)
+                database, _ = _selected_payload(root, value, self)
                 database.close()
 
     def admit_reference(self, root: Path, ref: Mapping[str, Any]) -> None:
@@ -692,8 +692,8 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 document["run_id"], document["target_snapshot"]):
             raise ValueError("selected manifest ancestry run/target mismatch")
     seen: set[tuple[str, str]] = set()
-    entity_ids: set[str] = set()
-    relations: list[tuple[str, str, str, str]] = []
+    admitted_shard_paths: dict[tuple[str, str], Path] = {}
+    external_relations: list[tuple[str, tuple[str, ...], str]] = []
     from contextlib import nullcontext
     from appsec_review.storage.validation import isolated_validation_scope
     shared_policy_ctx = (
@@ -725,36 +725,45 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 from appsec_review.storage.shared import receipt_read_scope
                 policy = _SelectedReceiptPolicy(selection, document, raw)
                 with receipt_read_scope(run_root, policy):
-                    database, shard_entities, shard_relations = _selected_payload(run_root, raw, policy)
+                    database, _ = _selected_payload(run_root, raw, policy)
                     database.close()
-                for shard_entities, shard_relations in policy._summaries.get().values():
-                    entity_ids.update(shard_entities)
-                    relations.extend(shard_relations)
+                for summary_shard_key, (admitted_path, shard_relations) in policy._summaries.get().items():
+                    if summary_shard_key not in admitted_shard_paths:
+                        admitted_shard_paths[summary_shard_key] = admitted_path
+                        external_relations.extend(shard_relations)
                 continue
             candidate = _verify_payload_publication(run_root, identity)
+            summary_shard_key = (identity.relative_path, identity.sha256)
             summary_key = ("shard", canonical_json({
                 "identity": raw, "target_snapshot": document.get("target_snapshot"),
                 "swift_enabled": swift_enabled,
                 **({"selection_sha256": selection.sha256} if selection is not None else {}),
             }).decode("utf-8"), identity.sha256)
             if validation is not None and summary_key in validation.records:
-                cached_entities, cached_relations = validation.records[summary_key]
-                entity_ids.update(cached_entities)
-                relations.extend(cached_relations)
+                cached_relations = validation.records[summary_key]
+                admitted_shard_paths[summary_shard_key] = candidate
+                external_relations.extend(cached_relations)
                 continue
             count_work("shard_validations")
             uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
             with closing(connect_shard(uri)) as database:
-                shard_entities, shard_relations = _validate_payload_database(
+                shard_relations = _validate_payload_database(
                     run_root, database, identity, document, swift_enabled=swift_enabled)
-                entity_ids.update(shard_entities)
-                relations.extend(shard_relations)
+                admitted_shard_paths[summary_shard_key] = candidate
+                external_relations.extend(shard_relations)
                 if validation is not None:
-                    validation.records[summary_key] = (shard_entities, shard_relations)
-    for relation_id, source_id, target_id, shard_id in relations:
-        if source_id not in entity_ids or target_id not in entity_ids:
-            label = "selected relation endpoint unavailable or unadmitted" if selection is not None else "relation closure mismatch"
-            raise ValueError(f"{label}: {shard_id}/{relation_id}")
+                    validation.records[summary_key] = shard_relations
+    if external_relations:
+        unresolved_endpoints = _resolve_external_endpoints(admitted_shard_paths.values(), external_relations)
+        if unresolved_endpoints:
+            for relation_id, missing_endpoints, shard_id in external_relations:
+                if any(endpoint in unresolved_endpoints for endpoint in missing_endpoints):
+                    label = (
+                        "selected relation endpoint unavailable or unadmitted"
+                        if selection is not None
+                        else "relation closure mismatch"
+                    )
+                    raise ValueError(f"{label}: {shard_id}/{relation_id}")
     verified[(resolved, cache_identity)] = document
     if validation is not None:
         validation.records[manifest_key] = document
@@ -776,7 +785,7 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
     from appsec_review.storage.shared import receipt_read_scope
     policy = _selected_policy(run_root, shard, selection, manifest, capture=capture)
     with receipt_read_scope(run_root, policy):
-        database, _, _ = _selected_payload(run_root, shard, policy)
+        database, _ = _selected_payload(run_root, shard, policy)
         return database
 
 
@@ -842,14 +851,63 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
                 "OR instr(lower(payload_json), 'swift') > 0 OR instr(payload_json, '\\u') > 0"):
             reject_swift_derived(json.loads(str(payload_json)), enabled=False,
                                  context=f"index {identity.name}/{identity.shard_id}")
-    entities = frozenset(str(row[0]) for row in database.execute("SELECT identity FROM entities"))
-    relations = tuple((str(row[0]), str(row[1]), str(row[2]), identity.shard_id)
-                      for row in database.execute("SELECT relation_id, source_id, target_id FROM relations"))
-    if selection is not None and (len(entities), len(relations)) != (
+    local_entities = {str(row[0]) for row in database.execute("SELECT identity FROM entities")}
+    entity_count = len(local_entities)
+    relation_count = 0
+    external_relations: list[tuple[str, tuple[str, ...], str]] = []
+    for row in database.execute("SELECT relation_id, source_id, target_id FROM relations"):
+        relation_count += 1
+        source_id = str(row[1])
+        target_id = str(row[2])
+        source_missing = source_id not in local_entities
+        target_missing = target_id not in local_entities
+        if source_missing or target_missing:
+            if source_missing and target_missing and source_id != target_id:
+                missing: tuple[str, ...] = (source_id, target_id)
+            elif source_missing:
+                missing = (source_id,)
+            else:
+                missing = (target_id,)
+            external_relations.append((str(row[0]), missing, identity.shard_id))
+    local_entities.clear()
+    del local_entities
+    if selection is not None and (entity_count, relation_count) != (
             sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
             sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
         raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
-    return entities, relations
+    return tuple(external_relations)
+
+
+_SQLITE_IN_CHUNK = 900
+
+
+def _resolve_external_endpoints(
+    admitted_paths: Iterable[Path],
+    external_relations: Sequence[tuple[str, tuple[str, ...], str]],
+) -> set[str]:
+    unresolved = {endpoint for _, missing_endpoints, _ in external_relations for endpoint in missing_endpoints}
+    if not unresolved:
+        return unresolved
+    for candidate in admitted_paths:
+        if not unresolved:
+            break
+        ordered = sorted(unresolved)
+        uri = f"{candidate.as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as database:
+            database.execute("PRAGMA trusted_schema=OFF")
+            database.execute("PRAGMA cell_size_check=ON")
+            database.execute("PRAGMA query_only=ON")
+            for start in range(0, len(ordered), _SQLITE_IN_CHUNK):
+                chunk = ordered[start:start + _SQLITE_IN_CHUNK]
+                placeholders = ",".join("?" * len(chunk))
+                rows = database.execute(
+                    f"SELECT identity FROM entities WHERE identity IN ({placeholders})",
+                    chunk,
+                )
+                unresolved.difference_update(str(row[0]) for row in rows)
+                if not unresolved:
+                    break
+    return unresolved
 
 
 @contextmanager
@@ -889,14 +947,14 @@ def _selected_payload(run_root: Path, raw: Mapping[str, Any], policy: _SelectedR
             rows = _selected_custody_rows(database)
             if policy.capture is not None:
                 rows = tuple(dict.fromkeys(rows))
-            entities, relations = _validate_payload_database(
+            relations = _validate_payload_database(
                 run_root, database, identity, policy.manifest, swift_enabled=swift_enabled,
                 selection=policy.selection, custody_rows=rows)
             if policy.capture is not None:
                 policy.capture[_facts_key(raw, policy)] = SelectedShardFacts(swift_enabled, rows)
             policy._summaries.set({**policy._summaries.get(), (identity.relative_path, identity.sha256):
-                                   (entities, relations)})
-            return database, entities, relations
+                                   (path, relations)})
+            return database, relations
         except BaseException:
             database.close()
             raise

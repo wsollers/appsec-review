@@ -158,8 +158,8 @@ services:
   code-location:
     <<: *dagster-service
     cpus: 4
-    mem_limit: 5g
-    memswap_limit: 5g
+    mem_limit: 8g
+    memswap_limit: 8g
     pids_limit: 2048
     group_add:
       - "${APPSEC_DOCKER_GID:-0}"
