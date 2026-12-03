@@ -32,8 +32,16 @@ _MASKING_ARGUMENTS = (
     (re.compile(r"-DCMAKE_(?:EXE|SHARED|MODULE)_LINKER_FLAGS(?::[A-Z]+)?="), "CMake linker flags cache entry"),
     (re.compile(r"-D(?:c|cpp)_(?:args|link_args)="), "Meson compiler or linker arguments option"),
     (re.compile(r"-Db_sanitize="), "Meson sanitizer option"),
+    (re.compile(r"-Db_lundef=(?:true|1|yes)$", re.I), "Meson b_lundef=true option"),
     (re.compile(r"(?:C|CXX|LD)FLAGS="), "make or configure flags variable"),
 )
+_MESON_NON_SETUP_SUBCOMMANDS = frozenset({
+    "compile", "test", "install", "introspect", "init", "subprojects",
+    "rewrite", "dist", "devenv", "env2mfile", "format", "wrap", "help",
+})
+_MESON_SANITIZE_CHOICES = frozenset({
+    "address", "thread", "undefined", "memory", "leak", "address,undefined",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,9 +112,14 @@ def argument_conflicts(commands: Sequence[Sequence[str]]) -> list[str]:
     """Reasons the accepted command lines would mask or contradict the environment's sanitizer flags."""
     reasons: list[str] = []
     for ordinal, argv in enumerate(commands, 1):
+        if not argv:
+            continue
+        tool = PurePosixPath(argv[0]).name
+        if tool.startswith("python") and len(argv) > 1 and PurePosixPath(argv[1]).name in {"meson", "meson.py"}:
+            tool = "meson"
         arguments = iter(argv[1:])
         for argument in arguments:
-            if argument == "-D" and PurePosixPath(argv[0]).name == "cmake":
+            if argument == "-D" and tool in {"cmake", "meson", "meson.py"}:
                 argument += next(arguments, "")
             label = next((text for pattern, text in _MASKING_ARGUMENTS if pattern.match(argument)), None)
             if argument.startswith("-") and "sanitize" in argument:
@@ -117,6 +130,60 @@ def argument_conflicts(commands: Sequence[Sequence[str]]) -> list[str]:
                 continue
             break
     return reasons
+
+
+def adapt_command_arguments(settings: SanitizerBuildSettings, build_system: str | None,
+                            role: str, argv: Sequence[str]) -> list[str]:
+    """Adapt accepted configure commands for build systems whose defaults conflict with sanitizers.
+
+    Meson defaults ``b_lundef=true`` on Linux, passing ``-Wl,--no-undefined`` when linking shared
+    libraries. Clang links static ASan/UBSan runtimes only into executables and leaves
+    ``__asan_*``/``__ubsan_*`` unresolved in ``.so`` targets, so Meson configure steps receive
+    ``-Db_sanitize=<canonical>`` and ``-Db_lundef=false`` unless already set.
+    """
+    adapted = [str(item) for item in argv]
+    if build_system != "meson" or role != "configure" or not adapted:
+        return adapted
+    first = PurePosixPath(adapted[0]).name
+    offset = 1 if first in {"meson", "meson.py"} else (
+        2 if first.startswith("python") and len(adapted) > 1 and PurePosixPath(adapted[1]).name in {"meson", "meson.py"}
+        else 0
+    )
+    if not offset:
+        return adapted
+    defined_options: set[str] = set()
+    first_positional: str | None = None
+    index = offset
+    end = adapted.index("--", offset) if "--" in adapted[offset:] else len(adapted)
+    while index < end:
+        token = adapted[index]
+        if token == "-D":
+            if index + 1 < end and "=" in adapted[index + 1]:
+                defined_options.add(adapted[index + 1].split("=", 1)[0])
+            index += 2
+            continue
+        if token.startswith("-D") and "=" in token:
+            defined_options.add(token[2:].split("=", 1)[0])
+            index += 1
+            continue
+        if token in {"-C", "--backend", "--prefix", "--libdir", "--bindir", "--buildtype",
+                     "--default-library", "--cross-file", "--native-file"}:
+            index += 2
+            continue
+        if not token.startswith("-") and first_positional is None:
+            first_positional = token
+        index += 1
+    if first_positional in _MESON_NON_SETUP_SUBCOMMANDS:
+        return adapted
+    meson_sanitize = ",".join(name for name in SANITIZERS if name in settings.sanitizers)
+    extra: list[str] = []
+    if "b_sanitize" not in defined_options and meson_sanitize in _MESON_SANITIZE_CHOICES:
+        extra.append(f"-Db_sanitize={meson_sanitize}")
+    if "b_lundef" not in defined_options:
+        extra.append("-Db_lundef=false")
+    if not extra:
+        return adapted
+    return [*adapted[:end], *extra, *adapted[end:]]
 
 
 def instrumented_environment(settings: SanitizerBuildSettings,

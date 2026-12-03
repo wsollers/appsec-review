@@ -1499,3 +1499,43 @@ def test_infer_recovers_partial_report_from_results_db_after_incomplete_run(
     assert report_exec["exit_code"] == 0 and report_exec["oom_killed"] is False
     with sqlite3.connect(unit.job.run_root / proj["artifact"]["path"]) as db:
         assert db.execute("select status from coverage where area = 'infer'").fetchone() == ("partial",)
+
+
+def test_catalog_records_skipped_generated_build_tus_without_failing_unit(tmp_path: Path) -> None:
+    unit = _make_unit(tmp_path, repository_root=tmp_path / "empty-repo")
+    staged = _stage_language_build(unit.job.run_root, unit.job.target_root, unit.job.source_fingerprint)
+    gen_c = staged["ws"] / "build" / "packets_gen.c"
+    gen_o = staged["ws"] / "build" / "packets_gen.o"
+    gen_c.write_text("int generated_packet(void) { return 1; }\n", encoding="utf-8")
+    gen_o.write_bytes(b"\x7fELFgen")
+    compile_db = staged["native_db_path"]
+    db_doc = json.loads(compile_db.read_text(encoding="utf-8"))
+    db_doc["entries"].insert(0, {
+        "directory": "/workspace/build",
+        "file": "/workspace/build/packets_gen.c",
+        "arguments": ["clang", "-c", "/workspace/build/packets_gen.c", "-o", "/workspace/build/packets_gen.o"],
+        "output": "/workspace/build/packets_gen.o",
+    })
+    compile_db.write_text(json.dumps(db_doc), encoding="utf-8")
+    summary = json.loads((unit.job.run_root / "data/language_build/summary.json").read_text())
+    receipt = summary["receipts"][0]
+    receipt["native_compile_database"] = {
+        **cpp_job._artifact(unit.job.run_root, compile_db),
+        "entry_count": len(db_doc["entries"]),
+    }
+    atomic_json(staged["ws_manifest_path"], {
+        "schema": "appsec-review/build-workspace-manifest/1",
+        "files": {p.relative_to(staged["ws"]).as_posix(): file_sha256(p)
+                  for p in staged["ws"].rglob("*") if p.is_file()},
+    })
+    receipt["workspace_manifest"]["sha256"] = file_sha256(staged["ws_manifest_path"])
+    _write_language_build_handoff(unit.job.run_root, unit.job.source_fingerprint, summary["receipts"])
+    handlers = {item.unit_id: item.handler for item in cpp_job.build_job().units}
+    unit._store["plan.accepted_cpp_plan"] = handlers["plan.accepted_cpp_plan"](unit)
+    unit._store["prepare.projects"] = handlers["prepare.projects"](unit)
+    catalog_proj = handlers["catalog.projects"](unit)["projects"]["proj-app"]
+    assert catalog_proj["terminal_status"] == "SUCCEEDED"
+    assert catalog_proj["skipped_generated_sources"] == ["build/packets_gen.c"]
+    assert catalog_proj["counts"]["compile_units"] == 2
+    assert catalog_proj["counts"]["skipped_generated_units"] == 1
+    assert any(ev == "CPP_GENERATED_COMPILE_UNITS_SKIPPED" for ev, _ in unit.job.events.records)

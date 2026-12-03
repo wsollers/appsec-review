@@ -623,3 +623,119 @@ def test_build_job_load_build_and_publish_units_plus_dataset_claims(tmp_path: Pa
     tree = scan_run_tree(run_root, FileClaims(claims), max_files=100_000)
     mine = [p for p in tree.unaccounted if p.startswith(("data/sanitizer", f"data/jobs/{JOB_ID}"))]
     assert mine == []
+
+
+def test_meson_sanitizer_rebuild_injects_b_lundef_false_and_cleans_stale_meson_state(tmp_path: Path) -> None:
+    import subprocess
+
+    _config, target, _fp, run_root, receipt, ctx = _synthetic_fixture(tmp_path)
+    receipt["build_system"] = "meson"
+    receipt["recipe"]["build_dir"] = "native/build"
+    configure = ["meson", "setup", "build", ".", "--backend=ninja", "-Dserver=enabled"]
+    build_cmd = ["meson", "compile", "-C", "build"]
+    upstream_configure_sha = hashlib.sha256(canonical_json(configure)).hexdigest()
+    for index, argv in enumerate((configure, build_cmd)):
+        receipt = _doctored(run_root, receipt, index, lambda doc, argv=argv: doc.update(
+            argv=argv, working_directory="native"))
+        receipt["commands"][index]["working_directory"] = "native"
+    receipt["recipe"].update(configure_commands=[configure], build_commands=[build_cmd])
+    (target / "native" / "meson.build").write_text("project('sample', 'c')\n", encoding="utf-8")
+    (target / "native" / "build" / "kept.c").parent.mkdir(parents=True, exist_ok=True)
+    (target / "native" / "build" / "kept.c").write_bytes(b"int kept(void) { return 1; }\n")
+    subprocess.run(["git", "init", "-q", str(target)], check=True)
+    subprocess.run(["git", "-C", str(target), "add", "."], check=True)
+    for stale_rel in ("meson-private/coredata.dat", "meson-info/meson-info.json", "build.ninja"):
+        stale_file = target / "native" / "build" / stale_rel
+        stale_file.parent.mkdir(parents=True, exist_ok=True)
+        stale_file.write_bytes(b"stale meson configure state\n")
+    from appsec_review.jobs.cataloging import source_fingerprint
+    ctx.job.source_fingerprint = source_fingerprint(target)
+
+    observed_commands: list[tuple[str, ...]] = []
+
+    class MesonSharedLibExecutor:
+        def resolve(self):
+            return None
+
+        def execute(self, argv, *, workspace: Path, working_directory: str, environment):
+            observed_commands.append(tuple(argv))
+            assert "-fsanitize=address,undefined" in environment["CFLAGS"]
+            if argv[1] == "setup":
+                assert not (workspace / "native/build/meson-private").exists()
+                assert (workspace / "native/build/kept.c").is_file()
+            else:
+                out_dir = workspace / working_directory / "build"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "libfreeciv.so").write_bytes(instrumented_elf())
+                (out_dir / "freeciv-server").write_bytes(instrumented_elf())
+            return SimpleNamespace(
+                exit_code=0, timed_out=False, stdout=b"ok\n", stderr=b"",
+                stdout_bytes=3, stderr_bytes=0, stdout_truncated=False, stderr_truncated=False,
+                stdout_tail=b"", stderr_tail=b"",
+            )
+
+    res = sanitizer_job._build_unit(ctx, receipt, _settings(), lambda _u, _p: MesonSharedLibExecutor())
+    assert res["terminal_status"] == "SUCCEEDED" and res["instrumented"] is True
+    assert observed_commands[0] == (
+        "meson", "setup", "build", ".", "--backend=ninja", "-Dserver=enabled",
+        "-Db_sanitize=address,undefined", "-Db_lundef=false",
+    )
+    assert observed_commands[1] == ("meson", "compile", "-C", "build")
+    assert res["commands"][0]["accepted_argv_sha256"] == upstream_configure_sha
+    assert res["commands"][0]["argv_sha256"] != upstream_configure_sha
+    replay_doc = json.loads((run_root / res["replay"]["path"]).read_bytes())
+    assert replay_doc["commands"][0]["argv"] == list(observed_commands[0])
+
+
+def test_stdout_linker_and_missing_runtime_diagnostics_surface_when_stderr_is_empty(tmp_path: Path) -> None:
+    _config, _target, _fp, _run_root, receipt, ctx = _synthetic_fixture(tmp_path)
+
+    ninja_undef_stdout = (
+        b"ninja: Entering directory `/workspace/build'\n"
+        b"FAILED: libfreeciv.so \n"
+        b"clang -o libfreeciv.so -fsanitize=address,undefined -CXXFLAGS=secret\n"
+        b"/usr/bin/ld: /workspace/build/tolua_game_gen.c:81: undefined reference to `__asan_report_load8'\n"
+    )
+
+    class StdoutFailureExecutor:
+        def __init__(self, stdout: bytes, stdout_tail: bytes = b""):
+            self._stdout = stdout
+            self._stdout_tail = stdout_tail
+
+        def resolve(self):
+            return None
+
+        def execute(self, argv, **_kw):
+            if argv[0] == "cmake" and "--build" not in argv:
+                return SimpleNamespace(
+                    exit_code=0, timed_out=False, stdout=b"", stderr=b"",
+                    stdout_bytes=0, stderr_bytes=0, stdout_truncated=False, stderr_truncated=False,
+                    stdout_tail=b"", stderr_tail=b"",
+                )
+            return SimpleNamespace(
+                exit_code=1, timed_out=False, stdout=self._stdout, stderr=b"",
+                stdout_bytes=len(self._stdout) + len(self._stdout_tail), stderr_bytes=0,
+                stdout_truncated=bool(self._stdout_tail), stderr_truncated=False,
+                stdout_tail=self._stdout_tail, stderr_tail=b"",
+            )
+
+    res_undef = sanitizer_job._build_unit(
+        ctx, receipt, _settings(), lambda _u, _p: StdoutFailureExecutor(b"head\n", ninja_undef_stdout)
+    )
+    assert res_undef["terminal_status"] == "FAILED"
+    assert res_undef["gaps"] == [(
+        "instrumented build command 2 exited 1; "
+        "linking libfreeciv.so failed with unresolved sanitizer runtime symbol __asan_report_load8"
+    )]
+    assert "secret" not in json.dumps(res_undef)
+
+    ctx.job.attempt_id = "attempt_0002"
+    ninja_missing_rt = (
+        b"FAILED: sample\n"
+        b"/usr/bin/ld: cannot find libclang_rt.ubsan_standalone-x86_64.a: No such file or directory\n"
+    )
+    res_rt = sanitizer_job._build_unit(
+        ctx, receipt, _settings(), lambda _u, _p: StdoutFailureExecutor(ninja_missing_rt)
+    )
+    assert res_rt["terminal_status"] == "FAILED"
+    assert "lacks the sanitizer runtime libclang_rt.ubsan_standalone-x86_64.a" in res_rt["gaps"][0]
