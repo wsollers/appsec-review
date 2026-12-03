@@ -371,6 +371,36 @@ class _Curation:
         grouped: dict[tuple[str, str, str], list[str]] = defaultdict(list)
         for identifier in identifiers:
             grouped[self.locality(identifier)].append(identifier)
+        if not conservative and paths:
+            for key in list(grouped):
+                if key not in grouped:
+                    continue
+                domain, root_id, parent_root = key
+                if parent_root.startswith("@command/"):
+                    continue
+                children = [
+                    other for other in grouped
+                    if other != key and other[:2] == (domain, root_id)
+                    and not other[2].startswith("@command/")
+                    and _within(other[2], parent_root)
+                ]
+                if not children:
+                    continue
+                parent_paths = {
+                    path for path in paths
+                    for source in grouped[key]
+                    if path in self.context[source]["context_paths"]
+                }
+                parent_same_claims = any(
+                    _normalized(self.sources[source]["native_name"]) == name
+                    and (self.sources[source]["release"]["value"] or self.sources[source]["upstream"]["value"])
+                    for source in grouped[key]
+                )
+                if not parent_same_claims and parent_paths and all(
+                    any(_within(path, child[2]) for child in children) for path in parent_paths
+                ):
+                    target_child = min(children, key=lambda item: (item[2].count("/"), item[2]))
+                    grouped[target_child].extend(grouped.pop(key))
         for (domain, root_id, root), sources in sorted(grouped.items()):
             identifier = inference_identity("dependency", {
                 "source_fingerprint": self.fingerprint, "domain": domain, "root_id": root_id,

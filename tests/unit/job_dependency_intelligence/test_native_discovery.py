@@ -780,3 +780,212 @@ def test_normalization_coalesces_multi_command_link_flags_within_same_root():
     assert len(dependencies) == 2
     counts = sorted(len(dep["native_candidates"]) for dep in dependencies)
     assert counts == [1, 2]
+
+
+def test_first_party_build_modules_and_docs_excluded_while_vendored_and_embedded_preserved():
+    contents = {
+        # Root target build descriptors + internal first-party C modules with own build files:
+        "meson.build": "project('demo_game', 'c')\n",
+        "Makefile.am": "SUBDIRS = common ai dependencies client\n",
+        "common/Makefile.am": "noinst_LIBRARIES = libcommon.a\n",
+        "common/meson.build": "common_lib = static_library('common', 'game.c')\n",
+        "common/game.h": "#ifndef FC__GAME_H\n#define FC__GAME_H\nint game_init(void);\n#endif\n",
+        "common/game.c": '#include "game.h"\nint game_init(void) { return 0; }\n',
+        "ai/default/CMakeLists.txt": "add_library(ai_default STATIC daidiplomacy.c)\n",
+        "ai/default/daidiplomacy.h": "void dai_diplomacy(void);\n",
+        "ai/default/daidiplomacy.c": '#include "daidiplomacy.h"\nvoid dai_diplomacy(void) {}\n',
+        # Non-code documentation with numbered prose heading:
+        "doc/README.packaging": "Example 1\n=========\nStep 2\n",
+        # First-party GUI module containing an embedded third-party C library without its own build file:
+        "client/gui-sdl3/meson.build": "executable('client-sdl3', 'mapview.c', 'SDL3_gfx/SDL3_rotozoom.c')\n",
+        "client/gui-sdl3/mapview.h": "void mapview_draw(void);\n",
+        "client/gui-sdl3/mapview.c": '#include "mapview.h"\nvoid mapview_draw(void) {}\n',
+        "client/gui-sdl3/SDL3_gfx/SDL3_rotozoom.h": "void rotozoomSurface(void);\n",
+        "client/gui-sdl3/SDL3_gfx/SDL3_rotozoom.c": '#include "SDL3_rotozoom.h"\nvoid rotozoomSurface(void) {}\n',
+        # Genuine vendored library under dependencies/ WITH its own build file:
+        "dependencies/cvercmp/Makefile.am": "noinst_LIBRARIES = libcvercmp.a\n",
+        "dependencies/cvercmp/cvercmp.h": "int cvercmp(const char *a, const char *b);\n",
+        "dependencies/cvercmp/cvercmp.c": '#include "cvercmp.h"\nint cvercmp(const char *a, const char *b) { return 0; }\n',
+    }
+    invocations = [
+        command(
+            [
+                "cc",
+                "-Icommon",
+                "-Iai/default",
+                "-Iclient/gui-sdl3",
+                "-Iclient/gui-sdl3/SDL3_gfx",
+                "-Idependencies/cvercmp",
+                "-c",
+                "client/gui-sdl3/mapview.c",
+                "-o",
+                "mapview.o",
+            ],
+            command_id="cmd-compile",
+        )
+    ]
+    result, _ = discover(contents, invocations=invocations)
+    by_root = {c["package_root"]: c["native_name"] for c in result["candidates"]}
+    assert by_root == {
+        "client/gui-sdl3/SDL3_gfx": "sdl3-gfx",
+        "dependencies/cvercmp": "cvercmp",
+    }
+
+
+def test_vendored_c_header_and_version_file_patterns_extract_corroborated_releases():
+    contents = {
+        "dependencies/lua-5.5/Version.txt": "Sources here are from lua-5.5.1\n",
+        "dependencies/lua-5.5/src/lua.h": (
+            "#define LUA_VERSION_MAJOR_N\t5\n"
+            "#define LUA_VERSION_MINOR_N\t5\n"
+            "#define LUA_VERSION_RELEASE_N\t1\n"
+            "#define LUA_VERSION_NUM  (LUA_VERSION_MAJOR_N * 100 + LUA_VERSION_MINOR_N)\n"
+            "#define LUA_VERSION_MAJOR\tLUAI_TOSTR(LUA_VERSION_MAJOR_N)\n"
+            "#define LUA_VERSION_MINOR\tLUAI_TOSTR(LUA_VERSION_MINOR_N)\n"
+            "#define LUA_VERSION_RELEASE\tLUAI_TOSTR(LUA_VERSION_RELEASE_N)\n"
+            '#define LUA_VERSION\t"Lua " LUA_VERSION_MAJOR "." LUA_VERSION_MINOR\n'
+            '#define LUA_RELEASE\tLUA_VERSION "." LUA_VERSION_RELEASE\n'
+        ),
+        "dependencies/lua-5.5/src/lundump.h": (
+            "#define LUAC_VERSION\t(LUA_VERSION_MAJOR_N*16+LUA_VERSION_MINOR_N)\n"
+        ),
+        "dependencies/luasql/src/luasql.h": (
+            '#define LUASQL_VERSION_NUMBER "2.8.1"\n'
+            '#define LUASQL_VERSION "LuaSQL " LUASQL_VERSION_NUMBER\n'
+        ),
+        "dependencies/tolua-5.2/README": (
+            "This is  tolua-5.2.4\n"
+            "This is  tolua-5.1\n"
+        ),
+        "dependencies/tolua-5.2/Version.txt": (
+            "This is tolua-5.2.4 modified for Freeciv usage.\n"
+        ),
+        "dependencies/tolua-5.2/include/tolua.h": (
+            '#define TOLUA_VERSION "tolua 5.2.4"\n'
+        ),
+        "dependencies/tinycthread/tinycthread.h": (
+            "#define TINYCTHREAD_VERSION_MAJOR 1\n"
+            "#define TINYCTHREAD_VERSION_MINOR 2\n"
+            "#define TINYCTHREAD_VERSION ((TINYCTHREAD_VERSION_MAJOR << 16) | TINYCTHREAD_VERSION_MINOR)\n"
+        ),
+    }
+    result, _ = discover(contents)
+    releases = {
+        c["package_root"]: (c["release"]["status"], c["release"]["value"])
+        for c in result["candidates"]
+    }
+    # Two-file agreement (Version.txt + header) corroborates during discovery; single-header
+    # roots extract inferred release claims in discovery and corroborate during investigation.
+    assert releases == {
+        "dependencies/lua-5.5": ("corroborated", "5.5.1"),
+        "dependencies/luasql": ("inferred", "2.8.1"),
+        "dependencies/tolua-5.2": ("corroborated", "5.2.4"),
+        "dependencies/tinycthread": ("inferred", "1.2"),
+    }
+    assert "version_conflict" not in kinds(result)
+
+
+def test_meson_path_hint_flood_preserves_corroborated_vendored_releases_and_filters_meson_build_roots():
+    contents = {
+        "meson.build": "project('freeciv', 'c')\n",
+        "Makefile.am": "SUBDIRS = client dependencies\n",
+        "client/meson.build": "subdir('include')\n",
+        "client/client_main.c": "int client_main(void) { return 0; }\n",
+        # Defect I3: header-only first-party build subdirectory (0 .c files):
+        "client/include/meson.build": "client_headers = files('gui_main_g.h')\n",
+        "client/include/Makefile.am": "noinst_HEADERS = gui_main_g.h\n",
+        "client/include/gui_main_g.h": "void ui_main(void);\n",
+        # Defect I1: vendored C libraries with Version.txt/README.txt + header version macros:
+        "dependencies/lua-5.5/Version.txt": "Sources here are from lua-5.5.1\n",
+        "dependencies/lua-5.5/src/lua.h": (
+            "#define LUA_VERSION_MAJOR_N\t5\n"
+            "#define LUA_VERSION_MINOR_N\t5\n"
+            "#define LUA_VERSION_RELEASE_N\t1\n"
+        ),
+        "dependencies/luasql/Version.txt": "LuaSQL 2.8.1\n",
+        "dependencies/luasql/src/luasql.h": '#define LUASQL_VERSION_NUMBER "2.8.1"\n',
+        "dependencies/tinycthread/README.txt": "TinyCThread v1.2\n",
+        "dependencies/tinycthread/fc_tinycthread.h": (
+            "#define TINYCTHREAD_VERSION_MAJOR 1\n"
+            "#define TINYCTHREAD_VERSION_MINOR 2\n"
+        ),
+        "dependencies/tolua-5.2/Version.txt": "This is tolua-5.2.4 modified for Freeciv usage.\n",
+        "dependencies/tolua-5.2/include/tolua.h": '#define TOLUA_VERSION "tolua 5.2.4"\n',
+        # Genuine header-only third-party vendored library preserved:
+        "dependencies/stb/stb_image.h": '#define STB_IMAGE_VERSION "2.29"\n',
+    }
+    workspace_contents = {
+        # Defect I2 & I4: Meson *.p private target dir + out-of-tree build generated headers:
+        "build/libfreeciv.so.p/packets_gen.h": "int packet_send(void);\n",
+        "build/version_gen.h": '#define NEXT_STABLE_VERSION "3.4.0"\n',
+        "build/packets_gen.c": "int packet_send(void) { return 0; }\n",
+    }
+    files, target_read, _ = catalog(contents)
+    ws_files, ws_read, _ = catalog(workspace_contents, domain="workspace", root_id="u1")
+
+    def combined_read(record, limit):
+        if record["domain"] == "workspace":
+            return ws_read(record, limit)
+        return target_read(record, limit)
+
+    # 80 Meson compile commands with redundant -I flags + distinct -I flags + .p + -I. + client/include:
+    invocations = []
+    for idx in range(80):
+        argv = [
+            "/usr/bin/cc",
+            "-Ilibfreeciv.so.p",
+            "-Ifreeciv-gtk4.p",
+            "-I.",
+            "-I/target/client/include",
+            "-I/target/dependencies/lua-5.5/src",
+            f"-I/target/dependencies/lua-5.5/sub_{idx}",
+            "-I/target/dependencies/luasql/src",
+            "-I/target/dependencies/tinycthread",
+            "-I/target/dependencies/tolua-5.2/include",
+            "-I/target/dependencies/stb",
+            "-c",
+            f"/target/client/file_{idx}.c",
+            "-o",
+            f"libfreeciv.so.p/file_{idx}.c.o",
+        ]
+        invocations.append(
+            {
+                "domain": "workspace",
+                "root_id": "u1",
+                "directory": "build",
+                "argv": argv,
+                "argv_sha256": hashlib.sha256(canonical_json(argv)).hexdigest(),
+                "command_id": f"meson-cmd-{idx}",
+                "path_mappings": {
+                    "/workspace": {"domain": "workspace", "root_id": "u1", "path": "."},
+                    "/target": {"domain": "target", "root_id": "target", "path": "."},
+                },
+                "evidence_source": {"artifact": dict(REF), "json_pointer": f"/commands/{idx}"},
+            }
+        )
+
+    tight_bounds = replace(BOUNDS, evidence_per_candidate=4)
+    result = discover_native_dependencies(
+        source_fingerprint="snapshot-1",
+        files=[*files, *ws_files],
+        invocations=invocations,
+        artifacts=[],
+        read_file=combined_read,
+        bounds=tight_bounds,
+    )
+    by_root = {
+        c["package_root"]: (c["native_name"], c["release"]["status"], c["release"]["value"])
+        for c in result["candidates"]
+    }
+    assert by_root == {
+        "dependencies/lua-5.5": ("lua", "corroborated", "5.5.1"),
+        "dependencies/luasql": ("luasql", "corroborated", "2.8.1"),
+        "dependencies/stb": ("stb-image", "inferred", "2.29"),
+        "dependencies/tinycthread": ("tinycthread", "corroborated", "1.2"),
+        "dependencies/tolua-5.2": ("tolua", "corroborated", "5.2.4"),
+    }
+    # Redundant identical -I/target/dependencies/luasql/src across 80 commands deduplicated to 1 path_hint evidence:
+    evidence_by_id = {e["evidence_id"]: e for e in result["evidence"]}
+    luasql_cand = next(c for c in result["candidates"] if c["package_root"] == "dependencies/luasql")
+    assert sum(1 for eid in luasql_cand["evidence_ids"] if evidence_by_id[eid]["kind"] == "path_hint") == 1
+    assert not any("luasql" in g["detail"] for g in result["gaps"])

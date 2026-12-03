@@ -997,3 +997,42 @@ def test_curation_task_guidance_agrees_with_single_entry_per_name_rule():
     assert "name` appears once" in text
     assert '"library"' in text and '"sdk-component"' in text
     assert "context_paths" in text
+
+
+def test_enclosing_parent_locality_folds_into_nested_child_root_for_same_library():
+    discovery, files = discover(
+        {
+            "vendor/parent_mod/helper.h": "void helper(void);\n",
+            "vendor/parent_mod/sdl3_gfx/SDL3_rotozoom.h": "void rotozoom(void);\n",
+        }
+    )
+    # Simulate an enclosing parent root alongside the nested embedded library root.
+    assert len(discovery["candidates"]) == 1
+    parent_cand = discovery["candidates"][0]
+    assert parent_cand["package_root"] == "vendor/parent_mod"
+    child_cand = deepcopy(parent_cand)
+    child_cand["candidate_id"] = "native-dependency-nested-sdl3-gfx"
+    child_cand["native_name"] = "sdl3-gfx"
+    child_cand["package_root"] = "vendor/parent_mod/sdl3_gfx"
+    child_ev = [
+        ev["evidence_id"]
+        for ev in discovery["evidence"]
+        if str(ev.get("path", "")).startswith("vendor/parent_mod/sdl3_gfx/")
+    ]
+    child_cand["evidence_ids"] = child_ev
+    child_cand["identity"]["evidence_ids"] = child_ev
+    discovery["candidates"].append(child_cand)
+
+    def propose(_stage, payload):
+        all_ids = [row["candidate_id"] for row in payload["candidates"]]
+        return proposal(
+            payload,
+            [library("sdl3-gfx", all_ids, ["vendor/parent_mod/sdl3_gfx/SDL3_rotozoom.h"])],
+        )
+
+    result = run((discovery, files), propose)
+    assert [row["package_root"] for row in result["discovery"]["candidates"]] == [
+        "vendor/parent_mod/sdl3_gfx"
+    ]
+    assert [row["name"] for row in result["components"]] == ["sdl3-gfx"]
+    assert len(result["components"][0]["candidate_ids"]) == 1

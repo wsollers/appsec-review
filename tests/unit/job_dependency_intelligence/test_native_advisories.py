@@ -375,3 +375,36 @@ def test_unit_builds_an_observations_shard_whose_entities_join_dependency_adviso
     again = _handler(lambda *_: snapshot)(unit2)
     assert again["index_identity"]["fingerprint"] == result["index_identity"]["fingerprint"]
     assert again["index_identity"]["sha256"] == result["index_identity"]["sha256"]
+
+
+def test_select_components_skips_github_and_non_native_purls_while_retaining_native_purls() -> None:
+    non_native_rows = [
+        _dependency("dep-gha-checkout", "actions/checkout", "v7.0.1", "pkg:github/actions/checkout@v7.0.1"),
+        _dependency("dep-gha-codeql", "github/codeql-action/analyze", "v4", "pkg:github/github/codeql-action@v4#analyze"),
+        _dependency("dep-deb", "curl", "7.88.1-10", "pkg:deb/debian/curl@7.88.1-10"),
+        _dependency("dep-apk", "musl", "1.2.4", "pkg:apk/alpine/musl@1.2.4"),
+        _dependency("dep-rpm", "zlib", "1.2.11", "pkg:rpm/redhat/zlib@1.2.11"),
+        _dependency("dep-pod", "AFNetworking", "4.0.1", "pkg:cocoapods/AFNetworking@4.0.1"),
+        _dependency("dep-swift", "swift-nio", "2.62.0", "pkg:swift/github.com/apple/swift-nio@2.62.0"),
+        _dependency("dep-luarocks", "luasocket", "3.1.0", "pkg:luarocks/luasocket@3.1.0"),
+    ]
+    native_rows = [
+        _dependency("dep-generic", "lua", "5.5.1", "pkg:generic/lua@5.5.1"),
+        _dependency("dep-conan", "zlib", "1.2.11", "pkg:conan/zlib@1.2.11"),
+        _dependency("dep-vcpkg", "curl", "8.5.0", "pkg:vcpkg/curl@8.5.0"),
+        _dependency("dep-link-only", "tinycthread", "1.2", None),
+    ]
+    selected, gaps, lookup_gaps = select_components([*non_native_rows, *native_rows], BOUNDS)
+    assert gaps == [] and lookup_gaps == []
+    assert [comp.name for comp in selected] == ["curl", "lua", "tinycthread", "zlib"]
+
+
+def test_version_comparison_normalizes_leading_v_release_tags_conservatively() -> None:
+    assert module.version_key("v1.2.11") == ((1, 2, 11), "")
+    assert module.version_key("V5.5.1") == ((5, 5, 1), "")
+    assert module.version_key("vbeta1") is None
+    assert compare_versions("v1.2.11", "1.2.12") == -1
+    assert compare_versions("V1.2.12", "1.2.12") == 0
+    # Conservative bound and distro-revision rules stay strict.
+    assert compare_versions("1.2.11", "v1.2.12") is None
+    assert compare_versions("v1.0.6-r3", "1.0.6") is None

@@ -1363,3 +1363,96 @@ def test_collect_inputs_honors_working_directory_and_filters_cmake_probes_wrappe
     ws_artifacts = [a for a in collected["native_artifacts"] if a["root_id"] == "u1"]
     assert [a["path"] for a in ws_artifacts] == ["build/smoke_server"]
     assert ws_artifacts[0]["build_output"] is True
+
+
+def test_collect_inputs_filters_meson_probes_internal_build_metadata_and_unpartitioned_target_copies(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target"
+    ctx, run_root, _ = _make_job_context(tmp_path, target_root=target)
+    lua_h = b'#define LUA_VERSION_MAJOR_N 5\n#define LUA_VERSION_MINOR_N 5\n#define LUA_VERSION_RELEASE_N 1\n'
+    gitignore_bytes = b"*.o\n"
+
+    ws_dir = run_root / "data/workspaces/u1"
+    (ws_dir / "dependencies/lua-5.5/src").mkdir(parents=True, exist_ok=True)
+    (ws_dir / "dependencies/lua-5.5/src/lua.h").write_bytes(lua_h)
+    (ws_dir / "dependencies/lua-5.5/.gitignore").write_bytes(gitignore_bytes)
+    (ws_dir / "build/meson-private/tmp_probe").mkdir(parents=True, exist_ok=True)
+    (ws_dir / "build/meson-private/sanitycheckc.c").write_bytes(b"int main(void) { return 0; }\n")
+    (ws_dir / "build/build.ninja").write_bytes(b"ninja_required_version = 1.8.2\n")
+    (ws_dir / "build/compile_commands.json").write_bytes(b"[]\n")
+    (ws_dir / "build/fc_config.h").write_bytes(b"#define HAVE_CONFIG_H 1\n")
+
+    ws_manifest = _write(
+        run_root,
+        "ws-meson-manifest.json",
+        {
+            "schema": "appsec-review/workspace-manifest/1",
+            "files": {
+                "dependencies/lua-5.5/src/lua.h": file_sha256(ws_dir / "dependencies/lua-5.5/src/lua.h"),
+                "dependencies/lua-5.5/.gitignore": file_sha256(ws_dir / "dependencies/lua-5.5/.gitignore"),
+                "build/meson-private/sanitycheckc.c": file_sha256(ws_dir / "build/meson-private/sanitycheckc.c"),
+                "build/build.ninja": file_sha256(ws_dir / "build/build.ninja"),
+                "build/compile_commands.json": file_sha256(ws_dir / "build/compile_commands.json"),
+                "build/fc_config.h": file_sha256(ws_dir / "build/fc_config.h"),
+            },
+        },
+    )
+    protected = _write(
+        run_root,
+        "protected-meson.json",
+        {
+            "schema": "appsec-review/protected-compile-commands/1",
+            "rows": [
+                {
+                    "working_directory": ".",
+                    "tool_kind": "compiler",
+                    "argv": ["/usr/bin/cc", "/workspace/build/meson-private/tmp_probe/testfile.c", "-o", "/workspace/build/meson-private/tmp_probe/output.exe"],
+                },
+                {
+                    "working_directory": ".",
+                    "tool_kind": "compiler",
+                    "argv": ["/usr/bin/cc", "--print-search-dirs"],
+                },
+                {
+                    "working_directory": "build",
+                    "tool_kind": "compiler",
+                    "argv": ["/usr/bin/cc", "-dM", "-E", "-"],
+                },
+                {
+                    "working_directory": "build",
+                    "tool_kind": "compiler",
+                    "argv": ["/usr/bin/cc", "-I../dependencies/lua-5.5/src", "-c", "../dependencies/lua-5.5/src/lapi.c", "-o", "lapi.c.o"],
+                },
+            ],
+        },
+    )
+    receipts = [
+        {
+            "family": "native",
+            "build_unit_id": "u1",
+            "workspace": ws_dir.relative_to(run_root).as_posix(),
+            "workspace_manifest": ws_manifest,
+            "protected_compile_commands": protected,
+            "artifacts": [],
+        }
+    ]
+    # Seed lua.h in partitioned files, while .gitignore exists on target_root disk outside source-partition!
+    _seed_upstreams(
+        run_root,
+        target,
+        files={"dependencies/lua-5.5/src/lua.h": lua_h},
+        receipts=receipts,
+        receipt_extra_artifacts=[ws_manifest, protected],
+    )
+    (target / "dependencies/lua-5.5/.gitignore").write_bytes(gitignore_bytes)
+
+    unit = SimpleNamespace(job=ctx, unit_root=ctx.attempt_root / "scratch-meson")
+    unit.unit_root.mkdir(parents=True, exist_ok=True)
+    collected = collect_inputs(unit, receipts)  # type: ignore[arg-type]
+
+    assert len(collected["native_invocations"]) == 1
+    assert "-I../dependencies/lua-5.5/src" in collected["native_invocations"][0]["argv"]
+
+    ws_files = [f["path"] for f in collected["native_files"] if f["domain"] == "workspace"]
+    assert ws_files == ["build/fc_config.h"]

@@ -866,3 +866,90 @@ def test_osv_indexed_matching_skips_native_dependencies_and_uses_verified_manife
             osv_snapshot=pinned,
             settings=DependencyIntelligenceSettings(osv_version_matching="index"),
         )
+
+
+def test_github_actions_purl_resolves_to_osv_github_actions_ecosystem(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_dependency_intelligence.reachability import _package_coordinate
+
+    assert _package_coordinate(
+        {
+            "name": "actions/checkout",
+            "version": "v7.0.1",
+            "purl": "pkg:github/actions/checkout@v7.0.1",
+        }
+    ) == ("GitHub Actions", "actions/checkout", "v7.0.1", "")
+    assert _package_coordinate(
+        {
+            "name": "github/codeql-action/analyze",
+            "version": "v4",
+            "purl": "pkg:github/github/codeql-action@v4#analyze",
+        }
+    ) == ("GitHub Actions", "github/codeql-action", "v4", '[[], "analyze"]')
+    assert _package_coordinate(
+        {
+            "name": "checkout",
+            "version": "v1",
+            "purl": "pkg:github/checkout@v1",
+        }
+    ) is None
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    db_src = tmp_path / "raw-gha" / "osv.sqlite"
+    _build_osv_sqlite(
+        db_src,
+        [
+            {
+                "id": "GHSA-gha-checkout",
+                "modified": "2026-01-01T00:00:00Z",
+                "summary": "Checkout workflow advisory",
+                "affected": [
+                    {
+                        "package": {"ecosystem": "GitHub Actions", "name": "actions/checkout"},
+                        "versions": ["v3.0.0"],
+                    }
+                ],
+            }
+        ],
+    )
+    feed_root = tmp_path / "feeds" / "osv-gha"
+    published = publish_snapshot(
+        feed_root,
+        feed_id="osv",
+        schema="appsec-review/osv-snapshot/1",
+        files={"index/osv.sqlite": db_src},
+        manifest_fields={"ecosystems": ["GitHub Actions"]},
+    )
+    pinned = {
+        "feed_id": "osv",
+        "snapshot_id": published["snapshot_id"],
+        "manifest_sha256": published["manifest_sha256"],
+        "directory": str(feed_root / "snapshots" / published["snapshot_id"]),
+    }
+    doc = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT,
+        repository_root=ROOT,
+        run_root=tmp_path / "run-gha",
+        target_root=target,
+        partition_files=_files(target, ["app.py"]),
+        dependencies=[
+            {
+                "dependency_id": "dep-checkout-vuln",
+                "name": "actions/checkout",
+                "version": "v3.0.0",
+                "purl": "pkg:github/actions/checkout@v3.0.0",
+            },
+            {
+                "dependency_id": "dep-codeql-subpath",
+                "name": "github/codeql-action/analyze",
+                "version": "v4",
+                "purl": "pkg:github/github/codeql-action@v4#analyze",
+            },
+        ],
+        scanner_advisories=[],
+        osv_snapshot=pinned,
+        settings=DependencyIntelligenceSettings(osv_version_matching="index"),
+    )
+    assert [adv["advisory_id"] for adv in doc["advisories"]] == ["GHSA-gha-checkout"]
+    assert not any("osv_dependency_identity_incomplete" in g for g in doc["gaps"])

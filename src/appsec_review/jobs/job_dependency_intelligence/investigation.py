@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import PurePosixPath
@@ -62,6 +62,49 @@ class _Read:
     lines: list[str]
     offsets: list[int]
     shown: int = 0
+    shown_lines: set[int] = field(default_factory=set)
+
+
+_BOILERPLATE_LICENSE_SNIPPETS = (
+    "provided 'as-is'",
+    'provided "as-is"',
+    'provided "as is"',
+    "without any express or implied warranty",
+    "authors be held liable for any damages",
+    "arising from the use of this software",
+    "permission is granted to anyone to use this software",
+    "including commercial applications, and to alter it",
+    "freely, subject to the following restrictions",
+    "origin of this software must not be misrepresented",
+    "claim that you wrote the original software",
+    "acknowledgment in the product documentation",
+    "altered source versions must be plainly marked",
+    "misrepresented as being the original software",
+    "this notice may not be removed or altered",
+    "permission is hereby granted, free of charge",
+    "without restriction, including without limitation the rights",
+    "to use, copy, modify, merge, publish, distribute, sublicense",
+    "the above copyright notice and this permission notice",
+    "fitness for a particular purpose and noninfringement",
+    "in no event shall the authors or copyright holders be liable",
+)
+_LABELED_LINE = re.compile(r"^\s*(?:[*#;/]+\s*)?[A-Za-z][A-Za-z0-9 _-]{1,24}:\s*\S")
+
+
+def _is_boilerplate_license_clause_line(line: str) -> bool:
+    lowered = line.casefold()
+    if (
+        "#define" in lowered
+        or "http://" in lowered
+        or "https://" in lowered
+        or "ftp://" in lowered
+        or "spdx-license-identifier" in lowered
+        or "copyright" in lowered
+        or re.search(r"\b\d+\.\d+", lowered)
+        or _LABELED_LINE.match(line)
+    ):
+        return False
+    return any(snippet in lowered for snippet in _BOILERPLATE_LICENSE_SNIPPETS)
 
 
 def _unknown() -> Claim:
@@ -81,12 +124,49 @@ def _eligible(path: str) -> bool:
             or name.startswith(("readme", "version", "license", "copying", "notice")))
 
 
-def _catalog_order(file: NativeFile) -> tuple[int, str]:
+_SERIES_SUFFIX = re.compile(r"^([a-z0-9-]+?)-(\d+(?:\.\d+)*)$")
+
+
+def _candidate_name_bases(candidate_name: str) -> tuple[str, str | None]:
+    normalized = _normalized_name(candidate_name)
+    match = _SERIES_SUFFIX.fullmatch(normalized)
+    if match:
+        return normalized, match.group(1)
+    return normalized, None
+
+
+def _names_compatible(fact_name: str, candidate_name: str, release: str | None = None) -> bool:
+    norm_fact = _normalized_name(fact_name)
+    norm_cand, series_base = _candidate_name_bases(candidate_name)
+    if norm_fact == norm_cand:
+        return True
+    if series_base is not None and norm_fact == series_base:
+        series = norm_cand[len(series_base) + 1:]
+        return release is None or release == series or release.startswith(series + ".")
+    return False
+
+
+def _catalog_order(file: NativeFile, candidate_name: str = "") -> tuple[int, str]:
     path = file["path"]
-    name = PurePosixPath(path).name.casefold()
-    priority = (name in {"info.plist", "package.json", "cargo.toml", "pyproject.toml"}
-                or name.startswith(("version", "readme")) or name.endswith(".pc"))
-    return (0 if priority else 1), path
+    pure = PurePosixPath(path)
+    name = pure.name.casefold()
+    if (
+        name in {"info.plist", "package.json", "cargo.toml", "pyproject.toml"}
+        or name.startswith(("version", "readme"))
+        or name.endswith((".pc", "config.cmake", "-config.cmake"))
+    ):
+        return 0, path
+    if pure.suffix.casefold() in {".h", ".hh", ".hpp", ".hxx", ".inc"}:
+        stem = _normalized_name(pure.stem)
+        norm_cand, series_base = _candidate_name_bases(candidate_name) if candidate_name else ("", None)
+        targets = {item for item in (norm_cand, series_base) if item}
+        if (
+            "version" in stem
+            or stem in targets
+            or any(stem.endswith("-" + target) or stem.startswith(target + "-") for target in targets)
+        ):
+            return 1, path
+    return 2, path
 
 
 def _split_curated_group(
@@ -310,8 +390,22 @@ def _facts(read: _Read, name: str, fingerprint: str, bounds: NativeInferenceBoun
             parser.document(read.record, root, lines)
     except ValueError:
         report("unsupported_metadata", path, "literal parser rejected malformed native metadata", ())
-    matching = [fact for fact in parser.facts if fact["name"] is not None
-                and _normalized_name(fact["name"]) == _normalized_name(name)]
+    file_releases: dict[str, list[str]] = defaultdict(list)
+    for fact in parser.facts:
+        if fact["field"] == "release" and fact["name"] is not None:
+            file_releases[_normalized_name(fact["name"])].append(fact["value"])
+    matching = [
+        fact for fact in parser.facts
+        if fact["name"] is not None
+        and _names_compatible(
+            fact["name"],
+            name,
+            fact["value"]
+            if fact["field"] == "release"
+            else (file_releases[_normalized_name(fact["name"])][0]
+                  if len(file_releases[_normalized_name(fact["name"])]) == 1 else None),
+        )
+    ]
     identity_spans = []
     for fact in matching:
         if fact["field"] == "identity":
@@ -436,6 +530,7 @@ class _Investigation:
 
     def request(self, stage: Literal["plan", "metadata"], payload: dict[str, Any]) -> Mapping[str, Any] | None:
         scope = payload["candidate_id"]
+        self.last_failure_kind: str | None = None
         if self.propose is None:
             self.gap("input_missing", scope, "metadata investigation model is unavailable")
             return None
@@ -449,6 +544,7 @@ class _Investigation:
         try:
             result = self.propose(stage, deepcopy(payload))
         except NativeInferenceError as exc:
+            self.last_failure_kind = exc.kind
             self.gap("upstream_partial", scope, f"{stage} proposal failed ({exc.kind}): {exc}")
             return None
         try:
@@ -542,7 +638,8 @@ class _Investigation:
         path, first, last, quotation = (value.get(key) for key in (
             "path", "start_line", "end_line", "quote"))
         if (not isinstance(path, str) or path not in reads or type(first) is not int
-                or type(last) is not int or first < 1 or last < first or last > reads[path].shown
+                or type(last) is not int or first < 1 or last < first
+                or not (set(range(first, last + 1)) <= reads[path].shown_lines)
                 or not _literal(quotation, self.bounds.field_bytes, multiline=True)):
             return None
         read = reads[path]
@@ -574,7 +671,7 @@ class _Investigation:
                    if file_domain == domain and root_id == candidate["root_id"]
                    and _local(path, owner, root, other_roots) and _eligible(path)
                    and (allowed_paths is None or path in allowed_paths)]
-        catalog.sort(key=_catalog_order)
+        catalog.sort(key=lambda file: _catalog_order(file, name))
         if not catalog:
             self.gap("input_missing", scope, "no in-scope metadata in the authenticated catalog")
             return
@@ -632,17 +729,22 @@ class _Investigation:
                      "size_bytes": len(read.data), "lines": []}
             metadata_payload["files"].append(entry)
             used = len(canonical_json(metadata_payload))
+            truncated_by_bounds = False
             for number, line in enumerate(read.lines, 1):
+                if _is_boilerplate_license_clause_line(line):
+                    continue
                 rendered = {"line": number, "text": line}
                 extra = len(canonical_json(rendered)) - 1 + (1 if entry["lines"] else 0)
                 if used + extra > self.bounds.max_payload_bytes:
+                    truncated_by_bounds = True
                     break
                 entry["lines"].append(rendered)
                 read.shown += 1
+                read.shown_lines.add(number)
                 used += extra
-            if read.shown < len(read.lines):
+            if truncated_by_bounds:
                 self.gap("bounds", path, "max_payload_bytes: source lines omitted from model evidence")
-            if not read.shown:
+            if not read.shown_lines:
                 metadata_payload["files"].pop()
         if not metadata_payload["files"]:
             self.gap("input_missing", scope, "no readable metadata fits the evidence payload")
@@ -659,6 +761,17 @@ class _Investigation:
         # evidence without a model citation; every other field still needs the model's citation.
         proposals["version"].extend(self.header_literals(scope, facts, reads))
         response = self.request("metadata", metadata_payload)
+        if response is None and self.last_failure_kind == "model_failure":
+            non_header_files = [
+                entry for entry in metadata_payload["files"]
+                if PurePosixPath(entry["path"]).suffix.casefold() not in {".h", ".hh", ".hpp", ".hxx", ".inc"}
+            ]
+            if 0 < len(non_header_files) < len(metadata_payload["files"]) and self.calls < self.bounds.max_calls:
+                kept_paths = {entry["path"] for entry in non_header_files}
+                for dropped_path, dropped_read in reads.items():
+                    if dropped_path not in kept_paths:
+                        dropped_read.shown_lines.clear()
+                response = self.request("metadata", {**metadata_payload, "files": non_header_files})
         claims: list[Any] = []
         if response is None:
             if not proposals["version"]:
