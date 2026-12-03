@@ -58,7 +58,7 @@ def test_catalog_entries_become_bounded_artifacts_with_their_intake_references(u
     assert result["artifact_handoff_sha256"] == "7" * 64 and result["language_build_handoff_sha256"] is None
     assert result["upstream_manifest"] == upstream.accepted["index_manifest"]
     assert result["gaps"] == ["catalog gap"]
-    expected = sorted(items, key=lambda item: item["artifact_identity"])
+    expected = [items[0], items[1], items[2]]
     assert result["artifacts"] == [{"artifact_identity": item["artifact_identity"], "kind": item["kind"],
                                     "reference": item["reference"], "build_image": None} for item in expected]
 

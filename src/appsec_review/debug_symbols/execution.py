@@ -8,6 +8,7 @@ import hashlib
 import math
 from pathlib import Path
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
 _LAUNCHER = Path(__file__).with_name("_container_export.py")
 _DRIVER = "/opt/appsec/debug-symbol-export.py"
 _TOOL_ID = "tool-native-cpp"
+_PROVISION_LOCK = threading.Lock()
+_EVENT_LOCK = threading.Lock()
 _GAPS = {42: "tool_unavailable", 43: "tool_failed", 44: "tool_timeout",
          45: "output_limit", 46: "export_configuration_invalid", 125: "image_incompatible",
          126: "tool_unavailable", 127: "tool_unavailable"}
@@ -100,8 +103,10 @@ class ContainerExporter:
         relative = (unit.unit_root / "provisioning" / "debug-symbol-export.py").relative_to(
             unit.job.run_root).as_posix()
         self.launcher = safe_path(unit.job.run_root, relative)
-        atomic_bytes(self.launcher, self.payload)
-        self.launcher.chmod(0o444)
+        with _PROVISION_LOCK:
+            if not self.launcher.is_file() or self.launcher.read_bytes() != self.payload:
+                atomic_bytes(self.launcher, self.payload)
+                self.launcher.chmod(0o444)
         self.scratch = unit.job.attempt_root / "artifacts" / "debug-symbols" / "executions" / key
         self.factory = executor_factory or ContainerExecutor
         self.attempts: list[dict[str, Any]] = []
@@ -120,12 +125,13 @@ class ContainerExporter:
 
     def _event(self, event: str, name: str, environment: str, started: float, **details) -> None:
         target = self.unit.job.config.settings.get("compiler_target", "clang")
-        self.unit.job.events.write(
-            event, unit_id=self.unit.unit_id, compiler_target=target,
-            lane="clang_dwarf" if target == "clang" else "msvc_pdb",
-            reader=name, environment=environment, record_count=0, artifact_count=1,
-            gap_count=int(details.get("outcome", "succeeded") != "succeeded"),
-            duration_ms=max(0, int((time.monotonic() - started) * 1000)), **details)
+        with _EVENT_LOCK:
+            self.unit.job.events.write(
+                event, unit_id=self.unit.unit_id, compiler_target=target,
+                lane="clang_dwarf" if target == "clang" else "msvc_pdb",
+                reader=name, environment=environment, record_count=0, artifact_count=1,
+                gap_count=int(details.get("outcome", "succeeded") != "succeeded"),
+                duration_ms=max(0, int((time.monotonic() - started) * 1000)), **details)
 
     def __call__(self, name: str, arguments: Sequence[str], source: Path, *,
                  timeout_seconds: float, max_output_bytes: int) -> bytes:

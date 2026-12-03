@@ -1,9 +1,11 @@
 """Parser for LLVM dwarfdump's bounded, resolved DWARF presentation."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
+import posixpath
 import re
 from typing import Any
 
@@ -16,6 +18,14 @@ _ATTRIBUTE = re.compile(r"^\s+DW_AT_(\w+)\s+(.*)$")
 _QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
 _INTERVAL = re.compile(r"\[(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+)\)")
 _LINE = re.compile(r"^(0x[0-9a-fA-F]+)\s+(\d+)\s+(\d+)\s+(\d+)\s+.*$")
+_SYSTEM_SOURCE_ROOTS = ("/usr", "/lib", "/lib64", "/install")
+
+
+def _is_system_source(span: SourceSpan | None) -> bool:
+    if span is None or not span.path or not span.path.startswith("/") or span.path.startswith("//"):
+        return False
+    normalized = posixpath.normpath(span.path)
+    return any(normalized == root or normalized.startswith(root + "/") for root in _SYSTEM_SOURCE_ROOTS)
 
 
 def _compose_dir(directory: str, path: str) -> str:
@@ -101,7 +111,7 @@ def _dies(text: str, limits):
                 current.parent.children.append(current)
             dies[current.offset] = current
             stack.append(current)
-            if len(dies) > limits["max_records"]:
+            if len(dies) > limits["max_records"] * 8:
                 raise ReaderFailure("record_limit")
             continue
         match = _ATTRIBUTE.match(line)
@@ -125,6 +135,8 @@ def _line_tables(text, limits, gaps):
     file_index = None
     pending = None
     row_index = 0
+    last_table: int | None = None
+    max_raw_rows = max(limits["max_records"] * 8, 64)
     for line in text.splitlines():
         if line.startswith(".debug_line contents:"):
             active = True
@@ -191,16 +203,30 @@ def _line_tables(text, limits, gaps):
                         raise ReaderFailure("malformed_tool_output")
                     source = SourceSpan(path, number, col, checksum.lower() if checksum else None,
                                         "md5" if checksum else None)
-                    records.append(SymbolRecord(
-                        f"dwarf:line:{current:016x}:{old_row}", RecordKind.SOURCE_RANGE,
-                        ranges=(AddressRange(start, address),), source=source,
-                        data={"source_binding": "path_only", "address_kind": "link_virtual_address"},
-                    ))
-                    if len(records) > limits["max_records"]:
-                        raise ReaderFailure("record_limit")
+                    if (
+                        records
+                        and last_table == current
+                        and records[-1].source is not None
+                        and records[-1].ranges
+                        and records[-1].ranges[-1].end == start
+                        and records[-1].source.path == source.path
+                        and records[-1].source.line == source.line
+                        and records[-1].source.checksum == source.checksum
+                    ):
+                        prev = records[-1]
+                        records[-1] = replace(prev, ranges=(AddressRange(prev.ranges[0].start, address),))
+                    else:
+                        records.append(SymbolRecord(
+                            f"dl:{current:x}:{old_row}", RecordKind.SOURCE_RANGE,
+                            ranges=(AddressRange(start, address),), source=source,
+                            data={"source_binding": "path_only", "address_kind": "link_virtual_address"},
+                        ))
+                        last_table = current
+                        if len(records) > limits["max_records"]:
+                            raise ReaderFailure("record_limit")
         pending = None if "end_sequence" in line else (address, lineno, column, index, row_index)
         row_index += 1
-        if row_index > limits["max_records"]:
+        if row_index > max_raw_rows:
             raise ReaderFailure("record_limit")
     if pending:
         gaps.add("source_ranges_unterminated_sequence")
@@ -218,7 +244,8 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             if table is not None:
                 line_owners.setdefault(table, []).append(die)
     for index, record in enumerate(line_records):
-        table = int(record.key.split(":")[2], 16)
+        parts = record.key.split(":")
+        table = int(parts[1] if parts[0] == "dl" else parts[2], 16)
         owners = line_owners.get(table, [])
         if len(owners) == 1:
             cu_comp_dir = _string(owners[0].attrs.get("comp_dir", ""))
@@ -229,25 +256,34 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                     updated_source = replace(updated_source, path=composed)
             line_records[index] = replace(record, parent_key=owners[0].key, source=updated_source)
         else:
+            if owners and record.source is not None:
+                shared_dirs = {_string(owner.attrs.get("comp_dir", "")) for owner in owners} - {""}
+                if len(shared_dirs) == 1:
+                    composed = _compose_dir(next(iter(shared_dirs)), record.source.path)
+                    if composed != record.source.path:
+                        line_records[index] = replace(record, source=replace(record.source, path=composed))
             gaps.add("source_range_compilation_unit_ambiguous" if owners
                      else "source_range_compilation_unit_unavailable")
 
-    def inherited(die: Die, attribute: str):
+    def inherited_with_owner(die: Die, attribute: str) -> tuple[Die, str]:
         seen = set()
         for _ in range(limits["max_depth"]):
             if attribute in die.attrs:
-                return die.attrs[attribute]
+                return die, die.attrs[attribute]
             reference = _number(die.attrs.get("abstract_origin", die.attrs.get("specification", "")))
             if reference is None:
-                return ""
+                return die, ""
             if reference in seen:
                 raise ReaderFailure("dwarf_reference_cycle")
             seen.add(reference)
             if reference not in dies:
                 gaps.add("dwarf_reference_unavailable")
-                return ""
+                return die, ""
             die = dies[reference]
         raise ReaderFailure("depth_limit")
+
+    def inherited(die: Die, attribute: str):
+        return inherited_with_owner(die, attribute)[1]
 
     def name(die):
         return _string(inherited(die, "name"))
@@ -258,15 +294,18 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
         return die
 
     def source(die, prefix="decl"):
+        owner_die, raw_file = inherited_with_owner(die, prefix + "_file")
+        owner_cu = unit(owner_die)
         cu = unit(die)
-        path = _string(inherited(die, prefix + "_file"))
+        path = _string(raw_file)
         line = _number(inherited(die, prefix + "_line"), 0)
         if not path:
-            file_id = _number(inherited(die, prefix + "_file"))
-            table = tables.get(_number(cu.attrs.get("stmt_list", ""), 0), {})
+            file_id = _number(raw_file)
+            table = tables.get(_number(owner_cu.attrs.get("stmt_list", ""), 0), {})
             entry = table.get(file_id, {})
             path = _compose_dir(entry.get("directory", ""), _string(entry.get("name", "")))
-        path = _compose_dir(_string(cu.attrs.get("comp_dir", "")), path)
+        comp_dir = _string(owner_cu.attrs.get("comp_dir", "")) or _string(cu.attrs.get("comp_dir", ""))
+        path = _compose_dir(comp_dir, path)
         if not path or not line:
             return None
         return SourceSpan(path, line, _number(inherited(die, prefix + "_column"), 0))
@@ -313,6 +352,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
         return result
 
     records: list[SymbolRecord] = []
+    seen_types: set[tuple[Any, ...]] = set()
     for die in dies.values():
         metadata: dict[str, Any] = {
             "native_offset": die.offset, "source_binding": "path_only",
@@ -335,6 +375,10 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                                         intervals(die), SourceSpan(span_path, 1) if span_path else None,
                                         data=metadata))
         elif die.tag == "subprogram":
+            ranges = intervals(die)
+            decl_source = source(die)
+            if not ranges and _is_system_source(decl_source):
+                continue
             parameters = [type_name(_number(inherited(child, "type"))) for child in die.children
                           if child.tag == "formal_parameter"]
             if any(child.tag == "unspecified_parameters" for child in die.children):
@@ -345,11 +389,10 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                 "variadic": "..." in parameters,
             }
             metadata["linkage_name"] = _string(inherited(die, "linkage_name"))
-            ranges = intervals(die)
             if not ranges:
                 gaps.add("functions_without_address_ranges")
             records.append(SymbolRecord(die.key, RecordKind.SYMBOL, name(die), ranges,
-                                        source(die), unit(die).key, metadata))
+                                        decl_source, unit(die).key, metadata))
         elif die.tag == "inlined_subroutine":
             parent = die.parent
             while parent and parent.tag not in ("subprogram", "inlined_subroutine"):
@@ -362,6 +405,17 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                                         source(die, "call"), parent.key if parent else None, metadata))
         elif die.tag in ("structure_type", "class_type", "union_type", "enumeration_type",
                          "array_type", "typedef", "base_type", "pointer_type"):
+            decl_source = source(die)
+            if _is_system_source(decl_source):
+                continue
+            byte_size = _number(die.attrs.get("byte_size", ""))
+            if (
+                "declaration" in die.attrs
+                and byte_size is None
+                and not die.children
+                and die.tag in ("structure_type", "class_type", "union_type", "enumeration_type")
+            ):
+                continue
             members = []
             for child in die.children:
                 if child.tag not in ("member", "inheritance"):
@@ -377,7 +431,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                     "data_bit_offset": _number(child.attrs.get("data_bit_offset", "")),
                 })
             metadata.update({
-                "type_kind": die.tag, "byte_size": _number(die.attrs.get("byte_size", "")),
+                "type_kind": die.tag, "byte_size": byte_size,
                 "members": members,
             })
             if die.tag == "array_type":
@@ -405,16 +459,35 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                 metadata.update(element_type_offset=element,
                                 element_type=type_name(element) if element is not None else None,
                                 dimensions=dimensions)
+            norm_decl = None
+            if decl_source is not None:
+                cu_dir = _string(unit(die).attrs.get("comp_dir", ""))
+                raw_decl = _compose_dir(cu_dir, decl_source.path) if cu_dir else decl_source.path
+                norm_decl = (posixpath.normpath(raw_decl), decl_source.line, decl_source.column)
+            dedup_key = (
+                die.tag,
+                name(die) or type_name(die.offset),
+                byte_size,
+                metadata.get("element_type"),
+                norm_decl,
+                tuple((m["name"], m["offset"], m["type"], m["bit_size"], m["data_bit_offset"]) for m in members),
+                tuple((d.get("lower_bound"), d.get("upper_bound"), d.get("count"))
+                      for d in metadata.get("dimensions", ())),
+            )
+            if dedup_key in seen_types:
+                continue
+            seen_types.add(dedup_key)
             if metadata["byte_size"] is None:
                 gaps.add("type_size_unavailable")
             records.append(SymbolRecord(die.key, RecordKind.TYPE_LAYOUT, name(die),
-                                        source=source(die), parent_key=unit(die).key, data=metadata))
+                                        source=decl_source, parent_key=unit(die).key, data=metadata))
         if "location" in die.attrs:
             gaps.add("location_expressions_not_evaluated")
         if any(key in die.attrs for key in ("optimized", "GNU_all_call_sites", "call_all_calls")):
             gaps.add("optimized_debug_information")
         if len(records) > limits["max_records"]:
             raise ReaderFailure("record_limit")
+    line_records = _coalesce_function_line_records(records, line_records)
     if not line_records:
         gaps.add("source_ranges_unavailable")
     if any(record.source and not record.source.checksum for record in line_records):
@@ -426,4 +499,95 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
     if not any(record.kind is RecordKind.TYPE_LAYOUT for record in records):
         gaps.add("type_layouts_unavailable")
     records.extend(line_records)
+    if len(records) > limits["max_records"]:
+        raise ReaderFailure("record_limit")
     return records, gaps
+
+
+def _coalesce_function_line_records(
+    records: list[SymbolRecord], line_records: list[SymbolRecord],
+) -> list[SymbolRecord]:
+    """Merge non-contiguous intervals of the same (CU, unique enclosing function, file, line)."""
+    if len(line_records) <= 1:
+        return line_records
+    sym_is_system: dict[str, bool] = {}
+    cu_raw: dict[str, list[tuple[int, int, str]]] = {}
+    for rec in records:
+        if rec.kind is RecordKind.SYMBOL and rec.parent_key and rec.ranges:
+            sym_is_system[rec.key] = _is_system_source(rec.source)
+            bucket = cu_raw.setdefault(rec.parent_key, [])
+            for iv in rec.ranges:
+                bucket.append((iv.start, iv.end, rec.key))
+    if not cu_raw:
+        return [lr for lr in line_records if not _is_system_source(lr.source)]
+    cu_index: dict[str, tuple[list[int], list[int], list[tuple[int, int, str]]]] = {}
+    for cu_key, items in cu_raw.items():
+        items.sort(key=lambda entry: (entry[0], -entry[1], entry[2]))
+        starts = [entry[0] for entry in items]
+        prefix_max: list[int] = []
+        running = 0
+        for _, end, _ in items:
+            if end > running:
+                running = end
+            prefix_max.append(running)
+        cu_index[cu_key] = (starts, prefix_max, items)
+
+    def unique_enclosing(cu_key: str, start: int, end: int) -> str | None:
+        indexed = cu_index.get(cu_key)
+        if indexed is None:
+            return None
+        starts, prefix_max, items = indexed
+        idx = bisect_right(starts, start) - 1
+        found: str | None = None
+        while idx >= 0 and prefix_max[idx] >= end:
+            fn_start, fn_end, fn_key = items[idx]
+            if fn_start <= start and end <= fn_end and fn_key != found:
+                if found is not None:
+                    return None
+                found = fn_key
+            idx -= 1
+        return found
+
+    slots: list[list[Any]] = []
+    active: dict[tuple[Any, ...], list[Any]] = {}
+    for lr in line_records:
+        if lr.parent_key is None or lr.source is None or len(lr.ranges) != 1:
+            slots.append([lr, None])
+            continue
+        iv = lr.ranges[0]
+        fn_key = unique_enclosing(lr.parent_key, iv.start, iv.end)
+        if _is_system_source(lr.source) and (fn_key is None or not sym_is_system.get(fn_key, False)):
+            continue
+        if fn_key is None:
+            slots.append([lr, None])
+            continue
+        gkey = (
+            lr.parent_key, fn_key, lr.source.path, lr.source.line,
+            lr.source.checksum, lr.source.checksum_kind,
+        )
+        existing = active.get(gkey)
+        if existing is not None and len(existing[1]) < 32:
+            existing[1].append((iv.start, iv.end))
+        else:
+            slot = [lr, [(iv.start, iv.end)]]
+            slots.append(slot)
+            active[gkey] = slot
+
+    coalesced: list[SymbolRecord] = []
+    for base, intervals in slots:
+        if not intervals or len(intervals) == 1:
+            coalesced.append(base)
+            continue
+        intervals.sort()
+        merged: list[AddressRange] = []
+        cur_s, cur_e = intervals[0]
+        for nxt_s, nxt_e in intervals[1:]:
+            if nxt_s <= cur_e:
+                if nxt_e > cur_e:
+                    cur_e = nxt_e
+            else:
+                merged.append(AddressRange(cur_s, cur_e))
+                cur_s, cur_e = nxt_s, nxt_e
+        merged.append(AddressRange(cur_s, cur_e))
+        coalesced.append(replace(base, ranges=tuple(merged)))
+    return coalesced
