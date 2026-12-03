@@ -270,6 +270,18 @@ def _driver_argv(argv: Iterable[str]) -> tuple[str, ...]:
     return values
 
 
+_CODEGEN_TOOL_RE = re.compile(
+    r"(?:[\w]+-)*(?:"
+    r"moc|uic|rcc|qdbuscpp2xml|qdbusxml2cpp|lrelease|lupdate|qmlcachegen|qmltyperegistrar|qtattributionsscanner"
+    r"|pyside[26]-(?:moc|uic|rcc)|shiboken[26]?|sip"
+    r"|glib-compile-resources|glib-compile-schemas|glib-mkenums|glib-genmarshal|gdbus-codegen|wayland-scanner"
+    r"|protoc|grpc_cpp_plugin|flatc|capnp|capnpc-c\+\+|thrift"
+    r"|bison|yacc|byacc|flex|lex|re2c|gperf|lemon|ragel"
+    r"|swig|cbindgen|bindgen|midl|mc|xsdcxx|asn1c|rpcgen"
+    r")(?:-(?:qt)?\d+(?:\.\d+)*|[56])?(?:\.exe)?$"
+)
+
+
 def classify_action(argv: Iterable[str]) -> str:
     values = _driver_argv(argv)
     if not values:
@@ -297,6 +309,8 @@ def classify_action(argv: Iterable[str]) -> str:
         executable,
     ):
         return "post_link"
+    if _CODEGEN_TOOL_RE.fullmatch(executable):
+        return "codegen"
     compiler = bool(re.fullmatch(
         r"(?:(?:[\w]+-)*)(?:cc|c\+\+|gcc|g\+\+|clang|clang\+\+|clang-cl|cl)(?:-\d+(?:\.\d+)*)?(?:\.exe)?",
         executable))
@@ -1122,11 +1136,14 @@ def deterministic_checks(actions: Iterable[Mapping[str, Any]], artifacts: Iterab
     for artifact in artifacts:
         hardening = artifact.get("hardening", {})
         scope = str(artifact.get("artifact_id") or artifact.get("sha256"))
-        producers = [action for action in actions
-                     if artifact.get("artifact_id") in action.get("linked_artifact_ids", ())]
-        if len(producers) != 1 or producers[0].get("classification") not in {"linker", "linker_driver"}:
+        producers = [
+            action for action in actions
+            if artifact.get("artifact_id") in action.get("linked_artifact_ids", ())
+            and action.get("classification") in {"linker", "linker_driver"}
+        ]
+        if not producers:
             continue
-        producer = producers[0]
+        producer = producers[-1]
         options = _effective_options(producer.get("argv", ()))
         evidence = [str(artifact.get("sha256")), str(producer.get("build_action_id"))]
         if artifact.get("format") == "ELF" and artifact.get("kind") in {"executable", "pie_executable", "shared_library"}:

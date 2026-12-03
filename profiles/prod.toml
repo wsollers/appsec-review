@@ -15,6 +15,7 @@ max_output_tokens = 64000
 timeout_seconds = 900
 
 [jobs.job_post_build_security_assessment.settings.model]
+enabled = true
 model = "claude-fable-5-2"
 reasoning = "high"
 max_input_tokens = 200000

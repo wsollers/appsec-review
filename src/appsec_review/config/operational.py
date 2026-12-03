@@ -378,6 +378,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_poc_generation', ('settings', 'retry', 'max_attempts'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_poc_generation', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
     OperationalSetting('job_poc_generation', ('settings', 'workers'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_post_build_security_assessment', ('settings', 'model', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_post_build_security_assessment', ('settings', 'model', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_post_build_security_assessment', ('settings', 'model', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_post_build_security_assessment', ('settings', 'model', 'retries'), category='coverage', value_type='nonnegative_integer'),

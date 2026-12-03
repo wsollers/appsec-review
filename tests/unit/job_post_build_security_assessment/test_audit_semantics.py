@@ -267,8 +267,14 @@ def test_rejected_catalog_hash_is_not_rediscovered(tmp_path):
     result = _through_index(ctx, state)
     assert state["provenance.native_units"]["projects"]["case"]["artifacts"] == []
     assert state["inspection.native_units"]["projects"]["case"]["records"] == []
-    assert any("hash mismatch" in gap for gap in result["gaps"])
-    assert _stage(ctx, state, "publication")["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert state["provenance.native_units"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert result["gaps"] == []
+    assert any("hash mismatch" in gap for gap in result["index_identity"]["gaps"])
+    pub = _stage(ctx, state, "publication")
+    assert pub["terminal_status"] == "SUCCEEDED"
+    assert pub["gaps"] == []
+    summary = json.loads((ctx.run_root / pub["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert any("hash mismatch" in gap for gap in summary["gaps"])
 
 
 def test_oversized_binary_publishes_an_indexable_gap(tmp_path, monkeypatch):
@@ -277,8 +283,14 @@ def test_oversized_binary_publishes_an_indexable_gap(tmp_path, monkeypatch):
     result = _through_index(ctx, state)
     record = state["inspection.native_units"]["projects"]["case"]["records"][0]
     assert record["kind"] == "unknown" and record["executed"] is False
-    assert any("byte bound" in gap for gap in result["gaps"])
-    assert _stage(ctx, state, "publication")["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert state["inspection.native_units"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert result["gaps"] == []
+    assert any("byte bound" in gap for gap in result["index_identity"]["gaps"])
+    pub = _stage(ctx, state, "publication")
+    assert pub["terminal_status"] == "SUCCEEDED"
+    assert pub["gaps"] == []
+    summary = json.loads((ctx.run_root / pub["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert any("byte bound" in gap for gap in summary["gaps"])
     with sqlite3.connect(ctx.run_root / result["artifact"]["path"]) as db:
         assert db.execute("SELECT COUNT(*) FROM entities WHERE native_id=?", (record["artifact_id"],)).fetchone()[0] == 1
 
@@ -429,10 +441,12 @@ def test_real_model_results_and_enabled_state_invalidate_only_derived_shards(tmp
                           (second_observation["observation_id"],)).fetchone()[0] == 1
     disabled = replace(ctx, config=_job_config(model_enabled=False))
     _stage(disabled, state, "inference", infer=infer)
+    assert state["inference.native_units"]["terminal_status"] == "COMPLETED_WITH_GAPS"
     third = _stage(disabled, state, "index")
     assert third["index_reused"] is False
     assert third["artifact"]["path"] not in {first["artifact"]["path"], second["artifact"]["path"]}
-    assert any("disabled" in gap for gap in third["gaps"])
+    assert third["gaps"] == []
+    assert any("disabled" in gap for gap in third["index_identity"]["gaps"])
 
 
 def test_index_rejects_unbound_in_memory_stage_content(tmp_path):
@@ -535,7 +549,8 @@ def test_forwarded_response_file_keeps_link_posture_unknown(tmp_path, response):
     if response:
         assert mismatches == []
         assert any("unexpanded response file" in gap for gap in provenance["gaps"])
-        assert any("unexpanded response file" in gap for gap in indexed["gaps"])
+        assert indexed["gaps"] == []
+        assert any("unexpanded response file" in gap for gap in indexed["index_identity"]["gaps"])
         assert next(check for check in checks if check["check_id"] == "gnu.insecure_override")["status"] == "UNKNOWN"
     else:
         assert {check["check_id"] for check in mismatches} == {
@@ -571,3 +586,343 @@ def test_unknown_elf_classification_does_not_exempt_linked_protections(tmp_path,
         assert record["kind"] == "unknown"
         assert any("program header table is truncated" in gap for gap in record["gaps"])
         assert all("applicability" in check["rationale"] for check in selected)
+
+
+def test_o1_disabled_model_skips_compaction_and_never_emits_compaction_gap(tmp_path):
+    rows = [
+        {"directory": "/workspace/build", "arguments": ["cc", "-c", f"u{i}.c", "-o", f"u{i}.o", f"-DFOO_{i}=" + ("x" * 200)]}
+        for i in range(180)
+    ]
+    ctx, root, state = _fixture(tmp_path, rows=rows)
+    ctx = replace(ctx, config=_job_config(model_enabled=False, max_input_tokens=32_000))
+    for stage in ("provenance", "inspection", "deterministic", "inference"):
+        _stage(ctx, state, stage)
+    inf = state["inference.native_units"]["projects"]["case"]
+    assert inf["model_calls"] == 0
+    assert "request_artifact" not in inf
+    assert any("inference model is disabled" in gap for gap in inf["gaps"])
+    assert not any("compacted post-build inference payload" in gap for gap in inf["gaps"])
+
+
+def test_o2_load_capture_telemetry_streams_events_over_64_mib_for_wanted_ordinals(tmp_path, monkeypatch):
+    from appsec_review.jobs.job_post_build_security_assessment.job import (
+        _load_capture_telemetry,
+        _wanted_capture_ordinals,
+    )
+
+    run_root = tmp_path / "run"
+    events_path = run_root / "data" / "build" / "command-003" / "events.jsonl"
+    events_path.parent.mkdir(parents=True)
+    lines = [
+        json.dumps({"kind": "file_open", "ordinal": 1, "pid": 100, "tid": 100, "path": "/tmp/ignore"}),
+        json.dumps({
+            "kind": "process_exec",
+            "ordinal": 2,
+            "pid": 101,
+            "tid": 101,
+            "timestamp_ns": 1_700_000_000_000_000_000,
+            "payload": {"result": 0, "envp": {"CC": "gcc"}},
+        }),
+        json.dumps({"kind": "process_exit", "ordinal": 3, "pid": 101, "tid": 101, "timestamp_ns": 1_700_000_001_000_000_000, "payload": {"exit_code": 0}}),
+        json.dumps({
+            "kind": "process_exec",
+            "ordinal": 4,
+            "pid": 202,
+            "tid": 202,
+            "timestamp_ns": 1_700_000_002_000_000_000,
+            "payload": {"result": 0, "envp": {"CFLAGS": "-O2 -fstack-protector-strong"}},
+        }),
+        json.dumps({"kind": "process_exit", "ordinal": 5, "pid": 202, "tid": 202, "timestamp_ns": 1_700_000_005_000_000_000, "payload": {"exit_code": 0}}),
+    ]
+    events_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    events_sha = file_sha256(events_path)
+
+    real_stat = Path.stat
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == events_path:
+            # Simulate a 263.9 MiB events.jsonl (> old 64 MiB limit, < 4 GiB ceiling)
+            values = list(st)
+            values[6] = 264 * 1024 * 1024
+            return type(st)(values)
+        return st
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    rows = [{"parent_command_id": "command-003", "evidence": {"process_exec": {"event_ordinals": [4]}}}]
+    wanted = _wanted_capture_ordinals(rows)
+    assert wanted == {("command-003", 4)}
+
+    receipt = {
+        "commands": [{
+            "command_id": "command-003",
+            "execution_capture": {"events": {"path": events_path.relative_to(run_root).as_posix(), "sha256": events_sha}},
+        }],
+    }
+    commands_by_id, telemetry = _load_capture_telemetry(run_root, receipt, wanted_ordinals=wanted)
+    assert "command-003" in commands_by_id
+    assert set(telemetry) == {("command-003", 4)}
+    assert telemetry[("command-003", 4)]["exit_status"] == 0
+    assert telemetry[("command-003", 4)]["start"] is not None
+    assert telemetry[("command-003", 4)]["end"] is not None
+    assert telemetry[("command-003", 4)]["environment"] == {"CFLAGS": "-O2 -fstack-protector-strong"}
+
+
+def test_o3_sequential_multi_command_rebuilds_attribute_latest_producer(tmp_path):
+    ctx, root, state = _fixture(tmp_path, rows=[], outputs=[])
+    obj_path = root / "build" / "ver.c.o"
+    so_path = root / "build" / "libfreeciv.so"
+    _write_elf64_with_dep(obj_path, executable=False)
+    _write_elf64_with_dep(so_path, executable=True)
+    # Mark shared object ET_DYN so shared_library hardening applies
+    so_bytes = bytearray(so_path.read_bytes())
+    struct.pack_into("<H", so_bytes, 16, 3)
+    so_path.write_bytes(so_bytes)
+
+    state["load.accepted_cpp_build"]["cases"]["case"]["outputs"] = [
+        {"path": "build/ver.c.o", "kind": "object", "sha256": file_sha256(obj_path)},
+        {"path": "build/libfreeciv.so", "kind": "shared_library", "sha256": file_sha256(so_path)},
+    ]
+    protected = root / "protected-commands.json"
+    rows = [
+        {"parent_command_id": "command-002", "directory": "/workspace/out",
+         "argv": ["cc", "-O2", "-c", "ver.c", "-o", "ver.c.o"],
+         "evidence": {"process_exec": {"event_ordinals": [10]}}},
+        {"parent_command_id": "command-002", "directory": "/workspace/out",
+         "argv": ["cc", "-shared", "ver.c.o", "-Wl,-z,norelro,-z,lazy", "-o", "libfreeciv.so"],
+         "evidence": {"process_exec": {"event_ordinals": [11]}}},
+        {"parent_command_id": "command-003", "directory": "/workspace/out",
+         "argv": ["cc", "-O2", "-fstack-protector-strong", "-c", "ver.c", "-o", "ver.c.o"],
+         "evidence": {"process_exec": {"event_ordinals": [20]}}},
+        {"parent_command_id": "command-003", "directory": "/workspace/out",
+         "argv": ["cc", "-shared", "ver.c.o", "-Wl,-z,relro,-z,now", "-o", "libfreeciv.so"],
+         "evidence": {"process_exec": {"event_ordinals": [21]}}},
+    ]
+    atomic_json(protected, {"schema": "appsec-review/protected-compile-commands/1", "rows": rows})
+    state["load.accepted_cpp_build"]["cases"]["case"]["build_receipt"] = {
+        "workspace": "data/build/native/workspace",
+        "recipe": {"build_dir": "out"},
+        "protected_compile_commands": {
+            "path": protected.relative_to(ctx.run_root).as_posix(),
+            "sha256": file_sha256(protected),
+        },
+    }
+    _through_index(ctx, state)
+    provenance = state["provenance.native_units"]["projects"]["case"]
+    assert provenance["relationships_exact"] is True
+    assert not any("no exact producing action resolved" in gap for gap in provenance["gaps"])
+    by_path = {a["path"]: a["artifact_id"] for a in provenance["artifacts"]}
+    assert provenance["actions"][0]["linked_artifact_ids"] == []
+    assert provenance["actions"][1]["linked_artifact_ids"] == []
+    assert provenance["actions"][2]["linked_artifact_ids"] == [by_path["build/ver.c.o"]]
+    assert provenance["actions"][3]["linked_artifact_ids"] == [by_path["build/libfreeciv.so"]]
+
+    checks = state["deterministic.native_units"]["projects"]["case"]["checks"]
+    mismatches = {
+        c["check_id"]: c for c in checks if c["check_id"].startswith("command_binary.")
+    }
+    # Latest rebuild requested -Wl,-z,relro,-z,now while synthetic ELF lacks both -> mismatches detected
+    assert mismatches["command_binary.relro_mismatch"]["status"] == "FAIL"
+    assert mismatches["command_binary.now_mismatch"]["status"] == "FAIL"
+    assert provenance["actions"][3]["build_action_id"] in mismatches["command_binary.now_mismatch"]["evidence"]
+
+
+def test_o4_executor_build_scratch_paths_are_classified_as_bookkeeping_and_skipped(tmp_path):
+    from appsec_review.jobs.build_bookkeeping import BookkeepingReason, bookkeeping_reason
+
+    assert bookkeeping_reason(".appsec-review-build-scratch.9f8e7d/tmpjt8bc2li/testfile.cpp") is BookkeepingReason.MESON_CONFIGURE_PROBE
+    assert bookkeeping_reason("/tmp/.appsec-review-build-scratch.1234/output.obj") is BookkeepingReason.MESON_CONFIGURE_PROBE
+    assert bookkeeping_reason(".appsec-review-build-scratch.abc/CMakeFiles/CMakeScratch/TryCompile-1/src.c") is BookkeepingReason.CMAKE_TRY_COMPILE
+    assert bookkeeping_reason(".appsec-review-build-scratch.abc/conftest.c") is BookkeepingReason.AUTOTOOLS_CONFIGURE_PROBE
+    assert bookkeeping_reason(".appsec-review-build-scratch/probe.o") is BookkeepingReason.EXECUTOR_BUILD_SCRATCH
+    assert bookkeeping_reason("src/common/version.c") is None
+
+    ctx, root, state = _fixture(tmp_path, rows=[], outputs=[])
+    real_obj = root / "build" / "real.o"
+    _write_elf64_with_dep(real_obj, executable=False)
+    state["load.accepted_cpp_build"]["cases"]["case"]["outputs"] = [
+        {"path": "build/real.o", "kind": "object", "sha256": file_sha256(real_obj)},
+    ]
+    protected = root / "protected-commands.json"
+    rows = [
+        {
+            "directory": "/tmp/.appsec-review-build-scratch.a1b2c3/probe",
+            "file": "/tmp/.appsec-review-build-scratch.a1b2c3/probe/testfile.cpp",
+            "argv": ["c++", "/tmp/.appsec-review-build-scratch.a1b2c3/probe/testfile.cpp", "-o", "output.obj", "-c"],
+        },
+        {
+            "directory": "/workspace/out",
+            "file": "/workspace/src/real.c",
+            "argv": ["cc", "-O2", "-D_FORTIFY_SOURCE=2", "-fstack-protector-strong", "-fcf-protection=full", "-fPIE", "-c", "/workspace/src/real.c", "-o", "real.o"],
+        },
+    ]
+    atomic_json(protected, {"schema": "appsec-review/protected-compile-commands/1", "rows": rows})
+    state["load.accepted_cpp_build"]["cases"]["case"]["build_receipt"] = {
+        "workspace": "data/build/native/workspace",
+        "recipe": {"build_dir": "out"},
+        "protected_compile_commands": {
+            "path": protected.relative_to(ctx.run_root).as_posix(),
+            "sha256": file_sha256(protected),
+        },
+    }
+    _through_index(ctx, state)
+    provenance = state["provenance.native_units"]["projects"]["case"]
+    assert len(provenance["actions"]) == 1
+    assert provenance["actions"][0]["outputs"] == ["real.o"]
+    checks = state["deterministic.native_units"]["projects"]["case"]["checks"]
+    assert not any("testfile.cpp" in str(c) for c in checks)
+
+
+def test_o5_codegen_tools_classify_cleanly_without_unclassified_compiler_gaps(tmp_path):
+    for tool in (
+        "/usr/lib/qt6/libexec/moc",
+        "/usr/lib/qt6/libexec/uic",
+        "/usr/lib/qt6/libexec/rcc",
+        "glib-compile-resources",
+        "gdbus-codegen",
+        "wayland-scanner",
+        "protoc",
+        "bison",
+        "flex",
+    ):
+        assert assessment.classify_action([tool, "input.def", "-o", "generated.cc"]) == "codegen"
+
+    ctx, root, state = _fixture(tmp_path, rows=[], outputs=[])
+    real_obj = root / "build" / "widget.o"
+    _write_elf64_with_dep(real_obj, executable=False)
+    state["load.accepted_cpp_build"]["cases"]["case"]["outputs"] = [
+        {"path": "build/widget.o", "kind": "object", "sha256": file_sha256(real_obj)},
+    ]
+    protected = root / "protected-commands.json"
+    rows = [
+        {
+            "directory": "/workspace/out",
+            "argv": ["/usr/lib/qt6/libexec/moc", "/workspace/client/widget.h", "-o", "moc_widget.cpp"],
+        },
+        {
+            "directory": "/workspace/out",
+            "argv": ["c++", "-O2", "-D_FORTIFY_SOURCE=2", "-fstack-protector-strong", "-fcf-protection=full", "-fPIE", "-c", "moc_widget.cpp", "-o", "widget.o"],
+        },
+    ]
+    atomic_json(protected, {"schema": "appsec-review/protected-compile-commands/1", "rows": rows})
+    state["load.accepted_cpp_build"]["cases"]["case"]["build_receipt"] = {
+        "workspace": "data/build/native/workspace",
+        "recipe": {"build_dir": "out"},
+        "protected_compile_commands": {
+            "path": protected.relative_to(ctx.run_root).as_posix(),
+            "sha256": file_sha256(protected),
+        },
+    }
+    _through_index(ctx, state)
+    provenance = state["provenance.native_units"]["projects"]["case"]
+    assert [a["classification"] for a in provenance["actions"]] == ["codegen", "compiler"]
+    assert provenance["actions"][0]["compile_unit_id"] is None
+    assert not any("compiler/tool identity could not be classified" in gap for gap in provenance["gaps"])
+    checks = state["deterministic.native_units"]["projects"]["case"]["checks"]
+    assert not any(c["scope"] == provenance["actions"][0]["build_action_id"] for c in checks)
+
+
+def test_o6_gaps_are_recorded_once_in_outcomes_and_skipped_na_native_units_are_ignored(tmp_path):
+    from collections import Counter
+    from appsec_review.runtime.consume import upstream_scope
+    from appsec_review.runtime.handoff import ExecutionStatus, _producer_outcome, _summarize
+    from tests.unit.job_post_build_security_assessment.test_handlers import (
+        CONTRACT,
+        JOB_ID,
+        _publish_cpp_handoff,
+        _publish_language_build_handoff,
+    )
+
+    run_root = tmp_path / "runs" / RUN_ID
+    target = tmp_path / "target"
+    target.mkdir()
+    proj_dir = run_root / "data" / "cpp" / "projects" / "primary" / "build"
+    proj_dir.mkdir(parents=True)
+    obj = proj_dir / "main.o"
+    _write_elf64_with_dep(obj, executable=False)
+    atomic_json(
+        proj_dir / "compile_commands.json",
+        [
+            {
+                "directory": str(proj_dir),
+                "arguments": [
+                    "cc", "-O2", "-D_FORTIFY_SOURCE=2", "-fstack-protector-strong",
+                    "-fcf-protection=full", "-fvisibility=hidden", "-fPIE", "-c", "main.c", "-o", "main.o",
+                ],
+            }
+        ],
+    )
+
+    skipped_receipt = {
+        "build_unit_id": "rust-na",
+        "family": "rust",
+        "root": "services/rust-na",
+        "terminal_status": "SKIPPED_NA",
+        "build_outcome": "not_run",
+        "image": {"image_id": "sha256:" + "3" * 64},
+        "artifacts": [],
+    }
+
+    cpp_projects = {
+        "primary": {
+            "terminal_status": "SUCCEEDED",
+            "mapping": {"root": "src"},
+            "outputs": [
+                {"path": "build/main.o", "kind": "object", "sha256": file_sha256(obj)},
+                {"path": "build/missing.o", "kind": "object", "sha256": "f" * 64},
+            ],
+        },
+        "secondary-na": {
+            "terminal_status": "SKIPPED_NA",
+            "mapping": {"root": "tools/subproj"},
+            "outputs": [],
+        },
+        "secondary-receipt-na": {
+            "terminal_status": "UNAVAILABLE",
+            "mapping": {"root": "tools/subproj2"},
+            "build_receipt": {"terminal_status": "SKIPPED_NA"},
+            "outputs": [],
+        },
+    }
+    pins = {
+        "job_cpp_compiled_analysis": _publish_cpp_handoff(run_root, target, cpp_projects),
+        "job_language_build": _publish_language_build_handoff(run_root, [skipped_receipt]),
+    }
+    ctx = _make_ctx(run_root, target, pins, attempt_id="attempt_0001")
+    job = build_job()
+    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
+        result = job.handler(ctx)
+
+    assert result["status"] == "COMPLETED_WITH_GAPS"
+    outputs = result["outputs"]
+    assert list(outputs["load.accepted_cpp_build"]["cases"]) == ["primary"]
+    assert outputs["provenance.native_units"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert outputs["inference.native_units"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert outputs["index.native_units"]["terminal_status"] == "SUCCEEDED"
+    assert outputs["publication.publish_handoff"]["terminal_status"] == "SUCCEEDED"
+
+    assert not any("missing.o" in g for g in outputs["inspection.native_units"]["gaps"])
+    assert not any("missing.o" in g for g in outputs["deterministic.native_units"]["gaps"])
+    assert outputs["index.native_units"]["gaps"] == []
+    assert outputs["publication.publish_handoff"]["gaps"] == []
+
+    unit_outcomes = []
+    all_gaps = []
+    for unit_def in job.units:
+        unit_out, declared = _producer_outcome(
+            unit_def.unit_id,
+            ExecutionStatus.SUCCEEDED,
+            outputs[unit_def.unit_id],
+            None,
+            None,
+        )
+        unit_outcomes.append(unit_out)
+        all_gaps.extend(declared.values())
+    coverage = _summarize(unit_outcomes, all_gaps).as_dict()
+    assert coverage["disposition"] == "partial"
+    all_recorded_reasons = [gap.reason for gap in all_gaps]
+    counts = Counter(all_recorded_reasons)
+    assert any("missing.o" in msg for msg in counts)
+    assert any("inference model is disabled" in msg for msg in counts)
+    assert not any(gap.code.value == "PRODUCER_REPORTED_GAP" for gap in all_gaps)
+    assert max(counts.values()) == 1
