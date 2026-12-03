@@ -47,5 +47,5 @@ max_archive_expansion_ratio = 4.0
 cpus = "4.0"
 memory = "4g"
 pids_limit = 512
-timeout_seconds = 600
-output_bytes = 67108864
+timeout_seconds = 900
+output_bytes = 268435456

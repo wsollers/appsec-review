@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.container_runtime.build_executor import BuildCommandResult
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.jobs.job_cpp_compiled_analysis import build_job, job as cpp_job
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
@@ -149,7 +150,9 @@ def test_n3_stage_build_sysroot_scrubs_symlinks_falls_back_and_rewrites_flags(
             (lib_inc / "glibconfig.h").write_text("#pragma once\n", encoding="utf-8")
             escape_link = workspace / "usr" / "include" / "escape.h"
             escape_link.symlink_to("/etc/passwd")
-            return SimpleNamespace(exit_code=0, timed_out=False, oom_killed=False)
+            return BuildCommandResult(
+                argv=tuple(_argv), exit_code=0, stdout=b"", stderr=b"", timed_out=False,
+            )
 
     monkeypatch.setattr(cpp_job, "BuildContainerExecutor", _FakeBuildExecutor)
 

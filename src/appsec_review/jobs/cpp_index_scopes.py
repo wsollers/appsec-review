@@ -166,7 +166,12 @@ def container_compile_database(root: str, compile_commands: Any,
         for index, value in enumerate(command["arguments"]):
             value = str(value)
             flag = next((flag for flag in flags if value.startswith(flag)), "")
-            rewritten = flag + mounted(value[len(flag):]) if flag else mounted(value)
+            if flag:
+                rest = value[len(flag):]
+                sep = "=" if not flag.endswith("=") and rest.startswith("=") else ""
+                rewritten = flag + sep + mounted(rest[len(sep):])
+            else:
+                rewritten = mounted(value)
             if index == 0:
                 rewritten = "clang++" if is_cxx else "clang"
             arguments.append(rewritten)
@@ -179,7 +184,7 @@ def container_compile_database(root: str, compile_commands: Any,
                     normalized_args.extend(("-idirafter", arguments[idx + 1]))
                     idx += 2
                     continue
-                if arg.startswith("-isystem") and arg[len("-isystem"):].rstrip("/") in sysroot_top_includes:
+                if arg.startswith("-isystem") and arg[len("-isystem"):].lstrip("=").rstrip("/") in sysroot_top_includes:
                     normalized_args.append(f"-idirafter{arg[len('-isystem'):]}")
                     idx += 1
                     continue
@@ -363,7 +368,9 @@ def execute_scope_tool(unit: Any, scope: IndexScope, tool_id: str, argv: tuple[s
     for name, source in sorted((inputs or {}).items()):
         if "/" in name or name.startswith(".") or source.is_symlink() or not source.is_file():
             raise ValueError(f"scope tool input is not a plain run-owned file: {name}")
-        shutil.copyfile(source, scratch / name)
+        staged_input = scratch / name
+        shutil.copyfile(source, staged_input)
+        staged_input.chmod(0o644)
     for name, document in sorted((documents or {}).items()):
         if "/" in name or "\\" in name or name.startswith(".") or name == "compile_commands.json" \
                 or name in (inputs or {}):

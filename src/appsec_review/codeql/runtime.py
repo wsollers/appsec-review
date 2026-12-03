@@ -259,7 +259,8 @@ class CodeQLImageResolver:
         return selected
 
     def resolve(self, *, build_image_tag: str, build_image_id: str, runtime_user: str,
-                build_image_derived_from: str | None = None) -> tuple[CodeQLImage, bytes, bytes]:
+                build_image_derived_from: str | None = None,
+                build_image_metadata: Mapping[str, Any] | None = None) -> tuple[CodeQLImage, bytes, bytes]:
         """Resolve the CodeQL runtime once every pinned input image is identity- and signature-verified.
 
         ``build_image_derived_from`` names the pinned base of a runtime-derived (unsigned) project
@@ -279,11 +280,27 @@ class CodeQLImageResolver:
             if self._inspect(self.settings.source_image_id) is None:
                 raise RuntimeError("licensed CodeQL source image is unavailable")
             raise ValueError("licensed CodeQL source image tag changed identity")
+        effective_build_image_id = build_image_id
         build_at_tag = self._inspect(build_image_tag)
         if build_at_tag != build_image_id:
-            if self._inspect(build_image_id) is None:
-                raise RuntimeError("accepted CodeQL environment image is unavailable")
-            raise ValueError("accepted CodeQL environment image tag changed identity")
+            if build_image_derived_from is not None and build_image_metadata is not None:
+                from appsec_review.container_runtime.project_images import ensure_retained_project_image
+                remat_id = ensure_retained_project_image(
+                    build_image_metadata,
+                    metadata_root=self.metadata_root,
+                    run_root=self.run_root,
+                    timeout_seconds=self.timeout_seconds,
+                    output_bytes=self.output_bytes,
+                    runner=self.runner,
+                    image_verifier=self._image_verifier,
+                )
+                if remat_id is not None:
+                    effective_build_image_id = remat_id
+                    build_at_tag = self._inspect(build_image_tag)
+            if build_at_tag != effective_build_image_id:
+                if self._inspect(effective_build_image_id) is None:
+                    raise RuntimeError("accepted CodeQL environment image is unavailable")
+                raise ValueError("accepted CodeQL environment image tag changed identity")
         self._verify(self.settings.source_image_id, self.settings.source_image_tag, "licensed CodeQL source image")
         if build_image_derived_from is not None:
             self._verify(build_image_derived_from, f"base of {build_image_tag}",
@@ -340,7 +357,7 @@ class CodeQLImageResolver:
                         ),
                         helper_tags=(
                             f"appsec-review-codeql-source:{prefix}{self.settings.source_image_id[7:31]}",
-                            f"appsec-review-codeql-base:{prefix}{build_image_id[7:31]}",
+                            f"appsec-review-codeql-base:{prefix}{effective_build_image_id[7:31]}",
                         ) if namespace is None else (),
                     )
                     return CodeQLImage(**{**value, "reused": True, "image_build_performed": False}), b"", b""
@@ -356,11 +373,11 @@ class CodeQLImageResolver:
                 shutil.copyfile(runner_path, context / "codeql_runner.py")
                 prefix = namespace[:12] if namespace else ""
                 source_tag = f"appsec-review-codeql-source:{prefix}{self.settings.source_image_id[7:31]}"
-                base_tag = f"appsec-review-codeql-base:{prefix}{build_image_id[7:31]}"
+                base_tag = f"appsec-review-codeql-base:{prefix}{effective_build_image_id[7:31]}"
                 arguments = {"CODEQL_SOURCE_IMAGE": source_tag, "RUNTIME_USER": runtime_user}
-                if build_image_id != self.settings.source_image_id:
+                if effective_build_image_id != self.settings.source_image_id:
                     arguments["BUILD_IMAGE"] = base_tag
-                images = {source_tag: self.settings.source_image_id, base_tag: build_image_id}
+                images = {source_tag: self.settings.source_image_id, base_tag: effective_build_image_id}
                 if builder is not None:
                     code, stdout, stderr, timed_out = builder.build(
                         network="none", build_args=arguments, image_inputs=images)

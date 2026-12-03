@@ -15,7 +15,7 @@ from typing import Any
 from appsec_review import seeding
 from appsec_review.container_runtime import (
     BuildContainerExecutor, BuildProfile, ContainerExecutor, ExecutionRequest,
-    ToolImage, derived_base_image_id, load_catalog,
+    ToolImage, derived_base_image_id, ensure_retained_project_image, load_catalog,
 )
 from appsec_review.container_runtime.executor import SignatureVerificationError, default_image_verifier
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
@@ -60,7 +60,11 @@ _SKIPPED_UPSTREAM_STATUSES = frozenset({
     "SKIPPED_NA", "NOT_APPLICABLE", "SKIPPED_POLICY", "CONFIGURED_DISABLED",
 })
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+INFER_CPUS = "4"
 INFER_MEMORY_LIMIT = "4g"
+INFER_TIMEOUT_SECONDS = 3600
+INFER_PIDS_LIMIT = 512
+INFER_JOBS = "1"
 # 192 Mi words * 8 bytes/word = 1.5 GiB on 64-bit Linux, leaving 2.5 GiB inside the 4g cgroup
 # for single-instruction allocation spikes, SQLite WAL, OCaml runtime pools, and Clang capture.
 INFER_PULSE_MAX_HEAP_WORDS = 192 * 1024 * 1024
@@ -267,6 +271,10 @@ def _scrub_staged_sysroot(sysroot_dir: Path) -> str | None:
     if file_count == 0:
         shutil.rmtree(sysroot_dir, ignore_errors=True)
         return None
+    try:
+        sysroot_dir.chmod(0o755)
+    except OSError:
+        pass
     return hasher.hexdigest()
 
 
@@ -298,12 +306,59 @@ def _receipt_build_image(receipt: Mapping[str, Any] | None) -> dict[str, Any] | 
     return merged
 
 
+def _reuse_prior_attempt_sysroot(
+    case_root: Path,
+    *,
+    run_root: Path | None,
+    language_build_handoff_sha256: str | None,
+) -> str | None:
+    """Reuse a verified sysroot staged from the identical ``job_language_build`` handoff in an earlier attempt."""
+    if run_root is None or not language_build_handoff_sha256:
+        return None
+    case_id = case_root.name
+    cpp_attempts = run_root / "data" / "cpp" / "attempts"
+    job_attempts = run_root / "data" / "jobs" / "job_cpp_compiled_analysis" / "attempts"
+    if not cpp_attempts.is_dir() or not job_attempts.is_dir():
+        return None
+    for prior_dir in sorted(cpp_attempts.iterdir(), reverse=True):
+        if not prior_dir.is_dir() or prior_dir.is_symlink():
+            continue
+        prior_sysroot = prior_dir / "projects" / case_id / "sysroot"
+        if prior_sysroot == case_root / "sysroot" or not prior_sysroot.is_dir() or prior_sysroot.is_symlink():
+            continue
+        claim_path = job_attempts / prior_dir.name / "claim.json"
+        if not claim_path.is_file() or claim_path.is_symlink():
+            continue
+        try:
+            claim = json.loads(claim_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        handoffs = claim.get("consumable_handoffs") if isinstance(claim, Mapping) else None
+        if not isinstance(handoffs, Mapping) or handoffs.get("job_language_build") != language_build_handoff_sha256:
+            continue
+        dst = case_root / "sysroot"
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(prior_sysroot, dst, symlinks=False)
+        digest = _scrub_staged_sysroot(dst)
+        if digest is not None:
+            marker = dst / ".sysroot-sha256"
+            marker.write_text(digest + "\n", encoding="utf-8")
+            marker.chmod(0o644)
+            return digest
+        shutil.rmtree(dst, ignore_errors=True)
+    return None
+
+
 def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
                         repository_root: Path | None = None,
+                        metadata_root: Path | None = None,
+                        run_root: Path | None = None,
+                        language_build_handoff_sha256: str | None = None,
                         runner=None, image_verifier=None) -> str | None:
     """Stage ``/usr/include`` and ``/usr/lib`` header trees from the build image into ``case_root/sysroot``.
 
-    Handles missing or untagged ephemeral derived images gracefully by falling back to the
+    Handles missing or untagged ephemeral derived images gracefully by re-materializing retained
+    run-scoped project images or reusing verified same-handoff sysroots before falling back to the
     pinned native build image when available, or returning ``None`` in offline environments.
     """
     if uses_windows_container(receipt):
@@ -314,11 +369,22 @@ def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
     base_id = derived_base_image_id(image)
     profile_name = str(image.get("family") or "native")
     user = str(image.get("user") or "1000:1000")
+    primary_image_id = str(image["image_id"])
+    if base_id is not None and (metadata_root is not None or run_root is not None):
+        remat_id = ensure_retained_project_image(
+            image,
+            metadata_root=metadata_root,
+            run_root=run_root,
+            runner=runner,
+            image_verifier=image_verifier,
+        )
+        if remat_id is not None:
+            primary_image_id = remat_id
     try:
         candidates: list[BuildProfile] = [BuildProfile(
             name=profile_name,
             tag=str(image["tag"]),
-            image_id=str(image["image_id"]),
+            image_id=primary_image_id,
             user=user,
             derived_from_image_id=base_id,
         )]
@@ -341,7 +407,15 @@ def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
         except ValueError:
             pass
     sysroot_dir = case_root / "sysroot"
-    for profile in candidates:
+    for index, profile in enumerate(candidates):
+        if index == 1 and base_id is not None:
+            reused = _reuse_prior_attempt_sysroot(
+                case_root,
+                run_root=run_root,
+                language_build_handoff_sha256=language_build_handoff_sha256,
+            )
+            if reused is not None:
+                return reused
         shutil.rmtree(sysroot_dir, ignore_errors=True)
         sysroot_dir.mkdir(parents=True, exist_ok=True)
         executor = BuildContainerExecutor(
@@ -357,7 +431,7 @@ def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
         except (KeyError, RuntimeError, ValueError, TimeoutError, OSError, SignatureVerificationError):
             shutil.rmtree(sysroot_dir, ignore_errors=True)
             continue
-        if outcome.exit_code != 0 or outcome.timed_out or outcome.oom_killed:
+        if outcome.exit_code != 0 or outcome.timed_out:
             shutil.rmtree(sysroot_dir, ignore_errors=True)
             continue
         digest = _scrub_staged_sysroot(sysroot_dir)
@@ -373,15 +447,16 @@ def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
 class _NativeCppCatalog:
     """Apply C++ replay resource bounds and optional verified derived-image override without mutating catalog files."""
 
-    def __init__(self, base_catalog: Any, override_tool: ToolImage):
+    def __init__(self, base_catalog: Any, override_tool: ToolImage, target_tool_id: str = "tool-native-cpp"):
         self._base = base_catalog
         self._override = override_tool
+        self._target_tool_id = target_tool_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._base, name)
 
     def tool(self, tool_id: str) -> ToolImage:
-        if tool_id == "tool-native-cpp":
+        if tool_id == self._target_tool_id:
             return self._override
         return self._base.tool(tool_id)
 
@@ -390,6 +465,7 @@ class _NativeCppExecutor(ContainerExecutor):
     """Run ``tool-native-cpp`` with staged ``native.py``, raised bounds, and live derived build images when present."""
 
     def __init__(self, catalog: Any, run_root: Path, *, repository_root: Path,
+                 metadata_root: Path | None = None,
                  build_receipt: Mapping[str, Any] | None = None, **kwargs: Any):
         base_tool = catalog.tool("tool-native-cpp")
         upgraded = replace(
@@ -401,8 +477,10 @@ class _NativeCppExecutor(ContainerExecutor):
         )
         self._fallback_tool = upgraded
         self._derived_base_id: str | None = None
+        self._metadata_root = metadata_root
         self.repository_root = repository_root
         image = _receipt_build_image(build_receipt)
+        self._receipt_image = image
         base_id = derived_base_image_id(image) if (isinstance(image, Mapping)
                                                    and not uses_windows_container(build_receipt or {})) else None
         active_tool = upgraded
@@ -420,7 +498,18 @@ class _NativeCppExecutor(ContainerExecutor):
         if tool.tool_id == "tool-native-cpp" and self._derived_base_id is not None:
             outcome = self._run_control(("docker", "image", "inspect", tool.tag, "--format", "{{.Id}}"))
             image_id = outcome.stdout.decode("utf-8", "replace").strip() if outcome.exit_code == 0 and not outcome.timed_out else ""
-            if image_id and image_id == tool.expected_image_id and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            expected_id = tool.expected_image_id
+            if (not image_id or image_id != expected_id) and isinstance(self._receipt_image, Mapping):
+                remat_id = ensure_retained_project_image(
+                    self._receipt_image,
+                    metadata_root=self._metadata_root,
+                    run_root=self.run_root,
+                    image_verifier=self._image_verifier,
+                )
+                if remat_id is not None:
+                    expected_id = remat_id
+                    image_id = remat_id
+            if image_id and image_id == expected_id and re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
                 # Check that the derived image carries clang-18 (or fall back to pinned tool-native-cpp + /scratch/sysroot).
                 probe = self._run_control(("docker", "run", "--rm", "--network", "none", "--entrypoint", "/usr/bin/test",
                                            image_id, "-x", "/usr/bin/clang-18"))
@@ -473,6 +562,7 @@ def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_f
         executor = _NativeCppExecutor(
             load_catalog(unit.job.repository_root), unit.job.run_root,
             repository_root=unit.job.repository_root,
+            metadata_root=getattr(unit.job, "metadata_root", None),
             build_receipt=_lookup_build_receipt(unit, case_id),
         )
     else:
@@ -699,14 +789,29 @@ def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     tool_input_json(compile_database, _infer_compile_database(catalog))
     tool_catalog = (load_catalog(unit.job.repository_root) if
                     (unit.job.repository_root / "containers" / "catalog.toml").is_file() else None)
-    executor = (executor_factory(unit) if executor_factory is not None else
-                ContainerExecutor(tool_catalog, unit.job.run_root))
+    if executor_factory is not None:
+        executor = executor_factory(unit)
+    elif ContainerExecutor is _DEFAULT_CONTAINER_EXECUTOR and tool_catalog is not None:
+        base_infer = tool_catalog.tool("tool-infer")
+        upgraded_infer = replace(
+            base_infer,
+            cpus=INFER_CPUS,
+            memory=INFER_MEMORY_LIMIT,
+            timeout_seconds=max(base_infer.timeout_seconds, INFER_TIMEOUT_SECONDS),
+            pids_limit=max(base_infer.pids_limit, INFER_PIDS_LIMIT),
+        )
+        executor = ContainerExecutor(
+            _NativeCppCatalog(tool_catalog, upgraded_infer, target_tool_id="tool-infer"),
+            unit.job.run_root,
+        )
+    else:
+        executor = ContainerExecutor(tool_catalog, unit.job.run_root)
     result = executor.execute(ExecutionRequest(
         tool_id="tool-infer",
         argv=(
             "/opt/infer/bin/infer", "run", "--no-progress-bar",
             "--keep-going",
-            "--jobs", "1",
+            "--jobs", INFER_JOBS,
             "--pulse-max-heap", str(INFER_PULSE_MAX_HEAP_WORDS),
             "--timeout", INFER_PROCEDURE_TIMEOUT_SECONDS,
             "--compaction-if-heap-greater-equal-to-GB", INFER_COMPACTION_HEAP_GB,
@@ -2351,7 +2456,14 @@ def build_job(*, executor_factory=None) -> Job:
                        "native_components": list(action.get("native_components", ())),
                        "compile_database_origin": action.get("compile_database_origin", "build-system")}
             sysroot_sha256 = (
-                stage_build_sysroot(case_root, receipt, repository_root=unit.job.repository_root)
+                stage_build_sysroot(
+                    case_root,
+                    receipt,
+                    repository_root=unit.job.repository_root,
+                    metadata_root=getattr(unit.job, "metadata_root", None),
+                    run_root=unit.job.run_root,
+                    language_build_handoff_sha256=action.get("language_build_handoff_sha256"),
+                )
                 if stage_live_sysroot else None
             )
             artifact = _json_artifact(unit, _case_root(unit, project_key) / "source-mapping.json", mapping,
