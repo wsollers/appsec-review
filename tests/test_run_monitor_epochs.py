@@ -179,3 +179,120 @@ def test_old_checkpoint_missing_structured_resume_observations_names_gap(tmp_pat
     assert report["state"]["attempts"]["reused"] is None
     assert "resume_observation_coverage_incomplete" in report["state"]["attempts"]["reuse_gaps"]
     assert "PRIVATE_PLAN_PROSE" not in (tmp_path / "data/telemetry/monitor/checkpoint.json").read_text()
+
+
+def _admitted_operational_revision_run(tmp_path):
+    from appsec_review.config import load_config
+    from appsec_review.observability.monitor_inputs import record_graph_selection
+    from appsec_review.runtime import GraphRunner
+    from appsec_review.runtime.configuration import persist_configuration_revision
+    from appsec_review.runtime.repair import admit_repair, plan_repair
+    from tests.test_repair_admission import fixture
+
+    config, jobs, _ = fixture(tmp_path, ("job_a", "job_post_build_security_assessment"))
+    with config.source_path.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '\n[jobs.job_post_build_security_assessment.settings.model]\n'
+            'enabled = false\nprovider = "fixture-rev"\nmodel = "rev-model"\n'
+            'timeout_seconds = 30\nretries = 0\nmax_input_tokens = 1000\nmax_output_tokens = 500\n'
+        )
+    base_config = load_config(config.source_path)
+    deps = {"job_a": (), "job_post_build_security_assessment": ("job_a",)}
+    first = GraphRunner(base_config, jobs, dependencies=deps).run(
+        target_root=tmp_path, source_fingerprint="none")
+    root = base_config.runtime.runs_dir / first["run_id"]
+    config.source_path.write_text(
+        config.source_path.read_text(encoding="utf-8").replace("enabled = false", "enabled = true"),
+        encoding="utf-8",
+    )
+    revised_config = load_config(config.source_path)
+    # An unreferenced revision directory on disk must never become effective before admit_repair.
+    persist_configuration_revision(revised_config, root)
+    before_admission = poll_run(root)
+    assert before_admission["configuration_sha256"] == base_config.resolved_sha256
+    assert before_admission["configured_models"] == []
+
+    plan = plan_repair(revised_config, root, jobs, "none")
+    assert plan["admissible"], plan["refusals"]
+    admit_repair(revised_config, root, jobs, plan)
+    graph_ref = record_graph_selection(revised_config, root, deps, dagster_run_id=OTHER)
+    emit(root, "JOB_REUSED", "job_a", "attempt_0001",
+         dagster_run_id=OTHER, completion_status="SUCCEEDED")
+    emit(root, "JOB_STARTED", "job_post_build_security_assessment", "attempt_0002",
+         dagster_run_id=OTHER)
+    emit(root, "JOB_SUCCEEDED", "job_post_build_security_assessment", "attempt_0002",
+         dagster_run_id=OTHER, completion_status="SUCCEEDED")
+    emit(root, "RUN_COMPLETED", completion_status="SUCCEEDED", dagster_run_id=OTHER)
+    return root, base_config, revised_config, graph_ref
+
+
+def test_admitted_operational_configuration_revision_binds_epoch_graph_and_models(tmp_path):
+    root, base_config, revised_config, graph_ref = _admitted_operational_revision_run(tmp_path)
+    assert base_config.resolved_sha256 != revised_config.resolved_sha256
+    report = poll_run(root, dagster_run_id=OTHER)
+    assert report["configuration_sha256"] == revised_config.resolved_sha256
+    assert report["graph_sha256"] == graph_ref["sha256"]
+    assert report["gaps"] == []
+    assert report["state"]["terminal_confirmed"] is True
+    assert report["state"]["status"] == "SUCCEEDED"
+    assert report["configured_enabled_jobs"] == 3
+    assert report["configured_models"] == [{"provider": "fixture-rev", "model": "rev-model"}]
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    ["base_mismatch", "delta_mismatch", "resolved_hash", "repair_run_id", "symlink", "oversize"],
+)
+def test_tampered_operational_configuration_revision_fails_closed(tmp_path, tamper):
+    from appsec_review.observability.monitor_inputs import MAX_JSON_BYTES
+    from appsec_review.storage import atomic_json
+    from appsec_review.storage.shared import reference
+
+    root, _base, revised, _graph_ref = _admitted_operational_revision_run(tmp_path)
+    rev_dir = root / "data/configuration/revisions" / revised.resolved_sha256
+    binding_path = root / "data/recovery/current.json"
+    binding = json.loads(binding_path.read_bytes())
+    repair_path = root / binding["repair"]["path"]
+    repair_doc = json.loads(repair_path.read_bytes())
+
+    def rewrite_repair(updated_doc):
+        repair_path.chmod(0o644)
+        repair_path.write_bytes(canonical_json(updated_doc))
+        binding["repair"] = reference(root, repair_path)
+        atomic_json(binding_path, binding)
+
+    if tamper in ("base_mismatch", "delta_mismatch"):
+        manifest_path = rev_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        if tamper == "base_mismatch":
+            manifest["base_resolved_sha256"] = "0" * 64
+        else:
+            manifest["operational_changes"] = []
+        manifest_path.chmod(0o644)
+        manifest_path.write_bytes(canonical_json(manifest))
+        repair_doc["configuration"] = reference(root, manifest_path)
+        rewrite_repair(repair_doc)
+    elif tamper == "resolved_hash":
+        resolved_path = rev_dir / "resolved.json"
+        resolved_path.chmod(0o644)
+        resolved_path.write_bytes(b'{"jobs": {}}')
+    elif tamper == "repair_run_id":
+        repair_doc["run_id"] = "other-run"
+        rewrite_repair(repair_doc)
+    elif tamper == "symlink":
+        outside = tmp_path / "outside-resolved.json"
+        outside.write_bytes((rev_dir / "resolved.json").read_bytes())
+        rev_dir.chmod(0o755)
+        (rev_dir / "resolved.json").unlink()
+        (rev_dir / "resolved.json").symlink_to(outside)
+    elif tamper == "oversize":
+        resolved_path = rev_dir / "resolved.json"
+        resolved_path.chmod(0o644)
+        resolved_path.write_bytes(b" " * (MAX_JSON_BYTES + 1))
+
+    report = poll_run(root, dagster_run_id=OTHER)
+    assert report["configuration_sha256"] is None
+    assert report["graph_sha256"] is None
+    assert not report["state"]["terminal_confirmed"]
+    assert "frozen_configuration_unavailable_or_invalid" in report["gaps"]
+    assert "actual_run_graph_unavailable_or_invalid" in report["gaps"]

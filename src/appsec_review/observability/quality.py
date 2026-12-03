@@ -209,13 +209,12 @@ def run_identities(run_root: Path) -> dict[str, str | None]:
     """
     run_root = Path(run_root)
     identities: dict[str, str | None] = {"configuration": None, "prompts": None}
-    configuration = run_root / "data" / "configuration"
     try:
-        recorded = json.loads((configuration / "manifest.json").read_text(encoding="utf-8")).get("resolved_sha256")
-        actual = hashlib.sha256((configuration / "resolved.json").read_bytes()).hexdigest()
-        if isinstance(recorded, str) and recorded == actual:
-            identities["configuration"] = actual
-    except (OSError, ValueError, AttributeError):
+        from appsec_review.observability.monitor_inputs import admitted_run_configuration
+        _resolved, actual, _manifest = admitted_run_configuration(
+            run_root, require_base_schema=False)
+        identities["configuration"] = actual
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     guidance = run_root / "data" / "guidance"
     if guidance.is_dir():

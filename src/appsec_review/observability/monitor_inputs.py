@@ -8,34 +8,62 @@ import re
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
+from appsec_review.config.operational import operational_changes
 from appsec_review.observability.model_metrics import label
 from appsec_review.observability.monitor_scope import event_dispatch, observation_epoch
 from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import canonical_json
 
+CONFIGURATION_SCHEMA = "appsec-review/run-configuration/2"
+REVISION_SCHEMA = "appsec-review/operational-configuration/1"
+BINDING_SCHEMA = "appsec-review/implementation-binding/1"
+REPAIR_SCHEMA = "appsec-review/repair-admission/1"
 GRAPH_SCHEMA = "appsec-review/run-graph/1"
 MAX_JSON_BYTES = 8 * 1024 * 1024
+_SHA256 = re.compile(r"[a-f0-9]{64}")
 
 
-def read_json(root: Path, relative: str, *, limit: int = MAX_JSON_BYTES,
-              expected: str | None = None) -> tuple[dict[str, Any], str]:
-    path = root / relative
-    if path.is_symlink() or root.resolve() not in path.resolve().parents:
-        raise ValueError("run artifact escapes root")
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError("run artifact exceeds read bound")
-    digest = hashlib.sha256(data).hexdigest()
-    if expected is not None and digest != expected:
-        raise ValueError("run artifact hash mismatch")
+def _parse_json_object(data: bytes) -> dict[str, Any]:
     try:
         value = json.loads(data)
     except (RecursionError, UnicodeError) as exc:
         raise ValueError("invalid run artifact encoding or nesting") from exc
     if not isinstance(value, dict):
         raise ValueError("run artifact must be an object")
-    return value, digest
+    return value
+
+
+def read_bytes(root: Path, relative: str, *, limit: int = MAX_JSON_BYTES,
+               expected: str | None = None,
+               expected_size: int | None = None) -> tuple[bytes, str]:
+    if not relative or Path(relative).is_absolute():
+        raise ValueError("run artifact escapes root")
+    resolved_root = root.resolve()
+    path = root
+    for part in Path(relative).parts:
+        if part in ("", ".", ".."):
+            raise ValueError("run artifact escapes root")
+        path = path / part
+        if path.is_symlink():
+            raise ValueError("run artifact escapes root")
+    if resolved_root not in path.resolve().parents:
+        raise ValueError("run artifact escapes root")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("run artifact exceeds read bound")
+    if expected_size is not None and (type(expected_size) is not int or len(data) != expected_size):
+        raise ValueError("run artifact size mismatch")
+    digest = hashlib.sha256(data).hexdigest()
+    if expected is not None and digest != expected:
+        raise ValueError("run artifact hash mismatch")
+    return data, digest
+
+
+def read_json(root: Path, relative: str, *, limit: int = MAX_JSON_BYTES,
+              expected: str | None = None) -> tuple[dict[str, Any], str]:
+    data, digest = read_bytes(root, relative, limit=limit, expected=expected)
+    return _parse_json_object(data), digest
 
 
 def validate_graph(value: Mapping[str, Any], *, run_id: str, config_sha256: str) -> None:
@@ -80,9 +108,139 @@ def validate_graph(value: Mapping[str, Any], *, run_id: str, config_sha256: str)
 def _reference(root: Path, ref: Any) -> tuple[dict[str, Any], str]:
     if (not isinstance(ref, dict) or not isinstance(ref.get("path"), str)
             or not isinstance(ref.get("sha256"), str)
-            or not re.fullmatch(r"[a-f0-9]{64}", ref["sha256"])):
+            or not _SHA256.fullmatch(ref["sha256"])):
         raise ValueError("invalid run artifact reference")
-    return read_json(root, ref["path"], expected=ref["sha256"])
+    data, digest = read_bytes(root, ref["path"], expected=ref["sha256"],
+                              expected_size=ref.get("size_bytes"))
+    return _parse_json_object(data), digest
+
+
+def _has_relative_artifact(root: Path, relative: str) -> bool:
+    path = root
+    for part in Path(relative).parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError("run artifact escapes root")
+    return path.exists()
+
+
+def _verify_snapshot_sources(root: Path, relative_dir: str,
+                             manifest: Mapping[str, Any],
+                             document: Mapping[str, Any]) -> None:
+    source_sha = manifest.get("source_sha256")
+    if source_sha is not None:
+        if not isinstance(source_sha, str) or not _SHA256.fullmatch(source_sha):
+            raise ValueError("invalid configuration source hash")
+        read_bytes(root, f"{relative_dir}/appsec-review.toml", expected=source_sha)
+    layers = manifest.get("source_layers", ())
+    if not isinstance(layers, (list, tuple)):
+        raise ValueError("invalid configuration source layers")
+    for layer in layers:
+        if not isinstance(layer, Mapping):
+            raise ValueError("invalid configuration source layer")
+        filename = layer.get("file")
+        expected = layer.get("sha256")
+        if (filename not in ("profile.toml", "overlay.toml")
+                or not isinstance(expected, str) or not _SHA256.fullmatch(expected)):
+            raise ValueError("unsupported immutable configuration source layer")
+        raw, _ = read_bytes(root, f"{relative_dir}/{filename}", expected=expected)
+        import tomllib
+        key = "configuration_" + filename.removesuffix(".toml")
+        try:
+            source_document = tomllib.loads(raw.decode("utf-8"))
+        except (UnicodeError, ValueError) as exc:
+            raise ValueError("invalid configuration source layer") from exc
+        provenance = document.get(key)
+        if not isinstance(provenance, Mapping) or source_document != provenance.get("document"):
+            raise ValueError("source layer differs from its recorded resolved provenance")
+    host_pins = document.get("configuration_host_pins")
+    if host_pins is not None:
+        if (not isinstance(host_pins, Mapping)
+                or not isinstance(host_pins.get("sha256"), str)
+                or not _SHA256.fullmatch(host_pins["sha256"])):
+            raise ValueError("invalid configuration host-pins provenance")
+        read_bytes(root, f"{relative_dir}/host-pins.toml", expected=host_pins["sha256"])
+
+
+def _read_resolved_snapshot(root: Path, relative_dir: str, manifest: Mapping[str, Any], *,
+                            expected_sha: str, require_resolved_ref: bool) -> dict[str, Any]:
+    resolved_ref = manifest.get("resolved")
+    if resolved_ref is not None or require_resolved_ref:
+        if (not isinstance(resolved_ref, Mapping)
+                or resolved_ref.get("path") != "resolved.json"
+                or resolved_ref.get("sha256") != expected_sha):
+            raise ValueError("invalid configuration resolved reference")
+    expected_size = resolved_ref.get("size_bytes") if isinstance(resolved_ref, Mapping) else None
+    raw, _ = read_bytes(root, f"{relative_dir}/resolved.json", expected=expected_sha,
+                        expected_size=expected_size)
+    document = _parse_json_object(raw)
+    _verify_snapshot_sources(root, relative_dir, manifest, document)
+    return document
+
+
+def admitted_run_configuration(
+    root: Path, *, require_base_schema: bool = True,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """Resolve the run's verified effective configuration snapshot from immutable control records."""
+    base_manifest, _ = read_json(root, "data/configuration/manifest.json")
+    base_sha = base_manifest.get("resolved_sha256")
+    base_schema = base_manifest.get("schema")
+    if ((require_base_schema or base_schema is not None) and base_schema != CONFIGURATION_SCHEMA
+            or not isinstance(base_sha, str) or not _SHA256.fullmatch(base_sha)):
+        raise ValueError("invalid frozen configuration manifest")
+    base_config = _read_resolved_snapshot(
+        root, "data/configuration", base_manifest, expected_sha=base_sha, require_resolved_ref=False)
+    if not _has_relative_artifact(root, "data/recovery/current.json"):
+        return base_config, base_sha, base_manifest
+    binding, _ = read_json(root, "data/recovery/current.json")
+    if binding.get("schema") != BINDING_SCHEMA:
+        raise ValueError("invalid implementation binding")
+    repair_ref = binding.get("repair")
+    if repair_ref is None:
+        return base_config, base_sha, base_manifest
+    release_ref = binding.get("release")
+    if release_ref is None:
+        raise ValueError("repair admission requires a release manifest")
+    from appsec_review.runtime.release import validate_release
+    release, _ = _reference(root, release_ref)
+    if validate_release(release)["sha256"] != binding.get("release_sha256"):
+        raise ValueError("source identity mismatch")
+    repair_doc, _ = _reference(root, repair_ref)
+    admitted_sha = repair_doc.get("resolved_config_sha256")
+    if (repair_doc.get("schema") != REPAIR_SCHEMA or repair_doc.get("admitted") is not True
+            or repair_doc.get("run_id") != root.name
+            or repair_doc.get("release_sha256") != binding.get("release_sha256")
+            or repair_doc.get("deployment") != binding.get("deployment")
+            or not isinstance(admitted_sha, str) or not _SHA256.fullmatch(admitted_sha)):
+        raise ValueError("repair publication does not match the implementation binding")
+    expected_manifest_path = ("data/configuration/manifest.json" if admitted_sha == base_sha
+                              else f"data/configuration/revisions/{admitted_sha}/manifest.json")
+    cfg_ref = repair_doc.get("configuration")
+    if cfg_ref is None and admitted_sha != base_sha:
+        raise ValueError("repair admission lacks operational configuration reference")
+    referenced_manifest: dict[str, Any] | None = None
+    if cfg_ref is not None:
+        if not isinstance(cfg_ref, dict) or cfg_ref.get("path") != expected_manifest_path:
+            raise ValueError("repair configuration reference path mismatch")
+        referenced_manifest, _ = _reference(root, cfg_ref)
+        if referenced_manifest.get("resolved_sha256") != admitted_sha:
+            raise ValueError("repair configuration reference does not match its admitted identity")
+    if admitted_sha == base_sha:
+        return base_config, base_sha, base_manifest
+    if base_schema != CONFIGURATION_SCHEMA:
+        raise ValueError("operational configuration revision requires v2 base manifest")
+    rev_dir = f"data/configuration/revisions/{admitted_sha}"
+    rev_manifest = referenced_manifest if referenced_manifest is not None else read_json(
+        root, f"{rev_dir}/manifest.json")[0]
+    if (rev_manifest.get("schema") != REVISION_SCHEMA
+            or rev_manifest.get("base_resolved_sha256") != base_sha
+            or rev_manifest.get("resolved_sha256") != admitted_sha):
+        raise ValueError("invalid operational configuration revision manifest")
+    rev_config = _read_resolved_snapshot(
+        root, rev_dir, rev_manifest, expected_sha=admitted_sha, require_resolved_ref=True)
+    if operational_changes(base_config, rev_config) != rev_manifest.get("operational_changes"):
+        raise ValueError("configuration revision deltas differ from its recorded admission")
+    return rev_config, admitted_sha, rev_manifest
 
 
 def freeze_run_graph(run_root: Path, jobs: Mapping[str, Sequence[str]], *,
@@ -125,13 +283,11 @@ def frozen_inputs(root: Path, events: Sequence[Mapping[str, Any]], *, max_rows: 
     config_sha = None
     profile = None
     try:
-        manifest, _ = read_json(root, "data/configuration/manifest.json")
-        expected = manifest.get("resolved_sha256")
-        if (manifest.get("schema") != "appsec-review/run-configuration/2"
-                or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
-            raise ValueError("invalid frozen configuration manifest")
-        config, config_sha = read_json(root, "data/configuration/resolved.json", expected=expected)
-        profile = label(manifest.get("selection", {}).get("profile"))
+        config, config_sha, manifest = admitted_run_configuration(root, require_base_schema=True)
+        selection = manifest.get("selection", {})
+        if not isinstance(selection, Mapping):
+            raise ValueError("invalid frozen configuration selection")
+        profile = label(selection.get("profile"))
     except (OSError, ValueError, TypeError, AttributeError):
         gaps.append("frozen_configuration_unavailable_or_invalid")
     enabled = []
@@ -140,7 +296,8 @@ def frozen_inputs(root: Path, events: Sequence[Mapping[str, Any]], *, max_rows: 
     def walk(value: Any, depth: int = 0) -> None:
         if not isinstance(value, dict) or depth > 20:
             return
-        if isinstance(value.get("provider"), str) and isinstance(value.get("model"), str):
+        if (isinstance(value.get("provider"), str) and isinstance(value.get("model"), str)
+                and value.get("enabled", True) is not False):
             models.add((label(value["provider"]), label(value["model"])))
         for nested in value.values():
             walk(nested, depth + 1)
