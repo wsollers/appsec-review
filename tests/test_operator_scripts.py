@@ -16,7 +16,7 @@ import pytest
 
 from tests.operator_support import (
     CODE_ID, PROJECT, REPOSITORY, WEBSERVER_ID, FakeDagster, Sandbox, container, plan_data, run, run_data, runs_data,
-    step,
+    sensors_data, start_sensor_data, step,
 )
 
 import ops  # noqa: E402  (tests.operator_support puts deploy/dagster/bin on sys.path)
@@ -2074,3 +2074,27 @@ def test_run_readiness_errors_reach_the_operator_as_exit_codes_not_tracebacks(tm
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = ops.main(["run-readiness"])
     assert code == ops.REFUSED and "desktop-linux" in err.getvalue() and "resume with --from host" in out.getvalue()
+
+
+@pytest.mark.parametrize("command", [
+    ("stack-start", "--no-probe"),
+    ("stack-restart", "--code-location-only", "--no-probe"),
+], ids=["stack-start", "stack-restart-reload"])
+def test_stack_bringup_and_reload_start_persisted_stopped_error_sensors(
+        box: Sandbox, command: tuple[str, ...]) -> None:
+    box.dagster.runs()
+    box.dagster.script("OpsSensors", sensors_data({
+        "wave1_canceled_state": "STOPPED",
+        "wave1_failure_state": "STOPPED",
+        "wave1_step_failure_state": "RUNNING",
+    }))
+    box.dagster.script(
+        "OpsStartSensor",
+        start_sensor_data("wave1_canceled_state"),
+        start_sensor_data("wave1_failure_state"),
+    )
+    result = box.run(*command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "error sensors  ok (started wave1_canceled_state, wave1_failure_state)" in result.stdout
+    started = [call["sensorSelector"]["sensorName"] for call in box.dagster.calls("OpsStartSensor")]
+    assert started == ["wave1_canceled_state", "wave1_failure_state"]
