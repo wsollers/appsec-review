@@ -680,6 +680,36 @@
           }
         }
       ]
+    },
+    "sast_alert_accounting": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "chain-records.schema.json#/$defs/artifact"
+        }
+      ]
+    },
+    "hunt_scope_accounting": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "chain-records.schema.json#/$defs/artifact"
+        }
+      ]
+    },
+    "blue_adjudication_summary": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "chain-records.schema.json#/$defs/artifact"
+        }
+      ]
     }
   }
 }

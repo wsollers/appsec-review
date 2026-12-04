@@ -41,6 +41,9 @@ from appsec_review.retrieval.core import (
 _REVIEW_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
+from appsec_review.review.adjudication import summarize_blue_adjudication
+from appsec_review.review.package_view import audit_scanner_blind_leakage
+from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
@@ -400,11 +403,25 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                              limits=_REVIEW_RETRIEVAL_LIMITS)
         collection = sorted_collection(triaged_collection(unit, scope))
         package_settings = PackageSettings.from_review_settings(settings)
+        blind_hunt = bool(settings.lanes.hunt_scanner_blind)
         with retrieval_caller(job_id=JOB_ID, caller_kind="hunt_planning", if_unset=True):
-            candidates = rank_hunt_candidates(scope, package_settings, collection, behavior_core=core)
-            admitted = {lead.observation_id for lead in admitted_leads(collection, package_settings)}
-            inputs = hunt_plan.gather_inputs(scope, collection, candidates.ranked, GraphContext(scope),
-                                             admitted_ids=admitted, rank_weights=package_settings.rank_weights)
+            candidates = rank_hunt_candidates(
+                scope, package_settings, None if blind_hunt else collection, behavior_core=core
+            )
+            admitted = (
+                set()
+                if blind_hunt
+                else {lead.observation_id for lead in admitted_leads(collection, package_settings)}
+            )
+            inputs = hunt_plan.gather_inputs(
+                scope,
+                None if blind_hunt else collection,
+                candidates.ranked,
+                GraphContext(scope),
+                admitted_ids=admitted,
+                rank_weights=package_settings.rank_weights,
+                scanner_blind=blind_hunt,
+            )
         brief = hunt_plan.build_brief(inputs, settings.hunting.brief_bounds, agents=settings.hunting.agents,
                                       max_areas=settings.hunting.max_areas,
                                       hunt_max_units=settings.lanes.hunt_max_units)
@@ -516,14 +533,23 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if lane is Lane.LEAD:
                 # Every lead lane A leaves out, with its reason, in one readable artifact (T-5029).
                 from appsec_review.review.excluded_leads import excluded_leads_document
-                result["excluded_leads"] = _write(unit, "excluded-leads.json", excluded_leads_document(
+                excluded_doc = excluded_leads_document(
                     collection, assembly, run_id=unit.job.run_id,
                     manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                     policy={"lead_admission": list(settings.lanes.lead_admission),
                             "lead_admission_basis": settings.lanes.lead_admission_basis,
                             "lead_admission_kev": settings.lanes.lead_admission_kev,
                             "exploration_enabled": settings.lanes.exploration_enabled,
-                            "exploration_reserve": settings.lanes.exploration_reserve}))
+                            "exploration_reserve": settings.lanes.exploration_reserve})
+                result["excluded_leads"] = _write(unit, "excluded-leads.json", excluded_doc)
+                manifest_doc = _read(unit.job.run_root, document["package_manifest"])
+                sast_initial_doc = build_sast_alert_accounting(
+                    manifest=manifest_doc,
+                    collection=collection,
+                    lead_packages_doc=document,
+                    excluded_leads_doc=excluded_doc,
+                )
+                result["sast_alert_accounting"] = _write(unit, "sast-alert-accounting.json", sast_initial_doc)
             return result
         return handler
 
@@ -574,9 +600,52 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps = [f"{lane.value}: {document['counts'].get('gaps', 0)} gaps"] if document["counts"].get("gaps") else []
             unit.job.events.write("INFERENCE_REVIEW_LANE_COMPLETED", lane=lane.value, **{
                 key: value for key, value in document["counts"].items()})
-            return {"artifact": _write(unit, "lane.json", document),
-                    "ledger_shard": _artifact(run_root, ledger_path), "counts": document["counts"],
-                    "gaps": gaps, "terminal_status": _status(gaps)}
+            lane_out: dict[str, Any] = {
+                "artifact": _write(unit, "lane.json", document),
+                "ledger_shard": _artifact(run_root, ledger_path),
+                "counts": document["counts"],
+                "gaps": gaps,
+                "terminal_status": _status(gaps),
+            }
+            if lane is Lane.HUNT:
+                assigned_keys = tuple(dict.fromkeys(work.unit_key for work in works))
+                incomplete_pairs: list[tuple[str, str]] = []
+                for sgap in packages_doc.get("scope_gaps", ()):
+                    if isinstance(sgap, Mapping) and sgap.get("unit_key"):
+                        incomplete_pairs.append((str(sgap["unit_key"]), str(sgap.get("reason") or "scope_gap")))
+                cov_by_unit: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+                for row in document.get("coverage", ()):
+                    if isinstance(row, Mapping) and row.get("unit_key"):
+                        cov_by_unit[str(row["unit_key"])].append(row)
+                completed_keys: list[str] = []
+                lane_failed = document.get("status") == "FAILED"
+                for ukey in assigned_keys:
+                    if lane_failed:
+                        incomplete_pairs.append((ukey, "lane_failed"))
+                        continue
+                    urows = cov_by_unit.get(ukey, [])
+                    gap_rows = [r for r in urows if r.get("status") == "gap"]
+                    if gap_rows:
+                        for gr in gap_rows:
+                            incomplete_pairs.append((ukey, str(gr.get("reason") or "cell_gap")))
+                    elif any(r.get("status") == "completed" for r in urows):
+                        completed_keys.append(ukey)
+                    else:
+                        incomplete_pairs.append((ukey, "no_completed_cells"))
+                leaked_fields: list[str] = []
+                if settings.lanes.hunt_scanner_blind:
+                    for work in works:
+                        leaked_fields.extend(audit_scanner_blind_leakage(work.document))
+                hunt_acct = hunt_plan.build_hunt_scope_accounting(
+                    scanner_blind=settings.lanes.hunt_scanner_blind,
+                    configured_unit_keys=settings.lanes.hunt_unit_keys,
+                    assigned_unit_keys=assigned_keys,
+                    completed_unit_keys=completed_keys,
+                    incomplete_units=incomplete_pairs,
+                    leaked_scanner_fields=leaked_fields,
+                )
+                lane_out["hunt_scope_accounting"] = _write(unit, "hunt-scope-accounting.json", hunt_acct.to_json())
+            return lane_out
         return handler
 
     def lane_documents(unit: UnitContext) -> list[Mapping[str, Any]]:
@@ -653,7 +722,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         warrants = lane_warrants(unit)
         document = stages.apply_policy(merged, projection, ledger_path, unit.unit_id,
                                        warrants=warrants, warrant_policy_enabled=warrants is not None)
+        blue_summary = summarize_blue_adjudication(projection, document["adjudications"])
+        blue_summary_ref = _write(unit, "blue-adjudication-summary.json", blue_summary)
         return {"artifact": _write(unit, "adjudications.json", document),
+                "blue_adjudication_summary": blue_summary_ref,
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "states": document["states"],
                 "gaps": [], "terminal_status": "SUCCEEDED"}
 
@@ -864,9 +936,28 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         triage_out = unit.output("triage.lead_severity")
         triage_doc = _read(unit.job.run_root, triage_out["artifact"])
         triage_summary = handoff_summary(triage_doc, triage_out["artifact"]) if triage_doc.get("enabled") else None
-        briefs = [entry for document in lane_documents(unit) if document.get("poc_basis")
+        lanes_docs = lane_documents(unit)
+        briefs = [entry for document in lanes_docs if document.get("poc_basis")
                   for entry in _read(unit.job.run_root, document["poc_basis"])["briefs"]]
         candidates = stages.poc_candidates(findings, briefs, settings.poc_candidates)
+        scope = _scope(unit)
+        lead_unit_out = unit.output("packages.assemble_lead_packages")
+        excluded_doc = (
+            _read(unit.job.run_root, lead_unit_out["excluded_leads"])
+            if lead_unit_out.get("excluded_leads") is not None
+            else None
+        )
+        sast_terminal_doc = build_sast_alert_accounting(
+            manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),
+            collection=triaged_collection(unit, scope),
+            lead_packages_doc=lead_packages,
+            lane_doc=lanes_docs[0],
+            projection_doc=projection.to_json(),
+            excluded_leads_doc=excluded_doc,
+        )
+        sast_terminal_ref = _write(unit, "sast-alert-accounting.json", sast_terminal_doc)
+        hunt_scope_ref = unit.output("hunt_review.teams").get("hunt_scope_accounting")
+        blue_summary_ref = unit.output("adjudicate.apply_policy").get("blue_adjudication_summary")
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,
@@ -877,12 +968,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             possible=merged_doc["possible_duplicates"], schemas=schemas,
             ship_block_policy_sha256=ship_block.policy_sha256(settings.ship_block, require_distinct),
             verification=verification, lead_severity_triage=triage_summary, poc_candidate_list=candidates,
-            attack_chain_manifest=chain_manifest)
+            attack_chain_manifest=chain_manifest,
+            sast_alert_accounting=sast_terminal_ref,
+            hunt_scope_accounting=hunt_scope_ref,
+            blue_adjudication_summary=blue_summary_ref)
         artifact = _write(unit, "inference-review-handoff.json", handoff)
         gaps = [f"status {handoff['status']}"] if handoff["status"] != "COMPLETE" else []
         if accounting.review_incomplete:
             gaps.append("review_incomplete: no consumer may present this review as complete")
-        scope = _scope(unit)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(
             handoff=artifact, ledger=ledger_out["ledger"], projection=ledger_out["projection"],

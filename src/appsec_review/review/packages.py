@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import copy
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 import hashlib
 from itertools import zip_longest
@@ -227,6 +227,8 @@ class PackageSettings:
     exploration_enabled: bool = False
     exploration_reserve: int = 1
     hunt_max_units: int = 8
+    hunt_scanner_blind: bool = False
+    hunt_unit_keys: tuple[str, ...] = ()
     hunt_menu_partition_size: int = 25
     unit_max_files: int = 200
     max_context_entries: int = 64
@@ -272,6 +274,17 @@ class PackageSettings:
                 raise ValueError(f"{name} must be a positive integer")
         if isinstance(self.hunt_max_units, bool) or not isinstance(self.hunt_max_units, int) or self.hunt_max_units < 0:
             raise ValueError("hunt_max_units must be a non-negative integer")
+        if not isinstance(self.hunt_scanner_blind, bool):
+            raise ValueError("hunt_scanner_blind must be a Boolean")
+        if isinstance(self.hunt_unit_keys, (str, bytes)) or not isinstance(self.hunt_unit_keys, Iterable):
+            raise ValueError("hunt_unit_keys must be a sequence of distinct unit keys")
+        normalized_hunt_keys = tuple(self.hunt_unit_keys)
+        for key_item in normalized_hunt_keys:
+            if not isinstance(key_item, str) or not key_item or any(ch.isspace() for ch in key_item):
+                raise ValueError("hunt_unit_keys entries must be non-empty whitespace-free strings")
+        if len(set(normalized_hunt_keys)) != len(normalized_hunt_keys):
+            raise ValueError("hunt_unit_keys must be distinct")
+        object.__setattr__(self, "hunt_unit_keys", normalized_hunt_keys)
         for name, bound in (("max_page_size", 100), ("max_pages", 100), ("max_depth", 8), ("caller_depth", 4)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= bound:
@@ -305,10 +318,14 @@ class PackageSettings:
                    admit_kev=settings.lanes.lead_admission_kev,
                    exploration_enabled=settings.lanes.exploration_enabled,
                    exploration_reserve=exploration_reserve,
-                   hunt_max_units=settings.lanes.hunt_max_units, rank_weights=settings.ranking,
+                   hunt_max_units=settings.lanes.hunt_max_units,
+                   hunt_scanner_blind=settings.lanes.hunt_scanner_blind,
+                   hunt_unit_keys=tuple(settings.lanes.hunt_unit_keys),
+                   rank_weights=settings.ranking,
                    **{item.name: getattr(bounds, item.name) for item in fields(cls)
                       if item.name not in {"admit_severities", "admission_basis", "admit_kev", "exploration_enabled",
-                                           "exploration_reserve", "hunt_max_units", "rank_weights"}})
+                                           "exploration_reserve", "hunt_max_units", "hunt_scanner_blind",
+                                           "hunt_unit_keys", "rank_weights"}})
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> "PackageSettings":
@@ -321,13 +338,24 @@ class PackageSettings:
             value["admit_severities"] = tuple(value["admit_severities"])
         if "slice_strategies" in value:
             value["slice_strategies"] = tuple(value["slice_strategies"])
+        if "hunt_unit_keys" in value:
+            if isinstance(value["hunt_unit_keys"], (str, bytes)):
+                raise ValueError("hunt_unit_keys must be a sequence of distinct unit keys")
+            value["hunt_unit_keys"] = tuple(value["hunt_unit_keys"])
         if "rank_weights" in value and not isinstance(value["rank_weights"], RankWeights):
             value["rank_weights"] = RankWeights.from_mapping(value["rank_weights"], "rank_weights")
         return cls(**value)
 
     def record(self) -> dict[str, Any]:
-        return {**asdict(self), "admit_severities": list(self.admit_severities),
-                "slice_strategies": list(self.slice_strategies)}
+        base = {key: val for key, val in asdict(self).items()
+                if key not in {"hunt_scanner_blind", "hunt_unit_keys"}}
+        base["admit_severities"] = list(self.admit_severities)
+        base["slice_strategies"] = list(self.slice_strategies)
+        if self.hunt_scanner_blind:
+            base["hunt_scanner_blind"] = True
+        if self.hunt_unit_keys:
+            base["hunt_unit_keys"] = list(self.hunt_unit_keys)
+        return base
 
 
 @dataclass(frozen=True, slots=True)
@@ -2544,7 +2572,12 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
             context[(entry.role, entry.id)] = entry
         routed_units.append(replace(unit, signals=signals,
                                     context=tuple(context[key] for key in sorted(context))))
-    return HuntCandidates(rank_units(routed_units), tuple((*operation_gaps, *model_gaps)), model_identity)
+    ranked_units = (
+        rank_units(routed_units, scanner_blind=True)
+        if settings.hunt_scanner_blind
+        else rank_units(routed_units)
+    )
+    return HuntCandidates(ranked_units, tuple((*operation_gaps, *model_gaps)), model_identity)
 
 
 def sorted_collection(collection: LeadCollection) -> LeadCollection:
@@ -2605,7 +2638,32 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
 
     candidates = rank_hunt_candidates(scope, settings, collection, behavior_core=behavior_core)
     ranked, model_identity = candidates.ranked, candidates.model_identity
-    if hunt_selection is not None:
+    effective_scanner_blind = bool(scanner_blind or settings.hunt_scanner_blind)
+    if effective_scanner_blind or settings.hunt_unit_keys:
+        from appsec_review.review import hunt_plan
+        hunted, cutoff_gaps, hunt_areas, hunt_gaps = hunt_plan.select_units(
+            ranked,
+            settings.hunt_max_units,
+            selection=hunt_selection,
+            admitted_ids=admitted_ids,
+            unit_keys=settings.hunt_unit_keys,
+            scanner_blind=effective_scanner_blind,
+        )
+        if settings.hunt_unit_keys:
+            ranked_keys = {item.unit.key for item in ranked}
+            missing_gaps = tuple(
+                ScopeGap(
+                    "lane_b_hunt",
+                    unit_key,
+                    "skipped",
+                    "unit_not_in_scope: configured hunt_unit_keys entry not in review scope",
+                )
+                for unit_key in settings.hunt_unit_keys
+                if unit_key not in ranked_keys
+            )
+            if missing_gaps:
+                cutoff_gaps = (*cutoff_gaps, *missing_gaps)
+    elif hunt_selection is not None:
         hunted, cutoff_gaps, hunt_areas, hunt_gaps = hunt_selection.select(ranked, settings.hunt_max_units)
     else:
         hunted, cutoff_gaps = select_hunts(ranked, settings.hunt_max_units)
@@ -2614,10 +2672,12 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     for item in hunted:
         packages.extend(assembler.hunts(
             item,
-            hunt_selection.campaign(item.unit, hunt_areas[item.unit.key]) if hunt_selection is not None else None,
-            scanner_blind=scanner_blind,
+            hunt_selection.campaign(item.unit, hunt_areas[item.unit.key])
+            if (hunt_selection is not None and item.unit.key in hunt_areas)
+            else None,
+            scanner_blind=effective_scanner_blind,
         ))
-    lane_b = audit_hunts(hunted, packages, scanner_blind=scanner_blind)
+    lane_b = audit_hunts(hunted, packages, scanner_blind=effective_scanner_blind)
     delivered_priority = {entry["id"] for package in packages for entry in package.resolved()["context"]}
     for row in assembler.priority_routes:
         if row["identity"] not in delivered_priority:
@@ -2651,7 +2711,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     kev_admitted = {family: sum(1 for lead in admitted if lead.family == family
                                 and lead.kev_listed is True
                                 and lead.reported_severity not in settings.admit_severities) for family in FAMILIES}
-    settings_record = {**settings.record(), "scanner_blind": True} if scanner_blind else settings.record()
+    settings_record = {**settings.record(), "scanner_blind": True} if effective_scanner_blind else settings.record()
     document: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "package_schema": PACKAGE_SCHEMA,
         "run_id": scope.run_id, "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,

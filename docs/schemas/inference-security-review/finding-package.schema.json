@@ -246,6 +246,27 @@
       "items": {
         "$ref": "chain-records.schema.json#/$defs/boundary_crossing"
       }
+    },
+    "origin_lanes": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/lane"
+      },
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "proposal_packages": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/package_id"
+      },
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true
+    },
+    "statement_disagreement": {
+      "type": "boolean"
     }
   },
   "allOf": [

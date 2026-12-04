@@ -243,8 +243,9 @@ def test_the_public_wrappers_leave_the_section_bytes_unchanged(tmp_path):
     }
     for name, (scenario, digest) in scenarios.items():
         section = triage_reduction.triage_reduction_metrics(build_run(tmp_path / name, scenario))
-        body = {key: value for key, value in section.items() if key != "sources"}
-        assert hashlib.sha256(canonical_json(body)).hexdigest() == digest, name
+        legacy_body = {key: value for key, value in section.items() if key not in ("sources", "sast_alert_summary")}
+        assert hashlib.sha256(canonical_json(legacy_body)).hexdigest() == digest, name
+        assert isinstance(section.get("sast_alert_summary"), dict), name
 
 
 # ----------------------------------------------------------------------------------------- loader

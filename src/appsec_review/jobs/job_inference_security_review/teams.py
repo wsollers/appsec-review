@@ -59,7 +59,14 @@ BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
     EntityKind.BINARY_FUNCTION, EntityKind.BINARY_CALL_SITE, EntityKind.BINARY_IMPORT, EntityKind.BINARY_STRING))
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.adjudication import adjudicate
-from appsec_review.review.capability import EXPAND_TOOL, IN_PROCESS_TOOLS, CellCapability
+from appsec_review.review.capability import (
+    EXPAND_TOOL,
+    IN_PROCESS_TOOLS,
+    SCANNER_BLIND_FORBIDDEN_INDEXES,
+    SCANNER_BLIND_FORBIDDEN_TOOLS,
+    TOOL_OBSERVATION_PREFIX,
+    CellCapability,
+)
 from appsec_review.review.cells import (
     DEFAULT_MAX_WINDOW_LINES,
     MAX_REQUESTS_PER_TURN,
@@ -104,7 +111,12 @@ from appsec_review.review.models import (
     JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane, Predicate, RelationKind, Role, make_gap,
 )
 from appsec_review.review.obligations import required_predicates_for
-from appsec_review.review.package_view import PackageView, ViewLimits, build_view
+from appsec_review.review.package_view import (
+    PackageView,
+    ViewLimits,
+    audit_scanner_blind_leakage,
+    build_view,
+)
 from appsec_review.review import red_discovery
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
 from appsec_review.review.teams import FairShareScheduler, QueuedPackage, ReviewTeamSemaphore, TeamUnavailable
@@ -281,10 +293,23 @@ class ReviewContext:
 
     def package_view(self, work: PackageWork) -> PackageView:
         """The labelled, budgeted model-facing view of a package (built once per package; ``package-view/6``)."""
+        blind = bool(work.lane is Lane.HUNT and self.settings.lanes.hunt_scanner_blind)
         with self._lock:
             cached = self._views.get(work.package_id)
         if cached is None:
-            cached = build_view(work.document, self.core, ViewLimits.from_settings(self.settings.packages))
+            cached = build_view(
+                work.document,
+                self.core,
+                ViewLimits.from_settings(self.settings.packages),
+                scanner_blind=blind,
+            )
+            if blind:
+                leaks = audit_scanner_blind_leakage(work.document, dict(cached.document))
+                if leaks:
+                    raise IntegrityError(
+                        f"scanner_blind_leakage: hunt package {work.package_id} leaked scanner fields: "
+                        f"{', '.join(leaks[:5])}"
+                    )
             with self._lock:
                 cached = self._views.setdefault(work.package_id, cached)
         return cached
@@ -609,8 +634,18 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         expand = lambda compact, labels: expand_verifier(  # noqa: E731
             compact, labels, claim_id=claim.claim_id, schema_errors=schema_errors)
     profile = ctx.profile(role)
-    indexes = tuple(name for name in ctx.index_names if name in INDEX_NAMES)
+    blind = bool(work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
+    indexes = tuple(
+        name for name in ctx.index_names
+        if name in INDEX_NAMES and (not blind or name not in SCANNER_BLIND_FORBIDDEN_INDEXES)
+    )
     candidates, tools, population = ctx.review_grant(role, indexes, expand=True)
+    if blind:
+        tools = tuple(item for item in tools if item not in SCANNER_BLIND_FORBIDDEN_TOOLS)
+    granted_entities = tuple(
+        item for item in (*work.entities, *extra_entities)
+        if not blind or not str(item).startswith(TOOL_OBSERVATION_PREFIX)
+    )
     capability = CellCapability.issue(
         run_id=ctx.run_id, manifest_sha256=ctx.core.manifest_sha256, package_id=work.package_id,
         package_sha256=work.sha256, role=role, round=work.round_index, tools=tools,
@@ -619,12 +654,13 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
                           if role in {Role.BLUE_TEAM_REFUTER, Role.INDEPENDENT_VERIFIER, Role.ADJUDICATION_JUDGE}
                           or (work.lane == Lane.LEAD and role in RED_ROLES)
                           else None),
-        entities=(*work.entities, *extra_entities),
+        entities=granted_entities,
         # Configured binaries are review inputs as a whole, so their decompiled entities are granted by kind.
         entity_prefixes=BINARY_ENTITY_PREFIXES if BINARY_INDEX in indexes else (),
         graph_scopes=tuple((work.document.get("retrieval") or {}).get("graph_scopes", ())),
         max_queries=profile.max_queries, max_turns=profile.max_turns,
-        page_size=min(100, ctx.max_page_size), max_depth=min(8, ctx.max_depth), max_result_bytes=MAX_RESULT_BYTES)
+        page_size=min(100, ctx.max_page_size), max_depth=min(8, ctx.max_depth),
+        max_result_bytes=MAX_RESULT_BYTES, scanner_blind=blind)
     stack = str(routing["stack"])
     guidance = ctx.bundle(role=role, persona=persona, stack=stack, task=task, lane=work.lane,
                           capability=capability, population=population)
@@ -639,7 +675,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
                                           "active_claim_limit": work.active_claim_limit},
                                        **({"fulfilled_evidence": work.fulfilled_evidence}
                                           if work.fulfilled_evidence else {})}),
-        evidence_set=tuple(sorted({*work.entities, *extra_entities})),
+        evidence_set=tuple(sorted(set(granted_entities))),
         guidance_bundle_sha256=guidance["bundle"]["sha256"], guidance_text=guidance["text"],
         provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
         max_input_tokens=profile.max_input_tokens,
@@ -1413,7 +1449,12 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
     reviews: list[tuple[dict[str, Any], _Cell, _Cell, _Cell]] = []
     for group in admitted:
         claim: Claim = group["claim"]
-        claim_view, added = ctx.package_view(work).with_extra(claim.affected_entities)
+        extra_affected = (
+            tuple(e for e in claim.affected_entities if not str(e).startswith(TOOL_OBSERVATION_PREFIX))
+            if work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind
+            else claim.affected_entities
+        )
+        claim_view, added = ctx.package_view(work).with_extra(extra_affected)
         document = _routed(claim_view, routing, group["persona"])
         blue_input = {"claim": _claim_view(claim, statement=True, labels=added, names=ctx.entity_name),
                       "package": document}
@@ -1509,7 +1550,12 @@ def _plan_judges(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, An
                 "selected": False,
                 "reason": "red_not_affirmed" if not red_affirms(red) else "no_disagreement"}
             continue
-        claim_view, added = ctx.package_view(work).with_extra(claim.affected_entities)
+        extra_affected = (
+            tuple(e for e in claim.affected_entities if not str(e).startswith(TOOL_OBSERVATION_PREFIX))
+            if work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind
+            else claim.affected_entities
+        )
+        claim_view, added = ctx.package_view(work).with_extra(extra_affected)
         actors = (*group["cells"], *blues)
         markers = _blindness_markers(ctx, actors, profile)
         entries = []
