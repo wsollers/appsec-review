@@ -1,21 +1,15 @@
-"""Offline validation of accepted-shard FTS5 content with the pinned ``tool-sqlite-fts`` image.
-
-The in-process :class:`~appsec_review.retrieval.index.IndexBuilder` remains the only producer of
-accepted retrieval shards; MCP reads nothing else. This worker exports the already-sanitized
-``search_fts`` documents of shards this job published as bounded JSONL, rebuilds them with the
-pinned image (network-less, read-only root), verifies the image's FTS5 capability and pinned image
-ID, and cross-checks record count, input hash and deterministic probe terms against the in-process
-shards. The image-built database is retained only as an ``artifact_only`` validation receipt.
-"""
-
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack
 import hashlib
+import heapq
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
+import tempfile
 from typing import Any
 
 from appsec_review.indexing.store import open_shard, shard_key
@@ -27,6 +21,8 @@ EXECUTABLE = "/opt/tool/bin/sqlite-fts"
 DOCUMENT_SCHEMA = "appsec-review/sqlite-fts-documents/1"
 RECEIPT_SCHEMA = "appsec-review/sqlite-fts-validation/1"
 MODES = ("disabled", "optional", "required")
+DEFAULT_EXPORT_BATCH_SIZE = 1_000
+_WRITE_FLUSH_BYTES = 65_536
 _TERM = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
 _SENSITIVE_VALUE = re.compile(r"(?i)\b(?:password|passwd|token|secret|api[_-]?key|credential)\s*[:=]\s*\S+")
 
@@ -35,51 +31,165 @@ class FtsValidationError(RuntimeError):
     """The image-built FTS disagrees with the accepted in-process shards in ``required`` mode."""
 
 
-def export_documents(run_root: Path, shards: Sequence[Mapping[str, Any]], destination: Path, *,
-                     max_records: int, max_input_bytes: int, max_text_bytes: int) -> dict[str, Any]:
+def _iter_ordered_shard_rows(
+    database: sqlite3.Connection, batch_size: int
+) -> Iterator[tuple[str, int, str, str, str]]:
+    cursor = database.execute("SELECT identity, name, path, text FROM search_fts ORDER BY identity")
+    seq = 0
+    while True:
+        chunk = cursor.fetchmany(batch_size)
+        if not chunk:
+            break
+        for row in chunk:
+            yield (str(row[0]), seq, str(row[1]), str(row[2] or ""), str(row[3]))
+            seq += 1
+
+
+def _collect_probe_terms(seen: list[str], name: str, text: str, count: int = 5) -> None:
+    if len(seen) >= count:
+        return
+    for term in _TERM.findall(name + " " + text):
+        lowered = term.lower()
+        if lowered not in seen:
+            seen.append(lowered)
+            if len(seen) >= count:
+                return
+
+
+def export_documents(
+    run_root: Path,
+    shards: Iterable[Mapping[str, Any]],
+    destination: Path,
+    *,
+    max_records: int,
+    max_input_bytes: int,
+    max_text_bytes: int,
+    batch_size: int = DEFAULT_EXPORT_BATCH_SIZE,
+) -> dict[str, Any]:
     """Write sanitized, bounded FTS documents in identity order; refuse instead of truncating."""
-    rows: dict[str, tuple[str, str, str]] = {}
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("FTS export batch size must be a positive integer")
+    if max_input_bytes < 0:
+        return {"status": "skipped", "reason": f"document stream exceeds the {max_input_bytes}-byte bound"}
+
     input_bytes = 0
-    for shard in shards:
-        with open_shard(run_root, shard) as database:
-            for row in database.execute("SELECT identity, name, path, text FROM search_fts"):
-                identity = str(row[0])
-                value = (str(row[1]), str(row[2] or ""), str(row[3]))
-                if _SENSITIVE_VALUE.search(value[0]) or _SENSITIVE_VALUE.search(value[2]):
-                    return {"status": "skipped", "reason": "accepted FTS text contains a sensitive key/value "
-                            "pattern; image export refused"}
-                if len(value[2].encode("utf-8")) > max_text_bytes:
+    record_count = 0
+    digest = hashlib.sha256()
+    probe_terms: list[str] = []
+    prev_identity: str | None = None
+    prev_value: tuple[str, str, str] | None = None
+    buffer = bytearray()
+    created_dirs: list[Path] = []
+    temp_fd: int | None = None
+    temp_path: Path | None = None
+
+    def _ensure_temp_file() -> int:
+        nonlocal temp_fd, temp_path
+        if temp_fd is not None:
+            return temp_fd
+        missing: list[Path] = []
+        cur_dir = destination.parent
+        while not cur_dir.exists():
+            missing.append(cur_dir)
+            cur_dir = cur_dir.parent
+        for folder in reversed(missing):
+            folder.mkdir(exist_ok=True)
+            created_dirs.append(folder)
+        fd, raw_tmp = tempfile.mkstemp(prefix=".fts-export-", dir=destination.parent)
+        temp_fd = fd
+        temp_path = Path(raw_tmp)
+        return fd
+
+    def _cleanup_aborted() -> None:
+        nonlocal temp_fd, temp_path
+        if temp_fd is not None:
+            try:
+                os.close(temp_fd)
+            except OSError:
+                pass
+            temp_fd = None
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+            temp_path = None
+        for folder in reversed(created_dirs):
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+
+    try:
+        with ExitStack() as stack:
+            streams: list[Iterator[tuple[int, str, int, str, str, str]]] = []
+            for shard_index, shard in enumerate(shards):
+                database = stack.enter_context(open_shard(run_root, shard))
+                streams.append(
+                    (shard_index, ident, seq, name, path, text)
+                    for ident, seq, name, path, text in _iter_ordered_shard_rows(database, batch_size)
+                )
+            merged = heapq.merge(*streams, key=lambda item: (item[1], item[0], item[2]))
+            for _shard_idx, identity, _seq, name, path, text in merged:
+                if _SENSITIVE_VALUE.search(name) or _SENSITIVE_VALUE.search(text):
+                    _cleanup_aborted()
+                    return {
+                        "status": "skipped",
+                        "reason": "accepted FTS text contains a sensitive key/value pattern; image export refused",
+                    }
+                if len(text.encode("utf-8")) > max_text_bytes:
+                    _cleanup_aborted()
                     return {"status": "skipped", "reason": f"document {identity} exceeds the text byte bound"}
-                previous = rows.get(identity)
-                if previous is not None:
-                    if previous != value:
+                value = (name, path, text)
+                if prev_identity == identity:
+                    if value != prev_value:
+                        _cleanup_aborted()
                         return {"status": "skipped", "reason": f"conflicting accepted FTS identity {identity}"}
                     continue
-                if len(rows) >= max_records:
+                logical = PurePosixPath(path) if path else None
+                if logical is not None and (logical.is_absolute() or ".." in logical.parts or "\\" in path):
+                    _cleanup_aborted()
+                    return {"status": "skipped", "reason": f"document {identity} has a non-logical path"}
+                if record_count >= max_records:
+                    _cleanup_aborted()
                     return {"status": "skipped", "reason": f"documents exceed the {max_records}-record bound"}
-                encoded = json.dumps({"identity": identity, "name": value[0][:4096],
-                                      "path": value[1][:4096], "text": value[2]},
-                                     sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n"
+                encoded = (
+                    json.dumps(
+                        {"identity": identity, "name": name[:4096], "path": path[:4096], "text": text},
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    + b"\n"
+                )
                 input_bytes += len(encoded)
                 if input_bytes > max_input_bytes:
+                    _cleanup_aborted()
                     return {"status": "skipped", "reason": f"document stream exceeds the {max_input_bytes}-byte bound"}
-                rows[identity] = value
-    lines: list[bytes] = []
-    for identity in sorted(rows):
-        name, path, text = rows[identity]
-        logical = PurePosixPath(path) if path else None
-        if logical is not None and (logical.is_absolute() or ".." in logical.parts or "\\" in path):
-            return {"status": "skipped", "reason": f"document {identity} has a non-logical path"}
-        lines.append(json.dumps({"identity": identity, "name": name[:4096], "path": path[:4096], "text": text},
-                                sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n")
-    data = b"".join(lines)
-    if len(data) > max_input_bytes:
-        return {"status": "skipped", "reason": f"document stream exceeds the {max_input_bytes}-byte bound"}
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(data)
-    return {"status": "exported", "record_count": len(lines), "input_sha256": hashlib.sha256(data).hexdigest(),
-            "terms": _probe_terms(rows)}
+                prev_identity = identity
+                prev_value = value
+                record_count += 1
+                digest.update(encoded)
+                _collect_probe_terms(probe_terms, name, text)
+                buffer.extend(encoded)
+                if len(buffer) >= _WRITE_FLUSH_BYTES:
+                    os.write(_ensure_temp_file(), buffer)
+                    buffer.clear()
 
+        fd = _ensure_temp_file()
+        if buffer:
+            os.write(fd, buffer)
+            buffer.clear()
+        os.close(fd)
+        temp_fd = None
+        assert temp_path is not None
+        os.replace(temp_path, destination)
+        temp_path = None
+        return {
+            "status": "exported",
+            "record_count": record_count,
+            "input_sha256": digest.hexdigest(),
+            "terms": probe_terms,
+        }
+    except BaseException:
+        _cleanup_aborted()
+        raise
 
 def _probe_terms(rows: Mapping[str, tuple[str, str, str]], count: int = 5) -> list[str]:
     seen: list[str] = []

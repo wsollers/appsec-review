@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -277,30 +278,65 @@ def index_fingerprint(
     })).hexdigest()
 
 
+DEFAULT_WRITE_BATCH_SIZE = 1_000
+
+
+def _entity_equality_digest(record: EntityRecord, raw_payload: Mapping[str, Any]) -> str:
+    loc_data: Mapping[str, Any] | None = None
+    if record.location is not None:
+        loc = record.location
+        loc_data = {
+            "target_snapshot": loc.target_snapshot, "path": loc.path, "file_sha256": loc.file_sha256,
+            "start_byte": loc.start_byte, "end_byte": loc.end_byte,
+            "start_line": loc.start_line, "end_line": loc.end_line,
+            "start_column": loc.start_column, "end_column": loc.end_column,
+            "producer_location": dict(loc.producer_location), "mapping_method": loc.mapping_method,
+            "confidence": loc.confidence, "ambiguous": loc.ambiguous, "schema": loc.schema,
+        }
+    return hashlib.sha256(canonical_json({
+        "identity": record.identity.value, "identity_kind": record.identity.kind.value,
+        "identity_schema": record.identity.schema, "native_id": record.native_id,
+        "name": record.name, "text": record.text, "payload": dict(raw_payload), "location": loc_data,
+    })).hexdigest()
+
+
 class IndexBuilder:
     """Build one deterministic read-only shard and atomically place it in the run."""
 
     def __init__(self, path: Path, *, name: str, fingerprint: str, target_snapshot: str,
-                 shard_id: str = "default"):
+                 shard_id: str = "default", batch_size: int = DEFAULT_WRITE_BATCH_SIZE):
         if name not in INDEX_NAMES:
             raise ValueError(f"unknown physical index name: {name}")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("index batch size must be a positive integer")
         self.path = Path(path)
         self.name = name
         self.fingerprint = fingerprint
         self.target_snapshot = target_snapshot
         self.shard_id = shard_id
+        self.batch_size = batch_size
         self.entities: list[EntityRecord] = []
         self.relations: list[RelationRecord] = []
+        self._entity_streams: list[Iterable[EntityRecord]] = []
+        self._relation_streams: list[Iterable[RelationRecord]] = []
         self.coverage: list[tuple[str, str, str | None]] = []
         # Set by build(): identical records a producer emitted more than once, and the entities written.
         self.collapsed_identical_records = 0
         self.entity_count = 0
+        self.max_live_entity_batch = 0
+        self.max_live_relation_batch = 0
 
     def add_entity(self, value: EntityRecord) -> None:
         self.entities.append(value)
 
+    def add_entities(self, values: Iterable[EntityRecord]) -> None:
+        self._entity_streams.append(values)
+
     def add_relation(self, value: RelationRecord) -> None:
         self.relations.append(value)
+
+    def add_relations(self, values: Iterable[RelationRecord]) -> None:
+        self._relation_streams.append(values)
 
     def add_coverage(self, area: str, status: str, gap: str | None = None) -> None:
         if status not in {"complete", "partial", "unavailable", "stale"}:
@@ -350,17 +386,31 @@ class IndexBuilder:
         owner = current()
         if owner is not None:
             safe_path(owner.run_root, self.path.relative_to(owner.run_root).as_posix())
-        with operation_phase("index.prepare"):
-            entities = self._unique_entities()
-            relations, merged_relations = self._unique_relations()
+        self.max_live_entity_batch = 0
+        self.max_live_relation_batch = 0
+        has_streams = bool(self._entity_streams or self._relation_streams)
+        entities: list[EntityRecord] = []
+        relations: list[RelationRecord] = []
+        merged_relations = 0
+        if not has_streams:
+            with operation_phase("index.prepare"):
+                entities = self._unique_entities()
+                relations, merged_relations = self._unique_relations()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         custody = owner is not None and self.path.is_relative_to(owner.run_root / "data" / "indices")
         with TemporaryDirectory(prefix=".building-", dir=self.path.parent) as directory:
             temporary = Path(directory) / "shard.sqlite"
-            self._write_database(temporary, entities, relations, merged_relations)
+            if has_streams:
+                entities_written, relations_written = self._write_streaming_database(
+                    Path(directory) / "stage.sqlite", temporary
+                )
+            else:
+                self._write_database(temporary, entities, relations, merged_relations)
+                entities_written = len(entities)
+                relations_written = len(relations)
             count_work("shards_built")
-            count_work("entities_written", len(entities))
-            count_work("relations_written", len(relations))
+            count_work("entities_written", entities_written)
+            count_work("relations_written", relations_written)
             if custody:
                 # Same private mode as the copying content-store path it replaces.
                 os.chmod(temporary, 0o600)
@@ -449,9 +499,11 @@ class IndexBuilder:
     def _write_database(self, temporary: Path, entities: list[EntityRecord],
                         relations: list[RelationRecord], merged_relations: int) -> None:
         # The private file is unpublished until build() fsyncs and hashes it, so it needs no
-        # rollback journal, per-statement sync or VACUUM. Rows are inserted in sorted order and
-        # secondary indexes are created after the bulk inserts, so equal inputs give equal bytes.
+        # rollback journal, per-statement sync or VACUUM. Rows are inserted in sorted order in
+        # bounded batches and secondary indexes are created after the bulk inserts, so equal inputs
+        # give equal bytes without holding multiple full-shard tuple buffers simultaneously.
         from appsec_review.observability.spans import operation_phase
+        step = self.batch_size
         writing = operation_phase("index.sqlite_write").__enter__()
         database = sqlite3.connect(temporary)
         try:
@@ -472,35 +524,62 @@ class IndexBuilder:
                 "relation_duplicates_merged": str(merged_relations),
             }
             database.executemany("INSERT INTO metadata VALUES (?, ?)", sorted(metadata.items()))
-            entity_rows, location_rows, search_rows = [], [], []
+            for offset in range(0, len(entities), step):
+                chunk = entities[offset:offset + step]
+                self.max_live_entity_batch = max(self.max_live_entity_batch, len(chunk))
+                database.executemany(
+                    "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)",
+                    [(
+                        record.identity.value, record.identity.kind.value,
+                        record.native_id[:4096], record.name[:4096], record.text[:131072],
+                        json.dumps(sanitize_producer_data(record.payload), sort_keys=True),
+                    ) for record in chunk],
+                )
+            loc_batch: list[tuple[Any, ...]] = []
             for record in entities:
-                identity = record.identity.value
-                entity_rows.append((
-                    identity, record.identity.kind.value, record.native_id[:4096], record.name[:4096],
-                    record.text[:131072], json.dumps(sanitize_producer_data(record.payload), sort_keys=True),
+                if record.location is None:
+                    continue
+                loc = record.location
+                loc_batch.append((
+                    loc.location_id, record.identity.value, loc.target_snapshot, loc.path,
+                    loc.file_sha256, loc.start_byte, loc.end_byte,
+                    loc.start_line, loc.end_line, loc.start_column, loc.end_column,
+                    json.dumps(sanitize_producer_data(loc.producer_location), sort_keys=True),
+                    loc.mapping_method, loc.confidence, int(loc.ambiguous),
                 ))
-                location_path = ""
-                if record.location is not None:
-                    location = record.location
-                    location_path = location.path
-                    location_rows.append((
-                        location.location_id, identity, location.target_snapshot, location.path,
-                        location.file_sha256, location.start_byte, location.end_byte,
-                        location.start_line, location.end_line, location.start_column, location.end_column,
-                        json.dumps(sanitize_producer_data(location.producer_location), sort_keys=True),
-                        location.mapping_method, location.confidence, int(location.ambiguous),
-                    ))
-                search_rows.append((identity, record.name, location_path, record.text))
-            database.executemany("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)", entity_rows)
-            database.executemany(
-                "INSERT INTO locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", location_rows)
-            database.executemany("INSERT INTO search_fts(identity, name, path, text) VALUES (?, ?, ?, ?)",
-                                 search_rows)
-            database.executemany("INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [(
-                relation.relation_id, relation.kind.value, relation.source_id, relation.target_id,
-                int(relation.exact), relation.confidence, relation.ambiguity,
-                json.dumps(sanitize_producer_data(relation.payload or {}), sort_keys=True),
-            ) for relation in relations])
+                if len(loc_batch) >= step:
+                    database.executemany(
+                        "INSERT INTO locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        loc_batch,
+                    )
+                    loc_batch.clear()
+            if loc_batch:
+                database.executemany(
+                    "INSERT INTO locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    loc_batch,
+                )
+                loc_batch.clear()
+            for offset in range(0, len(entities), step):
+                chunk = entities[offset:offset + step]
+                database.executemany(
+                    "INSERT INTO search_fts(identity, name, path, text) VALUES (?, ?, ?, ?)",
+                    [(
+                        record.identity.value, record.name,
+                        record.location.path if record.location is not None else "",
+                        record.text,
+                    ) for record in chunk],
+                )
+            for offset in range(0, len(relations), step):
+                rel_chunk = relations[offset:offset + step]
+                self.max_live_relation_batch = max(self.max_live_relation_batch, len(rel_chunk))
+                database.executemany(
+                    "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(
+                        rel.relation_id, rel.kind.value, rel.source_id, rel.target_id,
+                        int(rel.exact), rel.confidence, rel.ambiguity,
+                        json.dumps(sanitize_producer_data(rel.payload or {}), sort_keys=True),
+                    ) for rel in rel_chunk],
+                )
             database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
             if self.name == "debug_symbols":
                 from appsec_review.retrieval.debug_symbol_index import build_lookup
@@ -514,6 +593,294 @@ class IndexBuilder:
             writing.__exit__(None, None, None)
             database.close()
 
+    def _write_streaming_database(self, stage_path: Path, temporary: Path) -> tuple[int, int]:
+        from appsec_review.observability.spans import operation_phase
+        from appsec_review.retrieval.model import LogicalIdentity
+
+        step = self.batch_size
+        keep_raw_payload = self.name == "debug_symbols"
+        entity_streams: list[Iterable[EntityRecord]] = []
+        if self.entities:
+            entity_streams.append(tuple(self.entities))
+        entity_streams.extend(self._entity_streams)
+        self._entity_streams.clear()
+
+        relation_streams: list[Iterable[RelationRecord]] = []
+        if self.relations:
+            relation_streams.append(tuple(self.relations))
+        relation_streams.extend(self._relation_streams)
+        self._relation_streams.clear()
+
+        entity_kind_counts: Counter[str] = Counter()
+        relation_kind_counts: Counter[str] = Counter()
+        collapsed = 0
+        entity_total = 0
+        merged_relations = 0
+        relation_total = 0
+
+        stage = sqlite3.connect(stage_path)
+        try:
+            stage.isolation_level = None
+            for pragma in ("PRAGMA page_size=4096", "PRAGMA journal_mode=OFF", "PRAGMA synchronous=OFF",
+                           "PRAGMA locking_mode=EXCLUSIVE"):
+                stage.execute(pragma)
+            with operation_phase("index.prepare"):
+                stage.execute("""CREATE TABLE staged_entities(
+                    identity TEXT PRIMARY KEY, kind TEXT NOT NULL, native_id TEXT NOT NULL,
+                    name TEXT NOT NULL, text TEXT NOT NULL, payload_json TEXT NOT NULL,
+                    raw_payload_json TEXT, location_path TEXT NOT NULL, record_digest TEXT NOT NULL
+                ) WITHOUT ROWID""")
+                stage.execute("""CREATE TABLE staged_locations(
+                    location_id TEXT NOT NULL, entity_id TEXT PRIMARY KEY,
+                    target_snapshot TEXT NOT NULL, path TEXT NOT NULL, file_sha256 TEXT NOT NULL,
+                    start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL,
+                    start_line INTEGER NOT NULL, end_line INTEGER NOT NULL,
+                    start_column INTEGER NOT NULL, end_column INTEGER NOT NULL,
+                    producer_location_json TEXT NOT NULL, mapping_method TEXT NOT NULL,
+                    confidence REAL NOT NULL, ambiguous INTEGER NOT NULL
+                ) WITHOUT ROWID""")
+                stage.execute("""CREATE TABLE staged_relations(
+                    relation_id TEXT PRIMARY KEY, kind TEXT NOT NULL, source_id TEXT NOT NULL,
+                    target_id TEXT NOT NULL, exact INTEGER NOT NULL, confidence REAL NOT NULL,
+                    ambiguity TEXT, payload_json TEXT NOT NULL
+                ) WITHOUT ROWID""")
+
+                for stream in entity_streams:
+                    iterator = iter(stream)
+                    while True:
+                        batch = list(islice(iterator, step))
+                        if not batch:
+                            break
+                        self.max_live_entity_batch = max(self.max_live_entity_batch, len(batch))
+                        batch_by_id: dict[str, tuple[tuple[Any, ...], tuple[Any, ...] | None, str]] = {}
+                        for record in batch:
+                            identity = record.identity.value
+                            raw_payload = dict(record.payload)
+                            eq_digest = _entity_equality_digest(record, raw_payload)
+                            prev = batch_by_id.get(identity)
+                            if prev is not None:
+                                if prev[2] != eq_digest:
+                                    raise ValueError(
+                                        f"index shard {self.name}/{self.shard_id} has conflicting entities "
+                                        f"for identity {identity}"
+                                    )
+                                collapsed += 1
+                                continue
+                            payload_json = json.dumps(sanitize_producer_data(raw_payload), sort_keys=True)
+                            raw_json = json.dumps(raw_payload, sort_keys=True) if keep_raw_payload else None
+                            loc_path = ""
+                            loc_row: tuple[Any, ...] | None = None
+                            if record.location is not None:
+                                loc = record.location
+                                loc_path = loc.path
+                                loc_row = (
+                                    loc.location_id, identity, loc.target_snapshot, loc.path,
+                                    loc.file_sha256, loc.start_byte, loc.end_byte,
+                                    loc.start_line, loc.end_line, loc.start_column, loc.end_column,
+                                    json.dumps(sanitize_producer_data(loc.producer_location), sort_keys=True),
+                                    loc.mapping_method, loc.confidence, int(loc.ambiguous),
+                                )
+                            ent_row = (
+                                identity, record.identity.kind.value, record.native_id[:4096],
+                                record.name, record.text, payload_json, raw_json, loc_path, eq_digest,
+                            )
+                            batch_by_id[identity] = (ent_row, loc_row, eq_digest)
+
+                        keys = list(batch_by_id)
+                        ph = ",".join("?" for _ in keys)
+                        existing = dict(stage.execute(
+                            f"SELECT identity, record_digest FROM staged_entities WHERE identity IN ({ph})",
+                            keys,
+                        ).fetchall())
+                        new_entities: list[tuple[Any, ...]] = []
+                        new_locations: list[tuple[Any, ...]] = []
+                        for identity, (ent_row, loc_row, eq_digest) in batch_by_id.items():
+                            prev_digest = existing.get(identity)
+                            if prev_digest is not None:
+                                if prev_digest != eq_digest:
+                                    raise ValueError(
+                                        f"index shard {self.name}/{self.shard_id} has conflicting entities "
+                                        f"for identity {identity}"
+                                    )
+                                collapsed += 1
+                                continue
+                            new_entities.append(ent_row)
+                            entity_kind_counts[ent_row[1]] += 1
+                            entity_total += 1
+                            if loc_row is not None:
+                                new_locations.append(loc_row)
+                        if new_entities:
+                            stage.execute("SAVEPOINT stage_ent")
+                            stage.executemany(
+                                "INSERT INTO staged_entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                new_entities,
+                            )
+                            if new_locations:
+                                stage.executemany(
+                                    "INSERT INTO staged_locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    new_locations,
+                                )
+                            stage.execute("RELEASE SAVEPOINT stage_ent")
+
+                for stream in relation_streams:
+                    iterator = iter(stream)
+                    while True:
+                        rel_batch = list(islice(iterator, step))
+                        if not rel_batch:
+                            break
+                        self.max_live_relation_batch = max(self.max_live_relation_batch, len(rel_batch))
+                        rel_by_id: dict[str, tuple[Any, ...]] = {}
+                        for rel in rel_batch:
+                            rid = rel.relation_id
+                            p_json = json.dumps(sanitize_producer_data(rel.payload or {}), sort_keys=True)
+                            row = (
+                                rid, rel.kind.value, rel.source_id, rel.target_id,
+                                int(rel.exact), rel.confidence, rel.ambiguity, p_json,
+                            )
+                            prev_r = rel_by_id.get(rid)
+                            if prev_r is not None:
+                                merged_relations += 1
+                                if (row[5], row[7]) > (prev_r[5], prev_r[7]):
+                                    rel_by_id[rid] = row
+                            else:
+                                rel_by_id[rid] = row
+                        rkeys = list(rel_by_id)
+                        rph = ",".join("?" for _ in rkeys)
+                        existing_rels = {
+                            r[0]: (r[1], r[2], r[3])
+                            for r in stage.execute(
+                                f"SELECT relation_id, kind, confidence, payload_json "
+                                f"FROM staged_relations WHERE relation_id IN ({rph})",
+                                rkeys,
+                            ).fetchall()
+                        }
+                        upserts: list[tuple[Any, ...]] = []
+                        for rid, row in rel_by_id.items():
+                            prev_rel = existing_rels.get(rid)
+                            if prev_rel is not None:
+                                merged_relations += 1
+                                if (row[5], row[7]) > (prev_rel[1], prev_rel[2]):
+                                    upserts.append(row)
+                            else:
+                                relation_kind_counts[row[1]] += 1
+                                relation_total += 1
+                                upserts.append(row)
+                        if upserts:
+                            stage.execute("SAVEPOINT stage_rel")
+                            stage.executemany(
+                                "INSERT OR REPLACE INTO staged_relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                upserts,
+                            )
+                            stage.execute("RELEASE SAVEPOINT stage_rel")
+
+                self.collapsed_identical_records = collapsed
+                self.entity_count = entity_total
+
+            writing = operation_phase("index.sqlite_write").__enter__()
+            database = sqlite3.connect(temporary)
+            try:
+                database.isolation_level = None
+                for pragma in ("PRAGMA page_size=4096", "PRAGMA journal_mode=OFF", "PRAGMA synchronous=OFF",
+                               "PRAGMA locking_mode=EXCLUSIVE"):
+                    database.execute(pragma)
+                database.execute("BEGIN")
+                for statement in _SHARD_TABLES:
+                    database.execute(statement)
+                metadata = {
+                    "schema": INDEX_SCHEMA, "name": self.name, "fingerprint": self.fingerprint,
+                    "target_snapshot": self.target_snapshot, "shard_id": self.shard_id,
+                    "entity_kind_counts": json.dumps(dict(sorted(entity_kind_counts.items()))),
+                    "relation_kind_counts": json.dumps(dict(sorted(relation_kind_counts.items()))),
+                    "relation_duplicates_merged": str(merged_relations),
+                }
+                database.executemany("INSERT INTO metadata VALUES (?, ?)", sorted(metadata.items()))
+
+                cur = stage.execute(
+                    "SELECT identity, kind, native_id, name, text, payload_json "
+                    "FROM staged_entities ORDER BY identity"
+                )
+                while True:
+                    rows = cur.fetchmany(step)
+                    if not rows:
+                        break
+                    database.executemany(
+                        "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)",
+                        [(r[0], r[1], r[2], r[3][:4096], r[4][:131072], r[5]) for r in rows],
+                    )
+
+                cur = stage.execute(
+                    "SELECT location_id, entity_id, target_snapshot, path, file_sha256, "
+                    "start_byte, end_byte, start_line, end_line, start_column, end_column, "
+                    "producer_location_json, mapping_method, confidence, ambiguous "
+                    "FROM staged_locations ORDER BY entity_id"
+                )
+                while True:
+                    rows = cur.fetchmany(step)
+                    if not rows:
+                        break
+                    database.executemany(
+                        "INSERT INTO locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        rows,
+                    )
+
+                cur = stage.execute(
+                    "SELECT identity, name, location_path, text FROM staged_entities ORDER BY identity"
+                )
+                while True:
+                    rows = cur.fetchmany(step)
+                    if not rows:
+                        break
+                    database.executemany(
+                        "INSERT INTO search_fts(identity, name, path, text) VALUES (?, ?, ?, ?)",
+                        rows,
+                    )
+
+                cur = stage.execute(
+                    "SELECT relation_id, kind, source_id, target_id, exact, confidence, "
+                    "ambiguity, payload_json FROM staged_relations ORDER BY relation_id"
+                )
+                while True:
+                    rows = cur.fetchmany(step)
+                    if not rows:
+                        break
+                    database.executemany(
+                        "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        rows,
+                    )
+
+                database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
+                if self.name == "debug_symbols":
+                    from appsec_review.retrieval.debug_symbol_index import build_lookup
+
+                    def _iter_debug_entities() -> Iterable[EntityRecord]:
+                        dcur = stage.execute(
+                            "SELECT identity, native_id, name, text, raw_payload_json "
+                            "FROM staged_entities ORDER BY identity"
+                        )
+                        while True:
+                            drows = dcur.fetchmany(step)
+                            if not drows:
+                                break
+                            for ident, nid, nm, txt, raw_p in drows:
+                                yield EntityRecord(
+                                    identity=LogicalIdentity.parse(ident),
+                                    native_id=nid, name=nm, text=txt,
+                                    payload=json.loads(raw_p or "{}"),
+                                )
+
+                    build_lookup(database, _iter_debug_entities())
+                for statement in _SHARD_INDEXES:
+                    database.execute(statement)
+                if self.name == "analysis":
+                    database.execute(_SYNTAX_LOOKUP)
+                database.execute("COMMIT")
+            finally:
+                writing.__exit__(None, None, None)
+                database.close()
+        finally:
+            stage.close()
+            stage_path.unlink(missing_ok=True)
+        return entity_total, relation_total
 
 _SHARD_TABLES = (
     "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
