@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from collections.abc import Mapping as _MappingBase
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,6 +41,52 @@ from appsec_review.storage import canonical_json
 
 
 _PREPARED_VALIDATION: ContextVar[ValidationContext | None] = ContextVar("prepared_validation", default=None)
+
+
+class _LazyUnitOutputs(_MappingBase[str, Mapping[str, Any]]):
+    """Lazily decode SHA-256-verified predecessor unit results on first read."""
+
+    __slots__ = ("_run_root", "_entries", "_decoded")
+
+    def __init__(self, run_root: Path, entries: Mapping[str, tuple[Path, str]]) -> None:
+        self._run_root = run_root
+        self._entries: dict[str, tuple[Path, str]] = dict(entries)
+        self._decoded: dict[str, Mapping[str, Any]] = {}
+
+    def __getitem__(self, key: str) -> Mapping[str, Any]:
+        if key not in self._entries:
+            raise KeyError(key)
+        cached = self._decoded.get(key)
+        if cached is not None:
+            return cached
+        result_path, expected_sha256 = self._entries[key]
+        verified_path = safe_path(self._run_root, result_path.relative_to(self._run_root).as_posix())
+        if not verified_path.is_file():
+            raise ValueError(f"completed unit result changed: {key}")
+        raw = verified_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise ValueError(f"completed unit result changed: {key}")
+        decoded = json.loads(raw.decode("utf-8"))
+        self._decoded[key] = decoded
+        return decoded
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key not in self._entries:
+            return default
+        return self[key]
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._entries
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._entries)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __repr__(self) -> str:
+        return f"_LazyUnitOutputs(keys={tuple(self._entries)!r})"
+
 
 
 @contextmanager
@@ -757,7 +806,7 @@ class JobRunner:
             if dependency_unit is None:
                 raise ValueError(f"unit declares an unknown dependency: {dependency}")
             stack.extend(dependency_unit.dependencies)
-        outputs: dict[str, Mapping[str, Any]] = {}
+        verified_outputs: dict[str, tuple[Path, str]] = {}
         for dependency_unit in job.units:
             dependency = dependency_unit.unit_id
             if dependency not in required_outputs:
@@ -765,18 +814,22 @@ class JobRunner:
             dependency_step, dependency_task = dependency.split(".")
             root = context.attempt_root / "steps" / dependency_step / "tasks" / dependency_task
             root = safe_path(context.run_root, root.relative_to(context.run_root).as_posix())
-            safe_path(context.run_root, (root / "status.json").relative_to(context.run_root).as_posix())
-            safe_path(context.run_root, (root / "result.json").relative_to(context.run_root).as_posix())
-            if not (root / "status.json").is_file():
+            status_file = safe_path(context.run_root, (root / "status.json").relative_to(context.run_root).as_posix())
+            result_file = safe_path(context.run_root, (root / "result.json").relative_to(context.run_root).as_posix())
+            if not status_file.is_file():
                 raise ValueError(f"dependency receipt is unavailable: {dependency}")
-            receipt = json.loads((root / "status.json").read_text(encoding="utf-8"))
-            result_file = root / "result.json"
+            receipt = json.loads(status_file.read_text(encoding="utf-8"))
             if receipt.get("status") != "SUCCEEDED":
                 raise ValueError(f"dependency receipt is unavailable: {dependency}")
-            if not result_file.is_file() or receipt.get("result_sha256") != file_sha256(result_file):
+            expected_sha256 = receipt.get("result_sha256")
+            if (
+                not isinstance(expected_sha256, str)
+                or not result_file.is_file()
+                or expected_sha256 != file_sha256(result_file)
+            ):
                 raise ValueError(f"completed unit result changed: {dependency}")
-            outputs[dependency] = json.loads(result_file.read_text(encoding="utf-8"))
-        missing = sorted(required_outputs - set(outputs))
+            verified_outputs[dependency] = (result_file, expected_sha256)
+        missing = sorted(required_outputs - set(verified_outputs))
         if missing:
             raise ValueError(f"dependency results are unavailable: {missing}")
         unit_root.mkdir(parents=True, exist_ok=True)
@@ -789,7 +842,14 @@ class JobRunner:
                    "dagster_node": dict(context.orchestration).get("node", unit_id)}
         atomic_json(status_path, running)
         context.events.write("TASK_STARTED", unit_id=unit_id)
-        unit_context = UnitContext(context, unit_id, step_id, task_id, unit_root, MappingProxyType(outputs))
+        unit_context = UnitContext(
+            context,
+            unit_id,
+            step_id,
+            task_id,
+            unit_root,
+            MappingProxyType(_LazyUnitOutputs(context.run_root, verified_outputs)),
+        )
         input_reads = None
         try:
             from appsec_review.runtime.consume import upstream_scope
@@ -1081,10 +1141,14 @@ class JobRunner:
                 if not status_path.is_file() or not result_path.is_file():
                     raise ValueError(f"unit has no terminal receipt: {unit.unit_id}")
                 receipt = json.loads(status_path.read_text(encoding="utf-8"))
-                if receipt.get("status") != "SUCCEEDED" or receipt.get("result_sha256") != file_sha256(result_path):
+                expected_sha256 = receipt.get("result_sha256")
+                if receipt.get("status") != "SUCCEEDED" or not isinstance(expected_sha256, str):
+                    raise ValueError(f"unit result integrity failed: {unit.unit_id}")
+                raw_result = result_path.read_bytes()
+                if hashlib.sha256(raw_result).hexdigest() != expected_sha256:
                     raise ValueError(f"unit result integrity failed: {unit.unit_id}")
                 receipts[unit.unit_id] = receipt
-                outputs[unit.unit_id] = json.loads(result_path.read_text(encoding="utf-8"))
+                outputs[unit.unit_id] = json.loads(raw_result.decode("utf-8"))
             result = UnitExecutor.summarize(job.units, receipts, outputs)
             from appsec_review.runtime.inputs import attempt_input_scope
             with publication_scope(context), attempt_input_scope(context):

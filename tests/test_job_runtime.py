@@ -575,3 +575,179 @@ def test_begin_attempt_shares_validation_scope_across_input_preparation(
     assert validation_mod.current_validation(run_root) is None
     outcome_two = complete(runner, consumer_two, claim_two)
     assert outcome_two["status"]["status"] == "SUCCEEDED"
+
+
+def test_persisted_unit_verifies_all_predecessors_without_decoding_unused_ancestors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import appsec_review.runtime.runner as runner_mod
+
+    runner = JobRunner(load_config(write_config(tmp_path)))
+
+    def run_u1(_unit):
+        return {
+            "terminal_status": "SUCCEEDED",
+            "marker": "U1_ANCESTOR_PAYLOAD",
+            "blob": "x" * 65536,
+        }
+
+    def run_u2(unit):
+        u1 = unit.output("s1.u1")
+        return {
+            "terminal_status": "SUCCEEDED",
+            "marker": "U2_INTERMEDIATE_PAYLOAD",
+            "u1_len": len(u1["blob"]),
+            "pad": "y" * 16384,
+        }
+
+    def run_u3(unit):
+        u2 = unit.output("s2.u2")
+        return {
+            "terminal_status": "SUCCEEDED",
+            "marker": "U3_DIRECT_PAYLOAD",
+            "summary": u2["u1_len"] + 1,
+        }
+
+    def run_side(_unit):
+        return {"terminal_status": "SUCCEEDED", "side": 99}
+
+    def run_u4(unit):
+        assert list(unit.outputs) == ["s1.u1", "s2.u2", "s3.u3"]
+        assert len(unit.outputs) == 3
+        assert "s1.u1" in unit.outputs
+        assert "s2.u2" in unit.outputs
+        assert "s3.u3" in unit.outputs
+        assert "side.other" not in unit.outputs
+        assert unit.outputs.get("side.other") is None
+        with pytest.raises(KeyError, match=r"unit output is unavailable: side\.other"):
+            unit.output("side.other")
+        with pytest.raises(KeyError, match=r"unit output is unavailable: missing\.none"):
+            unit.output("missing.none")
+        u3 = unit.output("s3.u3")
+        assert unit.output("s3.u3") == u3
+        return {"terminal_status": "SUCCEEDED", "final": u3["summary"]}
+
+    units = (
+        Unit("s1.u1", run_u1),
+        Unit("s2.u2", run_u2, dependencies=("s1.u1",)),
+        Unit("s3.u3", run_u3, dependencies=("s2.u2",)),
+        Unit("side.other", run_side),
+        Unit("s4.u4", run_u4, dependencies=("s3.u3",)),
+    )
+    job = Job("job_fixture", "fixture", UnitExecutor(units).execute, units=units)
+    claim = runner.begin_attempt(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    attempt_root = runner._context_from_claim(job, claim).attempt_root
+
+    for uid in ("s1.u1", "s2.u2", "s3.u3", "side.other"):
+        runner.execute_or_reuse_unit(job, claim, uid)
+
+    u1_result = (attempt_root / "steps/s1/tasks/u1/result.json").resolve()
+    u2_result = (attempt_root / "steps/s2/tasks/u2/result.json").resolve()
+    u3_result = (attempt_root / "steps/s3/tasks/u3/result.json").resolve()
+    u3_size = len(u3_result.read_bytes())
+
+    hashed_paths: list[Path] = []
+    real_file_sha256 = runner_mod.file_sha256
+
+    def counting_sha256(candidate: Path) -> str:
+        resolved = Path(candidate).resolve()
+        hashed_paths.append(resolved)
+        return real_file_sha256(candidate)
+
+    decoded_bytes = {
+        "U1_ANCESTOR_PAYLOAD": 0,
+        "U2_INTERMEDIATE_PAYLOAD": 0,
+        "U3_DIRECT_PAYLOAD": 0,
+    }
+    decode_calls = {key: 0 for key in decoded_bytes}
+    real_loads = json.loads
+
+    def counting_loads(payload, *args, **kwargs):
+        raw = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
+        text = payload if isinstance(payload, str) else raw.decode("utf-8", errors="ignore")
+        for marker in decoded_bytes:
+            if marker in text:
+                decoded_bytes[marker] += len(raw)
+                decode_calls[marker] += 1
+        return real_loads(payload, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_mod, "file_sha256", counting_sha256)
+        patch.setattr(json, "loads", counting_loads)
+        u4_out = runner.execute_or_reuse_unit(job, claim, "s4.u4")
+
+    assert u4_out == {"terminal_status": "SUCCEEDED", "final": 65537}
+    assert u1_result in hashed_paths
+    assert u2_result in hashed_paths
+    assert u3_result in hashed_paths
+    assert decoded_bytes["U1_ANCESTOR_PAYLOAD"] == 0
+    assert decoded_bytes["U2_INTERMEDIATE_PAYLOAD"] == 0
+    assert decode_calls["U3_DIRECT_PAYLOAD"] == 1
+    assert decoded_bytes["U3_DIRECT_PAYLOAD"] == u3_size
+
+    finalized = runner.finalize_attempt(job, claim)
+    assert finalized["status"]["status"] == "SUCCEEDED"
+    assert finalized["handoff"]["status"] == "ACCEPTED"
+    assert finalized["result"]["outputs"]["s4.u4"] == {"terminal_status": "SUCCEEDED", "final": 65537}
+    assert finalized["result"]["outputs"]["s1.u1"]["marker"] == "U1_ANCESTOR_PAYLOAD"
+
+
+@pytest.mark.parametrize(
+    ("damage", "expected_error"),
+    (
+        ("corrupt_result_same_size", r"completed unit result changed: s1\.u1"),
+        ("missing_result", r"completed unit result changed: s1\.u1"),
+        ("corrupt_receipt_status", r"dependency receipt is unavailable: s1\.u1"),
+        ("missing_receipt", r"dependency receipt is unavailable: s1\.u1"),
+    ),
+)
+def test_persisted_unit_fails_closed_when_unused_ancestor_is_tampered(
+    tmp_path: Path, damage: str, expected_error: str,
+) -> None:
+    runner = JobRunner(load_config(write_config(tmp_path)))
+    u4_invoked = False
+
+    def run_u4(unit):
+        nonlocal u4_invoked
+        u4_invoked = True
+        return {"terminal_status": "SUCCEEDED", "v": unit.output("s3.u3")["v"]}
+
+    units = (
+        Unit("s1.u1", lambda _u: {"terminal_status": "SUCCEEDED", "payload": "A" * 4096}),
+        Unit("s2.u2", lambda u: {"terminal_status": "SUCCEEDED", "n": len(u.output("s1.u1")["payload"])}, ("s1.u1",)),
+        Unit("s3.u3", lambda u: {"terminal_status": "SUCCEEDED", "v": u.output("s2.u2")["n"]}, ("s2.u2",)),
+        Unit("s4.u4", run_u4, ("s3.u3",)),
+    )
+    job = Job("job_fixture", "fixture", UnitExecutor(units).execute, units=units)
+    claim = runner.begin_attempt(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    attempt_root = runner._context_from_claim(job, claim).attempt_root
+    for uid in ("s1.u1", "s2.u2", "s3.u3"):
+        runner.execute_or_reuse_unit(job, claim, uid)
+
+    u1_dir = attempt_root / "steps/s1/tasks/u1"
+    u1_result = u1_dir / "result.json"
+    u1_status = u1_dir / "status.json"
+    if damage == "corrupt_result_same_size":
+        original = bytearray(u1_result.read_bytes())
+        idx = original.index(b"AAAA")
+        original[idx] = ord("B")
+        u1_result.write_bytes(bytes(original))
+    elif damage == "missing_result":
+        u1_result.unlink()
+    elif damage == "corrupt_receipt_status":
+        doc = json.loads(u1_status.read_text(encoding="utf-8"))
+        doc["status"] = "FAILED"
+        u1_status.write_text(json.dumps(doc), encoding="utf-8")
+    elif damage == "missing_receipt":
+        u1_status.unlink()
+
+    with pytest.raises(ValueError, match=expected_error):
+        runner.execute_or_reuse_unit(job, claim, "s4.u4")
+    assert not u4_invoked
+
+    # Cross-attempt isolation: a fresh attempt in the same run executes cleanly.
+    claim_two = runner.begin_attempt(job, run_id=claim["run_id"], now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    for uid in ("s1.u1", "s2.u2", "s3.u3", "s4.u4"):
+        runner.execute_or_reuse_unit(job, claim_two, uid)
+    assert u4_invoked
+    assert runner.finalize_attempt(job, claim_two)["status"]["status"] == "SUCCEEDED"

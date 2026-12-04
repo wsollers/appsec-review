@@ -420,3 +420,325 @@ def test_code_location_compose_memory_limit_is_8g() -> None:
     code_location = compose["services"]["code-location"]
     assert code_location["mem_limit"] == "8g"
     assert code_location["memswap_limit"] == "8g"
+
+
+def _write_diamond_config(root: Path, run_root: Path, job_ids: tuple[str, ...]) -> None:
+    from appsec_review.config import load_config
+    from appsec_review.runtime.runner import JobRunner
+    from tests.capture_fakes import build_capture_toml
+
+    sections = ['[runtime]\nruns_dir = "runs"\ndata_dir = "data"']
+    for job_id in (*job_ids, TREE_SITTER):
+        sections.append(f'[jobs.{job_id}]\nname = "{job_id}"\nworkers = 1')
+    sections.append(build_capture_toml())
+    cfg = root / "appsec-review.toml"
+    cfg.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
+    JobRunner(load_config(cfg))._bind_configuration(run_root)
+
+
+def test_manifestless_handoff_diamond_hashes_and_decodes_each_ancestor_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import appsec_review.retrieval.core as core_mod
+    from appsec_review.retrieval.core import materialize_attempt_input_manifest
+
+    depth = 5
+    diamond_jobs = (
+        "job_leaf",
+        "job_mid_0",
+        *(f"job_left_{lvl}" for lvl in range(1, depth + 1)),
+        *(f"job_right_{lvl}" for lvl in range(1, depth + 1)),
+    )
+    root = tmp_path / "runs" / "2026-12-02-0004"
+    _write_diamond_config(tmp_path, root, diamond_jobs)
+    target = tmp_path / "target"
+    target.mkdir()
+
+    with publication_scope_for_owner(_owner(root)):
+        leaf_shard = _build_analysis_shard(root, "diamond-leaf", [_symbol("leaf-0")], [])
+
+    leaf_manifest = root / "data/indices/manifests/diamond-leaf.json"
+    write_manifest(
+        leaf_manifest,
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        indexes=[leaf_shard],
+    )
+    leaf_manifest_sha = file_sha256(leaf_manifest)
+    leaf_manifest_rel = leaf_manifest.relative_to(root).as_posix()
+
+    handoff_paths: dict[str, Path] = {}
+    handoff_shas: dict[str, str] = {}
+
+    def publish_handoff(job_id: str, upstream: dict[str, str], *, with_manifest: bool = False) -> str:
+        path = root / "data/jobs" / job_id / "attempts/attempt_0001/handoff.json"
+        output: dict[str, object] = {
+            "terminal_status": "SUCCEEDED",
+            "notes": f"{job_id}:" + ("p" * 2048),
+        }
+        artifacts: list[dict[str, str]] = []
+        if with_manifest:
+            artifacts = [
+                {"path": leaf_shard.relative_path, "sha256": leaf_shard.sha256},
+                {"path": leaf_manifest_rel, "sha256": leaf_manifest_sha},
+            ]
+            output["index_manifest"] = {"path": leaf_manifest_rel, "sha256": leaf_manifest_sha}
+        write_fixture_handoff(
+            root,
+            path,
+            {
+                "job_id": job_id,
+                "artifacts": artifacts,
+                "outputs": {"test.publish": output},
+                "upstream_handoff_sha256": upstream,
+            },
+            target_snapshot=SNAPSHOT,
+        )
+        digest = file_sha256(path)
+        handoff_paths[job_id] = path.resolve()
+        handoff_shas[job_id] = digest
+        return digest
+
+    publish_handoff("job_leaf", {}, with_manifest=True)
+    publish_handoff("job_mid_0", {"job_leaf": handoff_shas["job_leaf"]})
+    for lvl in range(1, depth + 1):
+        upstream = (
+            {"job_mid_0": handoff_shas["job_mid_0"]}
+            if lvl == 1
+            else {
+                f"job_left_{lvl - 1}": handoff_shas[f"job_left_{lvl - 1}"],
+                f"job_right_{lvl - 1}": handoff_shas[f"job_right_{lvl - 1}"],
+            }
+        )
+        publish_handoff(f"job_left_{lvl}", upstream)
+        publish_handoff(f"job_right_{lvl}", upstream)
+
+    expected_handoff_set = set(handoff_paths.values())
+    expected_total_handoff_bytes = sum(path.stat().st_size for path in expected_handoff_set)
+    leaf_manifest_resolved = leaf_manifest.resolve()
+
+    handoff_hash_counts: dict[Path, int] = {}
+    handoff_bytes_hashed = 0
+    real_sha256 = core_mod.file_sha256
+
+    def counting_sha256(candidate: Path) -> str:
+        nonlocal handoff_bytes_hashed
+        resolved = Path(candidate).resolve()
+        if resolved in expected_handoff_set:
+            handoff_hash_counts[resolved] = handoff_hash_counts.get(resolved, 0) + 1
+            handoff_bytes_hashed += resolved.stat().st_size
+        return real_sha256(candidate)
+
+    handoff_decode_counts: dict[str, int] = {}
+    handoff_bytes_decoded = 0
+    manifest_root_decodes = 0
+    real_loads = core_mod.json.loads
+
+    def counting_loads(payload, *args, **kwargs):
+        nonlocal handoff_bytes_decoded, manifest_root_decodes
+        raw = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
+        doc = real_loads(payload, *args, **kwargs)
+        if isinstance(doc, dict) and doc.get("schema") == "appsec-review/job-handoff/2":
+            jid = str(doc.get("job_id"))
+            if jid in handoff_paths:
+                handoff_decode_counts[jid] = handoff_decode_counts.get(jid, 0) + 1
+                handoff_bytes_decoded += len(raw)
+        elif isinstance(doc, dict) and doc.get("schema") == "appsec-review/index-manifest/1":
+            manifest_root_decodes += 1
+        return doc
+
+    attempt_root = root / "data/jobs/job_consumer/attempts/attempt_0001"
+    with monkeypatch.context() as patch:
+        patch.setattr(core_mod, "file_sha256", counting_sha256)
+        patch.setattr(core_mod.json, "loads", counting_loads)
+        resolved_path, resolved_sha = materialize_attempt_input_manifest(
+            run_root=root,
+            attempt_root=attempt_root,
+            run_id=root.name,
+            target_snapshot=SNAPSHOT,
+            target_root=target,
+            upstream_handoffs={
+                f"job_left_{depth}": handoff_shas[f"job_left_{depth}"],
+                f"job_right_{depth}": handoff_shas[f"job_right_{depth}"],
+            },
+        )
+
+    assert resolved_path == leaf_manifest_resolved
+    assert resolved_sha == leaf_manifest_sha
+    assert set(handoff_hash_counts) == expected_handoff_set
+    assert all(count == 1 for count in handoff_hash_counts.values())
+    assert handoff_bytes_hashed == expected_total_handoff_bytes
+    assert set(handoff_decode_counts) == set(handoff_paths)
+    assert all(count == 1 for count in handoff_decode_counts.values())
+    assert handoff_bytes_decoded == expected_total_handoff_bytes
+    assert manifest_root_decodes == 2
+
+
+def test_manifestless_handoff_traversal_detects_cycles_and_isolates_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import appsec_review.retrieval.core as core_mod
+    from appsec_review.retrieval.core import (
+        RetrievalIntegrityError,
+        _handoff_manifest_roots,
+        materialize_attempt_input_manifest,
+    )
+
+    jobs = (
+        "job_leaf_one",
+        "job_leaf_two",
+        "job_mid",
+        "job_clean",
+        "job_corrupt",
+        "job_cycle_a",
+        "job_cycle_b",
+    )
+    root = tmp_path / "runs" / "2026-12-02-0004"
+    _write_diamond_config(tmp_path, root, jobs)
+    target = tmp_path / "target"
+    target.mkdir()
+
+    with publication_scope_for_owner(_owner(root)):
+        shard_one = _build_analysis_shard(root, "leaf-one", [_symbol("s-1")], [])
+        shard_two = _build_analysis_shard(root, "leaf-two", [_symbol("s-2")], [])
+
+    manifest_one = root / "data/indices/manifests/one.json"
+    write_manifest(manifest_one, run_id=root.name, target_snapshot=SNAPSHOT, target_root=target, indexes=[shard_one])
+    sha_manifest_one = file_sha256(manifest_one)
+    rel_one = manifest_one.relative_to(root).as_posix()
+
+    manifest_two = root / "data/indices/manifests/two.json"
+    write_manifest(manifest_two, run_id=root.name, target_snapshot=SNAPSHOT, target_root=target, indexes=[shard_two])
+    sha_manifest_two = file_sha256(manifest_two)
+    rel_two = manifest_two.relative_to(root).as_posix()
+
+    leaf_one_path = root / "data/jobs/job_leaf_one/attempts/attempt_0001/handoff.json"
+    write_fixture_handoff(
+        root,
+        leaf_one_path,
+        {
+            "job_id": "job_leaf_one",
+            "artifacts": [
+                {"path": shard_one.relative_path, "sha256": shard_one.sha256},
+                {"path": rel_one, "sha256": sha_manifest_one},
+            ],
+            "outputs": {"test.publish": {"terminal_status": "SUCCEEDED", "index_manifest": {"path": rel_one, "sha256": sha_manifest_one}}},
+        },
+        target_snapshot=SNAPSHOT,
+    )
+    sha_leaf_one = file_sha256(leaf_one_path)
+
+    leaf_two_path = root / "data/jobs/job_leaf_two/attempts/attempt_0001/handoff.json"
+    write_fixture_handoff(
+        root,
+        leaf_two_path,
+        {
+            "job_id": "job_leaf_two",
+            "artifacts": [
+                {"path": shard_two.relative_path, "sha256": shard_two.sha256},
+                {"path": rel_two, "sha256": sha_manifest_two},
+            ],
+            "outputs": {"test.publish": {"terminal_status": "SUCCEEDED", "index_manifest": {"path": rel_two, "sha256": sha_manifest_two}}},
+        },
+        target_snapshot=SNAPSHOT,
+    )
+    sha_leaf_two = file_sha256(leaf_two_path)
+
+    mid_a1 = root / "data/jobs/job_mid/attempts/attempt_0001/handoff.json"
+    write_fixture_handoff(
+        root,
+        mid_a1,
+        {"job_id": "job_mid", "attempt_id": "attempt_0001", "outputs": {"test.publish": {"terminal_status": "SUCCEEDED"}}, "upstream_handoff_sha256": {"job_leaf_one": sha_leaf_one}},
+        target_snapshot=SNAPSHOT,
+    )
+    sha_mid_a1 = file_sha256(mid_a1)
+
+    mid_a2 = root / "data/jobs/job_mid/attempts/attempt_0002/handoff.json"
+    write_fixture_handoff(
+        root,
+        mid_a2,
+        {"job_id": "job_mid", "attempt_id": "attempt_0002", "outputs": {"test.publish": {"terminal_status": "SUCCEEDED"}}, "upstream_handoff_sha256": {"job_leaf_two": sha_leaf_two}},
+        target_snapshot=SNAPSHOT,
+    )
+    sha_mid_a2 = file_sha256(mid_a2)
+
+    # Cross-attempt isolation: attempt 1 and attempt 2 of job_mid resolve distinct manifests.
+    assert materialize_attempt_input_manifest(
+        run_root=root,
+        attempt_root=root / "data/jobs/job_consumer/attempts/attempt_0001",
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        upstream_handoffs={"job_mid": sha_mid_a1},
+    ) == (manifest_one.resolve(), sha_manifest_one)
+    assert materialize_attempt_input_manifest(
+        run_root=root,
+        attempt_root=root / "data/jobs/job_consumer/attempts/attempt_0002",
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        upstream_handoffs={"job_mid": sha_mid_a2},
+    ) == (manifest_two.resolve(), sha_manifest_two)
+
+    # Missing handoff and tampered handoff bytes fail closed on subsequent traversals.
+    with pytest.raises(RetrievalIntegrityError, match="expected exactly one accepted handoff for job_missing"):
+        _handoff_manifest_roots(root, {"job_missing": "0" * 64})
+
+    corrupt_path = root / "data/jobs/job_corrupt/attempts/attempt_0001/handoff.json"
+    corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_path.write_text("{not-valid-json", encoding="utf-8")
+    corrupt_sha = file_sha256(corrupt_path)
+    with pytest.raises(RetrievalIntegrityError, match="invalid accepted handoff for job_corrupt"):
+        _handoff_manifest_roots(root, {"job_corrupt": corrupt_sha})
+
+    original_mid_bytes = mid_a1.read_bytes()
+    mid_a1.write_bytes(original_mid_bytes + b" ")
+    with pytest.raises(RetrievalIntegrityError, match="expected exactly one accepted handoff for job_mid"):
+        _handoff_manifest_roots(root, {"job_mid": sha_mid_a1})
+    mid_a1.write_bytes(original_mid_bytes)
+
+    # Cycle detection: both direct cycle and a cycle reached alongside an already-resolved branch.
+    clean_path = root / "data/jobs/job_clean/attempts/attempt_0001/handoff.json"
+    write_fixture_handoff(
+        root,
+        clean_path,
+        {"job_id": "job_clean", "outputs": {"test.publish": {"terminal_status": "SUCCEEDED"}}, "upstream_handoff_sha256": {"job_mid": sha_mid_a1}},
+        target_snapshot=SNAPSHOT,
+    )
+    sha_clean = file_sha256(clean_path)
+
+    stub_sha_a = "a" * 64
+    stub_sha_b = "b" * 64
+    cycle_a_path = root / "data/jobs/job_cycle_a/attempts/attempt_0001/handoff.json"
+    cycle_b_path = root / "data/jobs/job_cycle_b/attempts/attempt_0001/handoff.json"
+    write_fixture_handoff(
+        root,
+        cycle_a_path,
+        {
+            "job_id": "job_cycle_a",
+            "outputs": {"test.publish": {"terminal_status": "SUCCEEDED"}},
+            "upstream_handoff_sha256": {"job_clean": sha_clean, "job_cycle_b": stub_sha_b},
+        },
+        target_snapshot=SNAPSHOT,
+    )
+    write_fixture_handoff(
+        root,
+        cycle_b_path,
+        {
+            "job_id": "job_cycle_b",
+            "outputs": {"test.publish": {"terminal_status": "SUCCEEDED"}},
+            "upstream_handoff_sha256": {"job_cycle_a": stub_sha_a},
+        },
+        target_snapshot=SNAPSHOT,
+    )
+
+    real_sha = core_mod.file_sha256
+    stub_map = {cycle_a_path.resolve(): stub_sha_a, cycle_b_path.resolve(): stub_sha_b}
+    with monkeypatch.context() as patch:
+        patch.setattr(core_mod, "file_sha256", lambda p: stub_map.get(Path(p).resolve()) or real_sha(p))
+        with pytest.raises(RetrievalIntegrityError, match="accepted handoff dependency cycle"):
+            _handoff_manifest_roots(root, {"job_cycle_a": stub_sha_a})
+        with pytest.raises(RetrievalIntegrityError, match="accepted handoff dependency cycle"):
+            _handoff_manifest_roots(root, {"job_clean": sha_clean, "job_cycle_a": stub_sha_a})
