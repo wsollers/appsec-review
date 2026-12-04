@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from appsec_review.owasp_workbench.crosswalk import FORWARD_ID_PATTERN, REVERSE_ID_PATTERN
+
 JOB = {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$"}
 ATTEMPT = {"type": "string", "pattern": "^attempt_[0-9]{4,10}$"}
 HASH = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
@@ -12,14 +14,25 @@ PAGE = {
 
 
 def _tool(name: str, description: str, properties: dict[str, Any],
-          required: tuple[str, ...] = ()) -> dict[str, Any]:
+          required: tuple[str, ...] = (), **constraints: Any) -> dict[str, Any]:
     return {"name": name, "description": description,
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
             "inputSchema": {"type": "object", "additionalProperties": False,
-                            "properties": properties, "required": list(required)}}
+                            "properties": properties, "required": list(required), **constraints}}
 
 
 OPERATOR_TOOLS = (
+    _tool("lookup_control_crosswalk",
+          "Look up a pinned ASVS crosswalk by control (forward) or failure-mode, CWE, CAPEC or "
+          "ATT&CK ID (reverse). Reference context only; not target evidence or a mitigation verdict.",
+          {"direction": {"type": "string", "enum": ["forward", "reverse"]},
+           "identifier": {"type": "string", "minLength": 1, "maxLength": 128},
+           "offset": {"type": "integer", "minimum": 0, "maximum": 100000, "default": 0},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10}},
+          ("direction", "identifier"),
+          **{"if": {"properties": {"direction": {"const": "forward"}}},
+             "then": {"properties": {"identifier": {"pattern": rf"^{FORWARD_ID_PATTERN}(?![\s\S])"}}},
+             "else": {"properties": {"identifier": {"pattern": rf"^{REVERSE_ID_PATTERN}(?![\s\S])"}}}}),
     _tool("inspect_run", "Inspect the explicitly selected application run, not a Dagster dispatch.", {}),
     _tool("list_jobs", "Page job identities in this run; existence does not imply acceptance.", PAGE),
     _tool("list_attempts", "Page attempts of one exact job, without choosing the latest.",

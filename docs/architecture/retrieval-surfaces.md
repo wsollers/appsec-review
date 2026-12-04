@@ -46,7 +46,9 @@ accepted index shards (read-only, hash-verified)
 - **Operator queries are not review capabilities.** The external stdio service additionally reads
   bounded run/job/attempt metadata, structural log pages and exact recorded recovery plans. Its
   optional fixed Dagster query requires a trusted startup endpoint and checks the dispatch UUID's
-  application tag. It never mutates a run, executes a plan, or exposes raw streams. These schemas
+  application tag. `lookup_control_crosswalk` reads the pinned ASVS reference release independently
+  of the selected run; it supplies reference context, not a finding or mitigation verdict.
+  The service never mutates a run, executes a plan, or exposes raw streams. These schemas
   live in `mcp/operator_schema.py`, not worker tool catalogs. See
   [`retrieval-mcp.md`](../operations/retrieval-mcp.md) for explicit client registration and limits.
 - **`query_owasp_workbench` is MCP-only.** It reads a separate store, so it is not grantable to a

@@ -23,6 +23,7 @@ from appsec_review.mcp.operator_schema import OPERATOR_TOOLS
 from appsec_review.mcp.schema import TOOLS
 from appsec_review.observability import PipelineLog
 from appsec_review.observability.events import MAX_RECORD_BYTES
+from appsec_review.owasp_workbench.crosswalk import lookup_crosswalk
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
 from appsec_review.storage.shared import safe_path
@@ -414,6 +415,10 @@ class OperatorMcpAdapter:
             raise ValueError("unknown tool or invalid arguments")
         if not validator.is_valid(arguments):
             raise ValueError("arguments do not match the tool schema")
+        if name == "lookup_control_crosswalk":
+            # JSON Schema integers include integral JSON numbers such as 1.0.
+            return lookup_crosswalk(arguments["identifier"], direction=arguments["direction"],
+                                    offset=int(arguments.get("offset", 0)), limit=int(arguments.get("limit", 10)))
         self._root()
         if name in {tool["name"] for tool in OPERATOR_TOOLS}:
             return getattr(self, name)(**arguments)
