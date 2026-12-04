@@ -21,6 +21,7 @@ from appsec_review.jobs.job_code_graph_index import (
 from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
     RESOLUTION_TIERS,
     SUPPORTED_LANGUAGES,
+    _canonical_json_sha256,
     publish_alternate_cpg,
     _extract_tree_sitter_files,
     build_run_alternate_cpg,
@@ -981,3 +982,317 @@ def test_sqlite_publication_and_retrieval_queries_cpg_slice_and_call_paths(tmp_p
     unavail = query_call_paths(empty_core)
     assert unavail["results"] == []
     assert any("alternate-cpg shard is unavailable" in g for g in unavail["coverage_gaps"])
+
+
+def test_streaming_canonical_json_sha256_matches_canonical_json_bytes() -> None:
+    import hashlib
+    from appsec_review.retrieval.model import canonical_json
+
+    samples: list[Any] = [
+        {},
+        [],
+        {"z": 1, "a": [True, False, None, 0, -42, 3.14159, "héllo 🌍 世界 \n\t\"\\"]},
+        {
+            "nested": {
+                "b": [{"k2": "v2", "k1": "v1"}, ()],
+                "a": {"unicode_key_é": "カフェ", "empty": {}, "nums": [10**20, -0.0, 1e-9]},
+            }
+        },
+    ]
+    for sample in samples:
+        expected = hashlib.sha256(canonical_json(sample)).hexdigest()
+        assert _canonical_json_sha256(sample) == expected
+
+
+def test_calls_edge_index_upgrade_and_enclosing_fn_scaling() -> None:
+    import time
+    from appsec_review.retrieval.model import EntityKind, LogicalIdentity
+
+    # 1. Verify existing CALLS edge is upgraded in O(1) when Tree-sitter call matches (caller, callee, path, line, occurrence).
+    sym_caller_id = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"sym": "caller"}).value
+    sym_callee_id = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"sym": "callee"}).value
+    loc_caller = {"path": "src/main.c", "file_sha256": "b" * 64, "start_line": 1, "end_line": 10,
+                  "start_byte": 0, "end_byte": 100, "start_column": 1, "end_column": 1}
+    loc_callee = {"path": "src/main.c", "file_sha256": "b" * 64, "start_line": 12, "end_line": 20,
+                  "start_byte": 101, "end_byte": 200, "start_column": 1, "end_column": 1}
+    clangd_syms = [
+        {
+            "identity": sym_caller_id,
+            "name": "entry_handle",
+            "payload": {"kind": "Function", "qualified_name": "entry_handle", "language": "cpp"},
+            "location": loc_caller,
+        },
+        {
+            "identity": sym_callee_id,
+            "name": "target_helper",
+            "payload": {"kind": "Function", "qualified_name": "target_helper", "language": "cpp"},
+            "location": loc_callee,
+        },
+    ]
+    clangd_rels = [
+        {
+            "relation_id": "rel-call-1",
+            "kind": "CALLS",
+            "source_id": sym_caller_id,
+            "target_id": sym_callee_id,
+            "exact": True,
+            "payload": {"path": "src/main.c", "line": 5},
+        }
+    ]
+    ts_files_upgrade = [
+        {
+            "path": "src/main.c",
+            "language": "cpp",
+            "functions": [
+                {"function_id": "fn-1", "name": "entry_handle", "qualified_name": "entry_handle",
+                 "start_line": 1, "end_line": 10, "parameters": [], "location": loc_caller},
+                {"function_id": "fn-2", "name": "target_helper", "qualified_name": "target_helper",
+                 "start_line": 12, "end_line": 20, "parameters": [], "location": loc_callee},
+            ],
+            "cfg_nodes": [],
+            "cfg_edges": [],
+            "calls": [{"name": "target_helper", "start_line": 5, "identity": "rel-call-1:0"}],
+            "route_candidates": [],
+        }
+    ]
+    upgraded_cpg = synthesize_alternate_cpg(
+        tree_sitter_files=ts_files_upgrade,
+        clangd_symbols=clangd_syms,
+        clangd_relations=clangd_rels,
+        run_id="upgrade-check",
+        target_snapshot=SNAPSHOT,
+    )
+    call_edges = [e for e in upgraded_cpg["edges"] if e["edge_kind"] == "CALLS"]
+    assert len(call_edges) == 1
+    assert {"clangd", "tree_sitter"} <= set(call_edges[0]["producers"])
+
+    # 2. Verify O(N+M) scaling across 300 files / 1,500 functions / 1,500 calls (< 5s budget).
+    many_files = []
+    for f_idx in range(300):
+        fpath = f"pkg/mod_{f_idx}.c"
+        fns = []
+        calls = []
+        for k in range(5):
+            fn_name = f"fn_{f_idx}_{k}"
+            sline = k * 10 + 1
+            fns.append({
+                "function_id": f"{fpath}:{fn_name}",
+                "name": fn_name,
+                "qualified_name": fn_name,
+                "start_line": sline,
+                "end_line": sline + 8,
+                "parameters": ["x"],
+            })
+            target_name = f"fn_{(f_idx + 1) % 300}_{k}"
+            calls.append({"name": target_name, "start_line": sline + 3, "identity": f"call:{fpath}:{k}"})
+        many_files.append({
+            "path": fpath,
+            "language": "cpp",
+            "functions": fns,
+            "cfg_nodes": [],
+            "cfg_edges": [],
+            "calls": calls,
+            "route_candidates": [],
+        })
+    t0 = time.perf_counter()
+    scaled_cpg = synthesize_alternate_cpg(
+        tree_sitter_files=many_files,
+        run_id="scale-check",
+        target_snapshot=SNAPSHOT,
+    )
+    elapsed = time.perf_counter() - t0
+    assert scaled_cpg["counts"]["alternate_cpg_nodes"] == 1500
+    assert len([e for e in scaled_cpg["edges"] if e["edge_kind"] == "CALLS"]) == 1500
+    assert elapsed < 5.0
+
+
+def test_extract_tree_sitter_files_prefilters_irrelevant_ast_nodes(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+    from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
+    from appsec_review.retrieval.index import INDEX_SCHEMA
+
+    sha = "c" * 64
+    fp = "d" * 64
+    shard_path = tmp_path / "data" / "indices" / "analysis" / "ts-prefilter.sqlite"
+    builder = IndexBuilder(shard_path, name="analysis", fingerprint=fp, target_snapshot=SNAPSHOT, shard_id="c-scope-1")
+
+    def _loc(line: int) -> SourceLocation:
+        return SourceLocation(
+            SNAPSHOT, "src/server.c", sha, 0, 50, line, line + 2, 1, 10,
+            {"source_domain": "target", "source_backing": "snapshot"}, "exact", 1.0, False,
+        )
+
+    builder.add_entity(EntityRecord(
+        LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"k": "fn"}),
+        "ast:fn", "serve_packet", "fn serve_packet",
+        {"language": "c", "grammar_native_type": "function_definition",
+         "syntax": {"category": "function", "written_name": "serve_packet"},
+         "cfg": {"function_id": "fn:serve_packet", "function_name": "serve_packet", "parameters": ["pkt"]}},
+        _loc(10),
+    ))
+    builder.add_entity(EntityRecord(
+        LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"k": "call"}),
+        "ast:call", "dispatch_pkt", "call dispatch_pkt",
+        {"language": "c", "grammar_native_type": "call_expression",
+         "syntax": {"category": "call", "written_name": "dispatch_pkt"}},
+        _loc(12),
+    ))
+    for idx in range(250):
+        builder.add_entity(EntityRecord(
+            LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"noise": idx}),
+            f"ast:noise:{idx}", f"tok_{idx}", "tok",
+            {"language": "c", "grammar_native_type": "identifier", "syntax": {"category": "identifier"}},
+            _loc(20 + idx),
+        ))
+    builder.add_coverage("analysis:c-scope-1", "complete", None)
+    shard_sha = builder.build()
+    shard = asdict(IndexIdentity(
+        "analysis", INDEX_SCHEMA, shard_sha, fp,
+        shard_path.relative_to(tmp_path).as_posix(),
+        {"job": "job_tree_sitter_ast", "language": "c"}, (), "c-scope-1",
+    ))
+
+    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
+    orig_located = alt._located_entities
+    yielded_count = 0
+
+    def _counting_located(*args, **kwargs):
+        nonlocal yielded_count
+        for row in orig_located(*args, **kwargs):
+            yielded_count += 1
+            yield row
+
+    monkeypatch.setattr(alt, "_located_entities", _counting_located)
+    files = _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
+    assert yielded_count == 2
+    assert len(files) == 1 and files[0]["path"] == "src/server.c"
+    assert [f["name"] for f in files[0]["functions"]] == ["serve_packet"]
+    assert [c["name"] for c in files[0]["calls"]] == ["dispatch_pkt"]
+
+
+def test_publish_alternate_cpg_consume_cpg_produces_byte_identical_outputs(tmp_path: Path) -> None:
+    import copy
+
+    run_id = "2026-12-03-consume-eq"
+    login_sha = "d" * 64
+    py_ast = _make_two_fn_ast(
+        fn_type="function_definition",
+        body_type="block",
+        if_type="if_statement",
+        ret_type="return_statement",
+        call_type="call",
+        entry_name="handle_login",
+        helper_name="exec_sql",
+        guard_expr="input_val is None",
+        sink_call="cursor.execute",
+    )
+    ts_py = synthesize_file_cfg(py_ast, language="python", path="auth/login.py", file_sha256=login_sha)
+    routes_keep = [
+        {
+            "route": "/login",
+            "handler_name": "handle_login",
+            "path": "auth/login.py",
+            "start_line": 2,
+            "language": "python",
+        }
+    ]
+    ts_list_consume = [copy.deepcopy(ts_py)]
+    routes_consume = copy.deepcopy(routes_keep)
+
+    cpg_keep = synthesize_alternate_cpg(
+        tree_sitter_files=[ts_py],
+        route_entrypoints=routes_keep,
+        run_id=run_id,
+        target_snapshot=SNAPSHOT,
+        consume_inputs=False,
+    )
+    cpg_consume = synthesize_alternate_cpg(
+        tree_sitter_files=ts_list_consume,
+        route_entrypoints=routes_consume,
+        run_id=run_id,
+        target_snapshot=SNAPSHOT,
+        consume_inputs=True,
+    )
+    assert cpg_consume == cpg_keep
+    assert ts_list_consume == []
+    assert routes_consume == []
+
+    # Include an unmapped-file node so gap emission is also exercised identically.
+    extra_node = {
+        "schema": cpg_keep["schema"],
+        "record_type": "cpg_node",
+        "node_id": "cpg:fn:unmapped",
+        "node_kind": "function",
+        "name": "unmapped_helper",
+        "qualified_name": "unmapped_helper",
+        "language": "python",
+        "path": "auth/missing_sha.py",
+        "start_line": 3,
+        "end_line": 7,
+        "function_id": "cpg:fn:unmapped",
+        "block_kind": None,
+        "guard_expression": None,
+        "guard_polarity": None,
+        "guard_dominators": [],
+        "parameters": ["q"],
+        "calls": [],
+        "defs": [],
+        "uses": [],
+        "is_entrypoint": False,
+        "entrypoint_sources": [],
+        "sink_class": None,
+        "resolution_tier": "syntactic_fallback",
+        "producers": ["tree_sitter"],
+        "location": None,
+    }
+    cpg_keep["nodes"].append(copy.deepcopy(extra_node))
+    cpg_consume["nodes"].append(copy.deepcopy(extra_node))
+    snapshot_before_keep = copy.deepcopy(cpg_keep)
+
+    rel_unit = Path("data/jobs/job_code_graph_index/attempts/attempt_0001/units/acceptance.publish_handoff")
+    run_a = tmp_path / "run_keep"
+    run_b = tmp_path / "run_consume"
+    unit_a = run_a / rel_unit
+    unit_b = run_b / rel_unit
+    unit_a.mkdir(parents=True)
+    unit_b.mkdir(parents=True)
+
+    shas_keep = {"auth/login.py": login_sha}
+    shas_consume = {"auth/login.py": login_sha}
+
+    summary_a, shard_a = publish_alternate_cpg(
+        run_a,
+        unit_a,
+        cpg_keep,
+        job_id="job_code_graph_index",
+        unit_id="acceptance.publish_handoff",
+        file_shas=shas_keep,
+        attempt_id="attempt_0001",
+        consume_cpg=False,
+    )
+    summary_b, shard_b = publish_alternate_cpg(
+        run_b,
+        unit_b,
+        cpg_consume,
+        job_id="job_code_graph_index",
+        unit_id="acceptance.publish_handoff",
+        file_shas=shas_consume,
+        attempt_id="attempt_0001",
+        consume_cpg=True,
+    )
+
+    assert cpg_keep == snapshot_before_keep
+    assert shas_keep == {"auth/login.py": login_sha}
+    assert cpg_consume == {}
+    assert shas_consume == {}
+
+    assert shard_b == shard_a
+    assert shard_b.fingerprint == shard_a.fingerprint
+    assert shard_b.sha256 == shard_a.sha256
+    assert summary_b == summary_a
+
+    for artifact_key in ("nodes", "edges", "paths", "shard"):
+        bytes_a = (run_a / summary_a["artifacts"][artifact_key]).read_bytes()
+        bytes_b = (run_b / summary_b["artifacts"][artifact_key]).read_bytes()
+        assert bytes_b == bytes_a
+

@@ -359,3 +359,71 @@ def test_symbol_rows_symbol_links_and_build_end_to_end(tmp_path: Path, monkeypat
     assert any("lists 2 callees; the first 1 are kept" in g for g in built.gaps)
     assert any("llvm-ir: ir-seed-gap-1" in g for g in built.gaps)
     assert len(built.gaps) <= MAX_ROW_GAPS * 3
+
+
+def test_skipped_export_publishes_flow_and_emits_codeql_export_unavailable(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import scopes as s
+
+    ir_fn = EntityRecord(
+        LogicalIdentity.derive(EntityKind.IR_ENTITY, SNAP, {"fn": "net_recv"}),
+        "ir:net_recv",
+        "net_recv",
+        "ir net_recv",
+        {
+            "distance": 0,
+            "qualified_name": "net_recv",
+            "flow": {
+                "blocks": [{"id": "entry", "instructions": 3}],
+                "edges": [],
+                "dominators": {},
+                "post_dominators": {},
+                "def_use": [],
+            },
+            "source_cfg": {"blocks": [{"id": "B0", "line": 10}]},
+        },
+        _loc("src/a.cpp", 10),
+    )
+    ir_shard = _write_index_shard(
+        tmp_path,
+        name="analysis",
+        shard_id="cpp-bu-1-ir",
+        producer_meta={"job": "job_cpp_compiled_analysis", "branch": "ir", "seeded": {"seeded": True}},
+        entities=[ir_fn],
+    )
+    sym = EntityRecord(
+        LogicalIdentity.derive(EntityKind.SYMBOL, SNAP, {"s": "net_recv"}),
+        "u_net",
+        "net_recv",
+        "sym net_recv",
+        {"kind": "Function"},
+        _loc("src/a.cpp", 10),
+    )
+    clangd_shard = _write_index_shard(
+        tmp_path,
+        name="analysis",
+        shard_id="clangd-bu-1",
+        producer_meta={"job": "job_cpp_symbol_index", "seeded": {"seeded": False}},
+        entities=[sym],
+    )
+    skipped_scope: dict[str, Any] = {
+        "scope_id": "cpp-skipped",
+        "language": "cpp",
+        "root": ".",
+        "build_unit_id": "bu-1",
+        "export_status": "SKIPPED",
+        "files": [{"path": "src/a.cpp", "sha256": "a" * 64}],
+    }
+    assigned = s.assign_secondary(tmp_path, [ir_shard, clangd_shard], [skipped_scope])
+    skipped_scope["inputs"] = {"secondary": assigned["cpp-skipped"], "analyzers": {}}
+
+    built = build(tmp_path, scope=skipped_scope, snapshot=SNAP, relations=())
+    assert built.counts["flow"] == 1
+    assert built.counts["symbols"] == 0
+    assert any(ent.identity == ir_fn.identity for ent in built.entities)
+    assert any(
+        g == "codeql_export_unavailable: CodeQL graph export skipped for this database; clangd symbols cannot be linked to CodeQL symbols"
+        for g in built.gaps
+    )
+    assert not any("no accepted llvm-ir output" in g for g in built.gaps)
+    assert not any("no accepted clangd output" in g for g in built.gaps)
+    assert not any("symbols_unlinked:" in g for g in built.gaps)

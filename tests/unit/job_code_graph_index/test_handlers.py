@@ -68,6 +68,8 @@ def _make_job_context(
     *,
     attempt_id: str = "attempt_unit_01",
     with_releases: bool = True,
+    input_manifest_path: Path | None = None,
+    input_manifest_sha256: str | None = None,
 ) -> JobContext:
     attempt_root = staged.run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
     attempt_root.mkdir(parents=True, exist_ok=True)
@@ -101,6 +103,8 @@ def _make_job_context(
         review_policy=policy,
         upstream_handoffs=MappingProxyType(_upstream_pins(staged.run_root)),
         contract=CONTRACT,
+        input_manifest_path=input_manifest_path,
+        input_manifest_sha256=input_manifest_sha256,
     )
 
 
@@ -110,9 +114,17 @@ def _execute_units(
     job=None,
     attempt_id: str = "attempt_unit_01",
     with_releases: bool = True,
+    input_manifest_path: Path | None = None,
+    input_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     active_job = job or build_job()
-    ctx = _make_job_context(staged, attempt_id=attempt_id, with_releases=with_releases)
+    ctx = _make_job_context(
+        staged,
+        attempt_id=attempt_id,
+        with_releases=with_releases,
+        input_manifest_path=input_manifest_path,
+        input_manifest_sha256=input_manifest_sha256,
+    )
     for validator in active_job.input_validators:
         validator(ctx, None)
     with upstream_scope(staged.run_root, JOB_ID, ctx.upstream_handoffs, contract=CONTRACT):
@@ -848,3 +860,231 @@ def test_out_of_custody_checkpoint_not_reused_and_unbound_shard_handoff_rejected
     ]
     with pytest.raises(ValueError, match="published index shard is not bound in handoff artifacts"):
         verify_handoff_integrity(staged.run_root, handoff)
+
+
+def test_pipeline_skips_unrelated_shard_validation_rehashes_once_and_rejects_consumed_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.storage.validation as validation_mod
+    from appsec_review.retrieval import write_manifest
+    from tests.handoff_fixture import write_fixture_handoff
+
+    staged = _stage_single_scope_for_runner(tmp_path)
+    run_root = staged.run_root
+
+    # 1. Add an unrelated binary shard (job_binary_analysis) whose on-disk bytes are tampered/corrupt,
+    #    plus a Python Tree-sitter shard + CFG handoff to verify single-pass hashing in publish.
+    unrelated_path = run_root / "data" / "indices" / "binary" / "unrelated-bin.sqlite"
+    unrelated_path.parent.mkdir(parents=True, exist_ok=True)
+    unrelated_path.write_bytes(b"not-a-valid-sqlite-database-at-all")
+    unrelated_ident = IndexIdentity(
+        "binary",
+        INDEX_SCHEMA,
+        "b" * 64,
+        "c" * 64,
+        unrelated_path.relative_to(run_root).as_posix(),
+        {"job": "job_binary_analysis"},
+        (),
+        "binary-unrelated",
+    )
+
+    ts_path = run_root / "data" / "indices" / "analysis" / "ts-py-01.sqlite"
+    ts_fp = "e" * 64
+    ts_builder = IndexBuilder(
+        ts_path, name="analysis", fingerprint=ts_fp, target_snapshot=SNAPSHOT, shard_id="tree-sitter-py-01"
+    )
+    ts_builder.add_coverage("tree_sitter:py", "complete", None)
+    ts_sha = ts_builder.build()
+    ts_ident = IndexIdentity(
+        "analysis",
+        INDEX_SCHEMA,
+        ts_sha,
+        ts_fp,
+        ts_path.relative_to(run_root).as_posix(),
+        {"job": "job_tree_sitter_ast", "language": "python", "scope_id": "py-01"},
+        (),
+        "tree-sitter-py-01",
+    )
+
+    ts_attempt = run_root / "data" / "jobs" / "job_tree_sitter_ast" / "attempts" / "attempt_01"
+    cfg_dir = ts_attempt / "cfg"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    nodes_file = cfg_dir / "nodes.jsonl"
+    edges_file = cfg_dir / "edges.jsonl"
+    nodes_file.write_text("", encoding="utf-8")
+    edges_file.write_text("", encoding="utf-8")
+
+    def _ref(path: Path) -> dict[str, Any]:
+        return {
+            "path": path.relative_to(run_root).as_posix(),
+            "sha256": file_sha256(path),
+            "size_bytes": path.stat().st_size,
+        }
+
+    nodes_ref = _ref(nodes_file)
+    edges_ref = _ref(edges_file)
+    cfg_man_file = cfg_dir / "manifest.json"
+    atomic_json(
+        cfg_man_file,
+        {
+            "schema": "appsec-review/tree-sitter-cfg/1",
+            "scope_id": "py-01",
+            "target_snapshot": SNAPSHOT,
+            "nodes_artifact": nodes_ref,
+            "edges_artifact": edges_ref,
+        },
+    )
+    cfg_man_ref = _ref(cfg_man_file)
+    ts_man_path = run_root / "data" / "indices" / "manifests" / "ts-py-01.json"
+    write_manifest(
+        ts_man_path, run_id=staged.run_id, target_snapshot=SNAPSHOT, target_root=staged.target, indexes=[ts_ident]
+    )
+    ts_man_ref = _ref(ts_man_path)
+    ts_summary_file = (
+        ts_attempt / "steps" / "acceptance" / "tasks" / "publish_handoff" / "accepted-tree-sitter-ast.json"
+    )
+    atomic_json(
+        ts_summary_file,
+        {
+            "schema": "appsec-review/tree-sitter-ast/1",
+            "target_snapshot": SNAPSHOT,
+            "dispositions": [
+                {
+                    "scope_id": "py-01",
+                    "index_identity": asdict(ts_ident),
+                    "cfg_artifacts": {"manifest": cfg_man_ref, "nodes": nodes_ref, "edges": edges_ref},
+                }
+            ],
+        },
+    )
+    ts_sum_ref = _ref(ts_summary_file)
+    ts_res_file = ts_attempt / "result.json"
+    ts_outputs = {
+        "acceptance.publish_handoff": {
+            "artifact": ts_sum_ref,
+            "index_manifest": ts_man_ref,
+        }
+    }
+    atomic_json(ts_res_file, {"schema": "appsec-review/unit-execution/2", "status": "SUCCEEDED", "outputs": ts_outputs})
+    ts_res_ref = _ref(ts_res_file)
+    ts_ho_path = ts_attempt / "handoff.json"
+    write_fixture_handoff(
+        run_root,
+        ts_ho_path,
+        {
+            "job_id": "job_tree_sitter_ast",
+            "attempt_id": "attempt_01",
+            "status": "ACCEPTED",
+            "completion_status": "SUCCEEDED",
+            "source_fingerprint": SNAPSHOT,
+            "outputs": ts_outputs,
+            "artifacts": [
+                ts_res_ref,
+                ts_sum_ref,
+                ts_man_ref,
+                cfg_man_ref,
+                nodes_ref,
+                edges_ref,
+                _ref(ts_path),
+            ],
+            "resolving_paths": {
+                "attempt": ts_attempt.relative_to(run_root).as_posix(),
+                "result": ts_res_ref["path"],
+            },
+        },
+    )
+    ts_ho_ref = _ref(ts_ho_path)
+    atomic_json(
+        run_root / "data" / "jobs" / "job_tree_sitter_ast" / "latest.json",
+        {
+            "schema": "appsec-review/latest-handoff/1",
+            "attempt_id": "attempt_01",
+            "handoff_path": ts_ho_ref["path"],
+            "handoff_sha256": ts_ho_ref["sha256"],
+        },
+    )
+
+    # Materialize claimed attempt input manifest (as JobRunner does) with both unrelated & Python TS shards.
+    base_manifest_path = run_root / "data" / "indices" / "manifests" / "codeql-attempt_0001.json"
+    manifest_doc = json.loads(base_manifest_path.read_text(encoding="utf-8"))
+    existing_indexes = [
+        IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))}) for item in manifest_doc["indexes"]
+    ]
+    claimed_manifest_path = run_root / "data" / "indices" / "manifests" / "claimed-attempt-input.json"
+    write_manifest(
+        claimed_manifest_path,
+        run_id=staged.run_id,
+        target_snapshot=SNAPSHOT,
+        target_root=staged.target,
+        indexes=[*existing_indexes, unrelated_ident, ts_ident],
+    )
+    claimed_sha = file_sha256(claimed_manifest_path)
+
+    from appsec_review.jobs.job_code_graph_index import job as cg_job
+    from appsec_review.retrieval import index as retrieval_index
+
+    real_sha256 = validation_mod.file_sha256
+    hash_counts: dict[str, int] = {}
+
+    def _counting_sha256(path: Path) -> str:
+        try:
+            rel = Path(path).resolve().relative_to(run_root.resolve()).as_posix()
+            hash_counts[rel] = hash_counts.get(rel, 0) + 1
+        except ValueError:
+            pass
+        return real_sha256(path)
+
+    validated_shards: list[tuple[str, str]] = []
+    real_validate = retrieval_index._validate_payload_database
+
+    def _spy_validate(r_root, database, identity, document, **kwargs):
+        validated_shards.append((identity.producer.get("job", ""), identity.shard_id))
+        return real_validate(r_root, database, identity, document, **kwargs)
+
+    monkeypatch.setattr(validation_mod, "file_sha256", _counting_sha256)
+    monkeypatch.setattr(retrieval_index, "_validate_payload_database", _spy_validate)
+    monkeypatch.setattr(cg_job, "_validate_payload_database", _spy_validate)
+
+    outcome = _execute_units(
+        staged,
+        attempt_id="attempt_no_rehash",
+        input_manifest_path=claimed_manifest_path,
+        input_manifest_sha256=claimed_sha,
+    )
+    assert outcome["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+    assert hash_counts.get(unrelated_ident.relative_path, 0) == 0
+    assert all(job_name != "job_binary_analysis" for job_name, _ in validated_shards)
+    assert hash_counts.get(ts_ident.relative_path, 0) == 1
+    from collections import Counter
+
+    shard_validations = Counter(validated_shards)
+    assert all(count == 1 for count in shard_validations.values()), shard_validations
+    published_manifest = json.loads(
+        (run_root / outcome["outputs"]["acceptance.publish_handoff"]["index_manifest"]["path"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    own_shards = [
+        item for item in published_manifest["indexes"] if (item.get("producer") or {}).get("job") == JOB_ID
+    ]
+    assert own_shards
+    for item in own_shards:
+        assert hash_counts.get(item["relative_path"], 0) <= 1
+        if item["shard_id"] == "alternate-cpg":
+            assert hash_counts.get(item["relative_path"], 0) == 0
+    monkeypatch.undo()
+
+    # 2. Tampering a consumed C++ secondary shard on disk still fails load.accepted_inputs immediately.
+    consumed_clangd = next(
+        item
+        for item in staged.upstream_shards
+        if (item.get("producer") or {}).get("job") == "job_cpp_symbol_index"
+    )
+    (run_root / consumed_clangd["relative_path"]).write_bytes(b"corrupted-consumed-shard")
+    bad_outcome = _execute_units(
+        staged,
+        attempt_id="attempt_tampered_consumed",
+        input_manifest_path=claimed_manifest_path,
+        input_manifest_sha256=claimed_sha,
+    )
+    assert bad_outcome["status"] == "FAILED"

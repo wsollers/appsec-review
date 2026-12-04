@@ -26,16 +26,19 @@ from appsec_review.graph.contract import (
 from appsec_review.graph.correlate import CORRELATION_RULE
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import COLUMNS_PATH, CoverageRow
-from appsec_review.indexing.store import ShardSet, accepted_handoff, handoff_manifests, open_shard, shard_key
+from appsec_review.indexing.store import ShardSet, open_shard, shard_key
 from appsec_review.jobs.job_code_graph_index import producers
 from appsec_review.jobs.job_codeql_analysis.job import GRAPH_EXPORTS_SCHEMA
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     SourceLocation,
 )
-from appsec_review.retrieval.index import INDEX_SCHEMA
+from appsec_review.retrieval.index import INDEX_SCHEMA, MANIFEST_SCHEMA, IndexSelection, load_verified_manifest
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.consume import accepted_upstream
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage.shared import consume_handoff, safe_path
+from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 
 JOB_ID = "job_code_graph_index"
 CODEQL_JOB = "job_codeql_analysis"
@@ -76,7 +79,7 @@ def artifact(run_root: Path, path: Path) -> dict[str, Any]:
     resolved = path.resolve()
     if run_root.resolve() not in resolved.parents or not resolved.is_file() or path.is_symlink():
         raise IntegrityError(f"code-graph artifact is outside the run or missing: {path.name}")
-    return {"path": resolved.relative_to(run_root.resolve()).as_posix(), "sha256": file_sha256(resolved),
+    return {"path": resolved.relative_to(run_root.resolve()).as_posix(), "sha256": observed_digest(run_root, resolved),
             "size_bytes": resolved.stat().st_size}
 
 
@@ -149,10 +152,11 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
     result and plan, and per scope the export manifest identity the handoff carries. The export job's
     own ``export-checkpoint.json`` is never consulted.
     """
-    accepted = accepted_handoff(run_root, CODEQL_JOB)
+    accepted = accepted_upstream(run_root, CODEQL_JOB, required=False)
     if accepted is None:
         raise IntegrityError("an accepted job_codeql_analysis handoff is required")
     handoff = accepted.handoff
+    consume_handoff(run_root, handoff)
     if handoff.get("job_id") != CODEQL_JOB:
         raise IntegrityError("accepted CodeQL handoff names a different producer")
     if handoff.get("source_fingerprint") != source_fingerprint:
@@ -316,29 +320,69 @@ def analyzer_producer(shard: Mapping[str, Any]) -> Producer | None:
     return ANALYZER_JOBS.get(str(producer.get("job")))
 
 
+_ENVELOPE_SELECTION = IndexSelection(producer_indexes=())
+
+
+def _handoff_index_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    bound = {(str(item.get("path")), str(item.get("sha256"))) for item in handoff.get("artifacts", ())
+             if isinstance(item, Mapping)}
+
+    def _candidates(value: Any) -> Iterable[tuple[str, str]]:
+        if isinstance(value, Mapping):
+            path, sha = value.get("path"), value.get("sha256")
+            if isinstance(path, str) and path.endswith(".json") and isinstance(sha, str) and len(sha) == 64:
+                yield path, sha
+            for child in value.values():
+                yield from _candidates(child)
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for child in value:
+                yield from _candidates(child)
+
+    seen: set[str] = set()
+    manifests: list[Mapping[str, Any]] = []
+    for rel, sha in _candidates(handoff.get("outputs", {})):
+        if rel in seen or (bound and (rel, sha) not in bound):
+            continue
+        seen.add(rel)
+        path = safe_path(run_root, rel)
+        if not path.is_file():
+            continue
+        try:
+            probed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(probed, Mapping) or probed.get("schema") != MANIFEST_SCHEMA:
+            continue
+        document, _ = load_verified_manifest(run_root, path, sha, selection=_ENVELOPE_SELECTION)
+        manifests.append({"path": rel, "sha256": sha, "document": document})
+    return manifests
+
+
 def restored_secondary(run_root: Path, present: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """clangd, IR and AST shards an accepted producer published but the accepted manifest dropped.
 
     ``job_codeql_analysis`` publishes a manifest of its own shards only (its siblings are referenced
     as verified upstream manifests, not composed), so by the time this job runs the accepted manifest
     no longer lists the C/C++ secondary shards. They are taken back from the producers' own accepted
-    handoffs, whose manifests are re-verified, exactly as ``job_review_data_indexing`` restores dropped
-    shards; only shards the handoff's own job produced are eligible.
+    handoffs, whose manifest envelopes are verified without opening unrelated SQLite shards; only
+    shards the handoff's own job produced are eligible.
     """
     by_key = {shard_key(item) for item in present}
     restored: dict[tuple[str, str], dict[str, Any]] = {}
-    for job_id in SECONDARY_JOBS:
-        accepted = accepted_handoff(run_root, job_id)
-        if accepted is None:
-            continue
-        for manifest in handoff_manifests(run_root, accepted.handoff):
-            for shard in manifest["document"].get("indexes", ()):
-                if (shard.get("producer") or {}).get("job") != job_id or (
-                        secondary_producer(shard) is None and analyzer_producer(shard) is None):
-                    continue
-                key = shard_key(shard)
-                if key not in by_key and key not in restored:
-                    restored[key] = dict(shard)
+    with validation_scope(run_root):
+        for job_id in SECONDARY_JOBS:
+            accepted = accepted_upstream(run_root, job_id, required=False)
+            if accepted is None:
+                continue
+            consume_handoff(run_root, accepted.handoff)
+            for manifest in _handoff_index_manifests(run_root, accepted.handoff):
+                for shard in manifest["document"].get("indexes", ()):
+                    if (shard.get("producer") or {}).get("job") != job_id or (
+                            secondary_producer(shard) is None and analyzer_producer(shard) is None):
+                        continue
+                    key = shard_key(shard)
+                    if key not in by_key and key not in restored:
+                        restored[key] = dict(shard)
     return [restored[key] for key in sorted(restored)]
 
 
@@ -346,31 +390,90 @@ def _native_scope(scope: Mapping[str, Any]) -> bool:
     return LANGUAGE_ALIASES.get(str(scope.get("language") or "").strip().lower()) == "cpp"
 
 
+def _shard_build_unit_match(shard: Mapping[str, Any], build_unit_id: str) -> bool:
+    if not build_unit_id:
+        return False
+    pmeta = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+    seeded = pmeta.get("seeded") if isinstance(pmeta.get("seeded"), Mapping) else {}
+    if build_unit_id in {str(pmeta.get("build_unit_id") or ""), str(seeded.get("build_unit_id") or "")}:
+        return True
+    shard_id = str(shard.get("shard_id") or "")
+    return (
+        shard_id in {f"cpp-{build_unit_id}-ir", f"cpp-{build_unit_id}-ast"}
+        or f"-{build_unit_id}-" in shard_id
+        or shard_id.endswith(f"-{build_unit_id}")
+    )
+
+
 def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
                      scopes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Give each accepted native secondary shard to exactly one compatible C/C++ CodeQL scope.
+    """Give each accepted native secondary shard to at most one compatible C/C++ CodeQL scope.
 
     A shard belongs to the scope whose planned files hold the most of the shard's located paths (ties by
-    scope id). A shard never serves two scopes, so a cross-check verdict can never mix evidence from
-    two build units. A shard that touches no scope file is not used.
+    scope id), regardless of whether CodeQL export succeeded. When a scope has an empty file inventory or a
+    skipped/empty secondary shard has no located rows, fall back deterministically to explicit scope, build
+    unit, or project-root identity while preserving single-scope ownership.
     """
-    files = {str(scope["scope_id"]): {str(item["path"]) for item in scope["files"]}
-             for scope in scopes if scope["export_status"] == SUCCEEDED and _native_scope(scope)}
     assigned: dict[str, dict[str, list[dict[str, Any]]]] = {
         str(scope["scope_id"]): {producer.value: [] for producer in SECONDARY_PRODUCERS}
-        for scope in scopes if scope["export_status"] == SUCCEEDED}
-    if not files:
+        for scope in scopes
+    }
+    native_scopes = [scope for scope in scopes if _native_scope(scope)]
+    if not native_scopes:
         return assigned
+    files = {
+        str(scope["scope_id"]): {str(item["path"]) for item in (scope.get("files") or ())}
+        for scope in native_scopes
+    }
+    empty_file_scopes = [scope for scope in native_scopes if not files[str(scope["scope_id"])]]
     for shard in sorted(shards, key=shard_key):
         producer = secondary_producer(shard)
         if producer is None:
             continue
+        pmeta = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+        if producer is Producer.TREE_SITTER:
+            shard_lang = str(pmeta.get("language") or "").strip().lower()
+            if shard_lang and LANGUAGE_ALIASES.get(shard_lang) != "cpp":
+                continue
         with open_shard(run_root, shard) as database:
             paths = {str(row[0]) for row in database.execute("SELECT DISTINCT path FROM locations")}
-        overlap = sorted(((-len(paths & members), scope_id) for scope_id, members in files.items()
-                          if paths & members))
-        if overlap:
-            assigned[overlap[0][1]][producer.value].append(dict(shard))
+        if paths:
+            overlap = sorted(
+                ((-len(paths & members), scope_id) for scope_id, members in files.items() if paths & members)
+            )
+            if overlap:
+                assigned[overlap[0][1]][producer.value].append(dict(shard))
+            elif empty_file_scopes:
+                fallback: list[tuple[int, int, int, str]] = []
+                for scope in empty_file_scopes:
+                    scope_id = str(scope["scope_id"])
+                    rkey = project_root_key(scope.get("root"))
+                    hits = len(paths) if not rkey else sum(
+                        1 for p in paths if p == rkey or p.startswith(f"{rkey}/")
+                    )
+                    if hits > 0:
+                        bu_prio = 0 if _shard_build_unit_match(shard, str(scope.get("build_unit_id") or "")) else 1
+                        fallback.append((bu_prio, -hits, -len(rkey), scope_id))
+                if fallback:
+                    fallback.sort()
+                    assigned[fallback[0][3]][producer.value].append(dict(shard))
+        else:
+            seeded = pmeta.get("seeded") if isinstance(pmeta.get("seeded"), Mapping) else {}
+            explicit_scope = str(pmeta.get("scope_id") or seeded.get("scope_id") or "")
+            candidates: list[tuple[int, int, str]] = []
+            for scope in native_scopes:
+                scope_id = str(scope["scope_id"])
+                bu_id = str(scope.get("build_unit_id") or "")
+                rkey = project_root_key(scope.get("root"))
+                if explicit_scope and explicit_scope == scope_id:
+                    candidates.append((0, -len(rkey), scope_id))
+                elif bu_id and _shard_build_unit_match(shard, bu_id):
+                    candidates.append((1, -len(rkey), scope_id))
+                elif "project_root" in pmeta and project_root_key(pmeta.get("project_root")) == rkey:
+                    candidates.append((2, -len(rkey), scope_id))
+            if candidates:
+                candidates.sort()
+                assigned[candidates[0][2]][producer.value].append(dict(shard))
     return assigned
 
 
@@ -774,6 +877,7 @@ def _publish_one(run_root: Path, *, scope: Mapping[str, Any], family: Family | N
             builder.add_relation(relation)
     builder.add_coverage(area, status, "; ".join(producers.bounded_gaps(gaps, 12)) or None)
     sha = builder.build()
+    remember_digest(run_root, path, sha)
     index = IndexIdentity(GRAPH_INDEX, INDEX_SCHEMA, sha, fingerprint, path.relative_to(run_root).as_posix(),
                           _producer(scope, family, catalog_release, unit_id, kind),
                           tuple(producers.bounded_gaps(gaps, 50)), shard_id)
