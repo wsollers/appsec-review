@@ -41,6 +41,25 @@ class Scope:
     exclusions: tuple[Mapping[str, Any], ...] = ()
 
 
+_MISSING = object()
+_EXCLUSION_REASONS = frozenset({"excluded_directory", "generated_file_excluded", "file_too_large"})
+
+
+@dataclass(frozen=True, slots=True)
+class _ComponentEntry:
+    rank: tuple[int, int]
+    component_id: str
+    raw_root: str
+
+
+@dataclass(frozen=True, slots=True)
+class _BuildUnitEntry:
+    rank: tuple[int, int]
+    build_unit_id: str
+    raw_root: str
+    has_explicit_root: bool
+
+
 def _under(path: str, root: str) -> bool:
     return root in {"", "."} or path == root or path.startswith(root.rstrip("/") + "/")
 
@@ -48,6 +67,84 @@ def _under(path: str, root: str) -> bool:
 def _slug(value: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", value).strip("-")[:40]
     return slug or "root"
+
+
+def _index_components(
+    components: tuple[Mapping[str, Any], ...],
+) -> tuple[dict[str, _ComponentEntry], dict[str, _ComponentEntry], _ComponentEntry | None, _ComponentEntry]:
+    fallback: _ComponentEntry | None = None
+    root_entry: _ComponentEntry | None = None
+    exact_map: dict[str, _ComponentEntry] = {}
+    slash_map: dict[str, _ComponentEntry] = {}
+    for idx, comp in enumerate(components):
+        comp_id = str(comp.get("component_id", "component:0001"))
+        raw_root = str(comp.get("root", "."))
+        entry = _ComponentEntry((len(PurePosixPath(raw_root).parts), -idx), comp_id, raw_root)
+        if fallback is None:
+            fallback = entry
+        if raw_root in {"", "."}:
+            if root_entry is None or entry.rank > root_entry.rank:
+                root_entry = entry
+        else:
+            if raw_root not in exact_map or entry.rank > exact_map[raw_root].rank:
+                exact_map[raw_root] = entry
+            stripped = raw_root.rstrip("/")
+            if stripped not in slash_map or entry.rank > slash_map[stripped].rank:
+                slash_map[stripped] = entry
+    assert fallback is not None
+    return exact_map, slash_map, root_entry, fallback
+
+
+def _index_build_units(
+    translations: tuple[Mapping[str, Any], ...],
+) -> tuple[dict[str, _BuildUnitEntry], dict[str, tuple[_BuildUnitEntry, ...]], tuple[_BuildUnitEntry, ...]]:
+    seen_roots: set[str] = set()
+    root_entries: list[_BuildUnitEntry] = []
+    exact_map: dict[str, _BuildUnitEntry] = {}
+    slash_lists: dict[str, list[_BuildUnitEntry]] = {}
+    for idx, unit in enumerate(translations):
+        raw_val = unit.get("root", _MISSING)
+        has_explicit = raw_val is not _MISSING
+        raw_root = "." if raw_val is _MISSING else str(raw_val)
+        if raw_root in seen_roots:
+            continue
+        seen_roots.add(raw_root)
+        entry = _BuildUnitEntry(
+            (len(PurePosixPath(raw_root).parts), -idx),
+            str(unit.get("build_unit_id")),
+            raw_root,
+            has_explicit,
+        )
+        if raw_root in {"", "."}:
+            root_entries.append(entry)
+        else:
+            exact_map[raw_root] = entry
+            slash_lists.setdefault(raw_root.rstrip("/"), []).append(entry)
+    return exact_map, {k: tuple(v) for k, v in slash_lists.items()}, tuple(root_entries)
+
+
+def _index_exclusions(
+    gaps: Iterable[Any],
+) -> tuple[
+    tuple[Mapping[str, Any], ...],
+    dict[str, list[tuple[int, Mapping[str, Any]]]],
+    dict[str, list[tuple[int, Mapping[str, Any]]]],
+]:
+    exclusions: list[Mapping[str, Any]] = []
+    exact_map: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
+    slash_map: dict[str, list[tuple[int, Mapping[str, Any]]]] = {}
+    for item in gaps:
+        if not isinstance(item, Mapping) or item.get("reason") not in _EXCLUSION_REASONS:
+            continue
+        excl_idx = len(exclusions)
+        exclusions.append(item)
+        excl_path = str(item.get("path", ""))
+        exact_map.setdefault(excl_path, []).append((excl_idx, item))
+        pos = excl_path.rfind("/")
+        while pos != -1:
+            slash_map.setdefault(excl_path[:pos], []).append((excl_idx, item))
+            pos = excl_path.rfind("/", 0, pos)
+    return tuple(exclusions), exact_map, slash_map
 
 
 def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
@@ -59,12 +156,16 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
     per-scope node budget and the chunking are spent on first-party code before vendored, SDK,
     generated or test code; each file carries its ``disposition`` for the normalizer's counts.
     """
+    if max_files_per_scope < 1 or max_source_bytes_per_scope < 1:
+        raise ValueError("scope chunk bounds must be positive")
     classify = (dispositions or SourceDispositions()).classify
     files = tuple(item for item in catalog.get("files", ()) if isinstance(item, Mapping))
     components = tuple(item for item in catalog.get("components", ()) if isinstance(item, Mapping))
     if not components:
         components = ({"component_id": "component:0001", "root": "."},)
     translations = tuple(item for item in catalog.get("build_units", ()) if isinstance(item, Mapping))
+    comp_exact, comp_slash, comp_root, comp_fallback = _index_components(components)
+    unit_exact, unit_slash, unit_roots = _index_build_units(translations)
     buckets: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
     metadata: dict[tuple[str, str, str], tuple[str, str]] = {}
     for item in sorted(files, key=lambda value: str(value.get("path", ""))):
@@ -72,32 +173,76 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
         language = item.get("language")
         if not path or language is None or not source_in_scope(item):
             continue
-        ownership_path = str(item.get("workspace_path", path)) if item.get("source_backing") else path
-        owners = [component for component in components if _under(ownership_path, str(component.get("root", ".")))]
-        owner = max(owners, key=lambda value: len(PurePosixPath(str(value.get("root", "."))).parts), default=components[0])
-        project_id = str(owner.get("component_id", "component:0001"))
-        project_root = str(owner.get("root", "."))
-        candidates = [unit for unit in translations if _under(path, str(unit.get("root", "."))) and
-                      _under(str(unit.get("root", ".")), project_root)]
-        translation = max(candidates, key=lambda value: len(PurePosixPath(str(value.get("root", "."))).parts), default=None)
-        translation_id = str(translation.get("build_unit_id")) if translation else f"source:{project_id}"
-        translation_root = str(translation.get("root", project_root)) if translation else project_root
-        if item.get("source_backing"):
+        has_backing = bool(item.get("source_backing"))
+        ownership_path = str(item.get("workspace_path", path)) if has_backing else path
+        owner = comp_exact.get(ownership_path)
+        pos = ownership_path.rfind("/")
+        while pos != -1:
+            candidate = comp_slash.get(ownership_path[:pos])
+            if candidate is not None and (owner is None or candidate.rank > owner.rank):
+                owner = candidate
+            pos = ownership_path.rfind("/", 0, pos)
+        if comp_root is not None and (owner is None or comp_root.rank > owner.rank):
+            owner = comp_root
+        if owner is None:
+            owner = comp_fallback
+        project_id = owner.component_id
+        project_root = owner.raw_root
+        if has_backing:
             translation_id = "generated:" + str(item["build_unit_id"])
             translation_root = str(item.get("build_root", project_root))
+        else:
+            best_unit: _BuildUnitEntry | None = None
+            exact_unit = unit_exact.get(path)
+            if exact_unit is not None and _under(exact_unit.raw_root, project_root):
+                best_unit = exact_unit
+            pos = path.rfind("/")
+            while pos != -1:
+                for unit_candidate in unit_slash.get(path[:pos], ()):
+                    if (best_unit is None or unit_candidate.rank > best_unit.rank) and _under(
+                        unit_candidate.raw_root, project_root
+                    ):
+                        best_unit = unit_candidate
+                pos = path.rfind("/", 0, pos)
+            for unit_candidate in unit_roots:
+                if (best_unit is None or unit_candidate.rank > best_unit.rank) and _under(
+                    unit_candidate.raw_root, project_root
+                ):
+                    best_unit = unit_candidate
+            if best_unit is not None:
+                translation_id = best_unit.build_unit_id
+                translation_root = best_unit.raw_root if best_unit.has_explicit_root else project_root
+            else:
+                translation_id = f"source:{project_id}"
+                translation_root = project_root
         routed_language = "TSX" if path.lower().endswith(".tsx") else str(language)
         key = (project_id, translation_id, routed_language)
         buckets.setdefault(key, []).append({**item, **scope_fields(item), "disposition": classify(ownership_path)})
         metadata[key] = (project_root, translation_root)
-    exclusions = tuple(item for item in catalog.get("gaps", ()) if isinstance(item, Mapping) and
-                       item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large"})
+    all_exclusions, excl_exact, excl_slash = _index_exclusions(catalog.get("gaps", ()))
+    relevant_by_root: dict[str, tuple[Mapping[str, Any], ...]] = {}
     scopes = []
-    if max_files_per_scope < 1 or max_source_bytes_per_scope < 1:
-        raise ValueError("scope chunk bounds must be positive")
     for key in sorted(buckets):
         project_id, translation_id, language = key
         project_root, translation_root = metadata[key]
-        relevant = tuple(item for item in exclusions if _under(str(item.get("path", "")), translation_root))
+        relevant = relevant_by_root.get(translation_root)
+        if relevant is None:
+            if translation_root in {"", "."}:
+                relevant = all_exclusions
+            else:
+                exact_hits = excl_exact.get(translation_root, ())
+                slash_hits = excl_slash.get(translation_root.rstrip("/"), ())
+                if not exact_hits and not slash_hits:
+                    relevant = ()
+                elif not exact_hits:
+                    relevant = tuple(item for _, item in slash_hits)
+                elif not slash_hits:
+                    relevant = tuple(item for _, item in exact_hits)
+                else:
+                    merged = {idx: item for idx, item in exact_hits}
+                    merged.update(slash_hits)
+                    relevant = tuple(merged[idx] for idx in sorted(merged))
+            relevant_by_root[translation_root] = relevant
         chunks: list[list[Mapping[str, Any]]] = []
         current: list[Mapping[str, Any]] = []
         current_bytes = 0

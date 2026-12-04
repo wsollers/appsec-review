@@ -170,14 +170,44 @@ def _normalize_report_path(value: str) -> str:
     return PurePosixPath(raw).as_posix()
 
 
+@dataclass(slots=True)
+class CatalogPathIndex:
+    """Reusable suffix index over an accepted target catalog path mapping."""
+
+    hashes: Mapping[str, str]
+    _by_suffix: dict[str, tuple[str, ...]] | None = None
+
+    @classmethod
+    def from_hashes(cls, catalog_hashes: Mapping[str, str]) -> "CatalogPathIndex":
+        index = cls(hashes=catalog_hashes)
+        _ = index.by_suffix
+        return index
+
+    @property
+    def by_suffix(self) -> Mapping[str, tuple[str, ...]]:
+        if self._by_suffix is None:
+            suffixes: dict[str, list[str]] = defaultdict(list)
+            for path in sorted(self.hashes):
+                pos = path.find("/")
+                while pos != -1:
+                    suffixes[path[pos + 1:]].append(path)
+                    pos = path.find("/", pos + 1)
+            self._by_suffix = {suffix: tuple(paths) for suffix, paths in suffixes.items()}
+        return self._by_suffix
+
+
 def bind_coverage_paths(
     document: CoverageDocument, catalog_hashes: Mapping[str, str], *, build_root: str = ".",
-    max_path_candidates: int = 20,
+    max_path_candidates: int = 20, catalog_index: CatalogPathIndex | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Bind producer paths to exactly one accepted catalog path and SHA-256 identity."""
+    if not document.files:
+        return [], []
     rows: list[dict[str, Any]] = []
     gaps: list[str] = []
-    catalog = sorted(catalog_hashes)
+    index: CatalogPathIndex | None = (
+        catalog_index if catalog_index is not None and catalog_index.hashes is catalog_hashes else None
+    )
     normalized_root = "" if build_root in {"", "."} else build_root.strip("/").replace("\\", "/")
     for item in document.files:
         normalized = _normalize_report_path(item.source_path)
@@ -188,15 +218,35 @@ def bind_coverage_paths(
             else:
                 direct.append(f"{normalized_root}/{normalized}")
         exact = [path for path in direct if path in catalog_hashes]
-        matches = sorted(set(exact or [path for path in catalog if (
-            normalized == path or normalized.endswith("/" + path) or path.endswith("/" + normalized))]))
+        if exact:
+            matches = sorted(set(exact))
+            total_matches = len(matches)
+        else:
+            if index is None:
+                index = CatalogPathIndex.from_hashes(catalog_hashes)
+            matches_a = index.by_suffix.get(normalized, ())
+            matches_b: list[str] = []
+            pos = normalized.find("/")
+            while pos != -1:
+                candidate_suffix = normalized[pos + 1:]
+                if candidate_suffix in catalog_hashes:
+                    matches_b.append(candidate_suffix)
+                pos = normalized.find("/", pos + 1)
+            total_matches = len(matches_a) + len(matches_b)
+            if not matches_b:
+                matches = list(matches_a[:max_path_candidates]) if total_matches > 1 else list(matches_a)
+            elif not matches_a:
+                matches_b.sort()
+                matches = matches_b[:max_path_candidates]
+            else:
+                matches = sorted((*matches_a[:max_path_candidates], *matches_b))[:max_path_candidates]
         row = {"producer_path": item.source_path, "normalized_path": normalized,
                "format": document.format, "totals": item.totals.as_dict()}
-        if len(matches) == 1:
+        if total_matches == 1:
             rows.append({**row, "path": matches[0], "file_sha256": catalog_hashes[matches[0]],
-                         "binding": "exact" if matches[0] in exact else "unique-suffix",
+                         "binding": "exact" if exact else "unique-suffix",
                          "binding_candidates": matches})
-        elif not matches:
+        elif total_matches == 0:
             rows.append({**row, "path": None, "file_sha256": None, "binding": "unresolved",
                          "binding_candidates": []})
             gaps.append(f"unresolved_source_path: {item.source_path}")
@@ -204,9 +254,9 @@ def bind_coverage_paths(
             retained = matches[:max_path_candidates]
             rows.append({**row, "path": None, "file_sha256": None, "binding": "ambiguous",
                          "binding_candidates": retained})
-            gaps.append(f"ambiguous_source_path: {item.source_path} matched {len(matches)} catalog paths")
-            if len(matches) > max_path_candidates:
-                gaps.append(f"path_candidate_truncation: {item.source_path} retained {max_path_candidates} of {len(matches)}")
+            gaps.append(f"ambiguous_source_path: {item.source_path} matched {total_matches} catalog paths")
+            if total_matches > max_path_candidates:
+                gaps.append(f"path_candidate_truncation: {item.source_path} retained {max_path_candidates} of {total_matches}")
     return rows, gaps
 
 
@@ -218,6 +268,7 @@ def ingest_coverage_artifacts(
     allowed = frozenset(applicable_families)
     units: list[dict[str, Any]] = []
     global_gaps: list[str] = []
+    catalog_index = CatalogPathIndex(catalog_hashes)
     for receipt in sorted(receipts, key=lambda item: str(item.get("build_unit_id", ""))):
         build_unit_id = str(receipt.get("build_unit_id", ""))
         family = str(receipt.get("family", ""))
@@ -265,7 +316,7 @@ def ingest_coverage_artifacts(
                 document = CoverageDocument(document.format, document.files[:bounds.max_files_per_artifact], document.gaps)
             bound, binding_gaps = bind_coverage_paths(
                 document, catalog_hashes, build_root=str(receipt.get("root", ".")),
-                max_path_candidates=bounds.max_path_candidates)
+                max_path_candidates=bounds.max_path_candidates, catalog_index=catalog_index)
             for row in bound:
                 if row.get("path") and row["path"] in seen_paths:
                     unit_gaps.append(f"overlapping_coverage_reports: {row['path']} occurs in multiple artifacts")
