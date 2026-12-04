@@ -67,8 +67,9 @@ def _parser() -> argparse.ArgumentParser:
         help="archive target findings and render Run-over-Run + smoke effectiveness reports",
         description="Archives the completed run under the target's finding-history store and renders "
                     "run-over-run-report.{json,md,tex,pdf}, model-comparison-report.{json,md,tex,pdf}, "
-                    "(and smoke-effectiveness outputs when enabled) into <run>/data/efficacy/ and, "
-                    "with --out, copies produced files there.",
+                    "and optional smoke effectiveness outputs. For an exact operator-known smoke repository "
+                    "and revision it also writes generated chart PNGs, LaTeX and a receipt under "
+                    "<run>/data/efficacy/smoke-benchmark/. With --out, exports produced reports.",
     )
     efficacy.add_argument("--run", required=True, help="run id (under --runs-dir) or a run directory")
     efficacy.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
@@ -220,6 +221,9 @@ def _efficacy(args: argparse.Namespace, renderer=None) -> int:
         return 1
 
     scan_dirs = [out] if out is not None else [run_dir / "data" / "efficacy", run_dir / "data" / "verification"]
+    benchmark_receipt = result.get("smoke_benchmark_receipt")
+    if benchmark_receipt is not None:
+        scan_dirs.append((out or run_dir / "data" / "efficacy") / "smoke-benchmark")
     files: list[str] = []
     for directory in scan_dirs:
         for candidate in sorted(directory.iterdir()) if directory.is_dir() else ():
@@ -233,13 +237,15 @@ def _efficacy(args: argparse.Namespace, renderer=None) -> int:
                 "target_id": result.get("target_id"),
                 "cohort_size": result.get("cohort_size"),
                 "status": status,
+                "smoke_benchmark": (benchmark_receipt["status"] if benchmark_receipt
+                                    else result.get("smoke_benchmark_skip_reason")),
                 "files": files,
             },
             sort_keys=True,
         )
     )
     ok_statuses = {"rendered"} if output_format == "pdf" else {"rendered", "latex_only", "tex_only"}
-    return 0 if status in ok_statuses else 1
+    return 0 if status in ok_statuses and (not benchmark_receipt or benchmark_receipt["status"] in ok_statuses) else 1
 
 
 def _model_comparison(args: argparse.Namespace) -> int:

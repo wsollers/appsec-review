@@ -1434,6 +1434,8 @@ def render_latex_pdf_with_receipt(
     repository_root: Path | None = None,
     executor_factory: ExecutorFactory = ContainerExecutor,
     source_date_epoch: int = 0,
+    chart_assets: Mapping[str, bytes] | None = None,
+    chart_image_pin: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Shared receipted LaTeX -> PDF renderer using the pinned offline ``tool-report-latex`` container."""
     run = Path(run_root).resolve()
@@ -1443,9 +1445,19 @@ def render_latex_pdf_with_receipt(
     template = repo_root / "containers" / "report" / "latex" / "template"
     identity = template_identity(template)
     tex_bytes = render_latex(document, template).encode("utf-8")
+    from .model import PngFigure
+    assets = chart_assets or {}
+    if set(assets) != {b.filename for b in document.blocks if isinstance(b, PngFigure)} or len(assets) > 16:
+        raise ValueError("chart inputs do not match document figures or exceed the asset count limit")
+    for data in assets.values():
+        if (len(data) < 33 or len(data) > 2 << 20 or not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                or not all(1 <= int.from_bytes(data[i:i+4], "big") <= 2400 for i in (16, 20))):
+            raise ValueError("invalid or oversized chart PNG")
 
     for stale in (tex_name, pdf_name, log_name, pdfinfo_name, receipt_name):
         (out / stale).unlink(missing_ok=True)
+    for name, data in assets.items():
+        atomic_bytes(out / name, data)
 
     tool_identity: dict[str, Any] = {"id": TOOL_ID}
     gaps: list[str] = []
@@ -1471,10 +1483,19 @@ def render_latex_pdf_with_receipt(
             scratch.mkdir(parents=True, exist_ok=True)
             inputs.mkdir(parents=True, exist_ok=True)
             atomic_bytes(inputs / "report.tex", tex_bytes)
+            for name, data in assets.items():
+                atomic_bytes(inputs / name, data)
             atomic_bytes(inputs / "source-date-epoch", f"{source_date_epoch}\n".encode("utf-8"))
             try:
                 catalog = load_catalog(repo_root)
                 tool = replace(catalog.tool(TOOL_ID), timeout_seconds=timeout_seconds)
+                if assets:
+                    if (not chart_image_pin or chart_image_pin.get("tag") != tool.tag
+                            or not re.fullmatch(r"sha256:[a-f0-9]{64}", chart_image_pin.get("id", ""))
+                            or tool.expected_image_id not in (None, chart_image_pin["id"])):
+                        raise ValueError("benchmark has no matching frozen report image pin")
+                    tool = replace(tool, expected_image_id=chart_image_pin["id"])
+                    tool_identity["expected_image_id"] = tool.expected_image_id
                 catalog = replace(catalog, tools=MappingProxyType({**catalog.tools, TOOL_ID: tool}))
                 tool_identity.update(
                     image_tag=tool.tag,
@@ -1560,6 +1581,9 @@ def render_latex_pdf_with_receipt(
             "run_evidence": "read_only",
         },
     }
+    if assets:
+        receipt["chart_sha256"] = {name: hashlib.sha256(data).hexdigest() for name, data in assets.items()}
+        receipt["files"] += sorted(assets)
     atomic_bytes(out / receipt_name, canonical_json(receipt))
     return receipt
 

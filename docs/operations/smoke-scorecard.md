@@ -185,3 +185,73 @@ axis with fewer than 3 planted items is low-confidence.
 The separate `smoke-score.json` `keyed.metrics.precision` uses matching true-positive reported
 claim IDs divided by **all** reported claim IDs; unmatched findings remain in that denominator.
 It is not interchangeable with the scorecard's planted-item precision.
+
+## End-of-run benchmark plates
+
+The efficacy finalizer adds a separate **operator benchmark**, without changing review jobs, their
+inputs, or the executive report. The host measurement stage (`reporting/smoke_benchmark.py`) runs
+after archive/telemetry publication. The publication stage (`reporting/benchmark_publication.py`)
+generates the PNGs from that measurement and typesets them. Neither stage opens the target or sends
+the answer key, measurements, or historical outcomes to a model.
+
+**Admission is stricter than legacy auto-scoring.** It requires an accepted final gate and an
+accepted, hash-pinned, exact single-root source-history binding with a GitHub owner/repository
+and full Git revision. Exactly one key in the operator's configured `smoke_guide_dir` must match
+both. A similar target name, same basename under another owner, commit prefix, duplicate keys,
+unbound `binding.json`, or live target checkout is not sufficient. This works for C++ and other
+smoke repositories meeting the same conditions. An ordinary or unprovable target gets no benchmark.
+
+With `[reporting.efficacy_report] enabled = true` and `auto_smoke_score = true`, completion produces
+the report **when the finalizer has the operator guide**. The standard blind Dagster deployment does
+not mount it. `review-start` submits and returns; `review-watch` is observational, not a host-side
+completion processor. On that deployment, after publication use the existing operator command in the
+owning Linux checkout:
+
+```bash
+.venv/bin/python -m appsec_review.reporting efficacy --run EXACT_APP_ID --config appsec-review.toml --format pdf
+```
+
+`--format tex` keeps the measurement, charts, template output and receipt without invoking Docker.
+The host environment needs the repository's pinned Pillow dependency; deployed application images
+install it through the Dagster requirements lock. PDF needs the already pinned `tool-report-latex`
+image matching the final-report job's tag and image ID in the run's frozen configuration, and the
+owning host's executor/signing policy. Do not mount the guide into workers to make scoring
+automatic. No new daemon is installed by this report; host dispatch is tracked in
+[T-5274](../TODO.md#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host).
+
+Outputs are under `runs/<run-id>/data/efficacy/smoke-benchmark/` (`--out DIR` also exports to
+`DIR/smoke-benchmark/`). `benchmark.json` contains the chronological measurements, per-run source
+paths and SHA-256s, run/revision/key identities, eligibility, event key and named gaps. It uses
+the most recent 24 published snapshots through the specified run, in archive run-ID order;
+any omitted earlier rows are counted. The scorer does **not** substitute today's key for a missing
+historical score. The four regenerated PNGs per sheet of up to eight runs are:
+
+| Plate | Measurement |
+| --- | --- |
+| `run-efficacy-N.png` | Distinct explicitly confirmed critical/high findings; distinct confirmed claims explicitly marked `artifact_generated` by the accepted PoC job (not evidence of successful execution); the five dispositions of admitted scanner leads, including supported and unresolved. |
+| `model-comparison-N.png` | Per run and model: code recall, matched positives / (matched positives + planted false alarms), false alarms / all planted negatives, refuted claims / all claims. The prior-run eligibility column and pair counts use frozen stability comparison fields, not independent trials. |
+| `actual-vs-key-N.png` | Code positives and vulnerable dependencies reported / planted; false-positive traps and already-fixed controls falsely reported / planted, separately. Lines stop at gaps and changes of revision, key or model. |
+| `team-scorecard-N.png` | Hunt/lead: distinct cases proposed / all code cases, and traps proposed / all planted traps, before adjudication; duplicate origins count once per originating lane. Hunt is not assumed to be scanner-blind. Blue: distinct exposed unambiguous trap claims explicitly challenged vs finally refuted using counted blue contradictions on required predicates; the same refutation test on exposed true code claims measures erroneous refutations. |
+
+`Gap` is missing or unusable evidence, `No cases` is a measured zero denominator, and `0/N`
+is a measured zero with opportunities. `benchmark.tex` embeds **these generated images**;
+`benchmark.receipt.json` binds the measurement and image hashes, template, TeX, optional PDF and
+renderer identity, execution status and gaps. No-PDF and failed renders do not reuse an old PDF.
+The other efficacy/verification outputs stay in place.
+
+**Event markers.** The trend marks the first affected run, not the midpoint between runs. Adjacent
+recorded revisions, key digests, `lanes.hunt_max_units` and `teams.review_teams` supply automatic
+events. A gap does not establish a transition. A shift in findings alone never creates a marker.
+For a process change not represented by those fields, an operator may place `benchmark-events.json`
+in the trusted guide, with a guide-relative source document (at most 1 MiB) and its actual SHA-256:
+
+```json
+{"schema":"appsec-review/benchmark-events/1","events":[
+  {"repository":"OWNER/REPOSITORY","first_run_id":"EXACT_APP_ID","label":"Process change: second review",
+   "source_ref":"decisions/second-review.txt","source_sha256":"REPLACE_WITH_64_HEX_DIGEST"}
+]}
+```
+
+Only entries for the exact repository and displayed, verified runs are admitted; unresolvable
+sources leave a named gap. Event IDs on the trend resolve to the PDF event key and full source
+digests in `benchmark.json`. Markers document changes; they do not prove causation.

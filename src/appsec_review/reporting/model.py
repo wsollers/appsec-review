@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
 from typing import Literal, Union
 
 from .tokens import BoxKind
@@ -128,6 +129,16 @@ class Legend:
 @dataclass(frozen=True, slots=True)
 class PageBreak:
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class PngFigure:
+    filename: str
+    title: str
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}\.png", self.filename):
+            raise ValueError("chart image must use a safe PNG basename")
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,7 +406,7 @@ class DfdDiagram:
         object.__setattr__(self, "edges", tuple(self.edges))
 
 
-Block = Union[Heading, Box, Stats, Note, Legend, PageBreak, BarChart, Timeline, RadarChart, FlowDiagram, DfdDiagram]
+Block = Union[Heading, Box, Stats, Note, Legend, PageBreak, PngFigure, BarChart, Timeline, RadarChart, FlowDiagram, DfdDiagram]
 
 
 @dataclass(frozen=True, slots=True)

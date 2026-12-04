@@ -54,6 +54,12 @@ also accepts `--candidate {none,a,b,c,all}` to render streamlined **Candidate A*
 and **Candidate C** executive formats. See [telemetry report](telemetry-report.md),
 [model comparison report](model-comparison-report.md), and [finding metrics](finding-metrics.md).
 
+On an exact known smoke repository and revision, the host efficacy finalizer also builds the
+[operator benchmark](smoke-scorecard.md#end-of-run-benchmark-plates). Its four generated PNG plates
+are staged alongside `report.tex` as bounded, hash-receipted inputs to the same offline renderer;
+neither the answer key nor the run history is mounted in that renderer. This is separate from the
+executive report and is not a review-worker input.
+
 ## What it renders
 
 The loader (`src/appsec_review/reporting/loader.py`) reads a run directory read-only and builds one

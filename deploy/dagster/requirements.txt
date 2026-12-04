@@ -5,3 +5,4 @@ setuptools==83.0.0
 jsonschema==4.26.0
 redis==8.1.0
 zstandard==0.25.0
+Pillow==12.2.0
