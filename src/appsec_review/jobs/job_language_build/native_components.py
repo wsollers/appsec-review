@@ -164,13 +164,18 @@ def publish(root: Path, run_root: Path, *, dispatch: Mapping[str, Any], workspac
                 path = alt
         if path.is_file() and not path.is_symlink():
             declared_database = {"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path)}
+        captured_by_key: dict[tuple[tuple[str, tuple[str, ...]], str], dict[str, Any]] = {}
+        if declared:
+            for entry in entries:
+                captured_by_key.setdefault(
+                    (_command_key(entry["directory"], entry["arguments"]), entry["file"]),
+                    entry,
+                )
         correlated = []
         for row in declared:
             source = posixpath.normpath(row["input"] if row["input"].startswith("/") else
                                        posixpath.join(row["directory"], row["input"]))
-            match = next((entry for entry in entries if _command_key(
-                row["directory"], row["argv"]) == _command_key(entry["directory"], entry["arguments"])
-                          and source == entry["file"]), None)
+            match = captured_by_key.get((_command_key(row["directory"], row["argv"]), source))
             if match is None:
                 gaps.append(f"compile database declaration lacks captured invocation: {row['input']}")
                 continue
@@ -212,17 +217,19 @@ def publish(root: Path, run_root: Path, *, dispatch: Mapping[str, Any], workspac
              "native_components": components}, gaps)
 
 
-def _command_key(directory, argv):
+_IGNORED_DEP_SWITCHES = frozenset({"-MD", "-MMD", "-MP"})
+_OPERAND_DEP_SWITCHES = frozenset({"-MF", "-MT", "-MQ"})
+
+
+def _command_key(directory: str, argv: Sequence[str]) -> tuple[str, tuple[str, ...]]:
     """Compare CMake declarations with exec argv without Ninja's dependency-file switches."""
-    ignored = {"-MD", "-MMD", "-MP"}
-    operands = {"-MF", "-MT", "-MQ"}
     values, index = [], 1
     while index < len(argv):
         value = argv[index]
-        if value in operands:
+        if value in _OPERAND_DEP_SWITCHES:
             index += 2
             continue
-        if value not in ignored:
+        if value not in _IGNORED_DEP_SWITCHES:
             if not value.startswith("-") and ("/" in value or PurePosixPath(value).suffix):
                 value = posixpath.normpath(value if value.startswith("/") else posixpath.join(directory, value))
             values.append(value)
