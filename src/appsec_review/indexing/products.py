@@ -19,6 +19,7 @@ import string
 from typing import Any
 from urllib.parse import unquote
 
+from appsec_review.indexing.behavior import project_behaviors
 from appsec_review.indexing.derive import Derived, bounded_gaps, fact
 from appsec_review.indexing.links import (
     ARTIFACT_KINDS, CATALOG, REDACTED, advisory_identity, advisory_pairs, catalog_sources, package_identity,
@@ -1793,24 +1794,20 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
         if row.get("payload", {}).get("record_type") == "target_document"
         and row.get("payload", {}).get("document_kind") in {"dfd", "threat_model"}
     ]
-    if not tm_accepted and not doc_rows:
-        reason = str(tm_state.get("reason") or "job_threat_model_generation has no accepted output and no target DFD/threat-model documents were catalogued")
-        return _finish(derived, name, unavailable=f"threat boundaries are unavailable: {reason}")
-
     components_by_native = {
         str(row["native_id"]): row["identity"]
         for row in shards.entities(shards.select(index="components", job=CATALOG), kinds=("component",))
-    }
+    } if tm_accepted else {}
     sources_by_location = {
         (str((row.get("location") or {}).get("path")), str((row.get("location") or {}).get("file_sha256"))):
             row["identity"]
         for row in shards.entities(shards.select(index="source", job=CATALOG), kinds=("source_file",))
         if (row.get("location") or {}).get("path")
-    }
+    } if tm_accepted else {}
 
     boundaries: dict[str, dict[str, Any]] = {}
-    dfd_doc = tm_state.get("dfd") if isinstance(tm_state.get("dfd"), Mapping) else {}
-    tm_doc = tm_state.get("threat_model") if isinstance(tm_state.get("threat_model"), Mapping) else {}
+    dfd_doc = tm_state.get("dfd") if tm_accepted and isinstance(tm_state.get("dfd"), Mapping) else {}
+    tm_doc = tm_state.get("threat_model") if tm_accepted and isinstance(tm_state.get("threat_model"), Mapping) else {}
 
     elements_by_id: dict[str, Mapping[str, Any]] = {}
     citation_locations: dict[tuple[str, str], Mapping[str, Any] | None] = {}
@@ -2009,9 +2006,11 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                         b_entry["source_paths"].add(loc_path)
 
     upstream = _upstream(selected)
+    model_pin = []
     if tm_accepted and isinstance(tm_state.get("handoff_sha256"), str):
-        upstream = [*upstream, {"name": "threat_model/generated", "shard_id": "dfd-threat-model",
-                                "sha256": tm_state["handoff_sha256"]}]
+        model_pin = [{"name": "threat_model/generated", "shard_id": "dfd-threat-model",
+                      "sha256": tm_state["handoff_sha256"]}]
+        upstream = [*model_pin, *upstream]
     tm_gaps = list(tm_state.get("gaps") or ())
     ordered_ids = sorted(boundaries)
     for bid in ordered_ids[:context.max_facts]:
@@ -2103,9 +2102,19 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             )
     if len(ordered_ids) > context.max_facts:
         derived.gap(f"truncated: {len(ordered_ids) - context.max_facts} trust boundary record(s) exceeded the fact bound")
+    derived.count("threat_boundaries", len(derived.entities))
+    project_behaviors(context, derived, selected, dfd_doc, model_pin, sources_by_location)
+    if not tm_accepted and not doc_rows:
+        reason = tm_state.get("reason") or "no accepted generated model or catalogued target DFD/threat-model document"
+        gap = f"threat boundaries are unavailable: {reason}"
+        if not derived.entities:
+            return _finish(derived, name, unavailable=gap)
+        derived.gap(gap)
+    if derived.counts.get("behavior_observation") and not derived.counts.get("modeled_module"):
+        derived.gap("behavior membership unavailable: no DFD process module membership was indexed")
     for g in tm_gaps:
         derived.gap(f"threat_model: {g}")
-    for gap in _coverage_gaps(shards, doc_shards):
+    for gap in _coverage_gaps(shards, (*doc_shards, *shards.select(index="tags", job="job_security_tagging"))):
         derived.gap(gap)
     return _finish(derived, name)
 
@@ -2203,7 +2212,7 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("symbol_links", "symbol-links/1", _select_symbol_links, _build_symbol_links,
                 links=("symbol_syntax",)),
     ProductRule("document_context", "document-context/2", _select_document_context, _build_document_context),
-    ProductRule("threat_boundaries", "threat-boundaries/3", _select_threat_boundaries, _build_threat_boundaries,
+    ProductRule("threat_boundaries", "threat-boundaries/4", _select_threat_boundaries, _build_threat_boundaries,
                 threat_model=True),
 )
 assert tuple(rule.query_set for rule in PRODUCT_RULES) == FIRST_STAGE_SETS

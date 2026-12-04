@@ -73,9 +73,22 @@ a file the operator can open over MCP. Neither a search miss nor an integrity er
 count. In particular, a mismatched pinned feed blocks accepted retrieval; the tag feature does
 not bypass verification.
 
+After review-data indexing, an operator can use `find` with `indexes:["precomputed"]` and
+`name:"behavior func:memory:release"` for the count summary, or `name:"func:memory:release"`
+for primary observations. A `search` for the subsystem's name returns its `modeled_subsystem`
+row. Page `query_precomputed` with `query_set:"threat_boundaries"` and that row's `identity`
+as `subject` for its modeled modules and inherited behaviors. Follow an inherited row's
+`observation_identity` with `find` for the direct site. Use that identity as the precomputed
+query subject to retrieve supporting citations and any modeled flow references. The dedicated
+`query_threat_boundaries` tool still returns only boundary records, not all rows in that set.
+
 A review cell may request an indexed row **in-process** only through tools, indexes and
 subjects permitted by its frozen capability or admitted read view, within page and byte
-limits. A model receiving a tag label in a package has not necessarily received its source
+limits. In the shipped role registry only `hypothesis_hunter` lists generic `query_precomputed`;
+this does not grant every hunter every row. The external *scoped* MCP adapter is different
+again: its `find` requires a granted identity and its precomputed query requires a granted
+query set and subject.
+A model receiving a tag label in a package has not necessarily received its source
 evidence. The full operator catalog and the raw rollup artifact are not available to the model.
 
 ## Reading older documents

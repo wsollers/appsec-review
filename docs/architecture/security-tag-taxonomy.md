@@ -639,7 +639,10 @@ Rules for crosswalk assembly and evaluation:
 
 These are leaves in the pinned vocabulary, not new component roles. Each assignment retains its
 own subject, basis, rule, primary evidence identity and exact source location. The existing broad
-unmanaged-memory and concurrency tags keep their meanings.
+unmanaged-memory and concurrency tags keep their meanings. The rules distinguish accepted
+C/C++ or Rust written-call candidates from graph evidence. Graph call rules require a
+uniquely resolved external declaration with a pinned callee name and declaring owner; an
+unresolved dispatch or a matching method name on an unrelated type is not enough.
 
 | Tag | Minimum evidence and subject | What does **not** follow |
 | --- | --- | --- |

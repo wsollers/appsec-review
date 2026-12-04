@@ -169,6 +169,14 @@ class ShardSet:
     def entities(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str] = (),
                  limit: int | None = None) -> Iterator[dict[str, Any]]:
         """Yield entity rows in (shard, identity) order; ``limit`` bounds the total rows returned."""
+        return self._entity_rows(shards, kinds=kinds, limit=limit)
+
+    def behavior_assignments(self, shard: Mapping[str, Any], limit: int) -> Iterator[dict[str, Any]]:
+        """Page the qualified assignments, without spending the behavior bound on unrelated tags."""
+        return self._entity_rows((shard,), kinds=("tag_assignment",), limit=limit, behavior_only=True)
+
+    def _entity_rows(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str],
+                     limit: int | None, behavior_only: bool = False) -> Iterator[dict[str, Any]]:
         remaining = limit
         for shard in sorted(shards, key=shard_key):
             sql = ("SELECT e.identity, e.kind, e.native_id, e.name, e.text, e.payload_json, "
@@ -178,6 +186,8 @@ class ShardSet:
             if kinds:
                 sql += " WHERE e.kind IN (" + ",".join("?" for _ in kinds) + ")"
                 parameters.extend(kinds)
+            if behavior_only:
+                sql += " AND json_type(e.payload_json, '$.evidence[0].behavior') = 'object'"
             sql += " ORDER BY e.identity"
             if remaining is not None:
                 sql += " LIMIT ?"

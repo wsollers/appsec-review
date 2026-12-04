@@ -2316,6 +2316,8 @@ class RetrievalCore:
                         clauses.append("COALESCE(l.path, json_extract(e.payload_json, '$.subject_path')) = ?")
                         values.append(path)
                     if tool_name == "query_threat_boundaries":
+                        # Other routing facts share this product, not this boundary-specific tool.
+                        clauses.append("json_type(e.payload_json, '$.result.boundary_id') = 'text'")
                         for key in ("boundary_id", "trust_level"):
                             if parameters.get(key) is not None:
                                 clauses.append(f"json_extract(e.payload_json, '$.result.{key}') = ?")
