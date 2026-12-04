@@ -10,6 +10,7 @@ is reference context only and never evidence about the target.
 
 from __future__ import annotations
 
+from contextlib import closing
 import csv
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,6 +22,7 @@ import re
 import sqlite3
 from typing import Any, Mapping
 import urllib.parse
+import zlib
 
 from appsec_review.jobs.job_third_party_data_sync.publication import HttpDownloader, publish_snapshot, verify_current
 
@@ -94,73 +96,206 @@ def _probability(value: str, field: str, line: int) -> float:
     return number
 
 
-def _text(path: Path, bound: int) -> str:
-    with gzip.open(path, "rb") as stream:
-        payload = stream.read(bound + 1)
-    if len(payload) > bound:
-        raise ValueError("EPSS decompression exceeded the configured uncompressed byte bound")
-    return payload.decode("utf-8-sig")
+_READ_CHUNK_BYTES = 64 * 1024
+_BATCH_SIZE = 1_000
+
+
+class _UncompressedBoundError(Exception):
+    """Raised immediately when incremental gzip decompression exceeds ``max_uncompressed_bytes``."""
+
+
+class _BoundedGzipReader(io.RawIOBase):
+    """Single-pass bounded-chunk reader over ``gzip.open`` enforcing uncompressed byte bounds."""
+
+    def __init__(self, path: Path, max_bytes: int) -> None:
+        self._stream = gzip.open(path, "rb")
+        self._max_bytes = max_bytes
+        self.total_bytes = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        view = memoryview(buffer).cast("B")
+        if not view:
+            return 0
+        limit = min(len(view), _READ_CHUNK_BYTES, max(1, self._max_bytes - self.total_bytes + 1))
+        chunk = self._stream.read(limit)
+        if not chunk:
+            return 0
+        self.total_bytes += len(chunk)
+        if self.total_bytes > self._max_bytes:
+            raise _UncompressedBoundError
+        view[: len(chunk)] = chunk
+        return len(chunk)
+
+    def close(self) -> None:
+        try:
+            self._stream.close()
+        finally:
+            super().close()
+
+
+def _unlink_sqlite_artifacts(*paths: Path) -> None:
+    for base in paths:
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            candidate = base.with_name(base.name + suffix)
+            if candidate.exists():
+                candidate.unlink()
+
+
+def _staged_contains(stage: sqlite3.Connection, cve: str) -> bool:
+    return stage.execute("SELECT 1 FROM staged_scores WHERE cve_id = ?", (cve,)).fetchone() is not None
+
+
+def _flush_staged_batch(
+    stage: sqlite3.Connection,
+    batch: list[tuple[str, float, float]],
+    batch_cves: set[str],
+) -> None:
+    if not batch:
+        return
+    stage.execute("SAVEPOINT epss_batch")
+    try:
+        stage.executemany("INSERT INTO staged_scores VALUES (?, ?, ?)", batch)
+    except sqlite3.IntegrityError:
+        stage.execute("ROLLBACK TO SAVEPOINT epss_batch")
+        stage.execute("RELEASE SAVEPOINT epss_batch")
+        for cve, _epss, _percentile in batch:
+            if _staged_contains(stage, cve):
+                raise ValueError(f"EPSS repeats {cve}") from None
+        raise
+    stage.execute("RELEASE SAVEPOINT epss_batch")
+    batch.clear()
+    batch_cves.clear()
 
 
 def normalize(settings: EpssSettings, fetched: Mapping[str, Any], work: Path) -> dict[str, Any]:
+    database = work / "epss.sqlite"
+    stage_path = work / ".epss.stage.sqlite"
+    temp_database = work / ".epss.sqlite.tmp"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    _unlink_sqlite_artifacts(database, stage_path, temp_database)
+
     source = Path(fetched["source"]["path"])
     if source.stat().st_size > settings.max_source_bytes:
         raise ValueError("EPSS source exceeds the configured byte bound")
+
+    record_count = 0
+    model_version = ""
+    score_date = ""
     try:
-        text = _text(source, settings.max_uncompressed_bytes)
-    except (OSError, EOFError, UnicodeDecodeError) as exc:
-        raise ValueError(f"EPSS source is not a readable gzip CSV: {type(exc).__name__}") from None
-    lines = text.splitlines()
-    if not lines or not lines[0].startswith("#"):
-        raise ValueError("EPSS file has no model_version/score_date comment line")
-    fields = dict(item.split(":", 1) for item in lines[0][1:].split(",") if ":" in item)
-    model_version, score_date = fields.get("model_version", "").strip(), fields.get("score_date", "").strip()
-    try:
-        datetime.fromisoformat(score_date.replace("Z", "+00:00"))
-    except ValueError:
-        raise ValueError("EPSS score_date is missing or not ISO 8601") from None
-    if not model_version or len(model_version) > 64:
-        raise ValueError("EPSS model_version is missing")
-    reader = csv.reader(io.StringIO("\n".join(lines[1:])))
-    header = next(reader, None)
-    if header is None or [item.strip() for item in header] != ["cve", "epss", "percentile"]:
-        raise ValueError("EPSS header must be cve,epss,percentile")
-    rows: dict[str, tuple[Any, ...]] = {}
-    for number, row in enumerate(reader, start=3):
-        if not row:
-            continue
-        if len(row) != 3:
-            raise ValueError(f"EPSS line {number} does not have three columns")
-        cve = row[0].strip()
-        if not _CVE.fullmatch(cve):
-            raise ValueError(f"EPSS line {number} has an invalid CVE id")
-        if cve in rows:
-            raise ValueError(f"EPSS repeats {cve}")
-        rows[cve] = (cve, _probability(row[1], "epss", number), _probability(row[2], "percentile", number),
-                     score_date[:10], model_version)
-        if len(rows) > settings.max_records:
-            raise ValueError("EPSS record count exceeded the configured bound")
-    if not rows:
-        raise ValueError("EPSS file contains no scores")
-    database = work / "epss.sqlite"
-    database.parent.mkdir(parents=True, exist_ok=True)
-    if database.exists():
-        database.unlink()
-    with sqlite3.connect(database) as connection:
-        connection.executescript("""
+        with closing(sqlite3.connect(stage_path)) as stage:
+            stage.executescript("""
+                PRAGMA journal_mode=MEMORY;
+                PRAGMA synchronous=OFF;
+                CREATE TABLE staged_scores(
+                    cve_id TEXT PRIMARY KEY,
+                    epss REAL NOT NULL,
+                    percentile REAL NOT NULL
+                ) WITHOUT ROWID;
+            """)
+            batch: list[tuple[str, float, float]] = []
+            batch_cves: set[str] = set()
+            buffer_size = min(_READ_CHUNK_BYTES, settings.max_uncompressed_bytes + 1)
+            try:
+                raw_reader = _BoundedGzipReader(source, settings.max_uncompressed_bytes)
+                with io.TextIOWrapper(
+                    io.BufferedReader(raw_reader, buffer_size=buffer_size),
+                    encoding="utf-8-sig",
+                    newline="",
+                ) as text_stream:
+                    first_line = text_stream.readline()
+                    if not first_line or not first_line.startswith("#"):
+                        raise ValueError("EPSS file has no model_version/score_date comment line")
+                    comment = first_line.rstrip("\r\n")
+                    fields = dict(item.split(":", 1) for item in comment[1:].split(",") if ":" in item)
+                    model_version = fields.get("model_version", "").strip()
+                    score_date = fields.get("score_date", "").strip()
+                    try:
+                        datetime.fromisoformat(score_date.replace("Z", "+00:00"))
+                    except ValueError:
+                        raise ValueError("EPSS score_date is missing or not ISO 8601") from None
+                    if not model_version or len(model_version) > 64:
+                        raise ValueError("EPSS model_version is missing")
+
+                    reader = csv.reader(text_stream)
+                    header = next(reader, None)
+                    if header is None or [item.strip() for item in header] != ["cve", "epss", "percentile"]:
+                        raise ValueError("EPSS header must be cve,epss,percentile")
+
+                    for number, row in enumerate(reader, start=3):
+                        if not row:
+                            continue
+                        if len(row) != 3:
+                            _flush_staged_batch(stage, batch, batch_cves)
+                            raise ValueError(f"EPSS line {number} does not have three columns")
+                        cve = row[0].strip()
+                        if not _CVE.fullmatch(cve):
+                            _flush_staged_batch(stage, batch, batch_cves)
+                            raise ValueError(f"EPSS line {number} has an invalid CVE id")
+                        if cve in batch_cves:
+                            _flush_staged_batch(stage, batch, batch_cves)
+                            raise ValueError(f"EPSS repeats {cve}")
+                        try:
+                            epss_value = _probability(row[1], "epss", number)
+                            percentile_value = _probability(row[2], "percentile", number)
+                        except ValueError:
+                            _flush_staged_batch(stage, batch, batch_cves)
+                            if _staged_contains(stage, cve):
+                                raise ValueError(f"EPSS repeats {cve}") from None
+                            raise
+                        record_count += 1
+                        if record_count > settings.max_records:
+                            _flush_staged_batch(stage, batch, batch_cves)
+                            if _staged_contains(stage, cve):
+                                raise ValueError(f"EPSS repeats {cve}")
+                            raise ValueError("EPSS record count exceeded the configured bound")
+                        batch.append((cve, epss_value, percentile_value))
+                        batch_cves.add(cve)
+                        if len(batch) >= _BATCH_SIZE:
+                            _flush_staged_batch(stage, batch, batch_cves)
+            except _UncompressedBoundError:
+                raise ValueError("EPSS decompression exceeded the configured uncompressed byte bound") from None
+            except (OSError, EOFError, UnicodeDecodeError, zlib.error, csv.Error) as exc:
+                raise ValueError(f"EPSS source is not a readable gzip CSV: {type(exc).__name__}") from None
+
+            _flush_staged_batch(stage, batch, batch_cves)
+            if record_count == 0:
+                raise ValueError("EPSS file contains no scores")
+            stage.commit()
+
+            score_day = score_date[:10]
+            with closing(sqlite3.connect(temp_database)) as connection:
+                connection.executescript("""
             PRAGMA journal_mode=DELETE;
             CREATE TABLE epss(cve_id TEXT PRIMARY KEY, epss REAL NOT NULL, percentile REAL NOT NULL,
                               score_date TEXT NOT NULL, model_version TEXT NOT NULL);
             CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
-        connection.executemany("INSERT INTO epss VALUES (?, ?, ?, ?, ?)", (rows[key] for key in sorted(rows)))
-        connection.executemany("INSERT INTO metadata VALUES (?, ?)", (
-            ("schema", INDEX_SCHEMA), ("record_count", str(len(rows))), ("model_version", model_version),
-            ("score_date", score_date)))
-        connection.commit()
-        if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise ValueError("EPSS SQLite quick_check failed")
-    return {"schema": "appsec-review/epss-normalize/1", "database_path": str(database), "record_count": len(rows),
+                cursor = stage.execute("SELECT cve_id, epss, percentile FROM staged_scores ORDER BY cve_id")
+                while True:
+                    chunk_rows = cursor.fetchmany(_BATCH_SIZE)
+                    if not chunk_rows:
+                        break
+                    connection.executemany(
+                        "INSERT INTO epss VALUES (?, ?, ?, ?, ?)",
+                        [(row[0], row[1], row[2], score_day, model_version) for row in chunk_rows],
+                    )
+                connection.executemany("INSERT INTO metadata VALUES (?, ?)", (
+                    ("schema", INDEX_SCHEMA), ("record_count", str(record_count)), ("model_version", model_version),
+                    ("score_date", score_date)))
+                connection.commit()
+                if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise ValueError("EPSS SQLite quick_check failed")
+        temp_database.replace(database)
+    except BaseException:
+        _unlink_sqlite_artifacts(database, stage_path, temp_database)
+        raise
+    finally:
+        _unlink_sqlite_artifacts(stage_path, temp_database)
+
+    return {"schema": "appsec-review/epss-normalize/1", "database_path": str(database), "record_count": record_count,
             "model_version": model_version, "score_date": score_date}
 
 

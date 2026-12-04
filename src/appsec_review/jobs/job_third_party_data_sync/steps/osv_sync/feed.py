@@ -73,7 +73,11 @@ def index(settings: OsvSettings, fetched: Mapping[str, Any], work: Path) -> dict
             CREATE TABLE package(advisory_id TEXT NOT NULL, ecosystem TEXT NOT NULL, name TEXT NOT NULL);
             CREATE TABLE alias(advisory_id TEXT NOT NULL, alias TEXT NOT NULL);
             CREATE INDEX package_lookup ON package(ecosystem, name, advisory_id);
+            CREATE INDEX package_ecosystem_nocase_lookup ON package(ecosystem, name COLLATE NOCASE, advisory_id);
+            CREATE INDEX package_name_nocase_lookup ON package(name COLLATE NOCASE, ecosystem, advisory_id);
+            CREATE INDEX package_advisory_lookup ON package(advisory_id, name, ecosystem);
             CREATE INDEX alias_lookup ON alias(alias, advisory_id);
+            CREATE INDEX alias_advisory_lookup ON alias(advisory_id, alias);
         """)
         for ecosystem, entry in fetched["archives"].items():
             if Path(entry["path"]).stat().st_size > settings.max_archive_bytes:
