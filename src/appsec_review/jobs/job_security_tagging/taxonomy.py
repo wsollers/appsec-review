@@ -23,7 +23,7 @@ ASSIGNMENT_SCHEMA = "appsec-review/tag-assignment/1"
 BASES = ("derived", "declared", "invoked", "reported", "confirmed")
 BASIS_RANK = {basis: rank for rank, basis in enumerate(BASES)}
 FLOW_ROLES = ("source", "sink", "sanitizer", "guard", "none")
-SUBJECT_KINDS = ("source_file", "source_span", "symbol", "component", "project", "package",
+SUBJECT_KINDS = ("source_file", "source_span", "symbol", "dataflow_path", "component", "project", "package",
                  "tool_observation", "build_artifact")
 _NAMESPACE = re.compile(r"^[a-z][a-z0-9-]*$")
 _SEGMENT = re.compile(r"^[a-z0-9][a-z0-9.\-]*$")
@@ -100,6 +100,7 @@ class Namespace:
     proposed_terms: frozenset[str] = frozenset()
     catalog_fixture: bool = False
     rollup_gap: str | None = None
+    behavior_leaves: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +144,10 @@ class Vocabulary:
 
     def rollup(self, tag: str) -> str:
         name, segments = split_tag(tag)
-        method = self.namespace(tag).rollup
+        namespace = self.namespace(tag)
+        if tag in namespace.behavior_leaves:
+            return tag
+        method = namespace.rollup
         if method == "domain" and len(segments) > 1:
             return f"{name}:{segments[0]}"
         if method == "chapter":
@@ -192,7 +196,7 @@ def parse_vocabulary(document: Mapping[str, Any], sha256: str) -> Vocabulary:
         pattern = re.compile(value["pattern"]) if isinstance(value.get("pattern"), str) else None
         if value["status"] == "active":
             _require(bool(terms) or pattern is not None, f"active namespace has no vocabulary: {name}")
-        for key in ("confirmed_only", "proposed_terms"):
+        for key in ("confirmed_only", "proposed_terms", "behavior_leaves"):
             _require(set(value.get(key, ())) <= terms, f"{name}.{key} names an unknown term")
         namespaces[name] = Namespace(
             name=name, family=value["family"], status=value["status"], bases=bases,
@@ -202,6 +206,7 @@ def parse_vocabulary(document: Mapping[str, Any], sha256: str) -> Vocabulary:
             confirmed_only=frozenset(value.get("confirmed_only", ())),
             proposed_terms=frozenset(value.get("proposed_terms", ())),
             catalog_fixture=bool(value.get("catalog_fixture")), rollup_gap=value.get("rollup_gap"),
+            behavior_leaves=frozenset(value.get("behavior_leaves", ())),
         )
     _require(any(item.flow_role for item in namespaces.values()), "no namespace accepts flow roles")
     return Vocabulary(sha256=sha256, version=str(document.get("version", "")), namespaces=namespaces)

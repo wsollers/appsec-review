@@ -16,6 +16,7 @@
     "func": {
       "family": "code_facts", "status": "active", "catalog": "local",
       "bases": ["declared", "invoked", "reported"], "flow_role": true, "rollup": "domain",
+      "behavior_leaves": ["func:memory:allocate", "func:memory:release", "func:thread:synchronize"],
       "terms": [
         "func:authn:password", "func:authn:mfa", "func:authn:webauthn", "func:authn:oauth2-client",
         "func:authn:oauth2-server", "func:authn:oidc", "func:authn:saml", "func:authn:jwt",
@@ -36,6 +37,7 @@
         "func:data:archive-extract", "func:data:file-upload", "func:data:format-string",
         "func:exec:process-spawn", "func:exec:shell", "func:exec:dynamic-eval", "func:exec:dynamic-load",
         "func:exec:ffi", "func:exec:unmanaged-memory", "func:exec:ipc", "func:exec:concurrency",
+        "func:memory:allocate", "func:memory:release", "func:thread:synchronize",
         "func:fs:read", "func:fs:write", "func:fs:path-build", "func:fs:temp-file", "func:fs:permissions",
         "func:fs:path-access",
         "func:secrets:env-read", "func:secrets:config-read", "func:secrets:vault-client",
@@ -92,9 +94,10 @@
     "data": {
       "family": "code_facts", "status": "active", "catalog": "local",
       "bases": ["declared", "invoked"], "rollup": "self",
+      "behavior_leaves": ["data:pii-flow"],
       "terms": [
         "data:credential", "data:key-material", "data:session-token", "data:pii", "data:financial",
-        "data:health"
+        "data:health", "data:pii-flow"
       ]
     },
     "surface": {
