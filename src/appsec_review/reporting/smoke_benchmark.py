@@ -100,7 +100,8 @@ def triage_counts(summary: dict) -> dict:
     return {**parts, "admitted": sum(parts.values())}
 
 
-def _measure(row: Row, ev: Evidence, snap: dict, metadata: dict, current: Admission | None) -> None:
+def _measure(row: Row, ev: Evidence, snap: dict, metadata: dict, current: Admission | None,
+             scores: tuple[dict, dict] | None) -> None:
     row.confirmed = confirmed_counts(snap)
     row.model = (metadata.get("model_telemetry") or {}).get("primary_model")
     with measurement(row, "settings"):
@@ -125,20 +126,20 @@ def _measure(row: Row, ev: Evidence, snap: dict, metadata: dict, current: Admiss
             row.gaps.append("scanner triage: review incomplete; dispositions include unresolved leads")
     eff = None
     with measurement(row, "effectiveness"):
-        eff = ev.run_doc(f"{VERIFICATION}/smoke-effectiveness.json", "appsec-review/smoke-effectiveness/1")
+        eff = scores[1] if scores else ev.run_doc(f"{VERIFICATION}/smoke-effectiveness.json", "appsec-review/smoke-effectiveness/1")
         states = {c["claim_id"]: c["status"] for c in eff["adjudicated_findings"]}
         require(len(states) == eff["funnel"]["claims_total"], "claim population incomplete")
         row.refuted = [sum(v == "refuted" for v in states.values()), len(states)]
     if eff is None:
         return
     with measurement(row, "keyed"):
-        score = ev.run_doc(f"{VERIFICATION}/smoke-score.json", "appsec-review/smoke-score/1")
+        score = scores[0] if scores else ev.run_doc(f"{VERIFICATION}/smoke-score.json", "appsec-review/smoke-score/1")
         keyed = keyed_counts(score, eff, row.revision)
         digest = eff["answer_key"]["answer_key_sha256"]
         require(current is None or (digest, score["answer_key"]["sha256"])
                 == (current.key_sha256, current.canonical_key_sha256), "score does not bind admitted host key")
         scorecard = f"{VERIFICATION}/smoke-scorecard-receipt.json"
-        if (ev.root / scorecard).exists():
+        if scores is None and (ev.root / scorecard).exists():
             receipt = ev.run_doc(scorecard, "appsec-review/smoke-scorecard-receipt/1")
             require(receipt["score_sha256"] == sha256(canonical_json(score)), "scorecard hash mismatch")
         row.key_sha256 = digest
@@ -206,7 +207,7 @@ def _operator_events(guide: Path, repo: str, run_ids: set[str]) -> list[dict]:
 
 
 def measure_benchmark(run: Path, admission: Admission, *, runs_dir: Path, history_root: Path,
-                      guide: Path, ror: dict) -> dict:
+                      guide: Path, ror: dict, scores: tuple[dict, dict] | None = None) -> dict:
     require(ror["current_run_id"] == run.name, "wrong reporting cohort")
     series = [r for r in ror["per_run_series"] if r["run_id"] <= run.name]
     require(series and series[-1]["run_id"] == run.name, "current run absent from published history")
@@ -245,7 +246,37 @@ def measure_benchmark(run: Path, admission: Admission, *, runs_dir: Path, histor
         eligible_pairs += sum(stability.comparable(other, snap)[0] for other in verified)
         verified.append(stability.comparison_key(snap))
         prior = snap
-        _measure(row, ev, snap, meta, admission if rid == run.name else None)
+        if rid != run.name:
+            # A blind deployment publishes no per-case key data. Recover its previously measured
+            # aggregate row only when both the receipt and the still-accepted source pins agree.
+            previous = "data/efficacy/smoke-benchmark"
+            if (root / previous / "benchmark.receipt.json").is_file():
+                with measurement(row, "retained benchmark"):
+                    admission_pins = ev.sources.copy()
+                    receipt = ev.run_doc(f"{previous}/benchmark.receipt.json", "appsec-review/smoke-benchmark-receipt/1")
+                    digest = receipt.get("measurement_sha256")
+                    require(is_digest(digest), "no receipted measurement")
+                    terminal = receipt.get("delivery")
+                    if terminal is not None:
+                        Attempt(ev, "job_final_report_publication")
+                        pins = {k.split("/")[2]: v for k, v in ev.sources.items() if k.endswith("/handoff.json")}
+                        require(terminal.get("handoffs") == pins and sha256(canonical_json(terminal))
+                                == receipt.get("delivery_sha256"), "historical final publication changed")
+                    saved = ev.doc(f"{previous}/benchmark.json", pin=digest)
+                    record = saved["rows"][-1]
+                    require(saved["schema"] == SCHEMA and saved["run_id"] == record["run_id"] == rid
+                            and saved["repository"] == repo and saved["source_revision"] == rev
+                            and record["revision"] == rev and record["snapshot_sha256"] == pin
+                            and saved["target_snapshot"] == ev.target_snapshot
+                            and admission_pins == saved["admission_sources"]
+                            and record["key_sha256"] == saved["answer_key_sha256"]
+                            and is_digest(record["key_sha256"]), "retained row differs from accepted run")
+                    retained = Row(**record)
+                    retained.stability_vs_prior = row.stability_vs_prior
+                    retained.sources.update(ev.sources)
+                    rows[-1] = retained
+                    continue
+        _measure(row, ev, snap, meta, admission if rid == run.name else None, scores if rid == run.name else None)
     require(rows[-1].revision == admission.revision, "current archive no longer matches admitted repository revision")
     events = change_events(rows)
     with measurement(rows[-1], "operator events"):

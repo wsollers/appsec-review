@@ -195,6 +195,8 @@ services:
     environment:
       <<: *dagster-environment
       APPSEC_REVIEW_DAGSTER_IMAGE: ${APPSEC_REVIEW_DAGSTER_IMAGE:?APPSEC_REVIEW_DAGSTER_IMAGE must be a host-verified sha256 image id; start through deploy/dagster/bin/ops.py}
+      # Eligibility pins only. Keys are mounted exclusively in the short-lived post-run scorer.
+      APPSEC_BENCHMARK_CATALOG: ${APPSEC_BENCHMARK_CATALOG:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # Source-history GitHub enrichment only. lifecycle.py fills it from the creating shell's `gh`
       # login when unset; never stored in .env, and model workers never see it.

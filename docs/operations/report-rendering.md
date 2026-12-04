@@ -57,8 +57,9 @@ and **Candidate C** executive formats. See [telemetry report](telemetry-report.m
 On an exact known smoke repository and revision, the host efficacy finalizer also builds the
 [operator benchmark](smoke-scorecard.md#end-of-run-benchmark-plates). Its four generated PNG plates
 are staged alongside `report.tex` as bounded, hash-receipted inputs to the same offline renderer;
-neither the answer key nor the run history is mounted in that renderer. This is separate from the
-executive report and is not a review-worker input.
+neither the answer key nor the run history is mounted in that renderer. In a blind Compose deployment
+the final Python job obtains the aggregates from a one-shot isolated scorer, not from a review worker.
+`python -m appsec_review.reporting benchmark --run EXACT_APP_ID` retries just this report.
 
 ## What it renders
 

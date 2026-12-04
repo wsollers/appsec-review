@@ -67,10 +67,10 @@ lead matches by its own location only. The claim row's `site_source` says which 
 lead, component row or the finding-lead package that carries the lead). The matching `citing_lines` are
 the primary sites inside the span.
 
-**The key is never read by a job.** No job, prompt, runtime skill, configuration or guidance bundle reads
-the answer key or the score; the scorer reads the run, not the other way round. The key stays where the
-user keeps it (never under `targets/`, never in the repository) and is read only when the user names it
-on the command line. The unit tests (`tests/unit/reporting/test_smoke_scorecard.py`,
+**The key is never read by a review job.** No review worker, prompt, runtime skill or guidance bundle
+receives it. The standalone host scorer and isolated post-run scorer read the completed run, not
+the other way round. The key stays in the operator guide (never under `targets/` or in the repository).
+The unit tests (`tests/unit/reporting/test_smoke_scorecard.py`,
 `tests/unit/reporting/test_smoke_score.py`) use synthetic keys and synthetic score rows only.
 
 ## The loss funnel
@@ -201,25 +201,38 @@ both. A similar target name, same basename under another owner, commit prefix, d
 unbound `binding.json`, or live target checkout is not sufficient. This works for C++ and other
 smoke repositories meeting the same conditions. An ordinary or unprovable target gets no benchmark.
 
-With `[reporting.efficacy_report] enabled = true` and `auto_smoke_score = true`, completion produces
-the report **when the finalizer has the operator guide**. The standard blind Dagster deployment does
-not mount it. `review-start` submits and returns; `review-watch` is observational, not a host-side
-completion processor. On that deployment, after publication use the existing operator command in the
-owning Linux checkout:
+With `[reporting.efficacy_report] enabled = true` and `auto_smoke_score = true`, the **last Python
+reporting job** is invoked by normal direct and Dagster completion, after final telemetry and the
+existing efficacy archives. The source, gate and final report must all be among that completion's
+accepted handoffs at their exact digests. A partial graph cannot trigger it by finding old files.
+
+On Compose start/reload the host projects just `(repository, full revision, key digest)` eligibility
+from the configured guide in `appsec-review.toml`. Changing keys requires refreshing that projection
+at the next authorized deployment. **No shared service mounts the guide.** For a matching run,
+the code location invokes a short-lived Python scorer using its own host-verified image ID and
+configured signed-module policy. Only the scorer gets the read-only external guide, published runs,
+schemas and runtime source/signature mounts; it gets no network, Docker socket, target mount,
+provider credentials or writable evidence. The review stays unkeyed. The scorer returns an aggregate
+measurement through temporary run-owned storage; only then does the finalizer compile the charts and
+PDF. No polling, watcher or additional long-running service is involved. Direct host completion uses
+the same job without the container hop when the guide is local.
+
+Successful duplicate deliveries reuse the verified receipt and files for the same accepted inputs
+and PDF mode. A renderer failure leaves a failure receipt; retry only this report from the owning
+host without restarting the review or rebuilding unrelated reports:
 
 ```bash
-.venv/bin/python -m appsec_review.reporting efficacy --run EXACT_APP_ID --config appsec-review.toml --format pdf
+.venv/bin/python -m appsec_review.reporting benchmark --run EXACT_APP_ID --config appsec-review.toml --format pdf
 ```
 
-`--format tex` keeps the measurement, charts, template output and receipt without invoking Docker.
+`--format tex` keeps the measurement, charts, template output and receipt without invoking LaTeX.
 The host environment needs the repository's pinned Pillow dependency; deployed application images
 install it through the Dagster requirements lock. PDF needs the already pinned `tool-report-latex`
 image matching the final-report job's tag and image ID in the run's frozen configuration, and the
-owning host's executor/signing policy. Do not mount the guide into workers to make scoring
-automatic. No new daemon is installed by this report; host dispatch is tracked in
-[T-5274](../TODO.md#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host).
+owning host's executor/signing policy. The scorer needs read access as the deployment's non-root
+UID to the guide and accepted run data. In Compose, history must be under the `runs` bind.
 
-Outputs are under `runs/<run-id>/data/efficacy/smoke-benchmark/` (`--out DIR` also exports to
+Outputs are under `runs/<run-id>/data/efficacy/smoke-benchmark/` (`efficacy --out DIR` also exports to
 `DIR/smoke-benchmark/`). `benchmark.json` contains the chronological measurements, per-run source
 paths and SHA-256s, run/revision/key identities, eligibility, event key and named gaps. It uses
 the most recent 24 published snapshots through the specified run, in archive run-ID order;

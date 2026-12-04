@@ -77,6 +77,11 @@ def _parser() -> argparse.ArgumentParser:
                           help="md, tex, or pdf (default: md with --out, otherwise pdf)")
     efficacy.add_argument("--out", default=None, help="optional directory to copy produced artifacts into")
     efficacy.add_argument("--config", default=None, help="appsec-review.toml to take settings from")
+    benchmark = commands.add_parser("benchmark", help="retry only the completed run's benchmark; never restart the review")
+    benchmark.add_argument("--run", required=True, help="exact application run ID")
+    benchmark.add_argument("--runs-dir", default="runs")
+    benchmark.add_argument("--config", default=None)
+    benchmark.add_argument("--format", choices=("pdf", "tex"), help="defaults to the configured render_pdf flag")
     mc = commands.add_parser(
         "model-comparison",
         help="render a target's Model-vs-Model telemetry, speed, concurrency, and efficacy comparison report",
@@ -248,6 +253,28 @@ def _efficacy(args: argparse.Namespace, renderer=None) -> int:
     return 0 if status in ok_statuses and (not benchmark_receipt or benchmark_receipt["status"] in ok_statuses) else 1
 
 
+def _benchmark(args: argparse.Namespace) -> int:
+    from .benchmark_job import finish_benchmark
+    from .smoke_effectiveness import REPOSITORY_ROOT
+    if Path(args.run).name != args.run or args.run in ("", ".", ".."):
+        print("error: benchmark needs an exact application run ID", file=sys.stderr)
+        return 2
+    try:
+        settings, runs, root = _efficacy_settings(Path(args.runs_dir) / args.run, args.runs_dir, args.config)
+        root = (root or REPOSITORY_ROOT).resolve()
+        run = runs.resolve() / args.run
+        receipt, reason = finish_benchmark(
+            run, settings, repository_root=root, runs_dir=runs, history_root=(root / settings.history_dir).resolve(),
+            guide=(root / settings.smoke_guide_dir).resolve(),
+            render_pdf=settings.render_pdf if args.format is None else args.format == "pdf")
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({"run_id": args.run, "status": receipt["status"] if receipt else "skipped",
+                      "reason": reason, "named_gaps": receipt["named_gaps"] if receipt else []}))
+    return 0 if receipt and receipt["status"] in {"rendered", "latex_only"} else 1
+
+
 def _model_comparison(args: argparse.Namespace) -> int:
     from appsec_review.observability.findings.target_identity import normalize_target_id, resolve_target_identity
     from .efficacy_finalize import _resolve_dir
@@ -402,6 +429,8 @@ def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy
         return _telemetry(args, telemetry_renderer)
     if args.command == "efficacy":
         return _efficacy(args, efficacy_renderer)
+    if args.command == "benchmark":
+        return _benchmark(args)
     if args.command == "model-comparison":
         return _model_comparison(args)
     if args.command == "palette":

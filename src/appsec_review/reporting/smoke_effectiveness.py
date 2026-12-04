@@ -1026,6 +1026,7 @@ def build_smoke_effectiveness(
     run_root: Path,
     *,
     key_path: Path | None = None,
+    score: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build ``appsec-review/smoke-effectiveness/1`` payload for ``run_root``."""
     run_root = Path(run_root)
@@ -1046,7 +1047,12 @@ def build_smoke_effectiveness(
             "planted_count": len(key.get("planted") or ()),
         }
 
-    score = score_run(run_root, key)
+    if score is None:
+        score = score_run(run_root, key)
+    elif (score.get("run_id") != run_root.name or score.get("schema") != "appsec-review/smoke-score/1"
+          or (score.get("answer_key") or {}).get("sha256") != (
+              hashlib.sha256(canonical_json(key).removesuffix(b"\n")).hexdigest() if key is not None else None)):
+        raise ValueError("smoke score does not bind this run and answer key")
     records, funnel = _extract_adjudicated_records(run_root)
     attribution = _compute_lane_attribution(records)
     keyed_reconciliation = _reconcile_keyed(key, score, records) if key is not None else None

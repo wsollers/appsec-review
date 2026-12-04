@@ -413,7 +413,8 @@ def _build_dagster_graph(name: str, jobs: tuple[Job, ...], config: AppConfig | R
         })
         write_run_metrics(run_root)
         finalize_telemetry_report(run_root, config.telemetry_report, repository_root=config.runtime.repository_root)
-        finalize_efficacy_report(run_root, config.efficacy_report, runs_dir=config.runtime.runs_dir, repository_root=config.runtime.repository_root)
+        finalize_efficacy_report(run_root, config.efficacy_report, runs_dir=config.runtime.runs_dir,
+                                 repository_root=config.runtime.repository_root, completed_handoffs=merged["completed_handoffs"])
         return {"run_id": run_id, "trigger": trigger, **merged, "completion_status": completion,
                 "graph_started_at": started.isoformat(), "resume_decisions": ordered_decisions}
 
