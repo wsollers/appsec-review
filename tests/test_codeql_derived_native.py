@@ -24,7 +24,7 @@ from appsec_review.container_runtime.project_images import ProjectImageResolver
 from appsec_review.jobs.job_codeql_analysis import job as codeql
 from appsec_review.jobs.job_codeql_analysis import planning
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLScope, SCOPE_SCHEMA
-from appsec_review.storage import canonical_json
+from appsec_review.storage import canonical_json, file_sha256
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +82,7 @@ def _derived_identity(shipped, build_image_id, runtime_user):
         "build_image_id": build_image_id, "runtime_user": runtime_user,
         "component_release_id": releases.get("codeql"),
         "runner_release_id": releases.get("codeql_runner"),
+        "runner_asset_sha256": file_sha256(ROOT / "containers" / "tools" / "codeql" / "codeql_runner.py"),
     })).hexdigest()
 
 

@@ -37,8 +37,18 @@ Compare comparison(ConditionBlock guard) {
   result = conditionOf(guard) and count(result.getAComparator()) = 1
 }
 
+/** `guard` is evaluated against `operand` of a sink candidate. */
+predicate sinkGuardOperand(ConditionBlock guard, Expr operand) {
+  exists(DataFlow::Node sinkNode, DataFlow::Node operandNode |
+    GraphExport::sink(sinkNode, operandNode, _, _, _) and
+    operand = operandNode.asExpr() and
+    guardState(sinkNode, operand, guard, _, _)
+  )
+}
+
 /** `guard` compares an expression the operand's value locally flows from or shares a variable with. */
 predicate comparesOperand(ConditionBlock guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   exists(Expr compared, Compare c |
     c = comparison(guard) and compared = [c.getLeft(), c.getComparator(0)]
   |
@@ -55,6 +65,7 @@ predicate comparesOperand(ConditionBlock guard, Expr operand) {
 }
 
 string constrains(ConditionBlock guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   if comparesOperand(guard, operand)
   then result = "true"
   else
@@ -64,22 +75,28 @@ string constrains(ConditionBlock guard, Expr operand) {
 }
 
 string operatorOf(ConditionBlock guard) {
-  result = comparison(guard).getOp(0).getSymbol()
-  or
-  not exists(comparison(guard)) and result = ""
+  sinkGuardOperand(guard, _) and
+  (
+    result = comparison(guard).getOp(0).getSymbol()
+    or
+    not exists(comparison(guard)) and result = ""
+  )
 }
 
 string boundDisplay(ConditionBlock guard, Expr operand) {
-  exists(Compare c | c = comparison(guard) |
-    if mentioned(c.getLeft()) = mentioned(operand)
-    then result = c.getComparator(0).toString()
-    else
-      if mentioned(c.getComparator(0)) = mentioned(operand)
-      then result = c.getLeft().toString()
-      else result = c.getComparator(0).toString()
+  sinkGuardOperand(guard, operand) and
+  (
+    exists(Compare c | c = comparison(guard) |
+      if mentioned(c.getLeft()) = mentioned(operand)
+      then result = c.getComparator(0).toString()
+      else
+        if mentioned(c.getComparator(0)) = mentioned(operand)
+        then result = c.getLeft().toString()
+        else result = c.getComparator(0).toString()
+    )
+    or
+    not exists(comparison(guard)) and result = ""
   )
-  or
-  not exists(comparison(guard)) and result = ""
 }
 
 /** The closed kind of a compared operand: constant | field | variable | call | other. */
@@ -120,22 +137,25 @@ predicate operandColumns(
   ConditionBlock guard, string role, string path, int startLine, int startColumn, int endLine,
   int endColumn, string kind, string value
 ) {
-  exists(Expr e | e = operandAt(guard, role) |
-    GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
-      endColumn) and
-    kind = operandKind(e) and
-    value = operandValue(e)
+  sinkGuardOperand(guard, _) and
+  (
+    exists(Expr e | e = operandAt(guard, role) |
+      GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
+        endColumn) and
+      kind = operandKind(e) and
+      value = operandValue(e)
+    )
+    or
+    not exists(comparison(guard)) and
+    role = ["lhs", "rhs"] and
+    path = "" and
+    startLine = 0 and
+    startColumn = 0 and
+    endLine = 0 and
+    endColumn = 0 and
+    kind = "other" and
+    value = ""
   )
-  or
-  not exists(comparison(guard)) and
-  role = ["lhs", "rhs"] and
-  path = "" and
-  startLine = 0 and
-  startColumn = 0 and
-  endLine = 0 and
-  endColumn = 0 and
-  kind = "other" and
-  value = ""
 }
 
 BasicBlock sinkBlock(DataFlow::Node sinkNode) { result = sinkNode.asCfgNode().getBasicBlock() }

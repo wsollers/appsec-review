@@ -43,8 +43,17 @@ class GuardCondition extends Expr {
 /** A variable read anywhere inside `e`. */
 Variable mentioned(Expr e) { e.getAChild*() = result.getAnAccess() }
 
+/** `guard` is evaluated against `operand` of a sink candidate. */
+predicate sinkGuardOperand(GuardCondition guard, Expr operand) {
+  exists(Expr sinkExpr |
+    GraphExport::sink(sinkExpr, operand, _, _, _) and
+    guardState(sinkExpr, operand, guard, _, _)
+  )
+}
+
 /** `guard` compares an expression the operand's value locally flows from or is equal to. */
 predicate comparesOperand(GuardCondition guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   exists(Expr compared |
     compared = guard.(ComparisonOperation).getLeftOperand() or
     compared = guard.(ComparisonOperation).getRightOperand()
@@ -60,6 +69,7 @@ predicate comparesOperand(GuardCondition guard, Expr operand) {
 }
 
 string constrains(GuardCondition guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   if comparesOperand(guard, operand)
   then result = "true"
   else
@@ -69,22 +79,28 @@ string constrains(GuardCondition guard, Expr operand) {
 }
 
 string operatorOf(GuardCondition guard) {
-  result = guard.(ComparisonOperation).getOperator()
-  or
-  not guard instanceof ComparisonOperation and result = ""
+  sinkGuardOperand(guard, _) and
+  (
+    result = guard.(ComparisonOperation).getOperator()
+    or
+    not guard instanceof ComparisonOperation and result = ""
+  )
 }
 
 string boundDisplay(GuardCondition guard, Expr operand) {
-  exists(ComparisonOperation c | c = guard |
-    if exists(Variable v | operand = v.getAnAccess() and c.getLeftOperand() = v.getAnAccess())
-    then result = c.getRightOperand().toString()
-    else
-      if exists(Variable v | operand = v.getAnAccess() and c.getRightOperand() = v.getAnAccess())
-      then result = c.getLeftOperand().toString()
-      else result = c.getRightOperand().toString()
+  sinkGuardOperand(guard, operand) and
+  (
+    exists(ComparisonOperation c | c = guard |
+      if exists(Variable v | operand = v.getAnAccess() and c.getLeftOperand() = v.getAnAccess())
+      then result = c.getRightOperand().toString()
+      else
+        if exists(Variable v | operand = v.getAnAccess() and c.getRightOperand() = v.getAnAccess())
+        then result = c.getLeftOperand().toString()
+        else result = c.getRightOperand().toString()
+    )
+    or
+    not guard instanceof ComparisonOperation and result = ""
   )
-  or
-  not guard instanceof ComparisonOperation and result = ""
 }
 
 /** The closed kind of a compared operand: constant | field | variable | call | other. */
@@ -126,22 +142,25 @@ predicate operandColumns(
   GuardCondition guard, string role, string path, int startLine, int startColumn, int endLine,
   int endColumn, string kind, string value
 ) {
-  exists(AstNode e | e = operandAt(guard, role) |
-    GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
-      endColumn) and
-    kind = operandKind(e) and
-    value = operandValue(e)
+  sinkGuardOperand(guard, _) and
+  (
+    exists(AstNode e | e = operandAt(guard, role) |
+      GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
+        endColumn) and
+      kind = operandKind(e) and
+      value = operandValue(e)
+    )
+    or
+    not guard instanceof ComparisonOperation and
+    role = ["lhs", "rhs"] and
+    path = "" and
+    startLine = 0 and
+    startColumn = 0 and
+    endLine = 0 and
+    endColumn = 0 and
+    kind = "other" and
+    value = ""
   )
-  or
-  not guard instanceof ComparisonOperation and
-  role = ["lhs", "rhs"] and
-  path = "" and
-  startLine = 0 and
-  startColumn = 0 and
-  endLine = 0 and
-  endColumn = 0 and
-  kind = "other" and
-  value = ""
 }
 
 /** `a`'s basic block strictly dominates `b`'s basic block. */

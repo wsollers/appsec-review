@@ -73,6 +73,27 @@ def _language_files(files: Sequence[Mapping[str, Any]], root: str,
                  and PurePosixPath(item["path"]).name != "settings.gradle.kts")
 
 
+def codeql_language_for_path(path: object) -> str | None:
+    """Return the CodeQL extractor language for a target-relative path, or ``None`` if unsupported."""
+    try:
+        normalized = _path(path)
+    except ValueError:
+        return None
+    logical = PurePosixPath(normalized)
+    suffix = logical.suffix.lower()
+    if any(normalized.startswith(prefix) for prefix in _WORKFLOW_PREFIXES) and suffix in _WORKFLOW_SUFFIXES:
+        return "actions"
+    for language, suffixes in _LANGUAGE_SUFFIXES.items():
+        if suffix not in suffixes:
+            continue
+        if language == "java" and (
+            logical.name.endswith(".gradle.kts") or logical.name == "settings.gradle.kts"
+        ):
+            return None
+        return language
+    return None
+
+
 def _source_labels(language: str, files: Sequence[Mapping[str, Any]]) -> set[str]:
     suffixes = {PurePosixPath(str(item["path"])).suffix.lower() for item in files}
     if language == "java":

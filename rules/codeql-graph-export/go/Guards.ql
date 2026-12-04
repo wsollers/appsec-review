@@ -25,8 +25,17 @@ Variable mentioned(Expr e) { e.getAChild*().(Ident).refersTo(result) }
 /** A branch condition: the condition of some guard node. */
 predicate isCondition(Expr cond) { exists(ControlFlow::ConditionGuardNode g | g.getCondition() = cond) }
 
+/** `cond` is evaluated against `operand` of a sink candidate. */
+predicate sinkGuardOperand(Expr cond, Expr operand) {
+  exists(DataFlow::CallNode call |
+    GraphExport::sink(call, operand, _, _, _) and
+    guardState(call, operand, cond, _, _)
+  )
+}
+
 /** `cond` compares an expression the operand's value locally flows from or is equal to. */
 predicate comparesOperand(ComparisonExpr cond, Expr operand) {
+  sinkGuardOperand(cond, operand) and
   exists(Expr compared | compared = cond.getAnOperand() |
     exists(Variable v | operand.(Ident).refersTo(v) and compared.(Ident).refersTo(v))
     or
@@ -35,6 +44,7 @@ predicate comparesOperand(ComparisonExpr cond, Expr operand) {
 }
 
 string constrains(Expr cond, Expr operand) {
+  sinkGuardOperand(cond, operand) and
   if comparesOperand(cond, operand)
   then result = "true"
   else
@@ -44,9 +54,12 @@ string constrains(Expr cond, Expr operand) {
 }
 
 string operatorOf(Expr cond) {
-  result = cond.(ComparisonExpr).getOperator()
-  or
-  not cond instanceof ComparisonExpr and result = ""
+  sinkGuardOperand(cond, _) and
+  (
+    result = cond.(ComparisonExpr).getOperator()
+    or
+    not cond instanceof ComparisonExpr and result = ""
+  )
 }
 
 /** `a` and `b` are reads of one variable. */
@@ -55,16 +68,19 @@ predicate sameVariable(Expr a, Expr b) {
 }
 
 string boundDisplay(Expr cond, Expr operand) {
-  exists(ComparisonExpr c | c = cond |
-    if sameVariable(operand, c.getLeftOperand())
-    then result = c.getRightOperand().toString()
-    else
-      if sameVariable(operand, c.getRightOperand())
-      then result = c.getLeftOperand().toString()
-      else result = c.getRightOperand().toString()
+  sinkGuardOperand(cond, operand) and
+  (
+    exists(ComparisonExpr c | c = cond |
+      if sameVariable(operand, c.getLeftOperand())
+      then result = c.getRightOperand().toString()
+      else
+        if sameVariable(operand, c.getRightOperand())
+        then result = c.getLeftOperand().toString()
+        else result = c.getRightOperand().toString()
+    )
+    or
+    not cond instanceof ComparisonExpr and result = ""
   )
-  or
-  not cond instanceof ComparisonExpr and result = ""
 }
 
 /** The closed kind of a compared operand: constant | field | variable | call | other. */
@@ -103,22 +119,25 @@ predicate operandColumns(
   Expr cond, string role, string path, int startLine, int startColumn, int endLine,
   int endColumn, string kind, string value
 ) {
-  exists(Expr e | e = operandAt(cond, role) |
-    GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
-      endColumn) and
-    kind = operandKind(e) and
-    value = operandValue(e)
+  sinkGuardOperand(cond, _) and
+  (
+    exists(Expr e | e = operandAt(cond, role) |
+      GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
+        endColumn) and
+      kind = operandKind(e) and
+      value = operandValue(e)
+    )
+    or
+    not cond instanceof ComparisonExpr and
+    role = ["lhs", "rhs"] and
+    path = "" and
+    startLine = 0 and
+    startColumn = 0 and
+    endLine = 0 and
+    endColumn = 0 and
+    kind = "other" and
+    value = ""
   )
-  or
-  not cond instanceof ComparisonExpr and
-  role = ["lhs", "rhs"] and
-  path = "" and
-  startLine = 0 and
-  startColumn = 0 and
-  endLine = 0 and
-  endColumn = 0 and
-  kind = "other" and
-  value = ""
 }
 
 /** `cond` controls the sink call's block with outcome `outcome`. */

@@ -737,3 +737,20 @@ def test_executor_compile_action_has_its_own_timeout_resources_and_a_declared_re
         assert command[-3:] == ("compile", "--language", "cpp")
         volumes.update(value for value in command if value.startswith("type=volume,src=appsec-codeql-compile-"))
     assert len(volumes) == 1, "derived images under one declared release share one compile cache"
+
+
+def test_all_language_guards_queries_ground_guard_operand_domain_to_exported_sinks() -> None:
+    languages = sorted(path.parent.name for path in PACK_ROOT.glob("*/Guards.ql"))
+    assert languages == ["cpp", "csharp", "go", "java", "javascript", "python", "ruby", "rust", "swift"]
+    for language in languages:
+        source = (PACK_ROOT / language / "Guards.ql").read_text(encoding="utf-8")
+        assert "predicate sinkGuardOperand(" in source, language
+        assert "GraphExport::sink(" in source, language
+        for predicate_name in ("comparesOperand", "constrains", "boundDisplay"):
+            body = source.split(f"{predicate_name}(", 1)[1].split("\n}\n", 1)[0]
+            assert re.search(r"\bsinkGuardOperand\(\w+,\s*operand\)", body), (language, predicate_name)
+        for predicate_name in ("operatorOf", "operandColumns"):
+            body = source.split(f"{predicate_name}(", 1)[1].split("\n}\n", 1)[0]
+            assert re.search(r"\bsinkGuardOperand\(\w+,\s*_\)", body), (language, predicate_name)
+
+

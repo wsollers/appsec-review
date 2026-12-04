@@ -29,7 +29,7 @@ from appsec_review.container_runtime.project_images import (
 from appsec_review.jobs.job_codeql_analysis import job as codeql
 from appsec_review.jobs.job_codeql_analysis.planning import _COMPILED_FAMILIES
 from appsec_review.jobs.job_project_build.job import _image_dict
-from appsec_review.storage import canonical_json
+from appsec_review.storage import canonical_json, file_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEQL_DOCKERFILE = ROOT / "containers/tools/codeql/Dockerfile"
@@ -96,6 +96,7 @@ def _derived_identity(config, settings, build_image_id: str, runtime_user: str) 
         "build_image_id": build_image_id, "runtime_user": runtime_user,
         "component_release_id": releases.get("codeql"),
         "runner_release_id": releases.get("codeql_runner"),
+        "runner_asset_sha256": file_sha256(RUNNER),
     })).hexdigest()
 
 

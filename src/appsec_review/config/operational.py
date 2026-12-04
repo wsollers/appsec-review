@@ -942,6 +942,19 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                                 "operational setting must retain " + retired_prof.value_type + ": "
                                 + ".".join((*path, "document", *key)))
                     continue
+                if key == ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"):
+                    for present in ([first[key]] if key in first else []) + ([second[key]] if key in second else []):
+                        if not isinstance(present, str) or not re.fullmatch(r"[0-9a-f]{64}", present):
+                            raise MaterialConfigurationChange(
+                                "operational setting must retain sha256: " + ".".join((*path, "document", *key)))
+                    continue
+                if (len(key) == 6
+                        and key[:4] == ("jobs", "job_codeql_analysis", "settings", "languages")
+                        and key[5] == "export_queries"
+                        and key in first and key in second
+                        and _codeql_export_query_changes(
+                            key[4], first[key], second[key], (*path, "document", *key)) is not None):
+                    continue
                 if key not in declarations and key not in source_declarations:
                     material.append(".".join((*path, "document", *key)))
             # Source-layer digests are provenance, not authority. Effective leaf values are
@@ -966,6 +979,20 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             changes.append({"job_id": path[1], "path": list(path[2:]), "category": "development",
                             "before": left, "after": right})
             return
+        if path == ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"):
+            if (not isinstance(left, str) or not re.fullmatch(r"[0-9a-f]{64}", left)
+                    or not isinstance(right, str) or not re.fullmatch(r"[0-9a-f]{64}", right)):
+                raise MaterialConfigurationChange("operational setting must retain sha256: " + ".".join(path))
+            changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "asset_lock_sha256"],
+                            "category": "coverage", "before": left, "after": right})
+            return
+        if (len(path) == 6
+                and path[:4] == ("jobs", "job_codeql_analysis", "settings", "languages")
+                and path[5] == "export_queries"):
+            export_changes = _codeql_export_query_changes(path[4], left, right, path)
+            if export_changes is not None:
+                changes.extend(export_changes)
+                return
         setting = declarations.get(path)
         if setting is not None:
             if not _valid_operational_value(setting, left) or not _valid_operational_value(setting, right):
@@ -1018,6 +1045,40 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
         raise MaterialConfigurationChange(
             "non-operational configuration changed: " + ", ".join(material))
     return changes
+
+
+def _codeql_export_query_changes(
+    language: str,
+    left: Any,
+    right: Any,
+    label_prefix: tuple[str, ...],
+) -> list[dict[str, Any]] | None:
+    if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
+        return None
+    staged: list[dict[str, Any]] = []
+    for index, (before_item, after_item) in enumerate(zip(left, right, strict=True)):
+        if not isinstance(before_item, Mapping) or not isinstance(after_item, Mapping):
+            return None
+        if set(before_item) != set(after_item) or "tree_sha256" not in before_item:
+            return None
+        if any(_canonical(before_item[key]) != _canonical(after_item[key])
+               for key in before_item if key != "tree_sha256"):
+            return None
+        before_sha = before_item["tree_sha256"]
+        after_sha = after_item["tree_sha256"]
+        if (not isinstance(before_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", before_sha)
+                or not isinstance(after_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", after_sha)):
+            raise MaterialConfigurationChange(
+                "operational setting must retain sha256: " + ".".join((*label_prefix, str(index), "tree_sha256")))
+        if before_sha != after_sha:
+            staged.append({
+                "job_id": "job_codeql_analysis",
+                "path": ["settings", "languages", language, "export_queries", str(index), "tree_sha256"],
+                "category": "coverage",
+                "before": before_sha,
+                "after": after_sha,
+            })
+    return staged
 
 
 def configuration_compatible(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:

@@ -219,13 +219,18 @@ class CodeQLImageResolver:
         value = stdout.decode("utf-8", "replace").strip()
         return value if not timed_out and code == 0 and re.fullmatch(r"sha256:[0-9a-f]{64}", value) else None
 
+    def _runner_asset_sha256(self) -> str:
+        candidate = self.repository_root / RUNNER_ASSET
+        path = candidate if candidate.is_file() else application_asset(RUNNER_ASSET)
+        return file_sha256(path)
+
     def declared_identity(self, *, build_image_id: str, runtime_user: str) -> str:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", build_image_id):
             raise ValueError("accepted CodeQL environment image id is invalid")
         if not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", runtime_user):
             raise ValueError("accepted CodeQL runtime user must be numeric and non-root")
         preinstalled = self._preinstalled(build_image_id=build_image_id, runtime_user=runtime_user)
-        identity = {
+        identity: dict[str, Any] = {
             "schema": IMAGE_SCHEMA, "source_image_id": self.settings.source_image_id,
             "build_image_id": build_image_id, "runtime_user": runtime_user,
             "component_release_id": self.releases.values.get("codeql"),
@@ -234,6 +239,8 @@ class CodeQLImageResolver:
         if preinstalled is not None:
             identity.update(schema=PREINSTALLED_IMAGE_SCHEMA, preinstalled=asdict(preinstalled),
                             runtime_user=preinstalled.runtime_user)
+        else:
+            identity["runner_asset_sha256"] = self._runner_asset_sha256()
         return hashlib.sha256(canonical_json(identity)).hexdigest()
 
     def _preinstalled(self, *, build_image_id: str, runtime_user: str) -> CodeQLPreinstalledRuntime | None:

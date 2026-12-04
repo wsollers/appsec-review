@@ -254,6 +254,7 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
         raise ValueError("CodeQL SARIF contract is unsupported")
     observations: list[dict[str, Any]] = []
     gaps: list[str] = []
+    valid_runs = 0
     for run_index, run in enumerate(document["runs"]):
         if not isinstance(run, Mapping):
             gaps.append(f"SARIF run {run_index} was not an object")
@@ -263,6 +264,7 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
         if not isinstance(results, list):
             gaps.append(f"SARIF run {run_index} results were not a list")
             continue
+        valid_runs += 1
         for result_index, result in enumerate(results):
             if len(observations) >= result_limit:
                 gaps.append("CodeQL normalized result count reached its configured bound")
@@ -337,6 +339,6 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
             })
             if primary is None or primary.path is None:
                 gaps.append(f"CodeQL result {run_index}:{result_index} had no uniquely mapped source location")
-    if not observations:
-        gaps.append("CodeQL query suite completed with zero observations; this is not a clean classification")
+    if valid_runs == 0 and not gaps:
+        gaps.append("SARIF document contained no runs")
     return observations, list(dict.fromkeys(gaps))

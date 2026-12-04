@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from contextlib import contextmanager
 import argparse
 import csv
 import hashlib
@@ -17,9 +19,17 @@ import time
 
 
 CODEQL = "/opt/codeql/codeql"
+SCRATCH_ROOT = Path("/scratch")
+CGROUP_MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
 MANUAL_LANGUAGES = {"cpp", "go", "java", "csharp"}
 NONE_LANGUAGES = {"javascript", "python", "ruby", "rust", "actions"}
 EXPORT_LANGUAGES = ("cpp", "java", "javascript", "python", "ruby", "go", "csharp", "rust", "swift")
+_CARGO_PARALLEL_SUBCOMMANDS = frozenset(
+    {"build", "b", "check", "c", "test", "t", "bench", "rustc", "clippy"}
+)
+_CARGO_VALUE_FLAGS = frozenset(
+    {"--color", "--config", "--explain", "--manifest-path", "-C", "-Z"}
+)
 
 
 def _canonical(value: object) -> bytes:
@@ -46,6 +56,138 @@ def _run(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> None:
                                check=False)
     if completed.returncode != 0:
         raise RuntimeError(f"CodeQL child process exited {completed.returncode}")
+
+
+def _cgroup_oom_kills(events_path: Path | None = None) -> int | None:
+    path = CGROUP_MEMORY_EVENTS if events_path is None else events_path
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "oom_kill":
+            try:
+                return int(parts[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _run_oom_checked(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> None:
+    oom_before = _cgroup_oom_kills()
+    completed = subprocess.run(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                               check=False)
+    oom_after = _cgroup_oom_kills()
+    oom_delta = (oom_after - oom_before
+                 if oom_before is not None and oom_after is not None and oom_after > oom_before
+                 else 0)
+    if completed.returncode != 0:
+        if oom_delta:
+            raise RuntimeError(
+                f"CodeQL child process exited {completed.returncode} "
+                f"after {oom_delta} cgroup OOM kill(s)"
+            )
+        raise RuntimeError(f"CodeQL child process exited {completed.returncode}")
+    if oom_delta:
+        raise RuntimeError(f"CodeQL child process triggered {oom_delta} cgroup OOM kill(s)")
+
+
+@contextmanager
+def _bounded_cpu_affinity(threads: int):
+    """Restrict inherited CPU affinity so ninja/make/cargo respect container thread bounds."""
+    if threads < 1 or not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        yield
+        return
+    previous: set[int] | None = None
+    changed = False
+    try:
+        previous = set(os.sched_getaffinity(0))
+        if len(previous) > threads:
+            os.sched_setaffinity(0, set(sorted(previous)[:threads]))
+            changed = True
+    except (OSError, ValueError):
+        previous = None
+    try:
+        yield
+    finally:
+        if changed and previous:
+            try:
+                os.sched_setaffinity(0, previous)
+            except (OSError, ValueError):
+                pass
+
+
+def _has_explicit_jobs(tokens: Sequence[str]) -> bool:
+    for token in tokens[1:]:
+        if token in {"-j", "--jobs", "--parallel"}:
+            return True
+        if re.match(r"^-j\d+$", token):
+            return True
+        if token.startswith(("--jobs=", "--parallel=", "-maxcpucount")):
+            return True
+    return False
+
+
+def _first_subcommand_index(tokens: Sequence[str], *, value_flags: frozenset[str] = frozenset()) -> int | None:
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token in value_flags:
+            index += 2
+            continue
+        if token.startswith("-") or token.startswith("+"):
+            index += 1
+            continue
+        return index
+    return None
+
+
+def _bounded_replay_argv(argv: Sequence[str], threads: int) -> list[str]:
+    """Inject explicit parallelism bounds into common build drivers after argv_sha256 check."""
+    if threads < 1 or not argv:
+        return list(argv)
+    dash_index = argv.index("--") if "--" in argv else len(argv)
+    head = list(argv[:dash_index])
+    tail = list(argv[dash_index:])
+    if _has_explicit_jobs(head):
+        return list(argv)
+    executable = PurePosixPath(head[0]).name.lower()
+    if executable == "meson":
+        sub_index = _first_subcommand_index(head, value_flags=frozenset({"--wd"}))
+        if sub_index is not None and head[sub_index] == "compile":
+            return [*head[:sub_index + 1], "-j", str(threads), *head[sub_index + 1:], *tail]
+    elif executable in {"ninja", "ninja-build"}:
+        return [head[0], "-j", str(threads), *head[1:], *tail]
+    elif executable == "cmake" and "--build" in head[1:]:
+        build_index = head.index("--build", 1)
+        if build_index + 1 < len(head):
+            return [*head[:build_index + 2], "--parallel", str(threads), *head[build_index + 2:], *tail]
+    elif executable in {"make", "gmake", "bmake"}:
+        return [head[0], f"-j{threads}", *head[1:], *tail]
+    elif executable == "cargo":
+        sub_index = _first_subcommand_index(head, value_flags=_CARGO_VALUE_FLAGS)
+        if sub_index is not None and head[sub_index] in _CARGO_PARALLEL_SUBCOMMANDS:
+            return [*head[:sub_index + 1], "--jobs", str(threads), *head[sub_index + 1:], *tail]
+    return list(argv)
+
+
+def _bounded_build_environment(environment: dict[str, str], threads: int) -> dict[str, str]:
+    result = dict(environment)
+    if threads < 1:
+        return result
+    result.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(threads))
+    result.setdefault("CARGO_BUILD_JOBS", str(threads))
+    makeflags = result.get("MAKEFLAGS", "")
+    if not re.search(r"(?:^|\s)(?:-j\s*\d*|--jobs(?:=|\s|$))", makeflags):
+        result["MAKEFLAGS"] = f"{makeflags} -j{threads}".strip()
+    return result
+
+
+def _trace_command_ram_mb(ram_mb: int, threads: int) -> int:
+    """Reserve container cgroup memory during trace-command for child compilers and extractors."""
+    child_reserve = min(ram_mb // 2, max(512, max(1, threads) * 1024))
+    return min(ram_mb, max(1024, ram_mb - child_reserve))
 
 
 _COMPILED = re.compile(r"^Done \[\d+/\d+ comp (?:(\d+)m)?([\d.]+)s\] (\S+?)\.?$")
@@ -142,7 +284,7 @@ def inventory(args: argparse.Namespace) -> None:
 
 
 def database(args: argparse.Namespace) -> None:
-    scratch = Path("/scratch").resolve(strict=True)
+    scratch = SCRATCH_ROOT.resolve(strict=True)
     workspace = (scratch / _safe_relative(args.workspace)).resolve(strict=True)
     source_root = workspace if args.source_subroot == "." else (
         workspace / _safe_relative(args.source_subroot)).resolve(strict=True)
@@ -152,47 +294,59 @@ def database(args: argparse.Namespace) -> None:
         raise ValueError("CodeQL database path escaped scratch")
     environment = _environment()
     summaries: list[dict[str, object]] = []
-    if args.mode == "none":
-        if args.language not in NONE_LANGUAGES or args.replay is not None:
-            raise ValueError("CodeQL source/no-build invocation is invalid")
-        _run([CODEQL, "database", "create", str(database_path), "--source-root", str(source_root),
-              "--language", args.language, "--build-mode", "none", "--threads", str(args.threads),
-              "--ram", str(args.ram), "--overwrite"], cwd=workspace, environment=environment)
-    else:
-        if args.language not in MANUAL_LANGUAGES or args.replay is None:
-            raise ValueError("CodeQL manual invocation is invalid")
-        replay_path = (scratch / _safe_relative(args.replay)).resolve(strict=True)
-        if scratch not in replay_path.parents:
-            raise ValueError("CodeQL replay path escaped scratch")
-        document = json.loads(replay_path.read_text(encoding="utf-8"))
-        commands = document.get("commands")
-        if document.get("schema") != "appsec-review/codeql-build-replay/1" or not isinstance(commands, list) or not commands:
-            raise ValueError("CodeQL replay requires accepted build commands")
-        _run([CODEQL, "database", "init", "--source-root", str(source_root), "--language", args.language,
-              "--build-mode", "manual", str(database_path)], cwd=workspace, environment=environment)
-        for ordinal, command in enumerate(commands, 1):
-            if not isinstance(command, dict) or command.get("ordinal") != ordinal:
-                raise ValueError("CodeQL replay command order is invalid")
-            argv, command_environment = command.get("argv"), command.get("environment")
-            if (not isinstance(argv, list) or not argv or len(argv) > 2048 or
-                    any(not isinstance(value, str) or "\0" in value for value in argv) or
-                    not isinstance(command_environment, dict) or
-                    any(not isinstance(key, str) or not isinstance(value, str)
-                        for key, value in command_environment.items())):
-                raise ValueError("CodeQL replay command is invalid")
-            digest = hashlib.sha256(_canonical(argv)).hexdigest()
-            if digest != command.get("argv_sha256"):
-                raise ValueError("CodeQL replay command identity changed")
-            working = _working_directory(workspace, str(command.get("working_directory", "")))
-            child_environment = dict(environment)
-            child_environment.update(command_environment)
-            _run([CODEQL, "database", "trace-command", "--threads", str(args.threads),
-                  "--ram", str(args.ram), str(database_path), "--", *argv],
-                 cwd=working, environment=child_environment)
-            summaries.append({"ordinal": ordinal, "argv_sha256": digest,
-                              "working_directory": command["working_directory"]})
-        _run([CODEQL, "database", "finalize", "--threads", str(args.threads), "--ram", str(args.ram),
-              str(database_path)], cwd=workspace, environment=environment)
+    with _bounded_cpu_affinity(args.threads):
+        if args.mode == "none":
+            if args.language not in NONE_LANGUAGES or args.replay is not None:
+                raise ValueError("CodeQL source/no-build invocation is invalid")
+            _run_oom_checked(
+                [CODEQL, "database", "create", str(database_path), "--source-root", str(source_root),
+                 "--language", args.language, "--build-mode", "none", "--threads", str(args.threads),
+                 "--ram", str(args.ram), "--overwrite"],
+                cwd=workspace, environment=environment,
+            )
+        else:
+            if args.language not in MANUAL_LANGUAGES or args.replay is None:
+                raise ValueError("CodeQL manual invocation is invalid")
+            replay_path = (scratch / _safe_relative(args.replay)).resolve(strict=True)
+            if scratch not in replay_path.parents:
+                raise ValueError("CodeQL replay path escaped scratch")
+            document = json.loads(replay_path.read_text(encoding="utf-8"))
+            commands = document.get("commands")
+            if document.get("schema") != "appsec-review/codeql-build-replay/1" or not isinstance(commands, list) or not commands:
+                raise ValueError("CodeQL replay requires accepted build commands")
+            _run([CODEQL, "database", "init", "--source-root", str(source_root), "--language", args.language,
+                  "--build-mode", "manual", str(database_path)], cwd=workspace, environment=environment)
+            trace_ram = _trace_command_ram_mb(args.ram, args.threads)
+            for ordinal, command in enumerate(commands, 1):
+                if not isinstance(command, dict) or command.get("ordinal") != ordinal:
+                    raise ValueError("CodeQL replay command order is invalid")
+                argv, command_environment = command.get("argv"), command.get("environment")
+                if (not isinstance(argv, list) or not argv or len(argv) > 2048 or
+                        any(not isinstance(value, str) or "\0" in value for value in argv) or
+                        not isinstance(command_environment, dict) or
+                        any(not isinstance(key, str) or not isinstance(value, str)
+                            for key, value in command_environment.items())):
+                    raise ValueError("CodeQL replay command is invalid")
+                digest = hashlib.sha256(_canonical(argv)).hexdigest()
+                if digest != command.get("argv_sha256"):
+                    raise ValueError("CodeQL replay command identity changed")
+                bounded_argv = _bounded_replay_argv(argv, args.threads)
+                working = _working_directory(workspace, str(command.get("working_directory", "")))
+                child_environment = dict(environment)
+                child_environment.update(command_environment)
+                child_environment = _bounded_build_environment(child_environment, args.threads)
+                _run_oom_checked(
+                    [CODEQL, "database", "trace-command", "--threads", str(args.threads),
+                     "--ram", str(trace_ram), str(database_path), "--", *bounded_argv],
+                    cwd=working, environment=child_environment,
+                )
+                summaries.append({"ordinal": ordinal, "argv_sha256": digest,
+                                  "working_directory": command["working_directory"]})
+            _run_oom_checked(
+                [CODEQL, "database", "finalize", "--threads", str(args.threads), "--ram", str(args.ram),
+                 str(database_path)],
+                cwd=workspace, environment=environment,
+            )
     if args.staged_database:
         export = scratch / "database-export"
         if export.exists() or export.is_symlink():
