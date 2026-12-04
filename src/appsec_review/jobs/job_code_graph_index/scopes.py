@@ -346,31 +346,90 @@ def _native_scope(scope: Mapping[str, Any]) -> bool:
     return LANGUAGE_ALIASES.get(str(scope.get("language") or "").strip().lower()) == "cpp"
 
 
+def _shard_build_unit_match(shard: Mapping[str, Any], build_unit_id: str) -> bool:
+    if not build_unit_id:
+        return False
+    pmeta = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+    seeded = pmeta.get("seeded") if isinstance(pmeta.get("seeded"), Mapping) else {}
+    if build_unit_id in {str(pmeta.get("build_unit_id") or ""), str(seeded.get("build_unit_id") or "")}:
+        return True
+    shard_id = str(shard.get("shard_id") or "")
+    return (
+        shard_id in {f"cpp-{build_unit_id}-ir", f"cpp-{build_unit_id}-ast"}
+        or f"-{build_unit_id}-" in shard_id
+        or shard_id.endswith(f"-{build_unit_id}")
+    )
+
+
 def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
                      scopes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Give each accepted native secondary shard to exactly one compatible C/C++ CodeQL scope.
+    """Give each accepted native secondary shard to at most one compatible C/C++ CodeQL scope.
 
     A shard belongs to the scope whose planned files hold the most of the shard's located paths (ties by
-    scope id). A shard never serves two scopes, so a cross-check verdict can never mix evidence from
-    two build units. A shard that touches no scope file is not used.
+    scope id), regardless of whether CodeQL export succeeded. When a scope has an empty file inventory or a
+    skipped/empty secondary shard has no located rows, fall back deterministically to explicit scope, build
+    unit, or project-root identity while preserving single-scope ownership.
     """
-    files = {str(scope["scope_id"]): {str(item["path"]) for item in scope["files"]}
-             for scope in scopes if scope["export_status"] == SUCCEEDED and _native_scope(scope)}
     assigned: dict[str, dict[str, list[dict[str, Any]]]] = {
         str(scope["scope_id"]): {producer.value: [] for producer in SECONDARY_PRODUCERS}
-        for scope in scopes if scope["export_status"] == SUCCEEDED}
-    if not files:
+        for scope in scopes
+    }
+    native_scopes = [scope for scope in scopes if _native_scope(scope)]
+    if not native_scopes:
         return assigned
+    files = {
+        str(scope["scope_id"]): {str(item["path"]) for item in (scope.get("files") or ())}
+        for scope in native_scopes
+    }
+    empty_file_scopes = [scope for scope in native_scopes if not files[str(scope["scope_id"])]]
     for shard in sorted(shards, key=shard_key):
         producer = secondary_producer(shard)
         if producer is None:
             continue
+        pmeta = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+        if producer is Producer.TREE_SITTER:
+            shard_lang = str(pmeta.get("language") or "").strip().lower()
+            if shard_lang and LANGUAGE_ALIASES.get(shard_lang) != "cpp":
+                continue
         with open_shard(run_root, shard) as database:
             paths = {str(row[0]) for row in database.execute("SELECT DISTINCT path FROM locations")}
-        overlap = sorted(((-len(paths & members), scope_id) for scope_id, members in files.items()
-                          if paths & members))
-        if overlap:
-            assigned[overlap[0][1]][producer.value].append(dict(shard))
+        if paths:
+            overlap = sorted(
+                ((-len(paths & members), scope_id) for scope_id, members in files.items() if paths & members)
+            )
+            if overlap:
+                assigned[overlap[0][1]][producer.value].append(dict(shard))
+            elif empty_file_scopes:
+                fallback: list[tuple[int, int, int, str]] = []
+                for scope in empty_file_scopes:
+                    scope_id = str(scope["scope_id"])
+                    rkey = project_root_key(scope.get("root"))
+                    hits = len(paths) if not rkey else sum(
+                        1 for p in paths if p == rkey or p.startswith(f"{rkey}/")
+                    )
+                    if hits > 0:
+                        bu_prio = 0 if _shard_build_unit_match(shard, str(scope.get("build_unit_id") or "")) else 1
+                        fallback.append((bu_prio, -hits, -len(rkey), scope_id))
+                if fallback:
+                    fallback.sort()
+                    assigned[fallback[0][3]][producer.value].append(dict(shard))
+        else:
+            seeded = pmeta.get("seeded") if isinstance(pmeta.get("seeded"), Mapping) else {}
+            explicit_scope = str(pmeta.get("scope_id") or seeded.get("scope_id") or "")
+            candidates: list[tuple[int, int, str]] = []
+            for scope in native_scopes:
+                scope_id = str(scope["scope_id"])
+                bu_id = str(scope.get("build_unit_id") or "")
+                rkey = project_root_key(scope.get("root"))
+                if explicit_scope and explicit_scope == scope_id:
+                    candidates.append((0, -len(rkey), scope_id))
+                elif bu_id and _shard_build_unit_match(shard, bu_id):
+                    candidates.append((1, -len(rkey), scope_id))
+                elif "project_root" in pmeta and project_root_key(pmeta.get("project_root")) == rkey:
+                    candidates.append((2, -len(rkey), scope_id))
+            if candidates:
+                candidates.sort()
+                assigned[candidates[0][2]][producer.value].append(dict(shard))
     return assigned
 
 

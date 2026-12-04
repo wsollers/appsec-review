@@ -442,6 +442,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             file_shas=alt_file_shas,
             attempt_id=unit.job.attempt_id,
         )
+        del alt_cpg, alt_file_shas
         manifest_path = run_root / "data" / "indices" / "manifests" / f"code-graph-{unit.job.attempt_id}.json"
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                        target_root=unit.job.target_root or Path(), indexes=[*base, *indexes, alt_shard],

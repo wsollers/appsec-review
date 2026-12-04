@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.graph.contract import Producer
-from appsec_review.indexing.store import ShardSet
+from appsec_review.indexing.store import ShardSet, open_shard
 from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, SourceLocation
 
 PRODUCERS_KIND = "producer_neighborhood"
@@ -207,6 +207,20 @@ def _symbol_rows(shard_set: ShardSet, shards: Sequence[Mapping[str, Any]], links
                  scope: Mapping[str, Any], snapshot: str, out: ProducerRows) -> None:
     if not shards:
         out.gaps.append("producer_not_run: no accepted clangd output covers this database; clangd symbols are absent")
+        return
+    if not links:
+        for shard in shards:
+            with open_shard(shard_set.run_root, shard):
+                pass
+        export_status = scope.get("export_status")
+        if export_status is not None and str(export_status) != "SUCCEEDED":
+            out.gaps.append(
+                f"codeql_export_unavailable: CodeQL graph export {str(export_status).lower()} for this database; "
+                "clangd symbols cannot be linked to CodeQL symbols"
+            )
+        else:
+            out.gaps.append("symbols_unlinked: no clangd symbol is linked to a CodeQL symbol of this database")
+        out.counts["symbols"] = 0
         return
     symbols = {row["identity"]: row for row in shard_set.entities(shards, kinds=(EntityKind.SYMBOL.value,))}
     calls: dict[str, set[str]] = {}
