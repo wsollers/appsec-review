@@ -681,12 +681,14 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                     raise ValueError(f"accepted scanner input changed or escapes the target: {relative}")
                 destination = staged_target / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.is_symlink():
+                    raise ValueError(f"staged scanner input identity changed: {relative}")
                 if destination.exists():
-                    if destination.is_symlink() or file_sha256(destination) != hashes[relative]:
-                        raise ValueError(f"staged scanner input identity changed: {relative}")
+                    destination_digest = file_sha256(destination)
                 else:
                     shutil.copyfile(source, destination)
-                if file_sha256(destination) != hashes[relative]:
+                    destination_digest = file_sha256(destination)
+                if destination_digest != hashes[relative]:
                     raise ValueError(f"staged scanner input identity changed: {relative}")
             staged_files = {path.relative_to(staged_target).as_posix()
                             for path in staged_target.rglob("*") if path.is_file() or path.is_symlink()}
@@ -1147,30 +1149,52 @@ def _normalize_tool(unit: UnitContext, scan_unit: str) -> Mapping[str, Any]:
             "normalization_reused": bool(output.get("checkpoint_reused"))}
 
 
+@dataclass(frozen=True, slots=True)
+class _SourceLineTable:
+    sha256: str
+    line_offsets: tuple[int, ...]
+    byte_length: int
+
+
+def _load_verified_source_line_table(
+    target_root: Path | None,
+    relative_path: str,
+    source_sha: Any,
+) -> _SourceLineTable:
+    from appsec_review.storage.shared import safe_path
+
+    if target_root is None:
+        raise ValueError("static evidence accepted source root is unavailable")
+    target_path = safe_path(target_root, relative_path)
+    if not target_path.is_file():
+        raise ValueError("static evidence accepted source is unavailable")
+    data = target_path.read_bytes()
+    if not isinstance(source_sha, str) or hashlib.sha256(data).hexdigest() != source_sha:
+        raise ValueError("static evidence source hash differs from accepted catalog")
+    return _SourceLineTable(
+        sha256=source_sha,
+        line_offsets=(0, *(match.end() for match in re.finditer(b"\n", data))),
+        byte_length=len(data),
+    )
+
+
 def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str, Any]:
     output = dict(unit.output(normalize_unit))
     evidence = _read_artifact(unit.job.run_root, output["normalized_artifact"])
     producer = str(output["tool_id"])
-    from appsec_review.storage.shared import safe_path
-    sources: dict[str, tuple[str, bytes]] = {}
+    sources: dict[str, _SourceLineTable] = {}
     for record in evidence.get("records", ()):
         location_value = record.get("location")
         if not location_value:
             continue
-        if location_value["path"] in sources:
-            if location_value.get("source_sha256") != sources[location_value["path"]][0]:
+        path = location_value["path"]
+        if path in sources:
+            if location_value.get("source_sha256") != sources[path].sha256:
                 raise ValueError("static evidence source hash differs from accepted catalog")
             continue
-        if unit.job.target_root is None:
-            raise ValueError("static evidence accepted source root is unavailable")
-        target_path = safe_path(unit.job.target_root, location_value["path"])
-        if not target_path.is_file():
-            raise ValueError("static evidence accepted source is unavailable")
-        source_sha = location_value.get("source_sha256")
-        data = target_path.read_bytes()
-        if not isinstance(source_sha, str) or hashlib.sha256(data).hexdigest() != source_sha:
-            raise ValueError("static evidence source hash differs from accepted catalog")
-        sources[location_value["path"]] = source_sha, data
+        sources[path] = _load_verified_source_line_table(
+            unit.job.target_root, path, location_value.get("source_sha256"),
+        )
     shard_id = producer.removeprefix("tool-").replace("-", "_")
     source_sast = producer in SOURCE_ANALYZERS
     fingerprint = index_fingerprint(
@@ -1199,19 +1223,23 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
         location = None
         source_id = None
         if location_value:
-            source_sha, data = sources[location_value["path"]]
-            line_offsets = [0, *(match.end() for match in re.finditer(b"\n", data))]
+            source_table = sources[location_value["path"]]
+            line_offsets = source_table.line_offsets
             start_line, end_line = int(location_value["start_line"]), int(location_value["end_line"])
             start_byte = line_offsets[min(start_line - 1, len(line_offsets) - 1)]
-            end_byte = line_offsets[min(end_line, len(line_offsets) - 1)] if end_line < len(line_offsets) else len(data)
+            end_byte = (
+                line_offsets[min(end_line, len(line_offsets) - 1)]
+                if end_line < len(line_offsets)
+                else source_table.byte_length
+            )
             location = SourceLocation(
                 target_snapshot=unit.job.source_fingerprint, path=location_value["path"],
-                file_sha256=source_sha, start_byte=start_byte, end_byte=end_byte,
+                file_sha256=source_table.sha256, start_byte=start_byte, end_byte=end_byte,
                 start_line=start_line, end_line=end_line, start_column=1, end_column=1,
                 producer_location={"tool": producer, **location_value},
                 mapping_method="producer-line-location", confidence=1.0)
             source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
-                                               {"path": location_value["path"], "sha256": source_sha})
+                                               {"path": location_value["path"], "sha256": source_table.sha256})
         builder.add_entity(EntityRecord(
             observation_id, record["evidence_id"], str(record.get("native_rule_id", "observation")),
             " ".join(str(record.get(key) or "") for key in (
