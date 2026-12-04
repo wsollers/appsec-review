@@ -21,6 +21,7 @@ from typing import Any
 
 from appsec_review import osv_matching
 from appsec_review.indexing import input_matrix, matrix, products
+from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
 from appsec_review.indexing import fts_worker
 from appsec_review.indexing.derive import Derived, publish_derived
 from appsec_review.storage.shared import SharedArtifacts
@@ -226,7 +227,8 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
                        {"path": ref["path"], "sha256": ref["sha256"]})
         loaded[key] = data
     if not loaded.get("dfd") and not loaded.get("threat_model"):
-        return {"status": "unavailable", "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json"}
+        return {"status": "unavailable", "handoff_sha256": accepted.sha256,
+                "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json"}
     raw_gaps = (loaded.get("result") or {}).get("gaps") or ()
     gap_summaries = [
         str(g.get("summary") or g.get("detail") or g.get("reason") or g.get("code") or g)
@@ -467,6 +469,9 @@ def build_job(*, providers: Providers = registry_providers,
             if rule.threat_model:
                 inputs["threat_model"] = tm_doc.get("handoff_sha256")
                 inputs["projection_rule"] = "counted-boundary-detail/2"
+                inputs["behavior_projection_rule"] = BEHAVIOR_PROJECTION_RULE
+                inputs["projection_shard_jobs"] = [
+                    (s["name"], s.get("shard_id", "default"), s.get("producer", {}).get("job")) for s in selected]
             if query_set == "dependency_advisories" and osv_version_matching != "disabled":
                 # Only a non-default mode enters the reuse identity, so default checkpoints keep theirs.
                 inputs["osv_version_matching"] = {"mode": osv_version_matching, "matcher": osv_matching.SCHEMA}
@@ -745,7 +750,8 @@ def build_job(*, providers: Providers = registry_providers,
                 "indexing.shards_built": len(link_outputs) + len(product_outputs) + 1,
                 "indexing.entities_indexed": sum(int(item.get("fact_count", 0)) for item in product_outputs) + len(rows),
                 "indexing.threat_boundaries_indexed": next(
-                    (int(item.get("fact_count", 0)) for item in product_outputs if item["query_set"] == "threat_boundaries"),
+                    (int(item.get("counts", {}).get("threat_boundaries", item.get("fact_count", 0)))
+                     for item in product_outputs if item["query_set"] == "threat_boundaries"),
                     0,
                 ),
                 "build_security.sanitizer_readiness_indexed": len(readiness.entities),

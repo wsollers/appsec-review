@@ -1,0 +1,205 @@
+"""Published behavior observations, model membership and the bounded operator routes between them."""
+
+from dataclasses import asdict, replace
+
+import pytest
+
+from appsec_review.indexing.derive import publish_derived
+from appsec_review.indexing.products import ProductContext, product_rule
+from appsec_review.indexing.store import ShardSet, as_identity
+from appsec_review.mcp import RetrievalMcpAdapter
+from appsec_review.retrieval import EntityKind, LogicalIdentity, RetrievalCore, SourceLocation, write_manifest
+from appsec_review.storage import file_sha256
+from tests.unit.job_review_data_indexing.test_audit_semantics import JOB_ID, SNAPSHOT, _entity, _shard
+
+
+TAG_JOB = "job_security_tagging"
+PRODUCT = "threat_boundaries"
+
+
+def _loc(path):
+    return SourceLocation(SNAPSHOT, path, "7" * 64, 10, 14, 2, 2, 1, 5, {}, "fixture-span", 1.0)
+
+
+def _cite(entity, shard):
+    return {"ref": entity.identity.value, "index": shard["name"], "shard_id": shard["shard_id"],
+            "index_sha256": shard["sha256"], "location": asdict(entity.location)}
+
+
+def _dfd_cite(entity, shard):
+    return {"kind": "index_entity", "ref": "dfd-evidence-" + entity.native_id,
+            "entity_id": entity.identity.value, "entity_kind": entity.identity.kind.value,
+            "publication": {"job": shard["producer"]["job"], "index": shard["name"],
+                            "shard_id": shard["shard_id"], "sha256": shard["sha256"]}}
+
+
+def _assignment(tag, subject, *citations, operation, selection, function_id=None):
+    annotation = {"operation": operation, "evidence_origin": "scanner_independent",
+                  "selection_origin": selection, "function_id": function_id}
+    return _entity(EntityKind.TAG_ASSIGNMENT, tag, {
+        "schema": "appsec-review/tag-assignment/1", "tag": tag, "basis": "invoked",
+        "vocabulary_sha256": "1" * 64, "producer": {"name": "same-for-both"},
+        "subject": {"kind": subject.identity.kind.value, "logical_id": subject.identity.value,
+                    "path": subject.location.path},
+        "evidence": [{**citations[0], "behavior": annotation}, *citations[1:]]}, location=subject.location)
+
+
+def _observations(run):
+    native_path = _entity(EntityKind.DATAFLOW_PATH, "bounded-path", location=_loc("src/member.c"))
+    classified = _entity(EntityKind.ENTRY_POINT, "classified", location=_loc("src/classified.c"))
+    sink = _entity(EntityKind.SINK_SITE, "output", location=native_path.location)
+    graph = _shard(run, "graph", "scope-a", "job_code_graph_index", [native_path, classified, sink])
+    extra = _entity(EntityKind.SOURCE_FILE, "outside", location=_loc("src/outside.c"))
+    files = _shard(run, "source", "catalog", "job_target_catalog", [extra])
+    func = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"symbol": "owner"}).value
+    pii = _assignment("data:pii-flow", native_path, _cite(native_path, graph), _cite(classified, graph),
+                      _cite(sink, graph), operation="pii-flow", selection="scanner_derived")
+    op = _assignment("func:memory:allocate", _entity(EntityKind.SOURCE_SPAN, "site", location=extra.location),
+                     _cite(extra, files), operation="allocate", selection="scanner_independent", function_id=func)
+    tags = _shard(run, "tags", "facts", TAG_JOB, [pii, op])
+    flow_refs = {"matching": _dfd_cite(native_path, graph), "output": _dfd_cite(sink, graph),
+                 "same-file": _dfd_cite(extra, files), "ancillary": _dfd_cite(classified, graph),
+                 "assignment-only": _dfd_cite(pii, tags),
+                 "stale": _dfd_cite(native_path, {**graph, "sha256": "f" * 64})}
+    return (files, graph, tags), flow_refs, pii, op
+
+
+def _build(run, shards, state, *, maximum=80):
+    store = ShardSet(run, shards)
+    rule = product_rule(PRODUCT)
+    ctx = ProductContext(run, SNAPSHOT, store, {}, {}, {}, maximum, rule.version, threat_model=state)
+    return rule.build(ctx, rule.select(store))
+
+
+def _operator(tmp_path, run, derived, shards):
+    rule = product_rule(PRODUCT)
+    publication = publish_derived(run, index="precomputed", shard_id=f"qs-{PRODUCT}", job_id=JOB_ID,
+                                  unit_id=f"precompute.{PRODUCT}", rule=PRODUCT, rule_version=rule.version,
+                                  snapshot=SNAPSHOT, inputs={"shards": ShardSet.identities(shards)},
+                                  build=lambda: derived, producer={"query_set": PRODUCT})
+    manifest = run / "data/indices/manifests/behavior.json"
+    target = tmp_path / "target"
+    target.mkdir()
+    write_manifest(manifest, run_id=run.name, target_snapshot=SNAPSHOT, target_root=target,
+                   indexes=[as_identity(s) for s in (*shards, publication["index_identity"])])
+    core = RetrievalCore(tmp_path, run.name, manifest_path=manifest, manifest_sha256=file_sha256(manifest))
+    return RetrievalMcpAdapter(core)
+
+
+def test_published_two_way_navigation_preserves_sites_membership_and_flow_provenance(tmp_path):
+    run = tmp_path / "2026-11-19-5174"
+    shards, references, pii, op = _observations(run)
+    processes = [{"id": pid, "kind": "process", "name": label, "attributes": {"source_modules": modules}}
+                 for pid, label, modules in (("proc-one", "First", ["src/member.c"]),
+                                            ("proc-two", "Second", ["src/classified.c"]))]
+    dfd = {"elements": processes, "boundaries": [{"id": "boundary-one", "inside": ["proc-one"]}],
+           "flows": [{"id": fid, "source": "proc-one", "target": "proc-two", "evidence": [ref]}
+                     for fid, ref in references.items()]}
+    state = {"status": "accepted", "handoff_sha256": "a" * 64, "dfd": dfd}
+    mcp = _operator(tmp_path, run, _build(run, shards, state), shards)
+
+    def named(name):
+        return mcp.call("find", {"name": name, "indexes": ["precomputed"], "limit": 4})["results"]
+
+    def query(**params):
+        return mcp.call("query_precomputed", {"query_set": PRODUCT, **params})
+
+    direct, = named("data:pii-flow")
+    result = direct["payload"]["result"]
+    assert direct["payload"]["fact_type"] == "behavior_observation"
+    assert result["citation"]["ref"] == direct["payload"]["subject_identity"] == pii.payload["subject"]["logical_id"]
+    assert result["graph_path_identity"] == result["citation"]["ref"]
+    assert direct["location"]["path"] == "src/member.c"
+    assert (result["evidence_origin"], result["selection_origin"]) == ("scanner_independent", "scanner_derived")
+    assert result["assignment_identity"] == pii.identity.value
+    assert direct["payload"]["upstream"] == ShardSet.identities(shards[-1:])
+    unmodeled, = named("func:memory:allocate")
+    assert unmodeled["location"]["path"] == "src/outside.c"
+    assert unmodeled["payload"]["result"]["selection_origin"] == "scanner_independent"
+    assert unmodeled["payload"]["result"]["function_id"] == op.payload["evidence"][0]["behavior"]["function_id"]
+    assert [r["identity"] for r in query(path="src/outside.c")["results"]] == [unmodeled["identity"]]
+    term, = named("behavior data:pii-flow")
+    assert term["payload"]["result"]["graph_path_examples"] == [result["graph_path_identity"]]
+    assert term["payload"]["result"]["site_count"] == 1
+
+    first, = named("proc-one")
+    page = query(subject=first["identity"], limit=1)
+    follow = query(subject=first["identity"], limit=1, cursor=page["pagination"]["next_cursor"])
+    assert follow["pagination"]["next_cursor"] is None
+    members = {r["payload"]["fact_type"]: r for r in page["results"] + follow["results"]}
+    assert set(members) == {"modeled_module", "inherited_behavior"}
+    inherited = members["inherited_behavior"]
+    assert inherited["identity"] != direct["identity"] and "location" not in inherited
+    assert inherited["payload"]["result"]["observation_identity"] == direct["identity"]
+    assert inherited["payload"]["result"]["module_identity"] == members["modeled_module"]["identity"]
+    assert inherited["payload"]["result"]["selection_origin"] == "scanner_derived"
+    assert inherited["payload"]["upstream"][1]["sha256"] == state["handoff_sha256"]
+    assert {r["payload"]["fact_type"] for r in query(subject=named("proc-two")[0]["identity"])["results"]} == {
+        "modeled_module"}
+    context = query(subject=direct["identity"])["results"]
+    supports = {r["payload"]["result"]["citation_role"]: r for r in context
+                if r["payload"]["fact_type"] == "behavior_support"}
+    assert supports["classified_source"]["location"]["path"] == "src/classified.c"
+    assert supports["classified_source"]["payload"]["result"]["citation"]["index_sha256"] == shards[1]["sha256"]
+    assert supports["output_sink"]["location"] == direct["location"]
+    assert {r["payload"]["result"]["flow_id"]: r["payload"]["result"]["matching_citation_role"]
+            for r in context if r["payload"]["fact_type"] == "modeled_flow_reference"} == {
+                "matching": "graph_path", "output": "output_sink"}
+    assert not any(named(fid) for fid in ("stale", "same-file", "ancillary", "assignment-only"))
+    assert [r["payload"]["fact_type"] for r in mcp.call("query_threat_boundaries", {})["results"]] == [
+        "threat_boundary"]
+
+
+@pytest.mark.parametrize("model", [
+    {"status": "unavailable"},
+    {"status": "accepted", "handoff_sha256": "c" * 64, "dfd": {"elements": [], "flows": []}},
+    {"status": "accepted", "handoff_sha256": "d" * 64, "dfd": {"boundaries": [{"id": "edge"}]},
+     "gaps": ["model inputs incomplete"]},
+], ids=["unavailable", "empty", "incomplete"])
+def test_model_gaps_never_erase_direct_observations_or_create_membership(tmp_path, model):
+    shards, _, _, _ = _observations(tmp_path)
+    result = _build(tmp_path, shards, model)
+    observations = [r for r in result.entities if r.payload["fact_type"] == "behavior_observation"]
+    assert {r.location.path for r in observations} == {"src/member.c", "src/outside.c"}
+    assert result.counts.get("inherited_behavior", 0) == 0
+    assert result.coverage[0][1] == "partial" and any("membership unavailable" in gap for gap in result.gaps)
+
+
+def test_model_only_subsystems_remain_addressable_and_the_total_fact_cap_is_honored(tmp_path):
+    model = {"status": "accepted", "handoff_sha256": "a" * 64, "dfd": {
+        "elements": [{"kind": "process", "id": "empty"},
+                     {"kind": "process", "id": "member", "attributes": {"source_modules": ["first.c", "last.c"]}}]}}
+    result = _build(tmp_path, (), model, maximum=3)
+    assert [r.name for r in result.entities] == ["empty", "member", "module first.c"]
+    assert result.counts["omitted_behavior_facts"] == 1
+    assert any("no admitted security tagging shard" in gap for gap in result.gaps)
+    assert not any(r.location for r in result.entities)
+
+
+def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_hits(tmp_path):
+    shards, _, pii, _ = _observations(tmp_path)
+    copies = []
+    linked_function = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"symbol": "linked"}).value
+    for i in range(6):
+        payload = pii.payload.copy()
+        primary = payload["evidence"][0].copy()
+        # A second range on the same line is another site. Component ambiguity is not ownership.
+        primary["location"] = {**primary["location"], "end_byte": 14 + i % 2}
+        primary["behavior"] = {**primary["behavior"], "function_id": linked_function,
+                               "evidence_origin": "scanner_derived" if i == 2 else "scanner_independent",
+                               "selection_origin": "scanner_derived" if i else "scanner_independent"}
+        payload["evidence"] = [primary, *payload["evidence"][1:]]
+        payload["subject"] = {**payload["subject"], "component_id": f"comp-{i}" if i else None,
+                              "component_candidates": ["candidate-only"]}
+        copies.append(_entity(EntityKind.TAG_ASSIGNMENT, f"assignment-{i}", payload,
+                              location=replace(pii.location, end_byte=14 + i % 2)))
+    tags = _shard(tmp_path, "tags", "duplicates", TAG_JOB, copies)
+    result = _build(tmp_path, [*shards[:2], tags], {})
+    summary, = [r.payload["result"] for r in result.entities if r.payload["fact_type"] == "behavior_term"]
+    assert (summary["site_count"], summary["function_count"], summary["flow_count"],
+            summary["owned_component_count"]) == (2, 1, 1, 5)
+    assert summary["function_examples"] == [linked_function]
+    assert summary["component_examples"] == ["comp-1", "comp-2", "comp-3"]
+    assert {(s["evidence_origin"], s["selection_origin"]): s["site_count"] for s in summary["site_provenance"]} == {
+        ("scanner_independent", "scanner_independent"): 1, ("scanner_independent", "scanner_derived"): 2,
+        ("scanner_derived", "scanner_derived"): 1}
