@@ -31,6 +31,9 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError, Role
 
 CAPABILITY_SCHEMA = "appsec-review/cell-capability/1"
+TOOL_OBSERVATION_PREFIX = "asr:tool_observation:"
+SCANNER_BLIND_FORBIDDEN_TOOLS = frozenset({"query_observations", "query_codeql"})
+SCANNER_BLIND_FORBIDDEN_INDEXES = frozenset({"observations"})
 
 # Tools a cell may run in-process on `RetrievalCore`. The OWASP workbench query reads a separate
 # store through the MCP adapter, so it is not grantable to a review cell.
@@ -142,12 +145,20 @@ class Authorized:
     filter_sha256: str
     line: int | None = None              # a resolved locator\'s line; rows are kept only where they cover it
 
+    @property
+    def allowed(self) -> bool:
+        return True
+
 
 @dataclass(frozen=True, slots=True)
 class AuthorityDenied:
     code: str                            # closed machine code; reason is bounded commentary
     reason: str
     filter_sha256: str
+
+    @property
+    def allowed(self) -> bool:
+        return False
 
 
 _DENIAL_CODES = frozenset({"malformed_request", "unknown_tool", "tool_not_granted", "schema_violation",
@@ -179,19 +190,24 @@ class CellCapability:
     max_result_bytes: int | None = None
     capability_sha256: str = field(default="")
     read_view_sha256: str | None = None
+    scanner_blind: bool = False
 
     @classmethod
     def issue(cls, *, run_id: str, manifest_sha256: str, package_id: str, package_sha256: str,
               role: Role | str, round: int, tools, indexes, entities=(), entity_prefixes=(),
               graph_scopes=(), max_queries: int, max_turns: int, page_size: int, max_depth: int,
-              max_result_bytes: int | None = None, read_view_sha256: str | None = None) -> "CellCapability":
+              max_result_bytes: int | None = None, read_view_sha256: str | None = None,
+              scanner_blind: bool = False) -> "CellCapability":
         """Issue a capability; an unknown tool, index, or cap is an application error."""
         if read_view_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", read_view_sha256):
             raise ValueError("invalid accepted read-view pin")
         if isinstance(max_result_bytes, bool):
             raise ValueError("capability caps must be positive")
+        if not isinstance(scanner_blind, bool):
+            raise ValueError("scanner_blind must be a boolean")
         values = {
             "read_view_sha256": read_view_sha256,
+            "scanner_blind": scanner_blind,
             "run_id": str(run_id), "manifest_sha256": str(manifest_sha256),
             "package_id": str(package_id), "package_sha256": str(package_sha256),
             "role": Role(role), "round": int(round),
@@ -212,6 +228,16 @@ class CellCapability:
         if any(not re.fullmatch(r"asr:([a-z][a-z0-9_]*:([0-9a-f]{0,64})?)?", item) or item == ""
                for item in values["entity_prefixes"]):
             raise ValueError("capability entity prefix is not a logical-identity prefix")
+        if scanner_blind:
+            if set(values["indexes"]) & SCANNER_BLIND_FORBIDDEN_INDEXES:
+                raise ValueError("scanner-blind capability cannot grant the observations index")
+            if forbidden_tools := sorted(set(values["tools"]) & SCANNER_BLIND_FORBIDDEN_TOOLS):
+                raise ValueError(f"scanner-blind capability cannot grant scanner tools: {forbidden_tools}")
+            if any(item.startswith(TOOL_OBSERVATION_PREFIX) for item in values["entities"]):
+                raise ValueError("scanner-blind capability cannot grant tool_observation entities")
+            if any(item.startswith("asr:tool_observation") or TOOL_OBSERVATION_PREFIX.startswith(item)
+                   for item in values["entity_prefixes"]):
+                raise ValueError("scanner-blind capability cannot grant tool_observation entity prefixes")
         if any(not isinstance(item, str) or not _SCOPE_ID.fullmatch(item) for item in values["graph_scopes"]):
             raise ValueError("capability graph scope is not a CodeQL scope id")
         if values["graph_scopes"] and GRAPH_INDEX not in values["indexes"]:
@@ -226,13 +252,54 @@ class CellCapability:
         unsigned = cls(**values)
         return cls(**values, capability_sha256=unsigned.compute_sha256())
 
+    @classmethod
+    def from_json(cls, value: Mapping[str, Any]) -> "CellCapability":
+        """Reconstruct and verify a capability from its serialized JSON record."""
+        if not isinstance(value, Mapping):
+            raise ValueError("cell capability JSON must be an object")
+        schema = value.get("schema")
+        if schema is not None and schema != CAPABILITY_SCHEMA:
+            raise ValueError(f"unsupported cell capability schema: {schema!r}")
+        if "scanner_blind" in value and not isinstance(value["scanner_blind"], bool):
+            raise ValueError("scanner_blind must be a boolean")
+        issued = cls.issue(
+            run_id=value["run_id"],
+            manifest_sha256=value["manifest_sha256"],
+            package_id=value["package_id"],
+            package_sha256=value["package_sha256"],
+            role=value["role"],
+            round=value["round"],
+            tools=value["tools"],
+            indexes=value["indexes"],
+            entities=value.get("entities", ()),
+            entity_prefixes=value.get("entity_prefixes", ()),
+            graph_scopes=value.get("graph_scopes", ()),
+            max_queries=value["max_queries"],
+            max_turns=value["max_turns"],
+            page_size=value["page_size"],
+            max_depth=value["max_depth"],
+            max_result_bytes=value.get("max_result_bytes"),
+            read_view_sha256=value.get("read_view_sha256"),
+            scanner_blind=bool(value.get("scanner_blind", False)),
+        )
+        expected_sha = value.get("capability_sha256")
+        if expected_sha is not None:
+            if not isinstance(expected_sha, str) or not hmac.compare_digest(expected_sha, issued.capability_sha256):
+                raise IntegrityError("cell capability failed its hash check")
+        return issued
+
+    def to_json(self) -> dict[str, Any]:
+        self.verify()
+        return {**self.body(), "capability_sha256": self.capability_sha256}
+
     def body(self) -> dict[str, Any]:
         return {"schema": CAPABILITY_SCHEMA, **{
             item.name: (getattr(self, item.name).value if item.name == "role" else
                         list(getattr(self, item.name)) if isinstance(getattr(self, item.name), tuple)
                         else getattr(self, item.name))
             for item in fields(self) if item.name != "capability_sha256"
-            and not (item.name == "read_view_sha256" and self.read_view_sha256 is None)}}
+            and not (item.name == "read_view_sha256" and self.read_view_sha256 is None)
+            and not (item.name == "scanner_blind" and not self.scanner_blind)}}
 
     def compute_sha256(self) -> str:
         return sha256_hex(self.body())
@@ -242,7 +309,7 @@ class CellCapability:
         body = self.body()
         return {key: body[key] for key in ("tools", "indexes", "entities", "entity_prefixes", "graph_scopes",
                                             "max_queries", "max_turns", "page_size", "max_depth",
-                                            "max_result_bytes", "read_view_sha256") if key in body}
+                                            "max_result_bytes", "read_view_sha256", "scanner_blind") if key in body}
 
     def public_view(self) -> dict[str, Any]:
         """The trusted capability/budget receipt shown to the worker."""
@@ -253,9 +320,13 @@ class CellCapability:
                                                                    self.compute_sha256()):
             raise IntegrityError("cell capability failed its hash check")
 
-    def entity_in_scope(self, identity: str) -> bool:
-        return isinstance(identity, str) and bool(_LOGICAL_ID.fullmatch(identity)) and (
-            identity in self.entities or any(identity.startswith(prefix) for prefix in self.entity_prefixes))
+    def entity_in_scope(self, entity_id: str) -> bool:
+        if not isinstance(entity_id, str):
+            return False
+        if self.scanner_blind and entity_id.startswith(TOOL_OBSERVATION_PREFIX):
+            return False
+        return bool(_LOGICAL_ID.fullmatch(entity_id)) and (
+            entity_id in self.entities or any(entity_id.startswith(prefix) for prefix in self.entity_prefixes))
 
     def graph_row_in_scope(self, row: Mapping[str, Any]) -> bool:
         """Whether one returned graph entity row belongs to a granted CodeQL scope.
@@ -264,7 +335,15 @@ class CellCapability:
         identity of that kind, and its accepted payload must name a ``scope.scope_id`` this capability
         lists. The payload comes from the retrieval core's accepted shard, never from the model.
         """
-        if not self.graph_scopes or not isinstance(row, Mapping) or row.get("index") != GRAPH_INDEX:
+        if not isinstance(row, Mapping):
+            return False
+        if self.scanner_blind and (
+            row.get("kind") == "tool_observation"
+            or any(str(row.get(key) or "").startswith(TOOL_OBSERVATION_PREFIX)
+                   for key in ("id", "entity_id", "identity"))
+        ):
+            return False
+        if not self.graph_scopes or row.get("index") != GRAPH_INDEX:
             return False
         identity, kind = row.get("identity"), row.get("kind")
         if kind not in GRAPH_ROW_KINDS or not isinstance(identity, str) or not _LOGICAL_ID.fullmatch(identity) \
@@ -283,7 +362,7 @@ class CellCapability:
     def syntax_row_in_scope(self, row: Mapping[str, Any]) -> bool:
         return "analysis" in self.indexes and syntax_row_in_scope(row, self.entities)
 
-    def authorize(self, request: Any, *, queries_used: int = 0,
+    def authorize(self, request: Any, arguments: Mapping[str, Any] | None = None, *, queries_used: int = 0,
                   granted: frozenset[str] | set[str] = frozenset(),
                   labels: Mapping[str, str] | None = None,
                   locator_paths: frozenset[str] | set[str] = frozenset()) -> Authorized | AuthorityDenied:
@@ -295,6 +374,8 @@ class CellCapability:
         package scope); both come from the application, never from the model.
         """
         self.verify()
+        if arguments is not None:
+            request = {"tool": request, "parameters": arguments} if isinstance(request, str) else request
         try:
             filter_sha = sha256_hex(request)
         except (TypeError, ValueError):
@@ -316,6 +397,8 @@ class CellCapability:
             return deny("malformed_request", "parameters must be an object")
         if tool not in TOOL_SCHEMAS:
             return deny("unknown_tool", "tool is not in the retrieval catalog")
+        if self.scanner_blind and tool in SCANNER_BLIND_FORBIDDEN_TOOLS:
+            return deny("tool_not_granted", f"{tool} is forbidden in scanner-blind cells")
         if tool not in self.tools:
             return deny("tool_not_granted", f"{tool} is not granted to this cell")
         if forbidden := sorted(set(parameters) & FORBIDDEN_PARAMETERS):
@@ -342,6 +425,18 @@ class CellCapability:
             if ref is None:
                 return deny("unknown_label", "label is not in this cell\'s label table; use a label from the package or a Q label")
             parameters = {**{key: value for key, value in parameters.items() if key != "label"}, "ref": ref}
+        if self.scanner_blind:
+            if any(text.startswith(TOOL_OBSERVATION_PREFIX) for text in _strings(parameters)):
+                return deny("entity_out_of_scope", "tool_observation entities are forbidden in scanner-blind cells")
+            if parameters.get("kind") == "tool_observation" or (
+                isinstance(parameters.get("kinds"), (list, tuple)) and "tool_observation" in parameters["kinds"]
+            ):
+                return deny("entity_out_of_scope", "tool_observation entities are forbidden in scanner-blind cells")
+            if (isinstance(parameters.get("indexes"), (list, tuple))
+                    and set(parameters["indexes"]) & SCANNER_BLIND_FORBIDDEN_INDEXES):
+                return deny("index_not_granted", "observations index is forbidden in scanner-blind cells")
+            if TOOL_INDEXES.get(tool, frozenset()) & SCANNER_BLIND_FORBIDDEN_INDEXES:
+                return deny("index_not_granted", f"{tool} reads the observations index, which is forbidden in scanner-blind cells")
         error = _schema_error(parameters, schema)
         if error:
             return deny("schema_violation", error)
@@ -426,6 +521,9 @@ def _strings(value: Any):
         yield value
     elif isinstance(value, (list, tuple)):
         for item in value:
+            yield from _strings(item)
+    elif isinstance(value, Mapping):
+        for item in value.values():
             yield from _strings(item)
 
 

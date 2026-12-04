@@ -11,16 +11,61 @@
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from appsec_review.graph.contract import (
-    DEPTH_MODES, MODE_SUBJECT_KINDS, QUERY_CODE_GRAPH, SINK_CLASS_MODES, SOURCE_CLASS_MODES, Mode,
+    DEPTH_MODES, GRAPH_INDEX, MODE_SUBJECT_KINDS, QUERY_CODE_GRAPH, SINK_CLASS_MODES, SOURCE_CLASS_MODES, Mode,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
-from appsec_review.review.capability import EXPAND_TOOL, LOCATOR_TOOLS, TOOL_SCHEMAS, normalize_request
+from appsec_review.review.capability import (
+    EXPAND_TOOL,
+    LOCATOR_TOOLS,
+    SCANNER_BLIND_FORBIDDEN_INDEXES,
+    SCANNER_BLIND_FORBIDDEN_TOOLS,
+    TOOL_OBSERVATION_PREFIX,
+    TOOL_SCHEMAS,
+    CellCapability,
+    normalize_request,
+)
 
 EXPAND_DEPTH = 3
+
+
+def _is_blind(scanner_blind: bool, capability: CellCapability | None) -> bool:
+    return bool(scanner_blind or (capability is not None and capability.scanner_blind))
+
+
+def is_scanner_observation_row(row: Mapping[str, Any]) -> bool:
+    """Whether ``row`` is or references a scanner ``tool_observation`` entity or observation shard row."""
+    if not isinstance(row, Mapping):
+        return False
+    if row.get("kind") == "tool_observation" or row.get("index") in SCANNER_BLIND_FORBIDDEN_INDEXES:
+        return True
+    return any(
+        str(row.get(key) or "").startswith(TOOL_OBSERVATION_PREFIX)
+        for key in ("id", "entity_id", "identity", "source_id", "target_id")
+    )
+
+
+def filter_graph_rows(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    capability: CellCapability | None = None,
+    scanner_blind: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter retrieval/graph rows fail-closed against ``capability`` and scanner-blind rules."""
+    blind = _is_blind(scanner_blind, capability)
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if blind and is_scanner_observation_row(row):
+            continue
+        if capability is not None and row.get("index") == GRAPH_INDEX and not capability.graph_row_in_scope(row):
+            continue
+        kept.append(dict(row))
+    return kept
 
 
 def _result(entity: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -35,8 +80,16 @@ def _identity(value: Any) -> str | None:
         return None
 
 
-def related_identities(entity: Mapping[str, Any]) -> list[str]:
+def related_identities(
+    entity: Mapping[str, Any],
+    *,
+    scanner_blind: bool = False,
+    capability: CellCapability | None = None,
+) -> list[str]:
     """Identities a fact names that a reviewer asking "more about this" needs next (sink, function, endpoints)."""
+    blind = _is_blind(scanner_blind, capability)
+    if blind and is_scanner_observation_row(entity):
+        return []
     result = _result(entity)
     kind = entity.get("kind")
     found: list[str | None] = []
@@ -49,12 +102,26 @@ def related_identities(entity: Mapping[str, Any]) -> list[str]:
                   _identity((result.get("source") or {}).get("entry_point"))]
     elif kind in {"sink_site", "entry_point"}:
         found.append(_identity((result.get("enclosing_function") or {}).get("symbol")))
-    return [item for item in dict.fromkeys(found) if item]
+    return [
+        item for item in dict.fromkeys(found)
+        if item and not (blind and item.startswith(TOOL_OBSERVATION_PREFIX))
+    ]
 
 
-def expand_plan(ref: str, *, max_depth: int) -> list[tuple[str, dict[str, Any]]]:
+def expand_plan(
+    ref: str,
+    *,
+    max_depth: int,
+    scanner_blind: bool = False,
+    capability: CellCapability | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
     """The typed requests ``expand`` runs for ``ref`` before following the identities its fact names."""
+    blind = _is_blind(scanner_blind, capability)
+    if blind and isinstance(ref, str) and ref.startswith(TOOL_OBSERVATION_PREFIX):
+        return []
     kind = LogicalIdentity.parse(ref).kind.value
+    if blind and kind == "tool_observation":
+        return []
     plan: list[tuple[str, dict[str, Any]]] = [("find", {"identity": ref})]
     depth = max(1, min(EXPAND_DEPTH, max_depth))
     if kind == "sink_site":
@@ -70,14 +137,33 @@ def expand_plan(ref: str, *, max_depth: int) -> list[tuple[str, dict[str, Any]]]
     return plan
 
 
-def corrected_shape(request: Any, code: str, granted: Any) -> dict[str, Any]:
+def corrected_shape(
+    request: Any,
+    code: str,
+    granted: Any,
+    *,
+    scanner_blind: bool = False,
+    capability: CellCapability | None = None,
+) -> dict[str, Any]:
     """A well-formed request for the intent of a denied one (never executed; shown to the model)."""
+    if isinstance(granted, CellCapability):
+        blind = _is_blind(scanner_blind, capability) or granted.scanner_blind
+        granted_tools: Iterable[str] = granted.tools
+    else:
+        blind = _is_blind(scanner_blind, capability)
+        granted_tools = granted
+    if blind:
+        granted_tools = [item for item in granted_tools if item not in SCANNER_BLIND_FORBIDDEN_TOOLS]
     normalized = normalize_request(request)
     tool = normalized.get("tool") if isinstance(normalized, Mapping) else None
     parameters = normalized.get("parameters") if isinstance(normalized, Mapping) else None
     parameters = parameters if isinstance(parameters, Mapping) else {}
-    if code in {"unknown_tool", "tool_not_granted"} or tool not in TOOL_SCHEMAS:
-        return {"use_one_of": sorted(granted),
+    if (
+        code in {"unknown_tool", "tool_not_granted"}
+        or tool not in TOOL_SCHEMAS
+        or (blind and tool in SCANNER_BLIND_FORBIDDEN_TOOLS)
+    ):
+        return {"use_one_of": sorted(granted_tools),
                 "shape": {"tool": "<one of use_one_of>", "parameters": {"<name from tool_catalog>": "<value>"}}}
     if code in {"entity_out_of_scope", "unknown_label"}:
         return {"tool": EXPAND_TOOL, "parameters": {"label": "<a label shown in the package or a Q label>"}}
@@ -93,8 +179,11 @@ def corrected_shape(request: Any, code: str, granted: Any) -> dict[str, Any]:
         mode = _mode(parameters.get("mode"))
         if mode is not None:
             shape["parameters"]["mode"] = mode.value
-            shape["parameters"]["subject"] = "<one of: " + ", ".join(sorted(
-                kind.value for kind in MODE_SUBJECT_KINDS[mode])) + ">"
+            allowed_kinds = [
+                kind.value for kind in MODE_SUBJECT_KINDS[mode]
+                if not (blind and kind is EntityKind.TOOL_OBSERVATION)
+            ]
+            shape["parameters"]["subject"] = "<one of: " + ", ".join(sorted(allowed_kinds)) + ">"
             shape["note"] = ("depth applies only to callers and callees" if mode not in DEPTH_MODES else
                              "depth is 1 to the cell depth cap")
     if code in {"page_cap_exceeded", "depth_cap_exceeded"}:
@@ -109,8 +198,15 @@ def _mode(value: Any) -> Mode | None:
         return None
 
 
-def adapt_graph_request(core: Any, request: Any) -> tuple[Any, list[str]]:
+def adapt_graph_request(
+    core: Any,
+    request: Any,
+    *,
+    scanner_blind: bool = False,
+    capability: CellCapability | None = None,
+) -> tuple[Any, list[str]]:
     """``(request, notes)``: the request with deterministic mode/subject repairs applied, and what changed."""
+    blind = _is_blind(scanner_blind, capability)
     normalized = normalize_request(request)
     if not isinstance(normalized, Mapping) or normalized.get("tool") != QUERY_CODE_GRAPH:
         return request, []
@@ -122,6 +218,8 @@ def adapt_graph_request(core: Any, request: Any) -> tuple[Any, list[str]]:
     subject = _identity(params.get("subject"))
     if mode is None or subject is None:
         return request, []
+    if blind and subject.startswith(TOOL_OBSERVATION_PREFIX):
+        return request, []
     if params.get("depth") is not None and mode not in DEPTH_MODES:
         params.pop("depth")
         notes.append("depth applies only to callers and callees; it was dropped")
@@ -130,15 +228,26 @@ def adapt_graph_request(core: Any, request: Any) -> tuple[Any, list[str]]:
             params.pop(name)
             notes.append(f"{name} does not apply to mode {mode.value}; it was dropped")
     kind = LogicalIdentity.parse(subject).kind
+    if blind and kind is EntityKind.TOOL_OBSERVATION:
+        return ({"tool": QUERY_CODE_GRAPH, "parameters": params}, notes) if notes else (request, [])
     if kind not in MODE_SUBJECT_KINDS[mode]:
-        mapped = _map_subject(core, mode, subject, kind)
+        mapped = _map_subject(core, mode, subject, kind, scanner_blind=blind)
         if mapped is not None:
             params["subject"] = mapped[0]
             notes.append(mapped[1])
     return ({"tool": QUERY_CODE_GRAPH, "parameters": params}, notes) if notes else (request, [])
 
 
-def _map_subject(core: Any, mode: Mode, subject: str, kind: EntityKind) -> tuple[str, str] | None:
+def _map_subject(
+    core: Any,
+    mode: Mode,
+    subject: str,
+    kind: EntityKind,
+    *,
+    scanner_blind: bool = False,
+) -> tuple[str, str] | None:
+    if scanner_blind and (kind is EntityKind.TOOL_OBSERVATION or subject.startswith(TOOL_OBSERVATION_PREFIX)):
+        return None
     try:
         found = core.find(identity=subject, limit=1)["results"]
     except (ValueError, LookupError):
@@ -146,6 +255,8 @@ def _map_subject(core: Any, mode: Mode, subject: str, kind: EntityKind) -> tuple
     if not found:
         return None
     entity = found[0]
+    if scanner_blind and is_scanner_observation_row(entity):
+        return None
     result = _result(entity)
     accepted = MODE_SUBJECT_KINDS[mode]
     target: str | None = None
@@ -156,7 +267,7 @@ def _map_subject(core: Any, mode: Mode, subject: str, kind: EntityKind) -> tuple
         target = _identity((result.get("enclosing_function") or {}).get("symbol"))
     elif kind in {EntityKind.GUARD_FACT, EntityKind.RANGE_FACT, EntityKind.DATAFLOW_PATH} and EntityKind.SINK_SITE in accepted:
         target = _identity((result.get("sink") or {}).get("sink_site"))
-    elif kind is EntityKind.TOOL_OBSERVATION and EntityKind.SINK_SITE in accepted:
+    elif not scanner_blind and kind is EntityKind.TOOL_OBSERVATION and EntityKind.SINK_SITE in accepted:
         location = entity.get("location") or {}
         if location.get("path") and location.get("start_line"):
             try:
@@ -166,10 +277,22 @@ def _map_subject(core: Any, mode: Mode, subject: str, kind: EntityKind) -> tuple
             same = sorted({item["identity"] for item in sinks
                            if (item.get("location") or {}).get("start_line") == location["start_line"]})
             target = same[0] if len(same) == 1 else None
-    if target is None or LogicalIdentity.parse(target).kind not in accepted:
+    if (
+        target is None
+        or (scanner_blind and target.startswith(TOOL_OBSERVATION_PREFIX))
+        or LogicalIdentity.parse(target).kind not in accepted
+    ):
         return None
     return target, (f"mode {mode.value} does not take a {kind.value} subject; the {LogicalIdentity.parse(target).kind.value} "
                     f"it names was used instead ({target[-12:]})")
 
 
-__all__ = ["EXPAND_DEPTH", "adapt_graph_request", "corrected_shape", "expand_plan", "related_identities"]
+__all__ = [
+    "EXPAND_DEPTH",
+    "adapt_graph_request",
+    "corrected_shape",
+    "expand_plan",
+    "filter_graph_rows",
+    "is_scanner_observation_row",
+    "related_identities",
+]

@@ -21,7 +21,7 @@ already scoped by ``lead_families.scope_leads``.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from typing import Any
@@ -47,6 +47,7 @@ FACET_SIGNAL_TAGS = {"exposure:client-facing": "facet_exposure", "trust:user-tai
 KEV_POINTS = DEFAULT_RANK_WEIGHTS.advisory_kev
 EPSS_POINTS = DEFAULT_RANK_WEIGHTS.advisory_epss
 CUTOFF_REASON = "below_hunt_cutoff"
+CONFIGURED_SKIP_REASON = "not_in_configured_hunt_units"
 _UNLOCATED = "unlocated"
 # Context roles for engineering-signal and dependency entries; each must appear in the
 # `inference_context.role` enum of docs/schemas/review-packages.schema.json.
@@ -410,14 +411,27 @@ def lead_hints(leads: Iterable[Lead], weights: RankWeights = DEFAULT_RANK_WEIGHT
     return Signal("lead_hints", min(weights.lead_hints_max, total), None)
 
 
-def _rank_key(unit: ReviewUnit) -> tuple:
+def _blind_unit(unit: ReviewUnit) -> ReviewUnit:
+    """Return ``unit`` with ``lead_hints`` zeroed so scanner alerts contribute zero rank points."""
+    if not any(signal.signal == "lead_hints" and signal.value != 0 for signal in unit.signals):
+        return unit
+    signals = tuple(
+        Signal("lead_hints", 0, None) if signal.signal == "lead_hints" else signal
+        for signal in unit.signals
+    )
+    return replace(unit, signals=signals)
+
+
+def _rank_key(unit: ReviewUnit, *, scanner_blind: bool = False) -> tuple:
     """Total points, known signals, then the unit's own weight: lead count, distinct scanners, first path, operation
     line and finally the unit key, so equal scores never fall to the key alone (run 2026-11-16-0005: units 6-13 tied
     and the popen site fell below the cutoff)."""
     operation = unit.operation or {}
     line = operation.get("start_line") if isinstance(operation, Mapping) else None
+    lead_count = 0 if scanner_blind else len(unit.leads)
+    scanner_count = 0 if scanner_blind else len({lead.scanner for lead in unit.leads})
     # An operation unit precedes the whole-file fallback it was cut from when everything else ties.
-    return (-unit.score, -unit.known_signals, -len(unit.leads), -len({lead.scanner for lead in unit.leads}),
+    return (-unit.score, -unit.known_signals, -lead_count, -scanner_count,
             unit.paths[0] if unit.paths else "", (0, int(line)) if isinstance(line, int) else (1, 0), unit.key)
 
 
@@ -491,21 +505,91 @@ def _signal_rows(scope: AcceptedScope, weights: RankWeights = DEFAULT_RANK_WEIGH
     return rows
 
 
-def rank_units(units: Iterable[ReviewUnit]) -> tuple[RankedUnit, ...]:
+def rank_units(units: Iterable[ReviewUnit], *, scanner_blind: bool = False) -> tuple[RankedUnit, ...]:
     """Deterministic rank: total available points, then count of known signals, then lead count, distinct scanners,
     first path, operation line and unit key (``_rank_key``). Under a hunting campaign plan the plan's area order
     stays primary (``review.hunt_plan.HuntSelection``); this rank orders within an area."""
-    ordered = sorted(units, key=_rank_key)
+    if not scanner_blind:
+        ordered = sorted(units, key=_rank_key)
+        return tuple(RankedUnit(unit, position, len(ordered)) for position, unit in enumerate(ordered, 1))
+    blinded = [_blind_unit(unit) for unit in units]
+    ordered = sorted(blinded, key=lambda unit: _rank_key(unit, scanner_blind=True))
     return tuple(RankedUnit(unit, position, len(ordered)) for position, unit in enumerate(ordered, 1))
 
 
-def select_hunts(ranked: Iterable[RankedUnit], hunt_max_units: int
-                 ) -> tuple[tuple[RankedUnit, ...], tuple[ScopeGap, ...]]:
-    """Top units by rank receive hunt packages; every other unit is a ``below_hunt_cutoff`` gap."""
+def resolve_configured_hunt_units(
+    units: Sequence[ReviewUnit | RankedUnit],
+    unit_keys: Sequence[str],
+) -> tuple[tuple[Any, ...], tuple[str, ...]]:
+    """Resolve configured ``unit_keys`` in exact caller-supplied order, returning ``(matched, missing_keys)``."""
+    by_key: dict[str, ReviewUnit | RankedUnit] = {}
+    for item in units:
+        key = item.unit.key if isinstance(item, RankedUnit) else item.key
+        by_key.setdefault(key, item)
+    seen: set[str] = set()
+    matched: list[Any] = []
+    missing: list[str] = []
+    for raw_key in unit_keys:
+        key = str(raw_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        found = by_key.get(key)
+        if found is not None:
+            matched.append(found)
+        else:
+            missing.append(key)
+    return tuple(matched), tuple(missing)
+
+
+def select_hunts(
+    ranked: Iterable[RankedUnit | ReviewUnit],
+    hunt_max_units: int,
+    *,
+    admitted_ids: Iterable[str] = frozenset(),
+    lead_hints: Any = None,
+    scanner_blind: bool = False,
+    unit_keys: Sequence[str] = (),
+) -> Any:
+    """Top units by rank receive hunt packages unless ``unit_keys`` fixes an explicit human-scoped batch."""
+    del admitted_ids, lead_hints
     if hunt_max_units < 0:
         raise ValueError("hunt_max_units must not be negative")
-    ordered = sorted(ranked, key=lambda item: item.position)
-    gaps = tuple(ScopeGap("lane_b_hunt", item.unit.key, "skipped",
-                          f"{CUTOFF_REASON}: rank {item.position} of {item.unit_count} exceeds "
-                          f"hunt_max_units={hunt_max_units}") for item in ordered[hunt_max_units:])
+    items = list(ranked)
+    if items and isinstance(items[0], ReviewUnit):
+        review_units: list[ReviewUnit] = items  # type: ignore[assignment]
+        if unit_keys:
+            return resolve_configured_hunt_units(review_units, unit_keys)[0]
+        return tuple(review_units[:hunt_max_units])
+    ranked_items: list[RankedUnit] = items  # type: ignore[assignment]
+    ordered = sorted(ranked_items, key=lambda item: item.position)
+    if unit_keys:
+        matched, _missing = resolve_configured_hunt_units(ordered, unit_keys)
+        matched_keys = {item.unit.key for item in matched}
+        gaps = tuple(
+            ScopeGap(
+                "lane_b_hunt",
+                item.unit.key,
+                "skipped",
+                f"{CONFIGURED_SKIP_REASON}: rank {item.position} of {item.unit_count} is outside configured hunt_unit_keys",
+            )
+            for item in ordered
+            if item.unit.key not in matched_keys
+        )
+        return matched, gaps
+    if scanner_blind and any(
+        any(sig.signal == "lead_hints" and sig.value not in (0, None) for sig in item.unit.signals)
+        or bool(item.unit.leads)
+        for item in ordered
+    ):
+        ordered = list(rank_units([item.unit for item in ordered], scanner_blind=True))
+    gaps = tuple(
+        ScopeGap(
+            "lane_b_hunt",
+            item.unit.key,
+            "skipped",
+            f"{CUTOFF_REASON}: rank {item.position} of {item.unit_count} exceeds hunt_max_units={hunt_max_units}",
+        )
+        for item in ordered[hunt_max_units:]
+    )
     return tuple(ordered[:hunt_max_units]), gaps

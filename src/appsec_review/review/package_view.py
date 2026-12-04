@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 from pathlib import PurePosixPath
 import re
@@ -103,6 +104,10 @@ class PackageView:
                 by_ref[ref] = f"{prefix}{count}"
             added[ref] = by_ref[ref]
         return replace(self, labels=labels, packaged_refs=self.packaged_refs | frozenset(added)), added
+
+    @property
+    def view_sha256(self) -> str:
+        return sha256_hex(dict(self.document))
 
     def file_page(self, name: str, offset: int, limit: int) -> dict[str, Any] | None:
         rows = self.files.get(name)
@@ -504,8 +509,137 @@ def campaign_view(campaign: Any) -> dict[str, Any] | None:
                              for item in campaign.get("entry_points", ())][:400]}
 
 
-def build_view(package: Mapping[str, Any], core: Any, limits: ViewLimits) -> PackageView:
+_TOOL_OBS_PREFIX = "asr:tool_observation:"
+_SCANNER_CONTEXT_ROLES = frozenset(
+    {"bounded_analysis", "for_leads", "corroborating_findings", "corroboration", "duplicate_of"}
+)
+
+
+def _has_tool_observation_ref(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.startswith(_TOOL_OBS_PREFIX)
+    if isinstance(value, Mapping):
+        if value.get("kind") == "tool_observation":
+            return True
+        return any(
+            _has_tool_observation_ref(k) or _has_tool_observation_ref(v)
+            for k, v in value.items()
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        return any(_has_tool_observation_ref(item) for item in value)
+    return False
+
+
+def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, Any]:
+    sanitized = dict(package)
+    sanitized["lead_menu"] = []
+    sanitized["lead_family"] = None
+    if "rule_predicates" in sanitized:
+        sanitized["rule_predicates"] = []
+    if "for_leads" in sanitized:
+        sanitized["for_leads"] = []
+    if "corroborating_findings" in sanitized:
+        sanitized["corroborating_findings"] = []
+    if isinstance(sanitized.get("bounded_analysis"), Mapping):
+        ba = {
+            k: v
+            for k, v in sanitized["bounded_analysis"].items()
+            if k not in {"for_leads", "corroborating_findings"} and not _has_tool_observation_ref(v)
+        }
+        sanitized["bounded_analysis"] = ba
+    if "evidence" in sanitized:
+        sanitized["evidence"] = [
+            dict(entry) if isinstance(entry, Mapping) else entry
+            for entry in sanitized.get("evidence", ())
+            if not _has_tool_observation_ref(entry)
+        ]
+    if "context" in sanitized:
+        clean_context = []
+        for entry in sanitized.get("context", ()):
+            if not isinstance(entry, Mapping):
+                continue
+            if entry.get("kind") == "tool_observation":
+                continue
+            if str(entry.get("role", "")) in _SCANNER_CONTEXT_ROLES:
+                continue
+            if _has_tool_observation_ref(entry):
+                continue
+            clean_entry = {
+                k: v
+                for k, v in entry.items()
+                if k not in {"bounded_analysis", "for_leads", "corroborating_findings"}
+            }
+            clean_context.append(clean_entry)
+        sanitized["context"] = clean_context
+    if isinstance(sanitized.get("neighborhood"), Mapping):
+        nb = dict(sanitized["neighborhood"])
+        nb["corroboration"] = []
+        for section in ("sinks", "ranges", "guards", "callers", "callees", "flows", "entries"):
+            if section in nb and isinstance(nb[section], Sequence):
+                nb[section] = [
+                    row for row in nb[section] if not _has_tool_observation_ref(row)
+                ]
+        if isinstance(nb.get("chain"), Mapping):
+            chain = dict(nb["chain"])
+            for chain_key in ("hops", "entries"):
+                if chain_key in chain and isinstance(chain[chain_key], Sequence):
+                    chain[chain_key] = [
+                        row for row in chain[chain_key] if not _has_tool_observation_ref(row)
+                    ]
+            nb["chain"] = chain
+        if isinstance(nb.get("bound"), Mapping) and _has_tool_observation_ref(nb["bound"]):
+            nb["bound"] = None
+        if isinstance(nb.get("function"), Mapping) and _has_tool_observation_ref(nb["function"]):
+            nb["function"] = None
+        sanitized["neighborhood"] = nb
+    if "coverage_gaps" in sanitized:
+        sanitized["coverage_gaps"] = [
+            gap
+            for gap in sanitized.get("coverage_gaps", ())
+            if not (
+                (isinstance(gap, Mapping) and gap.get("producer") == "bounded_analysis")
+                or _has_tool_observation_ref(gap)
+            )
+        ]
+    if isinstance(sanitized.get("retrieval"), Mapping):
+        ret = dict(sanitized["retrieval"])
+        if "entity_ids" in ret:
+            ret["entity_ids"] = [
+                eid
+                for eid in ret.get("entity_ids", ())
+                if not str(eid).startswith(_TOOL_OBS_PREFIX)
+            ]
+        if "indexes" in ret:
+            ret["indexes"] = [idx for idx in ret.get("indexes", ()) if idx != "observations"]
+        sanitized["retrieval"] = ret
+    if isinstance(sanitized.get("rank"), Mapping) and isinstance(sanitized["rank"].get("basis"), Sequence):
+        rank_doc = dict(sanitized["rank"])
+        delta = 0
+        basis_rows = []
+        for sig in rank_doc["basis"]:
+            if isinstance(sig, Mapping) and sig.get("signal") == "lead_hints" and sig.get("value") not in (0, None):
+                delta += int(sig["value"])
+                basis_rows.append({**dict(sig), "value": 0, "reason": None})
+            else:
+                basis_rows.append(sig)
+        if delta:
+            rank_doc["basis"] = basis_rows
+            if isinstance(rank_doc.get("score"), int):
+                rank_doc["score"] = max(0, rank_doc["score"] - delta)
+            sanitized["rank"] = rank_doc
+    return sanitized
+
+
+def build_view(
+    package: Mapping[str, Any],
+    core: Any,
+    limits: ViewLimits = ViewLimits(),
+    *,
+    scanner_blind: bool = False,
+) -> PackageView:
     """Build the labelled, budgeted view of ``package`` (routing fields are set by the caller per cell)."""
+    if scanner_blind:
+        package = _sanitize_package_for_blind_view(package)
     builder = _Builder(package, core, limits)
     nb = builder.neighborhood
     leads = builder.leads()
@@ -560,6 +694,23 @@ def build_view(package: Mapping[str, Any], core: Any, limits: ViewLimits) -> Pac
                           **navigation, **bounded,
                           **({"control_assessment": entry["control_assessment"]}
                              if entry.get("control_assessment") is not None else {})})
+
+    if scanner_blind and unit_reference is not None:
+        if not unit_rows:
+            unit_reference = None
+        else:
+            unit_bytes = file_bytes(unit_rows)
+            base_counts = dict(unit_reference.get("counts") or {})
+            unit_reference = {
+                "schema": unit_reference["schema"],
+                "sha256": hashlib.sha256(unit_bytes).hexdigest(),
+                "size_bytes": len(unit_bytes),
+                "counts": {
+                    "context_entries": len(unit_rows),
+                    "source_ids": int(base_counts.get("source_ids", 0)),
+                    "entity_ids": len((package.get("retrieval") or {}).get("entity_ids", ())),
+                },
+            }
 
     rows: dict[str, list[dict[str, Any]]] = {
         "sinks": [dict(item) for item in nb.get("sinks", ())], "ranges": [dict(item) for item in nb.get("ranges", ())],
@@ -720,5 +871,81 @@ def build_view(package: Mapping[str, Any], core: Any, limits: ViewLimits) -> Pac
         packaged_refs=frozenset({*(package.get("retrieval") or {}).get("entity_ids", ()), *lead_refs}))
 
 
-__all__ = ["GAP_VIEW_RULE", "PROTOCOL", "PackageView", "UNIT_CONTEXT_FILE", "VIEW_RULE", "VIEW_SCHEMA", "ViewLimits",
-           "build_view", "file_bytes", "is_material_gap"]
+def build_package_view(
+    package: Mapping[str, Any],
+    core: Any,
+    limits: ViewLimits = ViewLimits(),
+    *,
+    scanner_blind: bool = False,
+) -> PackageView:
+    """Build the labelled, budgeted view of ``package`` with optional fail-closed scanner blindness."""
+    return build_view(package, core, limits, scanner_blind=scanner_blind)
+
+
+def _join_audit_path(prefix: str, key: str) -> str:
+    return f"{prefix}.{key}" if prefix else key
+
+
+def _audit_document_leaks(value: Any, prefix: str, leaks: set[str], *, is_view: bool = False) -> None:
+    if isinstance(value, str):
+        if value.startswith(_TOOL_OBS_PREFIX):
+            leaks.add(prefix or "value")
+        return
+    if isinstance(value, Mapping):
+        if value.get("kind") == "tool_observation":
+            leaks.add(_join_audit_path(prefix, "kind"))
+        if value.get("role") in _SCANNER_CONTEXT_ROLES:
+            leaks.add(_join_audit_path(prefix, "role"))
+        for raw_key, item in value.items():
+            key = str(raw_key)
+            field_path = _join_audit_path(prefix, key)
+            if key.startswith(_TOOL_OBS_PREFIX):
+                leaks.add(field_path)
+            if key == "lead_menu" and item:
+                leaks.add(field_path)
+            elif is_view and prefix in {"view", ""} and key == "leads" and item:
+                leaks.add(field_path)
+            elif key == "rule_predicates" and item:
+                leaks.add(field_path)
+            elif key in {"for_leads", "corroborating_findings"} and item:
+                leaks.add(field_path)
+            elif key in {"corroboration", "corroborating_findings.jsonl"} and item:
+                leaks.add(field_path)
+            elif key == "bounded_analysis" and isinstance(item, Mapping):
+                if item.get("for_leads"):
+                    leaks.add(_join_audit_path(field_path, "for_leads"))
+                if item.get("corroborating_findings"):
+                    leaks.add(_join_audit_path(field_path, "corroborating_findings"))
+            _audit_document_leaks(item, field_path, leaks, is_view=is_view)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        for index, item in enumerate(value):
+            _audit_document_leaks(item, f"{prefix}[{index}]", leaks, is_view=is_view)
+
+
+def audit_scanner_blind_leakage(
+    package_doc: Mapping[str, Any],
+    view_doc: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Return sorted leaked scanner field paths across ``package_doc`` and optional ``view_doc``."""
+    leaks: set[str] = set()
+    _audit_document_leaks(package_doc, "", leaks, is_view=bool(package_doc.get("schema") == VIEW_SCHEMA))
+    if view_doc is not None:
+        _audit_document_leaks(view_doc, "view", leaks, is_view=True)
+    return tuple(sorted(leaks))
+
+
+__all__ = [
+    "GAP_VIEW_RULE",
+    "PROTOCOL",
+    "PackageView",
+    "UNIT_CONTEXT_FILE",
+    "VIEW_RULE",
+    "VIEW_SCHEMA",
+    "ViewLimits",
+    "audit_scanner_blind_leakage",
+    "build_package_view",
+    "build_view",
+    "file_bytes",
+    "is_material_gap",
+]

@@ -44,7 +44,16 @@ from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import SecurityPredicate
 from appsec_review.review.scope import ScopeGap
-from appsec_review.review.units import RankedUnit
+from appsec_review.review.team_contracts import HuntCohort, HuntScopeAccounting
+from appsec_review.review.units import (
+    CONFIGURED_SKIP_REASON,
+    CUTOFF_REASON,
+    RankedUnit,
+    ReviewUnit,
+    rank_units,
+    resolve_configured_hunt_units,
+    select_hunts,
+)
 
 RESULT_SCHEMA = "appsec-review/hunting-campaign-plan/1"
 BRIEF_SCHEMA = "appsec-review/hunting-campaign-brief/1"
@@ -179,6 +188,12 @@ class BriefInputs:
     entry_points: tuple[EntryFact, ...]
     units: tuple[UnitFact, ...]
     gaps: tuple[str, ...] = ()
+    lead_counts_by_family: Mapping[str, int] = field(default_factory=dict)
+    unadmitted_lead_counts: Mapping[str, int] = field(default_factory=dict)
+    scanner_blind: bool = False
+
+
+HuntPlanInputs = BriefInputs
 
 
 def _short(value: Any, bound: int) -> str:
@@ -186,11 +201,14 @@ def _short(value: Any, bound: int) -> str:
 
 
 def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], graph: Any, *,
-                  admitted_ids: Iterable[str], rank_weights: Any) -> BriefInputs:
+                  admitted_ids: Iterable[str] = (), rank_weights: Any,
+                  scanner_blind: bool = False) -> BriefInputs:
     """Read the brief's inputs from the accepted scope, the lead collection, the ranked units and the graph.
 
     ``graph`` is :class:`appsec_review.review.packages.GraphContext`; ``rank_weights`` the lane B weights, so
     the complexity signal is the same number the rank used. Only first-party files are listed.
+    When ``scanner_blind=True``, all SAST lead counts, family counts, unadmitted counts, and ``tool_observation``
+    references are omitted/zeroed so :func:`build_brief` cannot leak scanner alerts to the hunt planner.
     """
     from appsec_review.review.dispositions import FIRST_PARTY
     from appsec_review.review.units import _signal_rows
@@ -219,14 +237,23 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
                 threat[path].add(name)
     counts: dict[str, Counter] = defaultdict(Counter)
     lead_lines: dict[tuple[str, int], int] = Counter()
-    for lead in collection.leads:
-        if lead.path:
-            counts[lead.path]["admitted" if lead.observation_id in admitted else "other"] += 1
-            if lead.start_line:
-                lead_lines[(lead.path, int(lead.start_line))] += 1
-    for item in collection.excluded:
-        if item.lead.path:
-            counts[item.lead.path]["excluded"] += 1
+    family_counts: Counter = Counter()
+    unadmitted_counts: Counter = Counter()
+    if not scanner_blind and collection is not None:
+        for lead in getattr(collection, "leads", ()):
+            family = getattr(lead, "family", None)
+            if family:
+                family_counts[str(family)] += 1
+            if lead.path:
+                is_admitted = lead.observation_id in admitted
+                counts[lead.path]["admitted" if is_admitted else "other"] += 1
+                if not is_admitted:
+                    unadmitted_counts[lead.path] += 1
+                if lead.start_line:
+                    lead_lines[(lead.path, int(lead.start_line))] += 1
+        for item in getattr(collection, "excluded", ()):
+            if item.lead.path:
+                counts[item.lead.path]["excluded"] += 1
     files = []
     for source in scope.source_files:
         if source.disposition != FIRST_PARTY:
@@ -240,24 +267,50 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
     first_party = {item.path for item in files}
     by_function: dict[str, Counter] = defaultdict(Counter)
     for fact in graph.facts.values():
+        if scanner_blind and (
+            fact.kind == "tool_observation" or str(fact.identity).startswith("asr:tool_observation:")
+        ):
+            continue
         if fact.function and fact.kind in {"sink_site", "entry_point"}:
             by_function[fact.function][fact.kind] += 1
     functions = []
     for symbol in graph.symbols.values():
+        if scanner_blind and str(symbol.identity).startswith("asr:tool_observation:"):
+            continue
         if symbol.path not in first_party:
             continue
-        leads = sum(count for (path, line), count in lead_lines.items() if path == symbol.path and line == symbol.line)
+        leads = (
+            0
+            if scanner_blind
+            else sum(count for (path, line), count in lead_lines.items() if path == symbol.path and line == symbol.line)
+        )
         functions.append(FunctionFact(symbol.identity, symbol.name, symbol.path, int(symbol.line),
                                       by_function[symbol.identity]["sink_site"],
                                       by_function[symbol.identity]["entry_point"], leads))
-    entries = [EntryFact(fact.identity, fact.path, fact.line, fact.klass, _short(fact.summary, 120), fact.function)
-               for fact in graph.facts.values() if fact.kind == "entry_point" and fact.path in first_party]
+    entries = [
+        EntryFact(fact.identity, fact.path, fact.line, fact.klass, _short(fact.summary, 120), fact.function)
+        for fact in graph.facts.values()
+        if fact.kind == "entry_point"
+        and fact.path in first_party
+        and not (scanner_blind and str(fact.identity).startswith("asr:tool_observation:"))
+    ]
+    effective_ranked: Sequence[RankedUnit] = (
+        rank_units([item.unit for item in ranked], scanner_blind=True)
+        if scanner_blind and ranked
+        else ranked
+    )
     units = []
-    for item in ranked:
+    for item in effective_ranked:
         operation = item.unit.operation
-        units.append(UnitFact(item.unit.key, item.position, item.unit.score, tuple(item.unit.paths),
-                              (str(operation["path"]), int(operation["start_line"]), int(operation["end_line"]))
-                              if operation else None, len(item.unit.leads), False))
+        units.append(UnitFact(
+            item.unit.key,
+            item.position,
+            item.unit.score,
+            tuple(item.unit.paths),
+            (str(operation["path"]), int(operation["start_line"]), int(operation["end_line"])) if operation else None,
+            0 if scanner_blind else len(item.unit.leads),
+            False,
+        ))
     gaps = []
     if not graph.available:
         gaps.append("code_graph: no accepted graph shard; the function inventory and entry points are unavailable")
@@ -274,7 +327,12 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
         tuple(sorted(files, key=lambda item: item.path)),
         tuple(sorted(functions, key=lambda item: (item.path, item.line, item.identity))),
         tuple(sorted(entries, key=lambda item: (item.path or "", item.line or 0, item.identity))),
-        tuple(units), tuple(gaps))
+        tuple(units),
+        tuple(gaps),
+        lead_counts_by_family={} if scanner_blind else dict(sorted(family_counts.items())),
+        unadmitted_lead_counts={} if scanner_blind else dict(sorted(unadmitted_counts.items())),
+        scanner_blind=scanner_blind,
+    )
 
 
 # -------------------------------------------------------------------------------------------------- brief
@@ -299,28 +357,33 @@ class Brief:
                 "units": len(self.units), **{f"omitted_{key}": value for key, value in self.document["omitted"].items()}}
 
 
-def _file_priority(item: FileFact, functions_in: Mapping[str, int], entries_in: Mapping[str, int]) -> tuple:
-    return (-min(1, entries_in.get(item.path, 0)), -(item.lps or 0), -(item.admitted_leads + item.excluded_leads),
+def _file_priority(
+    item: FileFact, functions_in: Mapping[str, int], entries_in: Mapping[str, int], *, scanner_blind: bool = False
+) -> tuple:
+    lead_boost = 0 if scanner_blind else (item.admitted_leads + item.excluded_leads)
+    return (-min(1, entries_in.get(item.path, 0)), -(item.lps or 0), -lead_boost,
             -functions_in.get(item.path, 0), item.path)
 
 
 def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_areas: int,
                 hunt_max_units: int, max_mission_chars: int = MAX_MISSION_CHARS) -> Brief:
     """The deterministic, bounded brief: a pure function of the inputs and the bounds."""
+    blind = bool(inputs.scanner_blind)
     functions_in: Counter = Counter(item.path for item in inputs.functions)
     entries_in: Counter = Counter(item.path for item in inputs.entry_points if item.path)
     # A file with no signal at all (no complexity or hotspot points, no lead, no function, no entry point, no facet
     # or threat tag) is routing noise for the planner: counted, never listed.
     with_signal = [item for item in inputs.files
                    if item.lps is not None or item.hotspot is not None or functions_in.get(item.path) or entries_in.get(item.path)
-                   or item.admitted_leads or item.excluded_leads or item.other_leads or item.facets or item.threat_tags]
-    ordered_files = sorted(with_signal, key=lambda item: _file_priority(item, functions_in, entries_in))
+                   or (not blind and (item.admitted_leads or item.excluded_leads or item.other_leads))
+                   or item.facets or item.threat_tags]
+    ordered_files = sorted(with_signal, key=lambda item: _file_priority(item, functions_in, entries_in, scanner_blind=blind))
     listed_files = ordered_files[:bounds.max_files]
     file_label = {item.path: f"F{number}" for number, item in enumerate(listed_files, 1)}
     listed_paths = set(file_label)
     candidate_functions = sorted((item for item in inputs.functions if item.path in listed_paths),
-                                 key=lambda item: (-item.entries, -item.sinks, -item.leads, item.path, item.line,
-                                                   item.identity))
+                                 key=lambda item: (-item.entries, -item.sinks, 0 if blind else -item.leads,
+                                                   item.path, item.line, item.identity))
     listed_functions = sorted(candidate_functions[:bounds.max_functions],
                               key=lambda item: (item.path, item.line, item.identity))
     function_label = {item.identity: f"N{number}" for number, item in enumerate(listed_functions, 1)}
@@ -329,10 +392,10 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
     entry_label = {item.identity: f"E{number}" for number, item in enumerate(listed_entries, 1)}
     ranked_units = sorted(inputs.units, key=lambda item: (item.position, item.key))
     unit_label = {item.key: f"U{number}" for number, item in enumerate(ranked_units, 1)}
-    lead_rows = sorted(({"file": file_label[item.path], "admitted": item.admitted_leads,
+    lead_rows = ([] if blind else sorted(({"file": file_label[item.path], "admitted": item.admitted_leads,
                          "excluded": item.excluded_leads, "other": item.other_leads}
                         for item in listed_files if item.admitted_leads + item.excluded_leads + item.other_leads),
-                       key=lambda row: (-row["admitted"], -row["other"], -row["excluded"], row["file"]))
+                       key=lambda row: (-row["admitted"], -row["other"], -row["excluded"], row["file"])))
     document = {
         "schema": BRIEF_SCHEMA, "run_id": inputs.run_id, "manifest_sha256": inputs.manifest_sha256,
         "untrusted": UNTRUSTED_NOTICE,
@@ -799,15 +862,50 @@ class HuntSelection:
             return None, f"not_reached:{area_id}"
         return area_id, None
 
-    def select(self, ranked: Iterable[RankedUnit], hunt_max_units: int
-               ) -> tuple[tuple[RankedUnit, ...], tuple[ScopeGap, ...], dict[str, str], dict[str, str]]:
+    def select(
+        self,
+        ranked: Iterable[RankedUnit],
+        hunt_max_units: int,
+        *,
+        unit_keys: Sequence[str] = (),
+        scanner_blind: bool = False,
+    ) -> tuple[tuple[RankedUnit, ...], tuple[ScopeGap, ...], dict[str, str], dict[str, str]]:
         """(hunted units in campaign order, gaps, unit_key -> area_id, unit_key -> reason)."""
         if hunt_max_units < 0:
             raise ValueError("hunt_max_units must not be negative")
-        assignments: dict[str, str] = {}
-        reasons: dict[str, str] = {}
+        ordered = sorted(ranked, key=lambda item: item.position)
+        if scanner_blind and any(
+            any(sig.signal == "lead_hints" and sig.value not in (0, None) for sig in item.unit.signals)
+            or bool(item.unit.leads)
+            for item in ordered
+        ):
+            ordered = list(rank_units([item.unit for item in ordered], scanner_blind=True))
+        if unit_keys:
+            hunted, _missing = resolve_configured_hunt_units(ordered, unit_keys)
+            hunted_keys = {item.unit.key for item in hunted}
+            assignments: dict[str, str] = {}
+            reasons: dict[str, str] = {}
+            for item in hunted:
+                area_id, _reason = self.area_of(item.unit)
+                if area_id is not None:
+                    assignments[item.unit.key] = area_id
+            for item in ordered:
+                if item.unit.key not in hunted_keys:
+                    reasons[item.unit.key] = CONFIGURED_SKIP_REASON
+            gaps = tuple(
+                ScopeGap(
+                    "lane_b_hunt",
+                    key,
+                    "skipped",
+                    f"{reason}: the hunting campaign plan {self.plan_id} skipped this unit outside configured hunt_unit_keys",
+                )
+                for key, reason in sorted(reasons.items())
+            )
+            return hunted, gaps, assignments, reasons
+        assignments = {}
+        reasons = {}
         chosen: list[tuple[int, int, RankedUnit]] = []
-        for item in sorted(ranked, key=lambda item: item.position):
+        for item in ordered:
             area_id, reason = self.area_of(item.unit)
             if area_id is None:
                 reasons[item.unit.key] = str(reason)
@@ -853,10 +951,130 @@ def handoff_summary(document: Mapping[str, Any]) -> dict[str, Any]:
             **document.get("summary", _summary(None))}
 
 
+def select_units(
+    ranked: Iterable[RankedUnit | ReviewUnit],
+    hunt_max_units: int,
+    *,
+    selection: HuntSelection | Mapping[str, Any] | None = None,
+    admitted_ids: Iterable[str] = frozenset(),
+    unit_keys: Sequence[str] = (),
+    scanner_blind: bool = False,
+) -> tuple[tuple[RankedUnit, ...], tuple[ScopeGap, ...], dict[str, str], dict[str, str]]:
+    """Select hunt units with fixed ``unit_keys`` precedence, campaign plan selection, or rank fallback."""
+    if hunt_max_units < 0:
+        raise ValueError("hunt_max_units must not be negative")
+    items = list(ranked)
+    if items and isinstance(items[0], ReviewUnit):
+        review_units: list[ReviewUnit] = items  # type: ignore[assignment]
+        ranked_units = rank_units(review_units, scanner_blind=scanner_blind)
+    else:
+        ranked_items: list[RankedUnit] = items  # type: ignore[assignment]
+        if scanner_blind and any(
+            any(sig.signal == "lead_hints" and sig.value not in (0, None) for sig in item.unit.signals)
+            or bool(item.unit.leads)
+            for item in ranked_items
+        ):
+            ranked_units = rank_units([item.unit for item in ranked_items], scanner_blind=True)
+        else:
+            ranked_units = tuple(sorted(ranked_items, key=lambda item: item.position))
+    hunt_selection = (
+        selection
+        if isinstance(selection, HuntSelection)
+        else selection_from_document(selection)
+        if isinstance(selection, Mapping)
+        else None
+    )
+    if unit_keys:
+        if hunt_selection is not None:
+            return hunt_selection.select(
+                ranked_units,
+                hunt_max_units,
+                unit_keys=unit_keys,
+                scanner_blind=scanner_blind,
+            )
+        hunted, gaps = select_hunts(
+            ranked_units,
+            hunt_max_units,
+            admitted_ids=admitted_ids,
+            scanner_blind=scanner_blind,
+            unit_keys=unit_keys,
+        )
+        matched_keys = {item.unit.key for item in hunted}
+        reasons = {
+            item.unit.key: CONFIGURED_SKIP_REASON
+            for item in ranked_units
+            if item.unit.key not in matched_keys
+        }
+        return hunted, gaps, {}, reasons
+    if hunt_selection is not None:
+        return hunt_selection.select(
+            ranked_units,
+            hunt_max_units,
+            scanner_blind=scanner_blind,
+        )
+    hunted, gaps = select_hunts(
+        ranked_units,
+        hunt_max_units,
+        admitted_ids=admitted_ids,
+        scanner_blind=scanner_blind,
+    )
+    matched_keys = {item.unit.key for item in hunted}
+    reasons = {
+        item.unit.key: CUTOFF_REASON
+        for item in ranked_units
+        if item.unit.key not in matched_keys
+    }
+    return hunted, gaps, {}, reasons
+
+
+def _dedup_preserve_order(values: Sequence[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(str(item) for item in values))
+
+
+def build_hunt_scope_accounting(
+    *,
+    scanner_blind: bool,
+    configured_unit_keys: Sequence[str] = (),
+    assigned_unit_keys: Sequence[str] = (),
+    completed_unit_keys: Sequence[str] = (),
+    incomplete_units: Sequence[tuple[str, str]] = (),
+    leaked_scanner_fields: Sequence[str] = (),
+) -> HuntScopeAccounting:
+    """Build validated ``HuntScopeAccounting``, recording missing configured units deterministically."""
+    configured = _dedup_preserve_order(configured_unit_keys)
+    assigned = _dedup_preserve_order(assigned_unit_keys)
+    completed = _dedup_preserve_order(completed_unit_keys)
+    assigned_set = set(assigned)
+    incomplete_pairs: set[tuple[str, str]] = {
+        (str(unit_key), str(reason)) for unit_key, reason in incomplete_units
+    }
+    already_incomplete_keys = {unit_key for unit_key, _reason in incomplete_pairs}
+    for unit_key in configured:
+        if unit_key not in assigned_set and unit_key not in already_incomplete_keys:
+            incomplete_pairs.add((unit_key, "unit_not_in_scope"))
+            already_incomplete_keys.add(unit_key)
+    leaked = tuple(sorted({str(field_path) for field_path in leaked_scanner_fields if str(field_path)}))
+    cohort = (
+        HuntCohort.INDEPENDENT_SCANNER_BLIND
+        if scanner_blind
+        else HuntCohort.SCANNER_ASSISTED_DIAGNOSTIC
+    )
+    return HuntScopeAccounting(
+        cohort=cohort,
+        scanner_blind=bool(scanner_blind),
+        configured_unit_keys=configured,
+        assigned_unit_keys=assigned,
+        completed_unit_keys=completed,
+        incomplete_units=tuple(sorted(incomplete_pairs)),
+        leaked_scanner_fields=leaked,
+    )
+
+
 __all__ = [
     "ARTIFACT_SCHEMA", "BRIEF_SCHEMA", "CAMPAIGN_RULE", "FALLBACK_GAP", "RESULT_SCHEMA", "ROLE", "TASK",
-    "Brief", "BriefInputs", "EntryFact", "FileFact", "FunctionFact", "HuntSelection", "PlannerGuidance",
-    "PlannerOutcome", "UnitFact", "ValidatedPlan", "build_brief", "build_request", "disabled_document",
-    "gather_inputs", "handoff_summary", "load_planner_guidance", "run_planner", "selection_from_document",
+    "Brief", "BriefInputs", "EntryFact", "FileFact", "FunctionFact", "HuntCohort", "HuntPlanInputs",
+    "HuntScopeAccounting", "HuntSelection", "PlannerGuidance", "PlannerOutcome", "UnitFact", "ValidatedPlan",
+    "build_brief", "build_hunt_scope_accounting", "build_request", "disabled_document", "gather_inputs",
+    "handoff_summary", "load_planner_guidance", "run_planner", "select_units", "selection_from_document",
     "validate_plan",
 ]
