@@ -900,7 +900,10 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 
 1. In `collection.source_facts`, collect catalog language/path facts and eligible graph entry/sink
    facts. For invoked tags, verify graph schema, admissibility, mapped class, exact source span
-   and component ownership; reject or qualify nonresolving facts with named reasons.
+   and component ownership; reject or qualify nonresolving facts with named reasons. The
+   [behavior leaves](../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
+   keep written call candidates separate from resolved operations and classify PII movement
+   only on a connected output path.
 2. In `collection.observation_facts`, map only configured producer/rule combinations and bounded
    observations. Preserve reported weakness/severity basis; do not turn a scanner assertion into
    independent confirmation.
@@ -943,8 +946,9 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 1. In `publication.publish_index`, write immutable family shards with assignment, subject and
    derivation relationships. Bind taxonomy, topology, input manifest and content fingerprints;
    verify the combined manifest.
-2. In `publication.publish_tag_cloud`, roll up distinct subjects/components and strongest
-   assignment basis, not raw hit count. Retain the vocabulary's namespace rollup gaps.
+2. In `publication.publish_tag_cloud`, read `size_basis` alongside `display_count`. Site and
+   flow counts distinguish behaviors within a single component; scanner, gap and component
+   counts are separate. Retain the vocabulary's namespace rollup gaps.
 3. In `publication.publish_handoff`, join standing and collector/rollup gaps, gap tags, counts,
    ownership policy and artifact references. Publish routing facts, never security findings.
 

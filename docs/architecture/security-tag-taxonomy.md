@@ -81,8 +81,8 @@ strings.
 }
 ```
 
-`subject` reuses the retrieval logical identities: source files and spans, symbols, components,
-packages, build artifacts, and tool observations.
+`subject` reuses the retrieval logical identities: source files and spans, symbols, dataflow paths,
+components, packages, build artifacts, and tool observations.
 
 | Basis | Meaning | Valid namespaces |
 | --- | --- | --- |
@@ -635,6 +635,25 @@ Rules for crosswalk assembly and evaluation:
 - **Determinism.** The same assignments, vocabulary hash, and crosswalk hash always produce the
   same derived set.
 
+## Behavior leaves: what the code does
+
+These are leaves in the pinned vocabulary, not new component roles. Each assignment retains its
+own subject, basis, rule, primary evidence identity and exact source location. The existing broad
+unmanaged-memory and concurrency tags keep their meanings.
+
+| Tag | Minimum evidence and subject | What does **not** follow |
+| --- | --- | --- |
+| `func:memory:allocate` | A supported allocation operation at its source site. A written call candidate is `declared`; an eligible allocation-size graph site is `invoked`. | A memory access or a pointer declaration does not demonstrate allocation. Allocation does not establish ownership. |
+| `func:memory:release` | A separately evidenced, supported memory-release call at its source site. | Allocation elsewhere is not evidence that the object is released (or leaked). |
+| `func:thread:synchronize` | One supported acquisition, unlock, wait or signal operation at its own site. The citation names the operation; wait and signal need not occur as a pair. | A thread declaration is not synchronization. A synchronization call does not establish thread safety. |
+| `data:pii` | In this slice, a catalog-resolved C/C++ `getenv`/`secure_getenv` return whose exact call span reads a literal key classified in the pinned rules (`GIT_AUTHOR_EMAIL` or `GIT_COMMITTER_EMAIL`). The subject is the read site. | A field named `email`, a dynamic key or an arbitrary environment read is not a classified value. The tag is about the kind of data requested, not its contents. |
+| `data:pii-flow` | An accepted complete, eligible CodeQL dataflow path starting at that classified return and ending at the exact operand of a supported file, network or log output in the same graph scope. The path is the subject; the path, source and sink are cited separately. | A field and an output in the same file, a DFD label, a truncated path, or a path with a recorded sanitizer is insufficient. A static path is not a runtime transfer or a finding. No personal values or path display strings are copied into the tag. |
+
+Observation and selection are separate: a parser may observe an operation independently while
+its input was limited to a scanner-selected neighborhood. An unknown selection is not evidence
+of independence. Missing compilation, source mappings or eligible paths limit coverage; they
+are not negative observations.
+
 ## Rollup and rendering
 
 The assignment vocabulary is open within each pinned catalog. The display vocabulary is bounded by
@@ -642,7 +661,7 @@ a deterministic rollup:
 
 | Namespace | Rollup |
 | --- | --- |
-| `func` | Domain (12 nodes). Drill down to the leaf. |
+| `func` | Domain, except pinned `behavior_leaves`, which remain independently searchable and visible. |
 | `infra` | Domain (6 nodes), filterable by `platform`. Drill down to the leaf. |
 | `vuln` | Severity, with `vuln:kev` shown separately. |
 | `k8s-pss`, `slsa1`, `cicd-top10`, `k8s-top10-2022`, `scorecard` | Already coarse; shown as is. |
@@ -655,8 +674,14 @@ a deterministic rollup:
 
 Rendering rules:
 
-- **Size** is the number of distinct subjects at the chosen grain (default: components), not raw
-  hit counts. One file with 500 SQL calls must not dominate. Use a log scale.
+- **Size** is `display_count`; `size_basis` names its unit for each node. A behavior uses
+  distinct exact sites (snapshot, path, digest and byte span) or distinct graph paths. For other
+  tags, use actual component breadth when several components are represented and subject count
+  otherwise. `component_count` retains historical ownership buckets; `owned_component_count`
+  counts only actual component identities. Repeated evidence for one site does not increase its
+  size. `candidate_only_site_count` excludes sites also observed as invoked. `function_count`
+  counts only linked function identities. Scanner observations and gap subjects have separate
+  counters; `site_provenance` groups may overlap and must not be added as distinct sites.
 - **Colour** is the namespace family: code facts, controls, weaknesses, threats, gaps. Do not merge
   nodes across namespaces.
 - **Fill** is the strongest basis present:
@@ -712,11 +737,11 @@ carry:
 | Area | Implemented | Not yet implemented (reported as named gaps) |
 | --- | --- | --- |
 | Vocabulary | Namespace registry, grammar, ID normalizers, namespace/basis table, `proposed` rejection | Pinned NIST, SSDF, MISRA, PSS, SLSA, CI/CD and Kubernetes Top 10, Scorecard, and KEV catalogs |
-| Code facts | `lang` from source inventory; file/package capabilities (`declared`); CI capabilities (`reported`); bounded exact graph entry/sink capabilities (`invoked`), including native memory and neutral remote/file/CLI/environment/IPC inputs | Standalone AST-only capability detection; unsupported graph classes; sensitivity and privilege facts; published `component` role tags |
+| Code facts | `lang` from source inventory; file/package capabilities (`declared`); CI capabilities (`reported`); bounded graph capabilities and the behavior leaves above | Unsupported calls and classes; sensitivity outside the pinned sources; privilege facts; published `component` role tags |
 | Weaknesses | `cwe` from CodeQL SARIF rule tags, Gitleaks (`cwe:798`), and CI rules; `cert-*` from CERT rule IDs; `vuln:severity:*` and `cwe:1395` from advisory matches; `gap:crosswalk-unmapped` for unmapped findings | Semgrep, Checkov, and Trivy declared CWEs (the evidence normalizer does not retain them yet) |
 | Crosswalk | Curated one-hop rules with `same_subject`, `component`, `ci_job`, and `project` scopes; conflict and proposed-namespace rejection at assembly | `upstream` CWE→CAPEC→ATT&CK rules from a run-pinned MITRE feed; `taint_path`, `iac_resource`, `k8s_object`, and `container_stage` scopes |
 | Gaps | Per-shard coverage gaps, absent required indexes, `gap:catalog-fixture` for fixture-only control catalogs | Infrastructure gaps (`unrendered`, `deployed-state`, `offline`) |
-| Rendering | `tag-cloud.json` rollup sized by distinct subjects and components, fill by strongest basis, red/blue lens membership | CWE-1003, CAPEC category, and ATT&CK tactic rollups (need the pinned feeds) |
+| Rendering | `tag-cloud.json` with site, function, path, subject and component counts, fill by strongest basis, red/blue lens membership | CWE-1003, CAPEC category, and ATT&CK tactic rollups (need the pinned feeds) |
 
 Gap tags carry basis `reported`: a producer or the tagging job reported the missing coverage.
 Curated crosswalk rules carry `reviewer: pending-human-review` until a reviewer signs them off.

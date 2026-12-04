@@ -289,6 +289,36 @@ def test_cloud_counts_distinct_subjects_not_hits() -> None:
     assert node["assignment_count"] == 500 and node["subject_count"] == 1 and node["fill"] == "light-tint"
 
 
+def test_behavior_cloud_counts_distinct_sites_not_evidence_hits_or_components():
+    from appsec_review.jobs.job_security_tagging.behavior import behavior_evidence
+
+    vocabulary, _, _ = _taxonomy_files()
+    symbol = _subject("symbol")["logical_id"]
+
+    def operation(offset, basis, tag="func:memory:allocate"):
+        subject = _subject("source_span", str(offset))
+        origin = "scanner_independent" if basis == "declared" else "scanner_derived"
+        detail = behavior_evidence(tag.split(":")[-1], evidence_origin="scanner_independent",
+                                   selection_origin=origin, function_id=symbol if basis == "invoked" else None)
+        location = {"target_snapshot": SNAPSHOT, "path": "entry.c", "file_sha256": "a" * 64,
+                    "start_byte": offset, "end_byte": offset + 5}
+        return assignment(vocabulary=vocabulary, tag=tag, basis=basis, subject=subject, producer={"name": "x"},
+                          evidence=[{"ref": subject["logical_id"], "location": location, "behavior": detail}])
+
+    records = [operation(0, "declared"), operation(0, "invoked"), operation(10, "declared"),
+               operation(20, "invoked", "func:memory:release")]
+    cloud = build_cloud(vocabulary, records)
+    allocate, release = cloud["nodes"]
+    assert (allocate["node"], release["node"]) == ("func:memory:allocate", "func:memory:release")
+    assert allocate["owned_component_count"] == release["owned_component_count"] == 1
+    assert (allocate[cloud["size_metric"]], release[cloud["size_metric"]]) == (2, 1)
+    assert (allocate["assignment_count"], allocate["function_count"], allocate["candidate_only_site_count"],
+            allocate["invoked_site_count"], allocate["scanner_observation_count"], allocate["gap_count"]) == (
+        3, 1, 1, 1, 0, 0)
+    assert {group["selection_origin"]: group["site_count"] for group in allocate["site_provenance"]} == {
+        "scanner_independent": 2, "scanner_derived": 1}
+
+
 def test_central_crosswalk_loads_from_pinned_file() -> None:
     vocabulary, _, crosswalk = _taxonomy_files()
     taxonomy = load_config(ROOT / "appsec-review.toml").job("job_security_tagging").settings["taxonomy"]

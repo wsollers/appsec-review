@@ -21,6 +21,7 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from .cloud import build_cloud
 from .collation import collect_facets
 from .model_pass import run_model_pass
+from .pii import collect_pii_flows
 from .crosswalk import Crosswalk, evaluate, load_crosswalk
 from .producers import (
     TAG_INDEX, AcceptedIndexes, Scope, collect_coverage_gaps, collect_graph_facts, collect_observation_facts,
@@ -51,7 +52,8 @@ MODEL_PASS = "collation.model_pass"
 COLLATION_UNITS = (COLLATION, MODEL_PASS)
 FACET_SHARD = "facets"
 STANDING_GAPS = (
-    "invoked capability coverage is limited to resolved, eligible graph entry/sink classes with pinned mappings",
+    "behavior coverage is limited to supported operations in admitted syntax and graph data; "
+    "PII output paths require a classified source and exact connected output operand",
     "upstream CWE->CAPEC->ATT&CK crosswalk is deferred until the MITRE feed is pinned into the run",
     "taint_path, iac_resource, k8s_object, and container_stage crosswalk scopes are not implemented",
 )
@@ -227,9 +229,12 @@ def _publish_shards(unit: UnitContext, records: list[dict[str, Any]], indexes: A
                 identity = LogicalIdentity.derive(EntityKind.TAG_ASSIGNMENT, snapshot,
                                                   {"assignment_id": record["assignment_id"]})
                 subject = record["subject"]
+                behavior = (record["evidence"][0].get("behavior") or {}) if record["evidence"] else {}
                 text = " ".join(str(value) for value in (
                     record["tag"], record["basis"], record["producer"].get("name"),
-                    record["producer"].get("rule_id"), subject.get("path"), subject.get("component_id")) if value)
+                    record["producer"].get("rule_id"), subject.get("path"), subject.get("component_id"),
+                    behavior.get("operation"), behavior.get("evidence_origin"), behavior.get("selection_origin"))
+                                if value)
                 builder.add_entity(EntityRecord(identity, record["assignment_id"], record["tag"], text, record,
                                                 _subject_location(record)))
                 if subject["kind"] == "project" or subject.get("native_address"):
@@ -300,7 +305,9 @@ def build_job(*, infer=None) -> Job:
             enable_swift=unit.job.tools.enable_swift)
         graph_records, graph_gaps = collect_graph_facts(
             indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift)
-        return _assignment_set(unit, "source-facts", [*records, *graph_records], sorted(set(gaps + graph_gaps)))
+        flow_records, flow_gaps = collect_pii_flows(indexes, scope, vocabulary, rules, graph_records, limit)
+        return _assignment_set(unit, "source-facts", [*records, *graph_records, *flow_records],
+                               sorted(set(gaps + graph_gaps + flow_gaps)))
 
     def observation_facts(unit: UnitContext) -> Mapping[str, Any]:
         vocabulary, rules, _ = _unit_taxonomy(unit)

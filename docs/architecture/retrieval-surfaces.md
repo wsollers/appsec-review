@@ -61,6 +61,23 @@ accepted index shards (read-only, hash-verified)
   and `pipeline/prompt-fragments`, and is hash-pinned in the run. See
   [`review-protocol-v2.md`](review-protocol-v2.md).
 
+### Reading the behavior cloud
+
+The operator can page **assignment rows**, for example with `search` and
+`{"indexes":["tags"],"kinds":["tag_assignment"],"query":"func:memory:release","limit":10}`.
+`find` on a returned identity supplies the bounded tag payload (subject, basis, rule and
+evidence references) and its primary top-level `location`. Generic retrieval suppresses nested
+`path` keys and protected fields: follow a citation's identity for its own location rather than
+expecting the original producer JSON. The `tag-cloud.json` rollup is an attempt artifact, not
+a file the operator can open over MCP. Neither a search miss nor an integrity error is a zero
+count. In particular, a mismatched pinned feed blocks accepted retrieval; the tag feature does
+not bypass verification.
+
+A review cell may request an indexed row **in-process** only through tools, indexes and
+subjects permitted by its frozen capability or admitted read view, within page and byte
+limits. A model receiving a tag label in a package has not necessarily received its source
+evidence. The full operator catalog and the raw rollup artifact are not available to the model.
+
 ## Reading older documents
 
 In design documents written before this page, "MCP endpoint", "MCP tool" and "models query through

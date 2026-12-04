@@ -193,6 +193,8 @@
     {"id": "graph-network-output", "family": "sink_site", "classes": ["network_output"],
      "emit": ["func:net:raw-socket"],
      "rationale": "Data leaving the process over a socket is observed, not a disclosure or exfiltration."},
+    {"id": "graph-file-write", "family": "sink_site", "classes": ["file_write"],
+     "emit": ["func:fs:write"], "rationale": "A file output operation, not evidence of disclosure."},
     {"id": "graph-path-access", "family": "sink_site", "classes": ["path_access"],
      "emit": ["func:fs:path-access"],
      "rationale": "A file-system operation named by a run-time path is observed, not path traversal."}
@@ -583,6 +585,8 @@
        "emit": ["target:network-service"]}
     ]
   },
+  "pii_environment_keys": ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"],
+  "pii_output_classes": ["file_write", "log_output", "network_output"],
   "coverage_gaps": {
     "observations": "gap:no-sast",
     "evidence": "gap:no-sast",

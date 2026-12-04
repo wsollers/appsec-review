@@ -238,6 +238,8 @@ class CapabilityRules:
     coverage_gaps: Mapping[str, str]
     graph_rules: tuple[Mapping[str, Any], ...] = ()
     collation: CollationRules | None = None
+    pii_environment_keys: frozenset[str] = frozenset()
+    pii_output_classes: frozenset[str] = frozenset()
 
 
 _EXTRACTORS = {"sarif-rule-cwe-tags", "cert-rule-id", "advisory-severity", "package-capability"}
@@ -313,8 +315,16 @@ def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary:
             vocabulary.validate_tag(tag, "reported")
     collation = (_parse_collation_rules(document["collation"], vocabulary, seen)
                  if "collation" in document else None)
+    keys, outputs = document.get("pii_environment_keys", []), document.get("pii_output_classes", [])
+    _require(isinstance(keys, list) and all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z_0-9]+", key)
+                                            for key in keys), "invalid PII environment key")
+    _require(isinstance(outputs, list) and all(value in ("network_output", "file_write", "log_output")
+                                               for value in outputs), "invalid PII output class")
+    if keys or outputs:
+        vocabulary.validate_tag("data:pii", "invoked")
+        vocabulary.validate_tag("data:pii-flow", "invoked")
     return CapabilityRules(sha256, languages, path_rules, package_rules, observation_rules, gaps, graph_rules,
-                           collation)
+                           collation, pii_environment_keys=frozenset(keys), pii_output_classes=frozenset(outputs))
 
 
 def _known_tag(vocabulary: Vocabulary, tag: str, where: str) -> None:
@@ -429,6 +439,24 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
     _require(isinstance(subject.get("logical_id"), str) and bool(subject["logical_id"]),
              "subject logical identity is required")
     evidence_values = [dict(item) for item in evidence]
+    if tag in namespace.behavior_leaves:
+        primary = evidence_values[0] if evidence_values else {}
+        detail = primary.get("behavior")
+        _require(isinstance(detail, Mapping) and set(detail) == {
+            "operation", "evidence_origin", "selection_origin", "function_id"},
+            f"behavior requires qualified primary evidence: {tag}")
+        _require(isinstance(detail["operation"], str) and bool(detail["operation"])
+                 and all(detail[key] in ("scanner_independent", "scanner_derived", "unknown")
+                         for key in ("evidence_origin", "selection_origin")),
+                 f"invalid behavior evidence provenance: {tag}")
+        _require(primary.get("ref") and isinstance(primary.get("location"), Mapping),
+                 f"behavior requires a resolving location: {tag}")
+        if tag == "data:pii-flow":
+            _require(subject["kind"] == "dataflow_path" and primary["ref"] == subject["logical_id"]
+                     and basis == "invoked", "PII movement requires a specific supported flow")
+        else:
+            _require(subject["kind"] in {"source_span", "symbol"} and basis in {"declared", "invoked"},
+                     f"behavior requires a written or resolved operation: {tag}")
     derived_values = sorted(set(derived_from))
     if basis == "derived":
         _require(bool(crosswalk_rule) and bool(derived_values),

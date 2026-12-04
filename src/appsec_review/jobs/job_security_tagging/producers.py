@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 from pathlib import Path, PurePosixPath
+import re
 import sqlite3
 from typing import Any
 
@@ -320,6 +321,27 @@ def _resolving_span(location: SourceLocation, source: SourceFile) -> bool:
     return (start, end) == (location.start_byte, location.end_byte)
 
 
+_ENV_READ = re.compile(rb'(?:std::|::)?(getenv|secure_getenv)\s*\(\s*"([A-Z][A-Z_0-9]+)"\s*\)')
+
+
+def _classified_pii_read(row: Row, source: SourceFile, loc: SourceLocation, rules: CapabilityRules) -> bool:
+    """A classified return value, not a match on a field name somewhere in the file."""
+    result = row.payload["result"]
+    if (row.kind != "entry_point" or row.payload["producer"]["name"] != "codeql-export"
+            or LANGUAGE_ALIASES.get(row.payload["scope"]["language"].strip().lower()) != "cpp"
+            or result.get("source_class") != "environment" or not rules.pii_environment_keys):
+        return False
+    shape = result.get("api_or_parameter")
+    if not isinstance(shape, Mapping) or shape.get("node_kind") != "return_value" or shape.get("index") != -1:
+        return False
+    read = _ENV_READ.fullmatch(source.data, loc.start_byte, loc.end_byte)
+    if not read:
+        return False
+    api, key = (part.decode("ascii") for part in read.groups())
+    return (key in rules.pii_environment_keys and shape.get("api") == api
+            and result.get("catalog_rule") == "cpp.source.api." + api)
+
+
 def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                         rules: CapabilityRules, limit: int, *,
                         enable_swift: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
@@ -427,6 +449,26 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                     "graph_producer": dict(row.payload["producer"]), "graph_scope": dict(row.payload["scope"]),
                     "graph_upstream": list(row.payload["upstream"]),
                     "index_producer": dict(identity.get("producer", {}))}
+        if klass in rules.pii_output_classes and row.kind == "sink_site":
+            operand = row.payload["result"].get("operand")
+            if isinstance(operand, Mapping) and operand.get("exact") is True:
+                loc = operand.get("location")
+                if isinstance(loc, Mapping):
+                    evidence["output_class"] = klass
+                    evidence["output_operand"] = {k: loc.get(k) for k in (
+                        "target_snapshot", "path", "file_sha256", "start_byte", "end_byte")}
+        if (identity.get("producer", {}).get("job") == "job_code_graph_index"
+                and _classified_pii_read(row, cached_source, location, rules)):
+            pii_evidence = {
+                **evidence,
+                "index_producer": {k: identity["producer"][k] for k in ("job", "scope_id", "family")
+                                   if k in identity["producer"]},
+                "location": {**evidence["location"], "producer_location": source_native(location.producer_location)},
+            }
+            records.extend(assignment(
+                vocabulary=vocabulary, tag="data:pii", basis="invoked", subject=subject,
+                producer={"name": "codeql-export", "rule_id": "pii-environment-read", "version": rules.sha256},
+                evidence=[pii_evidence]) for subject in subjects)
         for rule in matched:
             for tag in rule["emit"]:
                 records.extend(assignment(

@@ -1,7 +1,7 @@
 ---
 id: memory_safety_native
 version: 1
-covers: ["cwe:119", "cwe:120", "cwe:121", "cwe:122", "cwe:125", "cwe:131", "cwe:134", "cwe:190", "cwe:191", "cwe:362", "cwe:401", "cwe:415", "cwe:416", "cwe:457", "cwe:476", "cwe:681", "cwe:704", "cwe:758", "cwe:787", "cwe:805", "cwe:843", "cwe:908", "func:exec:unmanaged-memory", "func:exec:ffi", "func:exec:concurrency", "cert-c:*", "cert-cpp:*"]
+covers: ["cwe:119", "cwe:120", "cwe:121", "cwe:122", "cwe:125", "cwe:131", "cwe:134", "cwe:190", "cwe:191", "cwe:362", "cwe:401", "cwe:415", "cwe:416", "cwe:457", "cwe:476", "cwe:681", "cwe:704", "cwe:758", "cwe:787", "cwe:805", "cwe:843", "cwe:908", "func:exec:unmanaged-memory", "func:exec:ffi", "func:exec:concurrency", "func:memory:allocate", "func:memory:release", "func:thread:synchronize", "cert-c:*", "cert-cpp:*"]
 standards: ["cwe", "cert-c", "cert-cpp", "misra-c2012", "misra-cpp2023", "capec", "attack", "asvs5"]
 max_tokens: 1500
 ---
