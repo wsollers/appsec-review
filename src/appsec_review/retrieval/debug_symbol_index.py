@@ -70,7 +70,7 @@ def lookup_cost(ranges) -> int:
     return max(len(prefixes), len({(value["start"], value["end"]) for value in ranges}))
 
 
-def build_lookup(database: sqlite3.Connection, entities: list[EntityRecord]) -> None:
+def build_lookup(database: sqlite3.Connection, entities: Iterable[EntityRecord]) -> None:
     # Individual statements: executescript() would implicitly commit the builder's transaction.
     for statement in (
         """CREATE TABLE debug_symbol_records(
