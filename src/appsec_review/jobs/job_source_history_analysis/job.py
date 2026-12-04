@@ -491,8 +491,27 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                 unit.job.events.write("SOURCE_HISTORY_DISCOVERY_FAILED", error_type=type(exc).__name__)
                 descriptors = [{"source_id": ".", "root": ".", "git": GitSource("GAP", reason).as_dict()}]
         identity = _run_history_identity(target, unit.job.run_root)
+        descriptor_roots = [descriptor["root"] for descriptor in descriptors]
+        root_set = set(descriptor_roots)
+        files_by_root: dict[str, list[Mapping[str, Any]]] = {}
+        if root_set:
+            has_dot = "." in root_set
+            for item in inputs["files"]:
+                path = item["path"]
+                owner_root: str | None = None
+                idx = path.rfind("/")
+                while idx != -1:
+                    cand = path[:idx]
+                    if cand in root_set:
+                        owner_root = cand
+                        break
+                    idx = path.rfind("/", 0, idx)
+                if owner_root is None and has_dot:
+                    owner_root = "."
+                if owner_root is not None:
+                    files_by_root.setdefault(owner_root, []).append(item)
         results = {}
-        for descriptor in descriptors:
+        for descriptor, root in zip(descriptors, descriptor_roots, strict=True):
             git = GitSource(**descriptor["git"])
             if swift_count and not inputs["files"] and not unit.job.tools.enable_swift:
                 git = GitSource("SKIPPED_POLICY", "swift_execution_disabled")
@@ -506,11 +525,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                       ("SKIPPED_NA", "no_git_history") if git.decision != "SUCCEEDED" else
                       ("SKIPPED_NA", "github_repository_unavailable") if not repository else
                       ("PENDING", "awaiting_git_history"))
-            root = descriptor["root"]
-            owned_files = [item for item in inputs["files"] if
-                           (root == "." or item["path"].startswith(root + "/")) and not any(
-                               other["root"] != root and other["root"].startswith("" if root == "." else root + "/")
-                               and item["path"].startswith(other["root"] + "/") for other in descriptors)]
+            owned_files = list(files_by_root.get(root, ()))
             gaps = [git.reason] if git.decision == "GAP" else []
             if swift_count and not unit.job.tools.enable_swift:
                 gaps.append(SWIFT_KNOWN_GAP)

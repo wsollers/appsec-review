@@ -394,13 +394,17 @@ class _Collector:
         if self.sources["graph"] == "unavailable":
             self.gaps.append("collation:no_graph_facts: accepted graph index is unavailable; facets rest on "
                              "lexical, path, package and document facts")
+        files_by_component: dict[str, list[_File]] = defaultdict(list)
+        for file in self.files.values():
+            for cid in dict.fromkeys(file.component_ids):
+                files_by_component[cid].append(file)
         summaries = []
         for component in self.scope.components:
             cid = component["component_id"]
             subject = self.scope.component_subject(cid)
             if subject is None:
                 continue
-            files = [file for file in self.files.values() if cid in file.component_ids]
+            files = list(files_by_component.get(cid, ()))
             records = self.component_records[cid]
             if not files:
                 self.gaps.append(f"collation:no_first_party_files:{cid}: the component has no first-party source "
