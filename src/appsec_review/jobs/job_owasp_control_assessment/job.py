@@ -530,17 +530,24 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
         shards = [publish_shard(unit.job.run_root, family="standards", shard_id="selected",
             records=standards["sources"], fingerprint_inputs=fingerprints["global_inputs"], gaps=standards["gaps"],
             attempt_id=attempt_id)]
+        rows_by_component: dict[str, list[Mapping[str, Any]]] = {}
+        results_by_component: dict[str, list[Mapping[str, Any]]] = {}
+        if classifications:
+            for row in rows:
+                rows_by_component.setdefault(row["component_id"], []).append(row)
+            for result in joined["results"]:
+                results_by_component.setdefault(result["component_id"], []).append(result)
         for component in classifications:
             cid = component["component_id"]
             fp = fingerprints["components"][cid]
             shards.append(publish_shard(unit.job.run_root, family="component-classification", shard_id=cid,
                 records=[component], fingerprint_inputs={"component": fp["classification"]}, gaps=component["gaps"],
                 attempt_id=attempt_id))
-            component_rows = [row for row in rows if row["component_id"] == cid]
+            component_rows = list(rows_by_component.get(cid, ()))
             shards.append(publish_shard(unit.job.run_root, family="applicability", shard_id=cid,
                 records=component_rows, fingerprint_inputs={"applicability": fp["applicability"]},
                 gaps=[gap for row in component_rows for gap in row["gaps"]], attempt_id=attempt_id))
-            component_results = [result for result in joined["results"] if result["component_id"] == cid]
+            component_results = list(results_by_component.get(cid, ()))
             shards.append(publish_shard(unit.job.run_root, family="control-result", shard_id=cid,
                 records=component_results, fingerprint_inputs={"join": fp["validation_work"],
                 "global": fingerprints["global"]}, gaps=[gap for result in component_results for gap in result["gaps"]],

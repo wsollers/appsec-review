@@ -2064,27 +2064,53 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
         return execute
 
     def static_handler(lane: str):
+        def _path_roots(path: str) -> list[str]:
+            candidates = [path]
+            idx = path.rfind("/")
+            while idx != -1:
+                candidates.append(path[:idx])
+                idx = path.rfind("/", 0, idx)
+            if path != "." and not path.startswith("./"):
+                candidates.append(".")
+            return candidates
+
         def execute(unit: UnitContext) -> Mapping[str, Any]:
             planned = unit.output("plan.load_recipes")
             actions, selections = list(planned["actions"]), list(planned["scanner_selections"])
-            roots, dispatches = [str(value["root"]) for value in actions], []
+            dispatches = []
             if lane == "global":
-                for selection in selections:
-                    scope = [item for item in selection["scope"] if not any(
-                        root == "." or str(item["path"]) == root or str(item["path"]).startswith(root + "/") for root in roots)]
-                    if scope:
-                        dispatches.append({"workflow": "global_jobflow_static", "tool_id": selection["scanner_id"],
-                                           "scope": scope, "reason": selection["reason"]})
-            else:
-                for action in (value for value in actions if value.get("family") == lane):
-                    root, tools = str(action["root"]), []
+                root_set = {str(value["root"]) for value in actions}
+                if "." not in root_set:
                     for selection in selections:
-                        scope = [item for item in selection["scope"] if root == "." or str(item["path"]) == root or
-                                 str(item["path"]).startswith(root + "/")]
+                        scope = [
+                            item for item in selection["scope"]
+                            if not root_set or not any(cand in root_set for cand in _path_roots(str(item["path"])))
+                        ]
                         if scope:
-                            tools.append({"tool_id": selection["scanner_id"], "scope": scope, "reason": selection["reason"]})
-                    dispatches.append({"workflow": "lang_jobflow_static", "family": lane,
-                                       "build_unit_id": action["build_unit_id"], "root": root, "tools": tools})
+                            dispatches.append({"workflow": "global_jobflow_static", "tool_id": selection["scanner_id"],
+                                               "scope": scope, "reason": selection["reason"]})
+            else:
+                lane_actions = [(action, str(action["root"])) for action in actions if action.get("family") == lane]
+                if lane_actions:
+                    lane_roots = {root for _, root in lane_actions}
+                    tools_by_root: dict[str, list[dict[str, Any]]] = {}
+                    for selection in selections:
+                        scoped_by_root: dict[str, list[Any]] = {}
+                        for item in selection["scope"]:
+                            for cand in _path_roots(str(item["path"])):
+                                if cand in lane_roots:
+                                    scoped_by_root.setdefault(cand, []).append(item)
+                        for root, scope in scoped_by_root.items():
+                            tools_by_root.setdefault(root, []).append(
+                                {"tool_id": selection["scanner_id"], "scope": scope, "reason": selection["reason"]}
+                            )
+                    for action, root in lane_actions:
+                        tools = [
+                            {"tool_id": tool["tool_id"], "scope": list(tool["scope"]), "reason": tool["reason"]}
+                            for tool in tools_by_root.get(root, ())
+                        ]
+                        dispatches.append({"workflow": "lang_jobflow_static", "family": lane,
+                                           "build_unit_id": action["build_unit_id"], "root": root, "tools": tools})
             for value in dispatches:
                 unit.job.events.write("LANGUAGE_STATIC_WORKFLOW_DISPATCHED", unit_id=unit.unit_id,
                     family=lane, workflow=value["workflow"], build_unit_id=value.get("build_unit_id"),

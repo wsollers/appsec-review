@@ -504,6 +504,17 @@ def _is_under(path: str, root: str) -> bool:
     return root == "." or path == root or path.startswith(root + "/")
 
 
+def _ancestors_under(path: str) -> list[str]:
+    ancestors = [path]
+    idx = path.rfind("/")
+    while idx != -1:
+        ancestors.append(path[:idx])
+        idx = path.rfind("/", 0, idx)
+    if path != "." and not path.startswith("./"):
+        ancestors.append(".")
+    return ancestors
+
+
 def _descriptor_candidates(unit: Mapping[str, Any], inventory_paths: Sequence[str], other_markers: set[str],
                            nested_roots: Sequence[str], build_trees: Sequence[str] = (),
                            trees: Sequence[Mapping[str, Any]] = ()) -> list[str]:
@@ -719,41 +730,65 @@ def _bind_unnamed_headers(units: list[dict[str, Any]], inventory_paths: Sequence
     ``#include "..."`` closure reaches the header, falling back to descriptor order only when no
     sibling point includes it.
     """
-    claimed = {p for unit in units for point in unit.get("build_points", ()) for p in (*point.get("sources", ()), *point.get("headers", ()))}
-    roots = [str(unit["root"]) for unit in units]
+    claimed: set[str] = set()
+    units_by_root: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    points_by_unit_dir: dict[int, dict[str, list[dict[str, Any]]]] = {}
+    for unit in units:
+        root = str(unit["root"])
+        units_by_root[root].append(unit)
+        by_dir: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for point in unit.get("build_points", ()):
+            sources = point.get("sources", ())
+            claimed.update(sources)
+            claimed.update(point.get("headers", ()))
+            for src_dir in dict.fromkeys(PurePosixPath(s).parent.as_posix() for s in sources):
+                by_dir[src_dir].append(point)
+        points_by_unit_dir[id(unit)] = by_dir
+    for group in units_by_root.values():
+        group.sort(key=lambda unit: str(unit["build_system"]))
+    root_rank = {root: (-len(PurePosixPath(root).parts), root) for root in units_by_root}
+    build_tree_set = set(build_trees)
+    installed_tree_set = {str(tree["path"]) for tree in trees}
     inventory_set = set(inventory_paths)
     direct_cache: dict[str, tuple[str, ...]] = {}
     point_closures: dict[int, set[str]] = {}
     for path in inventory_paths:
-        if (PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES or path in claimed or _under_generated_dir(path)
-                or _under_build_tree(path, build_trees) or _under_installed_tree(path, trees) is not None):
+        if PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES or path in claimed or _under_generated_dir(path):
             continue
+        ancestors = _ancestors_under(path)
+        if any(anc != path and (anc in build_tree_set or anc in installed_tree_set) for anc in ancestors):
+            continue
+        matching_roots = [anc for anc in ancestors if anc in units_by_root]
+        if not matching_roots:
+            continue
+        active_roots = sorted(
+            (r for r in matching_roots if not any(other != r and _is_under(other, r) for other in matching_roots)),
+            key=root_rank.__getitem__,
+        )
         directory = PurePosixPath(path).parent.as_posix()
-        containing = sorted((unit for unit in units if _is_under(path, str(unit["root"]))),
-                            key=lambda unit: (-len(PurePosixPath(str(unit["root"])).parts), str(unit["root"]),
-                                              str(unit["build_system"])))
-        for unit in containing:
-            if any(other != str(unit["root"]) and _is_under(path, other) and _is_under(other, str(unit["root"])) for other in roots):
+        for root in active_roots:
+            for unit in units_by_root[root]:
+                candidates = points_by_unit_dir[id(unit)].get(directory)
+                if not candidates:
+                    continue
+                selected = [candidates[0]]
+                if len(candidates) > 1 and read_text is not None:
+                    including = []
+                    for cand in candidates:
+                        closure = point_closures.get(id(cand))
+                        if closure is None:
+                            closure = _point_included_headers(cand, inventory_set, read_text, direct_cache)
+                            point_closures[id(cand)] = closure
+                        if path in closure:
+                            including.append(cand)
+                    if including:
+                        selected = including
+                for point in selected:
+                    point["headers"] = sorted({*point.get("headers", ()), path})
+                claimed.add(path)
+                break
+            else:
                 continue
-            candidates = [p for p in unit.get("build_points", ())
-                          if any(PurePosixPath(s).parent.as_posix() == directory for s in p.get("sources", ()))]
-            if not candidates:
-                continue
-            selected = [candidates[0]]
-            if len(candidates) > 1 and read_text is not None:
-                including = []
-                for cand in candidates:
-                    closure = point_closures.get(id(cand))
-                    if closure is None:
-                        closure = _point_included_headers(cand, inventory_set, read_text, direct_cache)
-                        point_closures[id(cand)] = closure
-                    if path in closure:
-                        including.append(cand)
-                if including:
-                    selected = including
-            for point in selected:
-                point["headers"] = sorted({*point.get("headers", ()), path})
-            claimed.add(path)
             break
 
 
