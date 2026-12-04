@@ -331,6 +331,12 @@ def _extract_adjudicated_records(run_root: Path) -> tuple[list[dict[str, Any]], 
     proposal_packages: Mapping[str, Any] = (
         merge_doc.get("proposal_packages") if isinstance(merge_doc, Mapping) and isinstance(merge_doc.get("proposal_packages"), Mapping) else {}
     )
+    merge_origin_lanes: Mapping[str, Any] = (
+        merge_doc.get("origin_lanes") if isinstance(merge_doc, Mapping) and isinstance(merge_doc.get("origin_lanes"), Mapping) else {}
+    )
+    merge_dup_proposals: Mapping[str, Any] = (
+        merge_doc.get("duplicate_proposals") if isinstance(merge_doc, Mapping) and isinstance(merge_doc.get("duplicate_proposals"), Mapping) else {}
+    )
 
     finding_pkgs = list(run.finding_packages())
     if not finding_pkgs:
@@ -440,6 +446,12 @@ def _extract_adjudicated_records(run_root: Path) -> tuple[list[dict[str, Any]], 
             for p_extra in src.get("package_ids", ()) if isinstance(src.get("package_ids"), list) else ():
                 if isinstance(p_extra, str) and p_extra not in pkg_ids:
                     pkg_ids.append(p_extra)
+            for p_prop in src.get("proposal_packages", ()) if isinstance(src.get("proposal_packages"), list) else ():
+                if isinstance(p_prop, str) and p_prop not in pkg_ids:
+                    pkg_ids.append(p_prop)
+            for sub in src.get("origin_submissions", ()) if isinstance(src.get("origin_submissions"), list) else ():
+                if isinstance(sub, Mapping) and isinstance(sub.get("package_id"), str) and sub["package_id"] not in pkg_ids:
+                    pkg_ids.append(sub["package_id"])
 
         kinds: set[str] = set()
         seed_leads: list[dict[str, Any]] = []
@@ -504,6 +516,29 @@ def _extract_adjudicated_records(run_root: Path) -> tuple[list[dict[str, Any]], 
             elif lane_direct == "lead":
                 kinds.add("finding_lead")
             elif lane_direct == "hunt":
+                kinds.add("hunt")
+            for o_lane in src.get("origin_lanes", ()) if isinstance(src.get("origin_lanes"), list) else ():
+                if o_lane == "lead":
+                    kinds.add("finding_lead")
+                elif o_lane == "hunt":
+                    kinds.add("hunt")
+            for sub in src.get("origin_submissions", ()) if isinstance(src.get("origin_submissions"), list) else ():
+                if isinstance(sub, Mapping):
+                    if sub.get("lane") == "lead":
+                        kinds.add("finding_lead")
+                    elif sub.get("lane") == "hunt":
+                        kinds.add("hunt")
+
+        for m_lane in merge_origin_lanes.get(cid, ()) if isinstance(merge_origin_lanes.get(cid), list) else ():
+            if m_lane == "lead":
+                kinds.add("finding_lead")
+            elif m_lane == "hunt":
+                kinds.add("hunt")
+        dup_map = merge_dup_proposals.get(cid)
+        if isinstance(dup_map, Mapping):
+            if isinstance(dup_map.get("lead"), int) and dup_map["lead"] > 0:
+                kinds.add("finding_lead")
+            if isinstance(dup_map.get("hunt"), int) and dup_map["hunt"] > 0:
                 kinds.add("hunt")
 
         if "finding_lead" in kinds and "hunt" in kinds:
@@ -863,7 +898,15 @@ def _reconcile_keyed(
                         kinds.add(r["package_kind"])
                 for cl_ref in scored.get("claims", ()) if isinstance(scored.get("claims"), list) else ():
                     if isinstance(cl_ref, Mapping) and cl_ref.get("state") == "confirmed":
-                        kinds.add("hunt" if cl_ref.get("lane") == "hunt" else "finding_lead")
+                        cl_lanes = cl_ref.get("origin_lanes")
+                        if isinstance(cl_lanes, list) and cl_lanes:
+                            for o_lane in cl_lanes:
+                                if o_lane == "hunt":
+                                    kinds.add("hunt")
+                                elif o_lane == "lead":
+                                    kinds.add("finding_lead")
+                        else:
+                            kinds.add("hunt" if cl_ref.get("lane") == "hunt" else "finding_lead")
                 if "finding_lead" in kinds and "hunt" in kinds:
                     attr_lane = "both_lanes"
                     attr_display = "Both SAST + Hunter"
@@ -1012,7 +1055,7 @@ def _reconcile_keyed(
         "unplanted_sca_findings_count": len(unplanted_sca),
     }
 
-    return {
+    out_keyed: dict[str, Any] = {
         "headline_metrics": headline,
         "planted_positives": positives_out,
         "planted_negatives": negatives_out,
@@ -1020,6 +1063,9 @@ def _reconcile_keyed(
         "unplanted_sca_findings": unplanted_sca,
         "by_axis": list(keyed.get("by_axis") or ()),
     }
+    if isinstance(keyed.get("team_grades"), Mapping):
+        out_keyed["team_grades"] = dict(keyed["team_grades"])
+    return out_keyed
 
 
 def build_smoke_effectiveness(

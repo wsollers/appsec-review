@@ -463,6 +463,7 @@ def test_claims_match_by_their_primary_site_never_by_an_entry_point_citation(tmp
     assert {line["start_line"] for line in fp["citing_lines"]} == {20} and {line["path"] for line in fp["citing_lines"]} == {UTIL}
     assert all(line["start_line"] == 137 for line in tp["citing_lines"])
     assert items["TP-D1"]["claims"] == [{"claim_id": "claim-3", "state": "confirmed", "lane": "lead", "package_id": "finding_lead-2",
+                                         "origin_lanes": ["lead"], "proposal_packages": ["finding_lead-2"],
                                          "site_source": "dependency"}]
     assert items["FX-C1"]["claims"] == [] and items["FX-D1"]["claims"] == []
 
