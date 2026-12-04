@@ -151,6 +151,8 @@ class LaneSettings:
     lead_admission_basis: str = "either"
     exploration_enabled: bool = False
     exploration_reserve: int = 1
+    hunt_scanner_blind: bool = False
+    hunt_unit_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # Lane A always reviews critical and high. A lead reported ``unknown`` enters through its assessed
@@ -161,6 +163,15 @@ class LaneSettings:
         if self.lead_admission_basis not in LEAD_ADMISSION_BASES:
             raise ValueError(f"{_PREFIX}.lanes.lead_admission_basis must be one of: "
                              f"{', '.join(LEAD_ADMISSION_BASES)}")
+        if len(self.hunt_unit_keys) > 100_000:
+            raise ValueError(f"{_PREFIX}.lanes.hunt_unit_keys exceeds 100000 units")
+        seen_keys: set[str] = set()
+        for key in self.hunt_unit_keys:
+            if not isinstance(key, str) or not key or key != key.strip() or any(ch.isspace() for ch in key):
+                raise ValueError(f"{_PREFIX}.lanes.hunt_unit_keys entries must be non-empty whitespace-free strings")
+            if key in seen_keys:
+                raise ValueError(f"{_PREFIX}.lanes.hunt_unit_keys must not contain duplicates: {key}")
+            seen_keys.add(key)
 
     @property
     def hunt_budget_share(self) -> float:
@@ -581,6 +592,10 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     del document["teams"]["review_teams"]
     del document["result_cache"]
     del document["decision_audit"]
+    if not settings.lanes.hunt_scanner_blind:
+        del document["lanes"]["hunt_scanner_blind"]
+    if not settings.lanes.hunt_unit_keys:
+        del document["lanes"]["hunt_unit_keys"]
     return {"schema": SEMANTIC_VIEW_SCHEMA, "settings": document}
 
 
@@ -842,10 +857,14 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     lanes_value = _table(settings["lanes"], field, {
         "lead_admission", "lead_budget_share", "lead_max_claims_per_package", "hunt_max_units",
         "hunt_max_claims_per_package", "hunt_panel_rule", "incomplete_gap_ratio"},
-        {"lead_admission_kev", "lead_admission_basis", "exploration_enabled", "exploration_reserve"})
+        {"lead_admission_kev", "lead_admission_basis", "exploration_enabled", "exploration_reserve",
+         "hunt_scanner_blind", "hunt_unit_keys"})
     basis = lanes_value.get("lead_admission_basis", "either")
     if not isinstance(basis, str) or basis not in LEAD_ADMISSION_BASES:
         raise ValueError(f"{field}.lead_admission_basis must be one of: {', '.join(LEAD_ADMISSION_BASES)}")
+    raw_unit_keys = lanes_value.get("hunt_unit_keys", [])
+    if not isinstance(raw_unit_keys, list) or any(not isinstance(item, str) for item in raw_unit_keys):
+        raise ValueError(f"{field}.hunt_unit_keys must be an array of strings")
     lanes = LaneSettings(
         lead_admission=_choices(lanes_value["lead_admission"], f"{field}.lead_admission", REPORTED_SEVERITIES),
         lead_budget_share=_ratio(lanes_value["lead_budget_share"], f"{field}.lead_budget_share"),
@@ -860,6 +879,8 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         lead_admission_basis=basis,
         exploration_enabled=_bool(lanes_value.get("exploration_enabled", False), f"{field}.exploration_enabled"),
         exploration_reserve=_int(lanes_value.get("exploration_reserve", 1), f"{field}.exploration_reserve", 1, 100_000),
+        hunt_scanner_blind=_bool(lanes_value.get("hunt_scanner_blind", False), f"{field}.hunt_scanner_blind"),
+        hunt_unit_keys=tuple(raw_unit_keys),
     )
 
     field = f"{_PREFIX}.packages"

@@ -37,7 +37,7 @@ FINGERPRINT_VERSION = "finding-fingerprint/1"
 MAX_FINDINGS = 10_000          # per snapshot
 MAX_LOCATIONS = 64             # per finding
 MAX_CODE_CHARS = 16_000        # per location excerpt
-MAX_LEADS = 100_000            # per triage computation
+MAX_LEADS = 1_000_000          # per offline triage/alert accounting computation
 MAX_CRASH_REPORTS = 50_000     # per ingestion
 MAX_FRAMES = 128               # per crash report
 
