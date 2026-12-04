@@ -48,7 +48,11 @@ import sqlite3
 from typing import Any
 
 from appsec_review.interchange import ProducerStatus
+from appsec_review.review.adjudication import classify_blue_claim
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.review.models import (
+    Admissibility, CellRecord, CellStatus, EvidenceRelation, Lane, Predicate, RelationKind, Role,
+)
 
 SCHEMA = "appsec-review/smoke-score/1"
 SCHEMA_PATH = "docs/schemas/smoke-score.schema.json"
@@ -77,9 +81,9 @@ CHECK_IDS = ("units_cover_first_party_once", "first_party_files_have_facets", "n
 # The closed terminal_status vocabulary (interchange.ProducerStatus); anything else is a control-layer defect.
 TERMINAL_STATUSES = frozenset(str(status) for status in ProducerStatus)
 MAX_JSON_BYTES = 64 * 1024 * 1024
-MAX_OFFENDERS = 200
-MAX_CITING_LINES = 64
-MAX_ITEM_MATCHES = 64
+MAX_OFFENDERS = 10_000
+MAX_CITING_LINES = 4_096
+MAX_ITEM_MATCHES = 100_000
 _SAFE_ATTEMPT = re.compile(r"^attempt_\d{4}$")
 # A relation locator: ``path:start-end#bytes@file_sha256``; a title locator is the same ``path:start[-end]`` form.
 _LOCATOR = re.compile(r"(?P<path>[A-Za-z0-9_./+-]+):(?P<start>\d+)(?:-(?P<end>\d+))?")
@@ -226,6 +230,7 @@ class RunData:
         self._assembly: dict[str, Any] | None | bool = False
         self._handoffs: dict[str, tuple[Path, Mapping[str, Any]] | None] = {}
         self._red_cells: dict[str, list[dict[str, Any]]] | None = None
+        self._blue_cells: list[dict[str, Any]] | None = None
 
     # recording -----------------------------------------------------------------------------------
     def gap(self, message: str) -> None:
@@ -605,6 +610,42 @@ class RunData:
     def merge_document(self) -> Mapping[str, Any] | None:
         found = self.attempt_json(REVIEW_JOB, "steps/merge/tasks/*/merge.json", "merged claims")
         return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+
+    def sast_alert_accounting(self) -> Mapping[str, Any] | None:
+        found = self.attempt_json(REVIEW_JOB, "steps/packages/tasks/*/sast-alert-accounting.json",
+                                  "sast alert accounting")
+        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+
+    def hunt_scope_accounting(self) -> Mapping[str, Any] | None:
+        found = self.attempt_json(REVIEW_JOB, "steps/hunt_review/tasks/*/hunt-scope-accounting.json",
+                                  "hunt scope accounting")
+        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+
+    def blue_adjudication_summary(self) -> Mapping[str, Any] | None:
+        found = self.attempt_json(REVIEW_JOB, "steps/adjudicate/tasks/*/blue-adjudication-summary.json",
+                                  "blue adjudication summary")
+        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+
+    def adjudications_document(self) -> Mapping[str, Any] | None:
+        found = self.attempt_json(REVIEW_JOB, "steps/adjudicate/tasks/*/adjudications.json",
+                                  "claim adjudications")
+        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+
+    def blue_cells_from_ledgers(self) -> list[dict[str, Any]]:
+        if self._blue_cells is not None:
+            return self._blue_cells
+        rows: list[dict[str, Any]] = []
+        attempt = self.attempt_dir(REVIEW_JOB)
+        for ledger in sorted(attempt.glob("steps/*/tasks/teams/ledger.jsonl")) if attempt is not None else ():
+            for record in self.read_jsonl(ledger, "review lane ledger"):
+                if not isinstance(record, Mapping) or record.get("kind") != "cell_terminal":
+                    continue
+                body = record.get("body") if isinstance(record.get("body"), Mapping) else {}
+                cell = body.get("cell")
+                if isinstance(cell, Mapping) and cell.get("role") == Role.BLUE_TEAM_REFUTER.value:
+                    rows.append(dict(cell))
+        self._blue_cells = rows
+        return rows
 
     def finding_packages(self) -> list[Mapping[str, Any]]:
         found = self.attempt_json(REVIEW_JOB, "steps/publication/tasks/*/findings/*.json", "finding package")
@@ -1191,11 +1232,21 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
                       for claim in claims}
     packages_by_lead: dict[str, list[dict[str, Any]]] = defaultdict(list)
     packages_by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    package_lanes: dict[str, str] = {}
     for package in (assembly or {}).get("packages", ()):
+        if _string(package.get("package_id")) and _string(package.get("lane")):
+            package_lanes[str(package["package_id"])] = str(package["lane"])
         for lead_id in package["lead_ids"]:
             packages_by_lead[lead_id].append(package)
         for identity in package["source_ids"]:
             packages_by_source[identity].append(package)
+    claim_proposal_packages_by_id: dict[str, list[str]] = {}
+    claim_origin_lanes_by_id: dict[str, list[str]] = {}
+    for claim in claims:
+        cid = str(claim.get("claim_id"))
+        pkgs_for_claim = _claim_proposal_packages(claim, merge)
+        claim_proposal_packages_by_id[cid] = pkgs_for_claim
+        claim_origin_lanes_by_id[cid] = _claim_origin_lanes(claim, merge, package_lanes, pkgs_for_claim)
     findings_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for finding in findings:
         findings_by_claim[str(finding["claim_id"])].append(finding)
@@ -1239,7 +1290,7 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
                 # A dependency item has no span: the claim is on it when it names the advisory lead or the
                 # component row, or was raised from the finding-lead package that carries that lead.
                 entities = _claim_entities(claim, relations)
-                proposing = {str(x) for x in proposal_packages.get(claim_id, ())} | {str(claim.get("package_id"))}
+                proposing = set(claim_proposal_packages_by_id.get(claim_id, ())) | {str(claim.get("package_id"))}
                 matched = any(entity in hit_ids or entity in dependency_rows for entity in entities) or any(
                     package_id in packages and packages[package_id]["via"] == "lead"
                     and packages[package_id]["kind"] == "finding_lead" for package_id in proposing)
@@ -1253,9 +1304,15 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
                         matched = True
                         citing.append(location)
             if matched:
-                matched_claims.append({"claim_id": claim_id, "state": _string(claim.get("state")),
-                                       "lane": _string(claim.get("lane")), "package_id": _string(claim.get("package_id")),
-                                       "site_source": site_source})
+                matched_claims.append({
+                    "claim_id": claim_id,
+                    "state": _string(claim.get("state")),
+                    "lane": _string(claim.get("lane")),
+                    "package_id": _string(claim.get("package_id")),
+                    "origin_lanes": list(claim_origin_lanes_by_id.get(claim_id, ())),
+                    "proposal_packages": list(claim_proposal_packages_by_id.get(claim_id, ())),
+                    "site_source": site_source,
+                })
         matched_claim_ids = {claim["claim_id"] for claim in matched_claims}
         matched_claims_by_item[item.item_id] = matched_claim_ids
         verdicts = [{"claim_id": claim_id, "verdict": _string(verdict.get("verdict")), "cell_id": _string(verdict.get("cell_id"))}
@@ -1293,8 +1350,22 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
         }
         row["stage"], row["stage_evidence"] = stage_of(row)
         rows.append(row)
+    team_grades = _team_grades(
+        run=run,
+        rows=rows,
+        sources=sources,
+        assembly=assembly,
+        projection=projection,
+        claims=claims,
+        relations=relations,
+        claim_origin_lanes_by_id=claim_origin_lanes_by_id,
+        claim_proposal_packages_by_id=claim_proposal_packages_by_id,
+        reported_claims=reported_claims,
+        report_available=report is not None,
+    )
     return {"items": rows, "metrics": _metrics(rows, reported_claims, report is not None),
             "by_axis": axis_metrics(rows), "funnel": dict(sorted(Counter(row["stage"] for row in rows).items())),
+            "team_grades": team_grades,
             "complexity": _complexity(run, key.get("complexity")),
             "publication_available": {"review_assembly": assembly is not None, "claim_projection": projection is not None,
                                       "finding_packages": bool(findings), "gate": gate is not None, "report": report is not None,
@@ -1613,6 +1684,773 @@ def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+
+def _claim_proposal_packages(claim: Mapping[str, Any], merge: Mapping[str, Any] | None) -> list[str]:
+    claim_id = str(claim.get("claim_id") or "")
+    pkgs: set[str] = set()
+    raw_claim_pkgs = claim.get("proposal_packages")
+    if isinstance(raw_claim_pkgs, list):
+        pkgs.update(str(p) for p in raw_claim_pkgs if _string(p))
+    merge_pkgs = (merge or {}).get("proposal_packages")
+    if isinstance(merge_pkgs, Mapping) and isinstance(merge_pkgs.get(claim_id), list):
+        pkgs.update(str(p) for p in merge_pkgs[claim_id] if _string(p))
+    for sub in claim.get("origin_submissions", ()) if isinstance(claim.get("origin_submissions"), list) else ():
+        if isinstance(sub, Mapping) and _string(sub.get("package_id")):
+            pkgs.add(str(sub["package_id"]))
+    if _string(claim.get("package_id")):
+        pkgs.add(str(claim["package_id"]))
+    return sorted(pkgs)
+
+
+def _claim_origin_lanes(
+    claim: Mapping[str, Any],
+    merge: Mapping[str, Any] | None,
+    package_lanes: Mapping[str, str],
+    proposal_pkgs: Sequence[str],
+) -> list[str]:
+    claim_id = str(claim.get("claim_id") or "")
+    lanes: set[str] = set()
+    raw_lanes = claim.get("origin_lanes")
+    if isinstance(raw_lanes, list):
+        lanes.update(str(ln) for ln in raw_lanes if _string(ln))
+    merge_lanes = (merge or {}).get("origin_lanes")
+    if isinstance(merge_lanes, Mapping) and isinstance(merge_lanes.get(claim_id), list):
+        lanes.update(str(ln) for ln in merge_lanes[claim_id] if _string(ln))
+    for sub in claim.get("origin_submissions", ()) if isinstance(claim.get("origin_submissions"), list) else ():
+        if isinstance(sub, Mapping) and _string(sub.get("lane")):
+            lanes.add(str(sub["lane"]))
+    dup_proposals = (merge or {}).get("duplicate_proposals")
+    if isinstance(dup_proposals, Mapping) and isinstance(dup_proposals.get(claim_id), Mapping):
+        for ln, cnt in dup_proposals[claim_id].items():
+            if _string(ln) and isinstance(cnt, int) and cnt > 0:
+                lanes.add(str(ln))
+    for pid in proposal_pkgs:
+        if pid in package_lanes:
+            lanes.add(package_lanes[pid])
+        elif pid.startswith("hunt"):
+            lanes.add("hunt")
+        elif pid.startswith("finding_lead"):
+            lanes.add("lead")
+    if not lanes and _string(claim.get("lane")):
+        lanes.add(str(claim["lane"]))
+    return sorted(lanes)
+
+
+def _confirmed_claim_ids_for_row(
+    row: Mapping[str, Any],
+    reported_claims: set[str],
+    report_available: bool,
+) -> set[str]:
+    row_claims = [c for c in row.get("claims", ()) if isinstance(c, Mapping) and _string(c.get("claim_id"))]
+    row_claim_ids = {str(c["claim_id"]) for c in row_claims}
+    confirmed: set[str] = set()
+    if report_available:
+        confirmed |= row_claim_ids & reported_claims
+    for fp in row.get("finding_packages", ()) if isinstance(row.get("finding_packages"), list) else ():
+        if (
+            isinstance(fp, Mapping)
+            and fp.get("state") == "confirmed"
+            and fp.get("bucket") == "publishable"
+            and str(fp.get("claim_id") or "") in row_claim_ids
+        ):
+            confirmed.add(str(fp["claim_id"]))
+    if not confirmed and (row.get("stage") in CONFIRMED_STAGES or row.get("stage") == "false_report"):
+        confirmed |= {str(c["claim_id"]) for c in row_claims if c.get("state") == "confirmed"}
+    return confirmed
+
+
+def _coerce_blue_cell(raw: Mapping[str, Any]) -> CellRecord | None:
+    if raw.get("role") != Role.BLUE_TEAM_REFUTER.value:
+        return None
+    cell_id = _string(raw.get("cell_id"))
+    claim_id = _string(raw.get("claim_id"))
+    if not cell_id or not claim_id:
+        return None
+    lane_raw = _string(raw.get("lane"))
+    lane = Lane(lane_raw) if lane_raw in {item.value for item in Lane} else Lane.LEAD
+    status_raw = _string(raw.get("status"))
+    status = CellStatus(status_raw) if status_raw in {item.value for item in CellStatus} else CellStatus.FAILED
+    attempts = int(raw["attempts"]) if isinstance(raw.get("attempts"), int) and raw["attempts"] >= 0 else 1
+    gaps = tuple(str(g) for g in (raw.get("gap_ids") or ()) if _string(g))
+    return CellRecord(
+        cell_id=cell_id,
+        lane=lane,
+        package_id=_string(raw.get("package_id")) or "pkg",
+        role=Role.BLUE_TEAM_REFUTER,
+        persona=_string(raw.get("persona")) or "blue",
+        stack_profile=_string(raw.get("stack_profile")) or "default",
+        task=_string(raw.get("task")) or "refute",
+        claim_id=claim_id,
+        status=status,
+        attempts=attempts,
+        gap_ids=gaps,
+        receipt_sha256=_string(raw.get("receipt_sha256")),
+    )
+
+
+def _coerce_blue_relation(raw: Mapping[str, Any], claim_id: str, index: int) -> tuple[EvidenceRelation | None, str | None]:
+    kind_raw = _string(raw.get("kind")) or RelationKind.SUPPORTS.value
+    if kind_raw in {"weakens", "mitigates"}:
+        kind = RelationKind.CONTRADICTS
+    elif kind_raw in {item.value for item in RelationKind}:
+        kind = RelationKind(kind_raw)
+    else:
+        return None, None
+    pred_raw = _string(raw.get("predicate")) or Predicate.AFFECTED_CONSTRUCT.value
+    predicate = Predicate(pred_raw) if pred_raw in {item.value for item in Predicate} else Predicate.AFFECTED_CONSTRUCT
+    adm_raw = _string(raw.get("admissibility")) or Admissibility.DIRECT.value
+    admissibility = Admissibility(adm_raw) if adm_raw in {item.value for item in Admissibility} else Admissibility.DIRECT
+    cell_id = _string(raw.get("producing_cell_id")) or _string(raw.get("origin_cell_id"))
+    synthetic_blue_cell_id: str | None = None
+    if raw.get("role") == Role.BLUE_TEAM_REFUTER.value or (cell_id and "blue" in cell_id.lower()):
+        synthetic_blue_cell_id = cell_id or f"synthetic-blue-{claim_id}-{index}"
+        cell_id = synthetic_blue_cell_id
+    rel = EvidenceRelation(
+        relation_id=_string(raw.get("relation_id")) or f"rel-{claim_id}-{index}",
+        claim_id=_string(raw.get("claim_id")) or claim_id,
+        predicate=predicate,
+        kind=kind,
+        entity_id=_string(raw.get("entity_id")) or "ent:span",
+        entity_kind=_string(raw.get("entity_kind")) or "span",
+        admissibility=admissibility,
+        shard_id=_string(raw.get("shard_id")) or "shard",
+        content_sha256=_string(raw.get("content_sha256")) or ("0" * 64),
+        locator=_string(raw.get("locator")) or "",
+        complete=bool(raw.get("complete", True)),
+        producing_cell_id=cell_id or "cell",
+        retrieval_receipt_sha256=_string(raw.get("retrieval_receipt_sha256")) or ("0" * 64),
+        reason=_string(raw.get("reason")),
+        provenance=raw.get("provenance") if isinstance(raw.get("provenance"), Mapping) else None,
+    )
+    return rel, synthetic_blue_cell_id
+
+
+def _blue_claim_summaries(
+    *,
+    run: RunData,
+    projection: Mapping[str, Any] | None,
+    claims: Sequence[Mapping[str, Any]],
+    relations: Mapping[str, Any],
+    claim_origin_lanes_by_id: Mapping[str, Sequence[str]],
+    claim_proposal_packages_by_id: Mapping[str, Sequence[str]],
+) -> tuple[bool, str, dict[str, dict[str, Any]]]:
+    blue_doc = run.blue_adjudication_summary()
+    if isinstance(blue_doc, Mapping) and isinstance(blue_doc.get("claims"), list):
+        by_id: dict[str, dict[str, Any]] = {}
+        for entry in blue_doc["claims"]:
+            if not isinstance(entry, Mapping) or not _string(entry.get("claim_id")):
+                continue
+            cid = str(entry["claim_id"])
+            if entry.get("final_state") == "duplicate":
+                continue
+            exposed = bool(entry.get("exposed_to_blue"))
+            challenged = bool(entry.get("direct_challenge", entry.get("blue_challenged", False)))
+            decisive = bool(entry.get("decisive_refutation", entry.get("decisively_refuted", False)))
+            unresolved = bool(entry.get("unresolved_challenge", False))
+            by_id[cid] = {
+                "claim_id": cid,
+                "exposed_to_blue": exposed,
+                "direct_challenge": challenged,
+                "decisive_refutation": decisive,
+                "unresolved_challenge": unresolved,
+                "final_state": str(entry.get("final_state") or ""),
+                "classification": str(entry.get("classification") or ""),
+            }
+        return True, "blue_adjudication_summary", by_id
+
+    if projection is None:
+        return False, "unavailable", {}
+
+    adj_doc = run.adjudications_document()
+    adj_by_claim: dict[str, tuple[str, str | None]] = {}
+    if isinstance(adj_doc, Mapping) and isinstance(adj_doc.get("adjudications"), list):
+        for item in adj_doc["adjudications"]:
+            if isinstance(item, Mapping) and _string(item.get("claim_id")) and _string(item.get("state")):
+                adj_by_claim[str(item["claim_id"])] = (
+                    str(item["state"]),
+                    _string(item.get("deciding_row")),
+                )
+
+    blue_cells_by_key: dict[tuple[str, str], CellRecord] = {}
+    raw_cells = projection.get("cells")
+    if isinstance(raw_cells, Mapping):
+        for cell_list in raw_cells.values():
+            if not isinstance(cell_list, list):
+                continue
+            for raw_cell in cell_list:
+                if isinstance(raw_cell, Mapping):
+                    parsed = _coerce_blue_cell(raw_cell)
+                    if parsed is not None:
+                        blue_cells_by_key[(parsed.cell_id, parsed.claim_id)] = parsed
+    if not blue_cells_by_key:
+        for raw_cell in run.blue_cells_from_ledgers():
+            parsed = _coerce_blue_cell(raw_cell)
+            if parsed is not None:
+                blue_cells_by_key[(parsed.cell_id, parsed.claim_id)] = parsed
+    has_explicit_blue_cells = bool(blue_cells_by_key)
+
+    by_id = {}
+    for claim in claims:
+        cid = _string(claim.get("claim_id"))
+        if not cid:
+            continue
+        final_state, deciding_row = adj_by_claim.get(cid, (str(claim.get("state") or "proposed"), None))
+        if final_state == "duplicate" or claim.get("state") == "duplicate":
+            continue
+        raw_rels = relations.get(cid, ()) if isinstance(relations.get(cid), list) else ()
+        coerced_rels: list[EvidenceRelation] = []
+        claim_blue_cells: dict[str, CellRecord] = {
+            cell.cell_id: cell for (_cell_id, c_claim_id), cell in blue_cells_by_key.items() if c_claim_id == cid
+        }
+        for idx, raw_rel in enumerate(raw_rels):
+            if not isinstance(raw_rel, Mapping):
+                continue
+            rel, synth_cell_id = _coerce_blue_relation(raw_rel, cid, idx)
+            if rel is None:
+                continue
+            coerced_rels.append(rel)
+            if not has_explicit_blue_cells and synth_cell_id and synth_cell_id not in claim_blue_cells:
+                claim_blue_cells[synth_cell_id] = CellRecord(
+                    cell_id=synth_cell_id,
+                    lane=Lane.LEAD,
+                    package_id="pkg",
+                    role=Role.BLUE_TEAM_REFUTER,
+                    persona="blue",
+                    stack_profile="default",
+                    task="refute",
+                    claim_id=cid,
+                    status=CellStatus.SUCCEEDED,
+                    attempts=1,
+                    gap_ids=(),
+                    receipt_sha256=None,
+                )
+        if not has_explicit_blue_cells and claim.get("exposed_to_blue") is True and not claim_blue_cells:
+            synth_id = f"synthetic-blue-{cid}"
+            claim_blue_cells[synth_id] = CellRecord(
+                cell_id=synth_id,
+                lane=Lane.LEAD,
+                package_id="pkg",
+                role=Role.BLUE_TEAM_REFUTER,
+                persona="blue",
+                stack_profile="default",
+                task="refute",
+                claim_id=cid,
+                status=CellStatus.SUCCEEDED,
+                attempts=1,
+                gap_ids=(),
+                receipt_sha256=None,
+            )
+        summary = classify_blue_claim(
+            claim_id=cid,
+            final_state=final_state,
+            deciding_row=deciding_row,
+            origin_lanes=claim_origin_lanes_by_id.get(cid, ()),
+            proposal_packages=claim_proposal_packages_by_id.get(cid, ()),
+            blue_cells=tuple(claim_blue_cells.values()),
+            relations=tuple(coerced_rels),
+        )
+        by_id[cid] = summary.to_json()
+    return False, "claim_projection", by_id
+
+
+
+def _team_grades(
+    *,
+    run: RunData,
+    rows: Sequence[Mapping[str, Any]],
+    sources: Mapping[str, Mapping[str, Any]],
+    assembly: Mapping[str, Any] | None,
+    projection: Mapping[str, Any] | None,
+    claims: Sequence[Mapping[str, Any]],
+    relations: Mapping[str, Any],
+    claim_origin_lanes_by_id: Mapping[str, Sequence[str]],
+    claim_proposal_packages_by_id: Mapping[str, Sequence[str]],
+    reported_claims: set[str],
+    report_available: bool,
+) -> dict[str, Any]:
+    sast_doc = run.sast_alert_accounting()
+    sast_present = isinstance(sast_doc, Mapping)
+    if sast_present:
+        assert sast_doc is not None
+        counts_src = sast_doc.get("counts") if isinstance(sast_doc.get("counts"), Mapping) else sast_doc
+        eligible_total = int(
+            counts_src.get("eligible_total", counts_src.get("eligible_alerts_total", len(sast_doc.get("alerts", ()))))
+        )
+        unaccounted_total = int(counts_src.get("unaccounted_total", counts_src.get("unaccounted_alerts_total", 0)))
+        incomplete_total = int(counts_src.get("incomplete_total", counts_src.get("incomplete_alerts_total", 0)))
+        excluded_total = int(
+            counts_src.get("excluded_out_of_scope_total", len(sast_doc.get("excluded_out_of_scope", ())))
+        )
+        accounted_total = int(counts_src.get("accounted_alerts_total", max(0, eligible_total - unaccounted_total)))
+        accounting_complete = bool(
+            sast_doc.get(
+                "all_eligible_complete",
+                counts_src.get("accounting_complete", unaccounted_total == 0 and incomplete_total == 0),
+            )
+        )
+        raw_disp = (
+            sast_doc.get("by_disposition")
+            if isinstance(sast_doc.get("by_disposition"), Mapping)
+            else counts_src.get("by_disposition")
+        )
+        by_disposition: dict[str, int] | None = (
+            {str(k): int(v) for k, v in sorted(raw_disp.items())} if isinstance(raw_disp, Mapping) else {}
+        )
+        sast_reason: str | None = None
+    else:
+        eligible_total = None
+        accounted_total = None
+        unaccounted_total = None
+        incomplete_total = None
+        excluded_total = None
+        accounting_complete = None
+        by_disposition = None
+        sast_reason = "sast_alert_accounting_not_published"
+
+    tp_code_with_sast = [r for r in rows if r["class"] == "true_positive_code" and len(r["leads"]) > 0]
+    true_defect_items_with_sast_lead = len(tp_code_with_sast)
+    true_defects_retained_to_claim = sum(
+        1 for r in tp_code_with_sast if any("lead" in (c.get("origin_lanes") or ()) for c in r["claims"])
+    )
+    true_defects_retained_to_report = sum(
+        1
+        for r in tp_code_with_sast
+        if r["stage"] in CONFIRMED_STAGES
+        and any(
+            "lead" in (c.get("origin_lanes") or ())
+            for c in r["claims"]
+            if c["claim_id"] in _confirmed_claim_ids_for_row(r, reported_claims, report_available)
+        )
+    )
+    true_defect_retention_rate = _ratio(true_defects_retained_to_report, true_defect_items_with_sast_lead)
+    true_defect_retention_reason = (
+        "zero_sast_observed_true_defects" if true_defect_items_with_sast_lead == 0 else None
+    )
+
+    neg_code_with_sast = [r for r in rows if r["class"] in {"fixed_code", "false_positive"} and len(r["leads"]) > 0]
+    negative_items_with_sast_lead = len(neg_code_with_sast)
+    false_leads_reported_via_lead = sum(
+        1
+        for r in neg_code_with_sast
+        if r["stage"] == "false_report"
+        and any(
+            "lead" in (c.get("origin_lanes") or ())
+            for c in r["claims"]
+            if c["claim_id"] in _confirmed_claim_ids_for_row(r, reported_claims, report_available)
+        )
+    )
+    false_leads_filtered_before_report = negative_items_with_sast_lead - false_leads_reported_via_lead
+    false_lead_filtering_rate = _ratio(false_leads_filtered_before_report, negative_items_with_sast_lead)
+    false_lead_filtering_reason = (
+        "zero_sast_observed_negative_items" if negative_items_with_sast_lead == 0 else None
+    )
+
+    sast_triage = {
+        "artifact_present": sast_present,
+        "eligible_alerts_total": eligible_total,
+        "accounted_alerts_total": accounted_total,
+        "unaccounted_alerts_total": unaccounted_total,
+        "incomplete_alerts_total": incomplete_total,
+        "excluded_out_of_scope_total": excluded_total,
+        "accounting_complete": accounting_complete,
+        "by_disposition": by_disposition,
+        "reason": sast_reason,
+        "true_defect_items_with_sast_lead": true_defect_items_with_sast_lead,
+        "true_defects_retained_to_claim": true_defects_retained_to_claim,
+        "true_defects_retained_to_report": true_defects_retained_to_report,
+        "true_defect_retention_rate": true_defect_retention_rate,
+        "true_defect_retention_reason": true_defect_retention_reason,
+        "negative_items_with_sast_lead": negative_items_with_sast_lead,
+        "false_leads_filtered_before_report": false_leads_filtered_before_report,
+        "false_lead_filtering_rate": false_lead_filtering_rate,
+        "false_lead_filtering_reason": false_lead_filtering_reason,
+    }
+
+    hunt_doc = run.hunt_scope_accounting()
+    hunt_present = isinstance(hunt_doc, Mapping)
+    valid_cohorts = {
+        "independent_scanner_blind",
+        "scanner_assisted_diagnostic",
+        "legacy_scanner_assisted",
+        "unknown",
+    }
+    if hunt_present:
+        assert hunt_doc is not None
+        raw_cohort = str(hunt_doc.get("cohort") or "unknown")
+        cohort = raw_cohort if raw_cohort in valid_cohorts else "unknown"
+        scanner_blind: bool | None = (
+            bool(hunt_doc["scanner_blind"]) if isinstance(hunt_doc.get("scanner_blind"), bool) else None
+        )
+        leaked_fields = sorted({str(f) for f in (hunt_doc.get("leaked_scanner_fields") or ()) if _string(f)})
+        configured_units = [str(u) for u in (hunt_doc.get("configured_unit_keys") or ()) if _string(u)]
+        assigned_units = [str(u) for u in (hunt_doc.get("assigned_unit_keys") or ()) if _string(u)]
+        completed_units = [str(u) for u in (hunt_doc.get("completed_unit_keys") or ()) if _string(u)]
+        incomplete_units = list(hunt_doc.get("incomplete_units") or ())
+        configured_units_count: int | None = len(configured_units)
+        assigned_units_count: int | None = len(assigned_units)
+        completed_units_count: int | None = len(completed_units)
+        incomplete_units_count: int | None = len(incomplete_units)
+        scope_complete: bool | None = bool(
+            hunt_doc.get("scope_complete", not incomplete_units and set(assigned_units) <= set(completed_units))
+        )
+        hunt_reason: str | None = None
+    else:
+        hunt_pkgs = [p for p in (assembly or {}).get("packages", ()) if p.get("lane") == "hunt"]
+        if any(p.get("lead_ids") for p in hunt_pkgs):
+            cohort = "legacy_scanner_assisted"
+            scanner_blind = False
+        else:
+            cohort = "unknown"
+            scanner_blind = None
+        leaked_fields = []
+        assigned_units = [
+            str(u["unit_key"])
+            for u in (assembly or {}).get("units", ())
+            if isinstance(u, Mapping) and u.get("hunted") and _string(u.get("unit_key"))
+        ]
+        configured_units_count = None
+        assigned_units_count = len(assigned_units) if assembly is not None else None
+        completed_units_count = None
+        incomplete_units_count = None
+        scope_complete = None
+        hunt_reason = "hunt_scope_accounting_not_published"
+
+    assigned_unit_set = set(assigned_units)
+    hunted_source_ids: set[str] = set()
+    for unit in (assembly or {}).get("units", ()):
+        if isinstance(unit, Mapping) and (unit.get("hunted") or str(unit.get("unit_key") or "") in assigned_unit_set):
+            hunted_source_ids.update(str(sid) for sid in (unit.get("source_ids") or ()) if _string(sid))
+
+    def _in_hunt_scope(row: Mapping[str, Any]) -> bool:
+        if any(p.get("lane") == "hunt" for p in row.get("packages", ())):
+            return True
+        fpath = _string(row.get("file"))
+        if not fpath:
+            return False
+        src_entry = sources.get(fpath)
+        if isinstance(src_entry, Mapping) and str(src_entry.get("identity") or "") in hunted_source_ids:
+            return True
+        return any(fpath == u or fpath.startswith(u.rstrip("/") + "/") for u in assigned_unit_set if u)
+
+    tp_code_rows = [r for r in rows if r["class"] == "true_positive_code"]
+    in_assigned_hunt_scope_total = sum(1 for r in tp_code_rows if _in_hunt_scope(r))
+    discovered_by_hunt_claim = sum(
+        1 for r in tp_code_rows if any("hunt" in (c.get("origin_lanes") or ()) for c in r["claims"])
+    )
+
+    confirmed_by_hunt = 0
+    unique_to_hunt = 0
+    overlap_with_lead = 0
+    unique_to_lead = 0
+    for r in tp_code_rows:
+        if r["stage"] not in CONFIRMED_STAGES:
+            continue
+        conf_ids = _confirmed_claim_ids_for_row(r, reported_claims, report_available)
+        conf_lanes: set[str] = set()
+        for c in r["claims"]:
+            if c["claim_id"] in conf_ids:
+                conf_lanes.update(str(ln) for ln in (c.get("origin_lanes") or ()) if _string(ln))
+        has_hunt = "hunt" in conf_lanes
+        has_lead = "lead" in conf_lanes
+        if has_hunt:
+            confirmed_by_hunt += 1
+        if has_hunt and has_lead:
+            overlap_with_lead += 1
+        elif has_hunt:
+            unique_to_hunt += 1
+        elif has_lead:
+            unique_to_lead += 1
+
+    scoped_recall = _ratio(confirmed_by_hunt, in_assigned_hunt_scope_total)
+    scoped_recall_reason = "zero_positive_items_in_hunt_scope" if in_assigned_hunt_scope_total == 0 else None
+
+    independent_review = {
+        "artifact_present": hunt_present,
+        "cohort": cohort,
+        "scanner_blind": scanner_blind,
+        "leaked_scanner_fields": leaked_fields,
+        "configured_units_count": configured_units_count,
+        "assigned_units_count": assigned_units_count,
+        "completed_units_count": completed_units_count,
+        "incomplete_units_count": incomplete_units_count,
+        "scope_complete": scope_complete,
+        "reason": hunt_reason,
+        "in_assigned_hunt_scope_total": in_assigned_hunt_scope_total,
+        "discovered_by_hunt_claim": discovered_by_hunt_claim,
+        "confirmed_by_hunt": confirmed_by_hunt,
+        "unique_to_hunt": unique_to_hunt,
+        "overlap_with_lead": overlap_with_lead,
+        "unique_to_lead": unique_to_lead,
+        "scoped_recall": scoped_recall,
+        "scoped_recall_reason": scoped_recall_reason,
+    }
+
+    blue_present, blue_basis, claim_summaries = _blue_claim_summaries(
+        run=run,
+        projection=projection,
+        claims=claims,
+        relations=relations,
+        claim_origin_lanes_by_id=claim_origin_lanes_by_id,
+        claim_proposal_packages_by_id=claim_proposal_packages_by_id,
+    )
+    blue_reason = "claim_projection_not_published" if blue_basis == "unavailable" else None
+
+    positive_claim_ids: set[str] = set()
+    negative_claim_ids: set[str] = set()
+    published_false_claim_ids: set[str] = set()
+    negative_items_without_claims = 0
+    for r in rows:
+        r_claim_ids = {str(c["claim_id"]) for c in r["claims"] if c.get("state") != "duplicate"}
+        if r["class"] in POSITIVE_CLASSES:
+            positive_claim_ids |= r_claim_ids
+        elif r["class"] in NEGATIVE_CLASSES:
+            if not r_claim_ids:
+                negative_items_without_claims += 1
+            negative_claim_ids |= r_claim_ids
+            if r["stage"] == "false_report":
+                published_false_claim_ids |= _confirmed_claim_ids_for_row(r, reported_claims, report_available)
+
+    ambiguous_claim_ids = positive_claim_ids & negative_claim_ids
+    false_claim_ids = (negative_claim_ids - ambiguous_claim_ids) & set(claim_summaries)
+    true_claim_ids = (positive_claim_ids - ambiguous_claim_ids) & set(claim_summaries)
+
+    exposed_false = [claim_summaries[cid] for cid in sorted(false_claim_ids) if claim_summaries[cid]["exposed_to_blue"]]
+    not_referred_false_claims = sum(1 for cid in false_claim_ids if not claim_summaries[cid]["exposed_to_blue"])
+    distinct_false_claims_exposed = len(exposed_false)
+    explicit_false_claim_challenges = sum(1 for s in exposed_false if s["direct_challenge"])
+    decisive_false_claim_refutations = sum(1 for s in exposed_false if s["decisive_refutation"])
+    unchallenged_false_claims = sum(1 for s in exposed_false if not s["direct_challenge"])
+    false_claims_surviving_to_report = sum(
+        1
+        for s in exposed_false
+        if s["claim_id"] in published_false_claim_ids
+        or (not report_available and s["final_state"] == "confirmed" and s["claim_id"] in false_claim_ids)
+    )
+    passive_non_blue_false_non_reports = sum(
+        1
+        for s in exposed_false
+        if not s["direct_challenge"]
+        and s["claim_id"] not in published_false_claim_ids
+        and s["final_state"] != "confirmed"
+    )
+    false_claim_challenge_rate = _ratio(explicit_false_claim_challenges, distinct_false_claims_exposed)
+    false_claim_challenge_reason = "zero_false_claims_exposed" if distinct_false_claims_exposed == 0 else None
+    decisive_refutation_rate = _ratio(decisive_false_claim_refutations, distinct_false_claims_exposed)
+    decisive_refutation_reason = "zero_false_claims_exposed" if distinct_false_claims_exposed == 0 else None
+
+    exposed_true = [claim_summaries[cid] for cid in sorted(true_claim_ids) if claim_summaries[cid]["exposed_to_blue"]]
+    not_referred_true_claims = sum(1 for cid in true_claim_ids if not claim_summaries[cid]["exposed_to_blue"])
+    distinct_true_claims_exposed = len(exposed_true)
+    explicit_true_claim_challenges = sum(1 for s in exposed_true if s["direct_challenge"])
+    over_refuted_true_claims = sum(1 for s in exposed_true if s["decisive_refutation"])
+    true_claims_retained = distinct_true_claims_exposed - over_refuted_true_claims
+    true_claim_retention_rate = _ratio(true_claims_retained, distinct_true_claims_exposed)
+    true_claim_retention_reason = "zero_true_claims_exposed" if distinct_true_claims_exposed == 0 else None
+
+    challenged_not_refuted_claims = sum(
+        1 for s in claim_summaries.values() if s["direct_challenge"] and not s["decisive_refutation"]
+    )
+    unresolved_challenges_total = sum(1 for s in claim_summaries.values() if s["unresolved_challenge"])
+
+    blue_adjudication = {
+        "artifact_present": blue_present,
+        "basis": blue_basis,
+        "reason": blue_reason,
+        "distinct_claims_total": len(claim_summaries),
+        "challenged_not_refuted_claims": challenged_not_refuted_claims,
+        "unresolved_challenges_total": unresolved_challenges_total,
+        "ambiguous_claims_excluded": len(ambiguous_claim_ids),
+        "negative_items_without_claims": negative_items_without_claims,
+        "not_referred_false_claims": not_referred_false_claims,
+        "distinct_false_claims_exposed": distinct_false_claims_exposed,
+        "explicit_false_claim_challenges": explicit_false_claim_challenges,
+        "decisive_false_claim_refutations": decisive_false_claim_refutations,
+        "unchallenged_false_claims": unchallenged_false_claims,
+        "passive_non_blue_false_non_reports": passive_non_blue_false_non_reports,
+        "false_claims_surviving_to_report": false_claims_surviving_to_report,
+        "false_claim_challenge_rate": false_claim_challenge_rate,
+        "false_claim_challenge_reason": false_claim_challenge_reason,
+        "decisive_refutation_rate": decisive_refutation_rate,
+        "decisive_refutation_reason": decisive_refutation_reason,
+        "not_referred_true_claims": not_referred_true_claims,
+        "distinct_true_claims_exposed": distinct_true_claims_exposed,
+        "explicit_true_claim_challenges": explicit_true_claim_challenges,
+        "over_refuted_true_claims": over_refuted_true_claims,
+        "true_claims_retained": true_claims_retained,
+        "true_claim_retention_rate": true_claim_retention_rate,
+        "true_claim_retention_reason": true_claim_retention_reason,
+    }
+
+    return {
+        "sast_triage": sast_triage,
+        "independent_review": independent_review,
+        "blue_adjudication": blue_adjudication,
+    }
+
+
+
+def _extract_score_telemetry(
+    score: Mapping[str, Any],
+    override: Mapping[str, Any] | None,
+) -> tuple[float | None, int | None, float | None]:
+    duration_seconds: float | None = None
+    total_tokens: int | None = None
+    cost_usd: float | None = None
+
+    if isinstance(override, Mapping):
+        if isinstance(override.get("duration_seconds"), (int, float)) and not isinstance(override.get("duration_seconds"), bool):
+            duration_seconds = float(override["duration_seconds"])
+        if isinstance(override.get("total_tokens"), int) and not isinstance(override.get("total_tokens"), bool):
+            total_tokens = int(override["total_tokens"])
+        elif isinstance(override.get("tokens"), int) and not isinstance(override.get("tokens"), bool):
+            total_tokens = int(override["tokens"])
+        if isinstance(override.get("cost_usd"), (int, float)) and not isinstance(override.get("cost_usd"), bool):
+            cost_usd = float(override["cost_usd"])
+
+    if duration_seconds is None and isinstance(score.get("jobs"), list):
+        job_durations = [
+            float(j["duration_seconds"])
+            for j in score["jobs"]
+            if isinstance(j, Mapping)
+            and j.get("published")
+            and isinstance(j.get("duration_seconds"), (int, float))
+            and not isinstance(j.get("duration_seconds"), bool)
+        ]
+        if job_durations:
+            duration_seconds = round(sum(job_durations), 4)
+
+    if total_tokens is None and isinstance(score.get("model_calls"), Mapping):
+        mc = score["model_calls"]
+        by_job = mc.get("by_job")
+        if isinstance(by_job, Mapping) and by_job:
+            total_tokens = sum(
+                int(row.get("input_tokens") or 0) + int(row.get("output_tokens") or 0)
+                for row in by_job.values()
+                if isinstance(row, Mapping)
+            )
+
+    return duration_seconds, total_tokens, cost_usd
+
+
+def compare_smoke_scores(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    baseline_telemetry: Mapping[str, Any] | None = None,
+    candidate_telemetry: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare two keyed ``smoke-score/1`` documents on the same corpus for marginal batch evaluation."""
+    base_keyed = baseline.get("keyed")
+    cand_keyed = candidate.get("keyed")
+    if not isinstance(base_keyed, Mapping) or not isinstance(cand_keyed, Mapping):
+        raise SmokeScoreError("compare_smoke_scores requires keyed smoke-score documents")
+
+    base_items = {
+        str(row["id"]): row
+        for row in (base_keyed.get("items") or ())
+        if isinstance(row, Mapping) and _string(row.get("id"))
+    }
+    cand_items = {
+        str(row["id"]): row
+        for row in (cand_keyed.get("items") or ())
+        if isinstance(row, Mapping) and _string(row.get("id"))
+    }
+    shared_ids = sorted(set(base_items) & set(cand_items))
+
+    base_key_sha = (
+        _string(baseline["answer_key"].get("sha256"))
+        if isinstance(baseline.get("answer_key"), Mapping)
+        else None
+    )
+    cand_key_sha = (
+        _string(candidate["answer_key"].get("sha256"))
+        if isinstance(candidate.get("answer_key"), Mapping)
+        else None
+    )
+    if base_key_sha and cand_key_sha:
+        key_matches = base_key_sha == cand_key_sha
+    else:
+        key_matches = bool(shared_ids) and set(base_items) == set(cand_items)
+
+    def _is_confirmed_positive(row: Mapping[str, Any]) -> bool:
+        if row.get("class") not in POSITIVE_CLASSES:
+            return False
+        stage = row.get("stage")
+        if isinstance(stage, str) and stage:
+            return stage in CONFIRMED_STAGES
+        return row.get("outcome") == "hit"
+
+    def _is_false_report(row: Mapping[str, Any]) -> bool:
+        if row.get("class") not in NEGATIVE_CLASSES:
+            return False
+        return row.get("stage") == "false_report" or bool(row.get("reported"))
+
+    base_confirmed = {iid for iid in shared_ids if _is_confirmed_positive(base_items[iid])}
+    cand_confirmed = {iid for iid in shared_ids if _is_confirmed_positive(cand_items[iid])}
+
+    unique_cand = sorted(cand_confirmed - base_confirmed)
+    unique_base = sorted(base_confirmed - cand_confirmed)
+    overlapping = sorted(base_confirmed & cand_confirmed)
+    net_additional = len(cand_confirmed) - len(base_confirmed)
+
+    base_false = {iid for iid in shared_ids if _is_false_report(base_items[iid])}
+    cand_false = {iid for iid in shared_ids if _is_false_report(cand_items[iid])}
+    false_prevented = sorted(base_false - cand_false)
+    false_added = sorted(cand_false - base_false)
+
+    def _challenged_not_refuted(keyed_doc: Mapping[str, Any]) -> int | None:
+        tg = keyed_doc.get("team_grades")
+        if not isinstance(tg, Mapping):
+            return None
+        blue = tg.get("blue_adjudication")
+        if not isinstance(blue, Mapping):
+            return None
+        val = blue.get("challenged_not_refuted_claims", blue.get("unresolved_challenges_total"))
+        return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
+
+    base_cnr = _challenged_not_refuted(base_keyed)
+    cand_cnr = _challenged_not_refuted(cand_keyed)
+    unresolved_delta = (cand_cnr - base_cnr) if (base_cnr is not None and cand_cnr is not None) else None
+
+    b_dur, b_tok, b_cost = _extract_score_telemetry(baseline, baseline_telemetry)
+    c_dur, c_tok, c_cost = _extract_score_telemetry(candidate, candidate_telemetry)
+
+    delta_dur = round(c_dur - b_dur, 4) if (b_dur is not None and c_dur is not None) else None
+    delta_tok = (c_tok - b_tok) if (b_tok is not None and c_tok is not None) else None
+    delta_cost = round(c_cost - b_cost, 6) if (b_cost is not None and c_cost is not None) else None
+
+    add_count = len(unique_cand)
+    if add_count > 0:
+        per_additional: dict[str, Any] | None = {
+            "seconds_per_additional_true_defect": round(delta_dur / add_count, 4) if delta_dur is not None else None,
+            "tokens_per_additional_true_defect": round(delta_tok / add_count, 4) if delta_tok is not None else None,
+            "cost_usd_per_additional_true_defect": round(delta_cost / add_count, 6) if delta_cost is not None else None,
+        }
+        per_additional_reason: str | None = None
+    else:
+        per_additional = None
+        per_additional_reason = "zero_additional_true_defects"
+
+    return {
+        "baseline_run_id": _string(baseline.get("run_id")),
+        "candidate_run_id": _string(candidate.get("run_id")),
+        "key_matches": key_matches,
+        "shared_item_ids_count": len(shared_ids),
+        "unique_true_defects_candidate_only": unique_cand,
+        "unique_true_defects_baseline_only": unique_base,
+        "overlapping_true_defects": overlapping,
+        "net_additional_true_defects": net_additional,
+        "false_reports_prevented": false_prevented,
+        "false_reports_added": false_added,
+        "unresolved_challenges_delta": unresolved_delta,
+        "delta_duration_seconds": delta_dur,
+        "delta_tokens": delta_tok,
+        "delta_cost_usd": delta_cost,
+        "per_additional_true_finding": per_additional,
+        "per_additional_true_finding_reason": per_additional_reason,
+    }
+
+
 def validate_document(document: Mapping[str, Any]) -> None:
     """Check the document against ``docs/schemas/smoke-score.schema.json`` (closed)."""
     from jsonschema import Draft202012Validator
@@ -1680,6 +2518,27 @@ def render_summary(document: Mapping[str, Any]) -> str:
             lines.append(f"complexity: {complexity['file']}:{complexity['function']} cyclomatic expected={complexity['expected_cyclomatic']} "
                          f"observed={complexity['observed_cyclomatic']} function_rank={complexity['function_rank']} "
                          f"file_rank={complexity['file_rank']} top_rank={complexity['top_rank']}")
+        tg = keyed.get("team_grades")
+        if isinstance(tg, Mapping):
+            st, ir, ba = tg["sast_triage"], tg["independent_review"], tg["blue_adjudication"]
+            lines.append(
+                f"team sast_triage: artifact={st['artifact_present']} "
+                f"tp_retained={st['true_defects_retained_to_report']}/{st['true_defect_items_with_sast_lead']} "
+                f"rate={st['true_defect_retention_rate']} "
+                f"fp_filtered={st['false_leads_filtered_before_report']}/{st['negative_items_with_sast_lead']} "
+                f"rate={st['false_lead_filtering_rate']}"
+            )
+            lines.append(
+                f"team independent_review: cohort={ir['cohort']} blind={ir['scanner_blind']} "
+                f"scoped_recall={ir['scoped_recall']} ({ir['confirmed_by_hunt']}/{ir['in_assigned_hunt_scope_total']}) "
+                f"hunt_only={ir['unique_to_hunt']} overlap={ir['overlap_with_lead']} lead_only={ir['unique_to_lead']}"
+            )
+            lines.append(
+                f"team blue_adjudication: false_exposed={ba['distinct_false_claims_exposed']} "
+                f"challenged={ba['explicit_false_claim_challenges']} refuted={ba['decisive_false_claim_refutations']} "
+                f"refute_rate={ba['decisive_refutation_rate']} "
+                f"true_exposed={ba['distinct_true_claims_exposed']} over_refuted={ba['over_refuted_true_claims']}"
+            )
     lines.append(f"reader gaps: {len(document['gaps'])}; evidence paths read: {len(document['evidence_paths'])}")
     for gap in document["gaps"][:3]:
         lines.append(f"  - {gap}")
@@ -1741,6 +2600,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["AXES", "AXIS_IDS", "SCHEMA", "STAGES", "RunData", "SmokeScoreError", "axis_metrics", "axis_of",
+__all__ = ["AXES", "AXIS_IDS", "MAX_CITING_LINES", "MAX_ITEM_MATCHES", "MAX_OFFENDERS", "SCHEMA", "STAGES",
+           "RunData", "SmokeScoreError", "axis_metrics", "axis_of", "compare_smoke_scores",
            "keyed_scoring", "load_answer_key", "main", "primary_sites", "render_summary", "score_run", "stage_of",
            "validate_document", "write_outputs"]

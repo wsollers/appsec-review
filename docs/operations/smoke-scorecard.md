@@ -186,6 +186,46 @@ The separate `smoke-score.json` `keyed.metrics.precision` uses matching true-pos
 claim IDs divided by **all** reported claim IDs; unmatched findings remain in that denominator.
 It is not interchangeable with the scorecard's planted-item precision.
 
+## Separated team grading, multi-origin attribution, and marginal comparison
+
+Offline accounting bounds in `reporting/smoke_score.py` and `docs/schemas/smoke-score.schema.json`
+allow up to `100,000` matched item rows (`leads`, `dependency_rows`, `components`), `4,096`
+`citing_lines`, and `10,000` structural-check `offenders` so high-volume SAST runs never truncate
+matched observations before grading. Live hunt caps are unaffected.
+
+Each matched claim row in `keyed.items[*].claims` preserves sorted `origin_lanes` and
+`proposal_packages` (falling back to `[lane]` and `[package_id]` on pre-Plan-2 runs). Per-lane
+discovery and attribution in `smoke_score.py`, `smoke_scorecard.py`, and `smoke_effectiveness.py`
+credit **every** lane in `origin_lanes` (`unique_to_hunt`, `overlap_with_lead`, `unique_to_lead`,
+`both_lanes`) while overall claim precision and recall stay deduplicated by `claim_id`.
+
+When keyed scoring runs, `keyed.team_grades` scores the three separated review responsibilities:
+
+- **`sast_triage`**: reads optional `steps/packages/tasks/*/sast-alert-accounting.json`
+  (`artifact_present`, `eligible_alerts_total`, `accounted_alerts_total`, `unaccounted_alerts_total`,
+  `accounting_complete`, `by_disposition`) and computes planted SAST lead retention
+  (`true_defect_retention_rate`) and negative-lead filtering (`false_lead_filtering_rate`).
+- **`independent_review`**: reads optional `steps/hunt_review/tasks/*/hunt-scope-accounting.json`
+  (`cohort`, `scanner_blind`, `leaked_scanner_fields`, unit counts) and computes `scoped_recall`
+  over positive code items in assigned hunt scope alongside `unique_to_hunt`, `overlap_with_lead`,
+  and `unique_to_lead`.
+- **`blue_adjudication`**: grades distinct exposed `claim_id`s mapped to planted items from
+  `steps/adjudicate/tasks/*/blue-adjudication-summary.json` when published, or directly from
+  `projection.json` relations, Blue cells, and `adjudications.json` via `classify_blue_claim`.
+  Negative controls with zero proposed claims (`negative_items_without_claims`) are **never**
+  counted as Blue refutations, passive non-Blue non-reports (`insufficient_evidence` without an
+  explicit Blue challenge) are separated from `explicit_false_claim_challenges` and
+  `decisive_false_claim_refutations`, and any zero-exposure denominator yields `null` with an
+  explicit `*_reason` (`zero_false_claims_exposed`, `zero_true_claims_exposed`), never `1.0` or
+  `0.0`. Pre-Plan-2 archived runs without the optional accounting files remain valid without false
+  reader gaps.
+
+`smoke_score.compare_smoke_scores(baseline, candidate, ...)` deterministically compares two keyed
+`smoke-score/1` documents sharing an answer key and reports `unique_true_defects_candidate_only`,
+`unique_true_defects_baseline_only`, `overlapping_true_defects`, `net_additional_true_defects`,
+`false_reports_prevented`, `false_reports_added`, `unresolved_challenges_delta`, and optional
+telemetry deltas (`per_additional_true_finding`, or `null` with `zero_additional_true_defects`).
+
 ## End-of-run benchmark plates
 
 The efficacy finalizer adds a separate **operator benchmark**, without changing review jobs, their

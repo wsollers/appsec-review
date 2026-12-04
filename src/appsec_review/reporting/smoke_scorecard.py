@@ -37,7 +37,7 @@ from .model import (Box, Document, Fields, Heading, Para, RADAR_MAX_AXES, RADAR_
                     RadarLegendRow, RadarSeries, Stat, Stats)
 from .smoke_score import (AXIS_IDS, AXIS_KEY, AXIS_LABEL, CODE_STAGES, CONFIRMED_STAGES, DEPENDENCY_STAGES, JSON_NAME,
                           LOW_CONFIDENCE_PLANTED, NEGATIVE_CLASSES, NEGATIVE_STAGES, OUTPUT_DIRECTORY,
-                          POSITIVE_CLASSES, SCHEMA, UNASSIGNED_AXIS, SmokeScoreError)
+                          POSITIVE_CLASSES, SCHEMA, UNASSIGNED_AXIS, SmokeScoreError, compare_smoke_scores)
 from .text import clean
 from .tokens import BoxKind, Limits
 
@@ -196,6 +196,54 @@ def _severity_box(axis_rows: Sequence[Mapping[str, Any]]) -> Box:
                             LIMITS, widths=(.09, .2, .1, .12, .14, .12, .17))))
 
 
+
+def _team_grades_box(team_grades: Mapping[str, Any]) -> Box:
+    st = team_grades.get("sast_triage") or {}
+    ir = team_grades.get("independent_review") or {}
+    ba = team_grades.get("blue_adjudication") or {}
+    rows = [
+        (
+            "SAST triage",
+            "yes" if st.get("artifact_present") else "no",
+            f"tp retained {st.get('true_defects_retained_to_report')}/{st.get('true_defect_items_with_sast_lead')} "
+            f"({_ratio_text(st.get('true_defect_retention_rate'))})",
+            f"fp filtered {st.get('false_leads_filtered_before_report')}/{st.get('negative_items_with_sast_lead')} "
+            f"({_ratio_text(st.get('false_lead_filtering_rate'))})",
+        ),
+        (
+            "Independent review",
+            "yes" if ir.get("artifact_present") else "no",
+            f"cohort {ir.get('cohort')} blind={ir.get('scanner_blind')} "
+            f"scoped recall {_ratio_text(ir.get('scoped_recall'))} "
+            f"({ir.get('confirmed_by_hunt')}/{ir.get('in_assigned_hunt_scope_total')})",
+            f"hunt only {ir.get('unique_to_hunt')}, overlap {ir.get('overlap_with_lead')}, "
+            f"lead only {ir.get('unique_to_lead')}",
+        ),
+        (
+            "Blue adjudication",
+            "yes" if ba.get("artifact_present") else str(ba.get("basis") or "no"),
+            f"false exposed {ba.get('distinct_false_claims_exposed')}, challenged {ba.get('explicit_false_claim_challenges')} "
+            f"({_ratio_text(ba.get('false_claim_challenge_rate'))}), "
+            f"refuted {ba.get('decisive_false_claim_refutations')} ({_ratio_text(ba.get('decisive_refutation_rate'))})",
+            f"true exposed {ba.get('distinct_true_claims_exposed')}, "
+            f"over-refuted {ba.get('over_refuted_true_claims')}, "
+            f"retention {_ratio_text(ba.get('true_claim_retention_rate'))}",
+        ),
+    ]
+    return Box(
+        BoxKind.EVIDENCE,
+        "Separated team responsibilities (SAST triage, scanner-blind hunt, Blue adjudication)",
+        items=(
+            Para(
+                "Rates with zero exposure are reported as n/a (null in smoke-score.json with an explicit reason); "
+                "negative controls without proposed claims are never counted as Blue refutations."
+            ),
+            table(("Responsibility", "Artifact", "Primary signal", "Attribution / balance"), rows, LIMITS,
+                  widths=(.18, .12, .35, .35)),
+        ),
+    )
+
+
 def smoke_scorecard_document(score: Mapping[str, Any], *, source_date_epoch: int = 0) -> Document:
     """The scorecard document for one keyed ``appsec-review/smoke-score/1`` score."""
     if score.get("schema") != SCHEMA:
@@ -248,6 +296,9 @@ def smoke_scorecard_document(score: Mapping[str, Any], *, source_date_epoch: int
                  "the furthest point the item reached in the review before it was lost, or confirmed.", muted=True))),
         Heading(1, "Severity handling", "severity"),
         _severity_box(axis_rows),
+        *((Heading(1, "Team responsibilities", "team-responsibilities"),
+           _team_grades_box(keyed["team_grades"]))
+          if isinstance(keyed.get("team_grades"), Mapping) else ()),
         Heading(1, "What this does not say", "limits"),
         Box(BoxKind.GAP, "Limits of the scorecard", items=(
             bullets([NOT_EVIDENCE,
@@ -457,6 +508,16 @@ def compare_text(base: Mapping[str, Any], current: Mapping[str, Any]) -> str:
         lines.append(f"  {row['axis']:<20} planted {row['planted_from']}->{row['planted_to']}  "
                      f"recall {row['recall_from']}->{row['recall_to']} ({signed(row['recall_delta'])})  "
                      f"precision {row['precision_from']}->{row['precision_to']} ({signed(row['precision_delta'])})")
+    if isinstance(base.get("keyed", {}).get("items"), list) and isinstance(current.get("keyed", {}).get("items"), list):
+        marginal = compare_smoke_scores(base, current)
+        lines.append(
+            f"  marginal: net_additional_true={marginal['net_additional_true_defects']:+d} "
+            f"(candidate_only={len(marginal['unique_true_defects_candidate_only'])}, "
+            f"baseline_only={len(marginal['unique_true_defects_baseline_only'])}, "
+            f"overlap={len(marginal['overlapping_true_defects'])})  "
+            f"false_prevented={len(marginal['false_reports_prevented'])}  "
+            f"false_added={len(marginal['false_reports_added'])}"
+        )
     return "\n".join(lines) + "\n"
 
 
