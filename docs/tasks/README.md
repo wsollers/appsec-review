@@ -50,6 +50,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Task plan T-175: Gate dynamic PoC and sanitizer execution on sandboxing architecture review](2026-11-17-t175-poc-sandboxing-gate-and-non-execution.md) | testing and operations | current |
 | [Task plan T-176: Expand radar dimensions to 12 axes and redesign executive reports and dossiers](2026-11-17-t176-expanded-radar-executive-dossier-redesign.md) | reporting and metrics | current |
 | [Task plan T-177: Rebuild and register container images compile CodeQL packs and refresh Dagster pins](2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) | images and deployment | current |
+| [Python task performance repairs and unit-test plan](2026-12-04-python-performance-repairs.md) | testing and operations | current |
 | [Implementation prompt: comprehensive review-data indexing](review-data-indexing-prompt.md) | runtime interchange | historical |
 | [Implementation prompt: source graphs and reusable review queries](review-graph-precomputation-prompt.md) | code intelligence | historical |
 | [Implementation prompt: seeded neighborhoods for the Clang, LLVM IR, AST and CPG producers](seeded-clang-neighborhoods-prompt.md) | code intelligence | historical |

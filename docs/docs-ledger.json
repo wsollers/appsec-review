@@ -3874,6 +3874,14 @@
     },
     {
       "decision_record": false,
+      "disposition": "keep",
+      "kind": "task",
+      "path": "docs/tasks/2026-12-04-python-performance-repairs.md",
+      "reason": "Python task performance repair sequence, unit regression criteria and Freeciv validation boundaries.",
+      "subsystem": "testing and operations"
+    },
+    {
+      "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/tasks/README.md",
