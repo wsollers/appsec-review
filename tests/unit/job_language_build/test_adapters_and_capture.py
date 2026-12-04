@@ -481,3 +481,261 @@ def test_rust_php_and_go_capture_and_admission_contracts(
         selected, recipe,
     )
     assert ok_adm["terminal_status"] == "SUCCEEDED" and ok_adm["artifacts"][0]["go_build_status"] == "resolved"
+
+
+def test_native_components_publish_correlates_indexed_captures_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_root = tmp_path / "run"
+    ws = run_root / "data" / "build" / "native" / "workspace"
+    out_root = run_root / "data" / "build" / "native" / "unit-indexed"
+    build_dir = ws / "build"
+    (ws / "src").mkdir(parents=True)
+    (ws / "units").mkdir(parents=True)
+    (ws / "unrelated").mkdir(parents=True)
+    build_dir.mkdir(parents=True)
+    out_root.mkdir(parents=True)
+
+    for rel in ("src/dup.c", "src/rel_dep.c", "src/variant.c"):
+        (ws / rel).write_text(f"int sym_{Path(rel).stem}(void) {{ return 1; }}\n", encoding="utf-8")
+    for idx in range(12):
+        (ws / "units" / f"mod_{idx:02d}.c").write_text(f"int mod_{idx}(void) {{ return {idx}; }}\n", encoding="utf-8")
+    for idx in range(16):
+        (ws / "unrelated" / f"extra_{idx:02d}.c").write_text(f"int extra_{idx};\n", encoding="utf-8")
+
+    perm_extra = [(idx * 7 + 5) % 16 for idx in range(16)]
+    perm_mod = [(idx * 5 + 3) % 12 for idx in range(12)]
+
+    cap1_events: list[dict[str, Any]] = [
+        {"kind": "directory_change", "pid": 10, "ordinal": 1, "timestamp_ns": 1,
+         "path": "/workspace/build", "result": 0},
+    ]
+    next_ord = 2
+    for extra_idx in perm_extra[:10]:
+        cap1_events.append({
+            "kind": "process_exec", "pid": 10, "ordinal": next_ord, "timestamp_ns": next_ord,
+            "executable": "/usr/bin/clang", "result": 0,
+            "argv": ["clang", "-c", f"../unrelated/extra_{extra_idx:02d}.c", "-o", f"extra_{extra_idx:02d}.o"],
+        })
+        next_ord += 1
+    # First duplicate for src/dup.c (must win over the later gcc duplicate in cap2).
+    cap1_events.append({
+        "kind": "process_exec", "pid": 10, "ordinal": next_ord, "timestamp_ns": next_ord,
+        "executable": "/usr/bin/clang-18", "result": 0,
+        "argv": [
+            "clang-18", "-O2", "-MD", "-MF", "CMakeFiles/app.dir/dup.c.o.d",
+            "-c", "../src/dup.c", "-o", "CMakeFiles/app.dir/dup.c.o",
+        ],
+    })
+    next_ord += 1
+    # Variant 2 captured before Variant 1 (reverse of declaration order).
+    cap1_events.append({
+        "kind": "process_exec", "pid": 10, "ordinal": next_ord, "timestamp_ns": next_ord,
+        "executable": "/usr/bin/clang++", "result": 0,
+        "argv": ["clang++", "-DMODE=2", "-c", "../src/variant.c", "-o", "variant_m2.o"],
+    })
+    next_ord += 1
+    for mod_idx in perm_mod[:6]:
+        cap1_events.append({
+            "kind": "process_exec", "pid": 10, "ordinal": next_ord, "timestamp_ns": next_ord,
+            "executable": "/usr/bin/clang", "result": 0,
+            "argv": [
+                "clang", "-MD", "-MF", f"mod_{mod_idx:02d}.d",
+                "-c", f"../units/mod_{mod_idx:02d}.c", "-o", f"mod_{mod_idx:02d}.o",
+            ],
+        })
+        next_ord += 1
+
+    cap2_events: list[dict[str, Any]] = []
+    ord2 = 1
+    # Executed in initial_directory (/workspace) with relative source path and dependency switches.
+    cap2_events.append({
+        "kind": "process_exec", "pid": 20, "ordinal": ord2, "timestamp_ns": ord2,
+        "executable": "/usr/bin/clang-18", "result": 0,
+        "argv": [
+            "clang-18", "-MD", "-MF", "build/rel_dep.other.d", "-DFEAT=1",
+            "-c", "src/rel_dep.c", "-o", "/workspace/build/rel_dep.o",
+        ],
+    })
+    ord2 += 1
+    cap2_events.append({
+        "kind": "directory_change", "pid": 20, "ordinal": ord2, "timestamp_ns": ord2,
+        "path": "/workspace/build", "result": 0,
+    })
+    ord2 += 1
+    for extra_idx in perm_extra[10:]:
+        cap2_events.append({
+            "kind": "process_exec", "pid": 20, "ordinal": ord2, "timestamp_ns": ord2,
+            "executable": "/usr/bin/clang", "result": 0,
+            "argv": ["clang", "-c", f"../unrelated/extra_{extra_idx:02d}.c", "-o", f"extra_{extra_idx:02d}.o"],
+        })
+        ord2 += 1
+    # Second duplicate for src/dup.c: distinct raw argv/executable, identical normalized command+source key.
+    cap2_events.append({
+        "kind": "process_exec", "pid": 20, "ordinal": ord2, "timestamp_ns": ord2,
+        "executable": "/usr/bin/gcc", "result": 0,
+        "argv": [
+            "gcc", "-O2", "-MMD", "-MP", "-MT", "CMakeFiles/app.dir/dup.c.o", "-MQ", "dup.quoted",
+            "-c", "/workspace/src/dup.c", "-o", "/workspace/build/CMakeFiles/app.dir/dup.c.o",
+        ],
+    })
+    ord2 += 1
+    cap2_events.append({
+        "kind": "process_exec", "pid": 20, "ordinal": ord2, "timestamp_ns": ord2,
+        "executable": "/usr/bin/clang-18", "result": 0,
+        "argv": ["clang-18", "-DMODE=1", "-c", "../src/variant.c", "-o", "variant_m1.o"],
+    })
+    ord2 += 1
+    for mod_idx in perm_mod[6:]:
+        cap2_events.append({
+            "kind": "process_exec", "pid": 20, "ordinal": ord2, "timestamp_ns": ord2,
+            "executable": "/usr/bin/clang", "result": 0,
+            "argv": [
+                "clang", "-MMD", "-MT", f"mod_{mod_idx:02d}.o",
+                "-c", f"/workspace/units/mod_{mod_idx:02d}.c", "-o", f"/workspace/build/mod_{mod_idx:02d}.o",
+            ],
+        })
+        ord2 += 1
+
+    captures = [
+        (1, _fake_capture(events=cap1_events, sha256="1" * 64)),
+        (2, _fake_capture(events=cap2_events, sha256="2" * 64)),
+    ]
+    raw_entries, raw_gaps = native_components.compile_entries(captures, initial_directory="/workspace")
+    assert raw_gaps == []
+    assert len(raw_entries) == 33  # 16 extra + 2 dup + 1 rel_dep + 2 variant + 12 mod
+
+    declared_rows: list[dict[str, Any]] = [
+        {
+            "directory": "/workspace",
+            "arguments": [
+                "/usr/bin/cc", "-MMD", "-MP", "-MF", "build/rel_dep.d",
+                "-MT", "build/rel_dep.o", "-MQ", "rel_dep.q", "-DFEAT=1",
+                "-c", "./src/rel_dep.c", "-o", "build/rel_dep.o",
+            ],
+            "file": "./src/rel_dep.c",
+        },
+        {
+            "directory": "/workspace/build",
+            "arguments": ["/usr/bin/cc", "-c", "../src/unmatched.c", "-o", "unmatched.o"],
+            "file": "../src/unmatched.c",
+        },
+        {
+            "directory": "/workspace/sub/../build",
+            "arguments": [
+                "/usr/bin/cc", "-O2", "-MD", "-MT", "CMakeFiles/app.dir/dup.c.o",
+                "-MF", "CMakeFiles/app.dir/dup.c.o.d",
+                "-c", "../src/dup.c", "-o", "CMakeFiles/app.dir/dup.c.o",
+            ],
+            "file": "../src/dup.c",
+        },
+        {
+            "directory": "/workspace/build",
+            "arguments": [
+                "/usr/bin/cc", "-DOTHER=1", "-c", "../src/dup.c", "-o", "CMakeFiles/app.dir/dup.c.o",
+            ],
+            "file": "../src/dup.c",
+        },
+        {
+            "directory": "/workspace/build",
+            "arguments": ["/usr/bin/cc", "-DMODE=1", "-c", "../src/variant.c", "-o", "variant_m1.o"],
+            "file": "../src/variant.c",
+        },
+        {
+            "directory": "/workspace/build",
+            "arguments": ["/usr/bin/c++", "-DMODE=2", "-c", "../src/variant.c", "-o", "variant_m2.o"],
+            "file": "../src/variant.c",
+        },
+        *[
+            {
+                "directory": "/workspace/build",
+                "arguments": [
+                    "/usr/bin/cc", "-MD", "-MP", "-MF", f"CMakeFiles/mod_{idx:02d}.d",
+                    "-c", f"../units/mod_{idx:02d}.c", "-o", f"mod_{idx:02d}.o",
+                ],
+                "file": f"../units/mod_{idx:02d}.c",
+            }
+            for idx in range(12)
+        ],
+    ]
+    (build_dir / "compile_commands.json").write_text(json.dumps(declared_rows), encoding="utf-8")
+
+    real_command_key = native_components._command_key
+    command_key_calls = 0
+
+    def counting_command_key(directory: str, argv: Any) -> Any:
+        nonlocal command_key_calls
+        command_key_calls += 1
+        return real_command_key(directory, argv)
+
+    monkeypatch.setattr(native_components, "_command_key", counting_command_key)
+
+    db_id, pub_gaps = native_components.publish(
+        out_root,
+        run_root,
+        dispatch={
+            "build_unit_id": "u-native-indexed",
+            "family": "native",
+            "build_system": "cmake",
+            "root": ".",
+            "recipe": {"source_dir": ".", "build_dir": "build"},
+            "native_components": [{"path": "src/dup.c"}, {"path": "src/unmatched.c"}],
+        },
+        workspace=ws,
+        captures=captures,
+    )
+    assert db_id is not None
+    assert db_id["entry_count"] == 16
+
+    published_doc = json.loads((run_root / db_id["path"]).read_text(encoding="utf-8"))
+    entries = published_doc["entries"]
+    assert [entry["file"] for entry in entries] == [
+        "/workspace/src/rel_dep.c",
+        "/workspace/src/dup.c",
+        "/workspace/src/variant.c",
+        "/workspace/src/variant.c",
+        *[f"/workspace/units/mod_{idx:02d}.c" for idx in range(12)],
+    ]
+    # First duplicate (clang-18 in capture 1) wins over second duplicate (gcc in capture 2),
+    # while retaining the declaration's flags after executable argv[0].
+    dup_entry = entries[1]
+    assert dup_entry["executable"] == "/usr/bin/clang-18"
+    assert dup_entry["capture_command"] == 1
+    assert dup_entry["capture_record_sha256"] == "1" * 64
+    assert dup_entry["arguments"] == [
+        "/usr/bin/clang-18",
+        *declared_rows[2]["arguments"][1:],
+    ]
+    assert "source_sha256" in dup_entry
+
+    # Variant declarations match their respective flag-keyed captures in declared order.
+    assert entries[2]["arguments"] == ["/usr/bin/clang-18", "-DMODE=1", "-c", "../src/variant.c", "-o", "variant_m1.o"]
+    assert entries[3]["arguments"] == ["/usr/bin/clang++", "-DMODE=2", "-c", "../src/variant.c", "-o", "variant_m2.o"]
+
+    projected = native_components.compile_commands(published_doc)
+    assert len(projected) == 16
+    assert projected[0] == {
+        "directory": "/workspace",
+        "arguments": ["/usr/bin/clang-18", *declared_rows[0]["arguments"][1:]],
+        "file": "/workspace/src/rel_dep.c",
+        "output": "/workspace/build/rel_dep.o",
+    }
+    assert projected[1] == {
+        "directory": "/workspace/build",
+        "arguments": ["/usr/bin/clang-18", *declared_rows[2]["arguments"][1:]],
+        "file": "/workspace/src/dup.c",
+        "output": "CMakeFiles/app.dir/dup.c.o",
+    }
+
+    expected_extra_order = [*perm_extra[:10], *perm_extra[10:]]
+    assert pub_gaps == [
+        "compile database declaration lacks captured invocation: ../src/unmatched.c",
+        "compile database declaration lacks captured invocation: ../src/dup.c",
+        *[
+            f"captured compile lacks a compile database declaration: /workspace/unrelated/extra_{idx:02d}.c"
+            for idx in expected_extra_order
+        ],
+        "native component sources were not observed in a captured compile: src/unmatched.c",
+    ]
+
+    assert 0 < command_key_calls <= len(raw_entries) + len(declared_rows)
