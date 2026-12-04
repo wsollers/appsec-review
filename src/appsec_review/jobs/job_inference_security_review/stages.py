@@ -463,7 +463,8 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
         state = ClaimState(record["state"])
         if state not in (ClaimState.CONFIRMED, ClaimState.SUPPORTED):
             continue
-        claim = projection.claims[record["claim_id"]].claim
+        view = projection.claims[record["claim_id"]]
+        claim = view.claim
         supporting = sorted({relation for item in record["predicates"] for relation in item["supporting"]})
         reference = (references or {}).get(claim.claim_id) or {}
         data = factor_input(claim_id=claim.claim_id, adjudication_id=record["adjudication_id"], claim_state=state,
@@ -678,7 +679,8 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         state = ClaimState(record["state"])
         if state not in (ClaimState.CONFIRMED, ClaimState.SUPPORTED):
             continue
-        claim = projection.claims[record["claim_id"]].claim
+        view = projection.claims[record["claim_id"]]
+        claim = view.claim
         verifiers = merged["independence"].get(claim.claim_id, [])
         independent = [item for item in verifiers if item["independent"]]
         reviewed = independent or [item for item in verifiers if item.get("review_id")]
@@ -729,6 +731,13 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
             "gaps": sorted(set(claim_gaps.get(claim.claim_id, ())) | set(record["gap_ids"]))[:256],
             "provenance": {"run_manifest_sha256": manifest_sha256, "ledger_head_sha256": projection.head},
         }
+        origin_lanes = sorted({lane.value for lane in (view.origin_lanes or (claim.lane,))})
+        merged_pkgs = (merged.get("proposal_packages") or {}).get(claim.claim_id) if isinstance(merged, Mapping) else None
+        proposal_packages = sorted(set(merged_pkgs or view.proposal_packages or (claim.package_id,)))
+        statement_disagreement = bool(view.statement_disagreement)
+        body["origin_lanes"] = origin_lanes
+        body["proposal_packages"] = proposal_packages
+        body["statement_disagreement"] = statement_disagreement
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             body["composed_severity"] = chain_sev.composed_severity
             body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
@@ -738,6 +747,8 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         atomic_bytes(path, canonical_json(package))
         entry_meta = {"finding_package_id": package["finding_package_id"], "sha256": file_sha256(path),
                       "claim_id": claim.claim_id, "state": state.value, "lane": claim.lane.value,
+                      "origin_lanes": origin_lanes, "proposal_packages": proposal_packages,
+                      "statement_disagreement": statement_disagreement,
                       "ship_block_status": decision.status.value, "missing_predicates": missing,
                       "gaps": package["gaps"], "file": path.name,
                       # Inputs of poc_candidates; not part of the handoff\'s finding_packages list.
@@ -829,7 +840,10 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
                   ship_block_policy_sha256: str, verification: Mapping[str, Any],
                   lead_severity_triage: Mapping[str, Any] | None = None,
                   poc_candidate_list: Sequence[Mapping[str, Any]] = (),
-                  attack_chain_manifest: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  attack_chain_manifest: Mapping[str, Any] | None = None,
+                  sast_alert_accounting: Mapping[str, Any] | None = None,
+                  hunt_scope_accounting: Mapping[str, Any] | None = None,
+                  blue_adjudication_summary: Mapping[str, Any] | None = None) -> dict[str, Any]:
     if not accounting.exact:
         reasons = ", ".join(sorted({gap.reason for gap in accounting.violations}))
         raise IntegrityError(f"publication_error: claim accounting is not exact ({reasons})")
@@ -855,6 +869,21 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
         "possible_duplicates": [list(pair) for pair in possible],
         "poc_candidates": [dict(item) for item in poc_candidate_list],
         "attack_chain_manifest": dict(attack_chain_manifest) if attack_chain_manifest is not None else None,
+        **(
+            {"sast_alert_accounting": dict(sast_alert_accounting)}
+            if sast_alert_accounting is not None
+            else {}
+        ),
+        **(
+            {"hunt_scope_accounting": dict(hunt_scope_accounting)}
+            if hunt_scope_accounting is not None
+            else {}
+        ),
+        **(
+            {"blue_adjudication_summary": dict(blue_adjudication_summary)}
+            if blue_adjudication_summary is not None
+            else {}
+        ),
     }
     errors = schemas.errors("handoff", handoff)
     if errors:
