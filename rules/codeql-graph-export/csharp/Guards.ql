@@ -33,8 +33,17 @@ class BooleanGuard extends Guard {
 /** A variable (local, parameter or field) read anywhere inside `e`. */
 Variable mentioned(Expr e) { e.getAChild*() = result.getAnAccess() }
 
+/** `guard` is evaluated against `operand` of a sink candidate. */
+predicate sinkGuardOperand(BooleanGuard guard, Expr operand) {
+  exists(Expr sinkExpr |
+    GraphExport::sink(sinkExpr, operand, _, _, _) and
+    guardState(sinkExpr, operand, guard, _, _)
+  )
+}
+
 /** `guard` compares an expression the operand's value locally flows from or is equal to. */
 predicate comparesOperand(BooleanGuard guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   exists(Expr compared | compared = guard.(ComparisonOperation).getAnOperand() |
     exists(Variable v | operand = v.getAnAccess() and compared = v.getAnAccess())
     or
@@ -43,6 +52,7 @@ predicate comparesOperand(BooleanGuard guard, Expr operand) {
 }
 
 string constrains(BooleanGuard guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   if comparesOperand(guard, operand)
   then result = "true"
   else
@@ -52,22 +62,28 @@ string constrains(BooleanGuard guard, Expr operand) {
 }
 
 string operatorOf(BooleanGuard guard) {
-  result = guard.(ComparisonOperation).getOperator()
-  or
-  not guard instanceof ComparisonOperation and result = ""
+  sinkGuardOperand(guard, _) and
+  (
+    result = guard.(ComparisonOperation).getOperator()
+    or
+    not guard instanceof ComparisonOperation and result = ""
+  )
 }
 
 string boundDisplay(BooleanGuard guard, Expr operand) {
-  exists(ComparisonOperation c | c = guard |
-    if exists(Variable v | operand = v.getAnAccess() and c.getLeftOperand() = v.getAnAccess())
-    then result = c.getRightOperand().toString()
-    else
-      if exists(Variable v | operand = v.getAnAccess() and c.getRightOperand() = v.getAnAccess())
-      then result = c.getLeftOperand().toString()
-      else result = c.getRightOperand().toString()
+  sinkGuardOperand(guard, operand) and
+  (
+    exists(ComparisonOperation c | c = guard |
+      if exists(Variable v | operand = v.getAnAccess() and c.getLeftOperand() = v.getAnAccess())
+      then result = c.getRightOperand().toString()
+      else
+        if exists(Variable v | operand = v.getAnAccess() and c.getRightOperand() = v.getAnAccess())
+        then result = c.getLeftOperand().toString()
+        else result = c.getRightOperand().toString()
+    )
+    or
+    not guard instanceof ComparisonOperation and result = ""
   )
-  or
-  not guard instanceof ComparisonOperation and result = ""
 }
 
 /**
@@ -109,22 +125,25 @@ predicate operandColumns(
   BooleanGuard guard, string role, string path, int startLine, int startColumn, int endLine,
   int endColumn, string kind, string value
 ) {
-  exists(Expr e | e = operandAt(guard, role) |
-    GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
-      endColumn) and
-    kind = operandKind(e) and
-    value = operandValue(e)
+  sinkGuardOperand(guard, _) and
+  (
+    exists(Expr e | e = operandAt(guard, role) |
+      GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
+        endColumn) and
+      kind = operandKind(e) and
+      value = operandValue(e)
+    )
+    or
+    not guard instanceof ComparisonOperation and
+    role = ["lhs", "rhs"] and
+    path = "" and
+    startLine = 0 and
+    startColumn = 0 and
+    endLine = 0 and
+    endColumn = 0 and
+    kind = "other" and
+    value = ""
   )
-  or
-  not guard instanceof ComparisonOperation and
-  role = ["lhs", "rhs"] and
-  path = "" and
-  startLine = 0 and
-  startColumn = 0 and
-  endLine = 0 and
-  endColumn = 0 and
-  kind = "other" and
-  value = ""
 }
 
 /** `guard` controls the basic block of `sinkExpr` with the boolean value `b`. */

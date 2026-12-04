@@ -24,8 +24,17 @@ Variable mentioned(Expr e) { e.getAChildExpr*() = result.getAnAccess() }
 /** A variable read anywhere inside the sink operand. */
 Variable operandVariable(DataFlow::Node operand) { result = mentioned(operand.asExpr()) }
 
+/** `test` is evaluated against `operand` of a sink candidate. */
+predicate sinkGuardOperand(Expr test, DataFlow::Node operand) {
+  exists(DataFlow::Node sinkNode |
+    GraphExport::sink(sinkNode, operand, _, _, _) and
+    guardState(sinkNode, operand, test, _, _)
+  )
+}
+
 /** `test` compares an expression the operand's value locally flows from or is equal to. */
 predicate comparesOperand(Expr test, DataFlow::Node operand) {
+  sinkGuardOperand(test, operand) and
   exists(Expr compared |
     compared = test.getUnderlyingValue().(Comparison).getAnOperand().getUnderlyingValue()
   |
@@ -36,6 +45,7 @@ predicate comparesOperand(Expr test, DataFlow::Node operand) {
 }
 
 string constrains(Expr test, DataFlow::Node operand) {
+  sinkGuardOperand(test, operand) and
   if comparesOperand(test, operand)
   then result = "true"
   else
@@ -45,29 +55,35 @@ string constrains(Expr test, DataFlow::Node operand) {
 }
 
 string operatorOf(Expr test) {
-  result = test.getUnderlyingValue().(Comparison).getOperator()
-  or
-  not test.getUnderlyingValue() instanceof Comparison and result = ""
+  sinkGuardOperand(test, _) and
+  (
+    result = test.getUnderlyingValue().(Comparison).getOperator()
+    or
+    not test.getUnderlyingValue() instanceof Comparison and result = ""
+  )
 }
 
 string boundDisplay(Expr test, DataFlow::Node operand) {
-  exists(Comparison c | c = test.getUnderlyingValue() |
-    if
-      exists(Variable v |
-        operand.asExpr() = v.getAnAccess() and c.getLeftOperand().getUnderlyingValue() = v.getAnAccess()
-      )
-    then result = c.getRightOperand().toString()
-    else
+  sinkGuardOperand(test, operand) and
+  (
+    exists(Comparison c | c = test.getUnderlyingValue() |
       if
         exists(Variable v |
-          operand.asExpr() = v.getAnAccess() and
-          c.getRightOperand().getUnderlyingValue() = v.getAnAccess()
+          operand.asExpr() = v.getAnAccess() and c.getLeftOperand().getUnderlyingValue() = v.getAnAccess()
         )
-      then result = c.getLeftOperand().toString()
-      else result = c.getRightOperand().toString()
+      then result = c.getRightOperand().toString()
+      else
+        if
+          exists(Variable v |
+            operand.asExpr() = v.getAnAccess() and
+            c.getRightOperand().getUnderlyingValue() = v.getAnAccess()
+          )
+        then result = c.getLeftOperand().toString()
+        else result = c.getRightOperand().toString()
+    )
+    or
+    not test.getUnderlyingValue() instanceof Comparison and result = ""
   )
-  or
-  not test.getUnderlyingValue() instanceof Comparison and result = ""
 }
 
 /** The closed kind of a compared operand: constant | field | variable | call | other. */
@@ -108,22 +124,25 @@ predicate operandColumns(
   Expr test, string role, string path, int startLine, int startColumn, int endLine,
   int endColumn, string kind, string value
 ) {
-  exists(Expr e | e = operandAt(test, role) |
-    GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
-      endColumn) and
-    kind = operandKind(e) and
-    value = operandValue(e)
+  sinkGuardOperand(test, _) and
+  (
+    exists(Expr e | e = operandAt(test, role) |
+      GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
+        endColumn) and
+      kind = operandKind(e) and
+      value = operandValue(e)
+    )
+    or
+    not test.getUnderlyingValue() instanceof Comparison and
+    role = ["lhs", "rhs"] and
+    path = "" and
+    startLine = 0 and
+    startColumn = 0 and
+    endLine = 0 and
+    endColumn = 0 and
+    kind = "other" and
+    value = ""
   )
-  or
-  not test.getUnderlyingValue() instanceof Comparison and
-  role = ["lhs", "rhs"] and
-  path = "" and
-  startLine = 0 and
-  startColumn = 0 and
-  endLine = 0 and
-  endColumn = 0 and
-  kind = "other" and
-  value = ""
 }
 
 /** The basic block the sink is evaluated in. */

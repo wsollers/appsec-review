@@ -776,3 +776,35 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
     assert ("job_remediation_validation", ("settings", "max_packages")) not in declared
     assert ("job_remediation_validation", ("settings", "max_patch_bytes")) not in declared
     assert ("job_remediation_validation", ("settings", "max_patch_files")) not in declared
+
+
+def test_codeql_export_query_tree_and_asset_lock_digests_are_operational_coverage_changes(shipped):
+    before = json.loads(shipped.resolved_json)
+    after = deepcopy(before)
+    codeql = after["jobs"]["job_codeql_analysis"]["settings"]
+    codeql["asset_lock_sha256"] = "a" * 64
+    codeql["languages"]["cpp"]["export_queries"][0]["tree_sha256"] = "b" * 64
+    codeql["languages"]["python"]["export_queries"][0]["tree_sha256"] = "c" * 64
+
+    changes = operational_changes(before, after)
+    assert [(row["job_id"], row["path"], row["category"]) for row in changes] == [
+        ("job_codeql_analysis", ["settings", "asset_lock_sha256"], "coverage"),
+        ("job_codeql_analysis", ["settings", "languages", "cpp", "export_queries", "0", "tree_sha256"], "coverage"),
+        ("job_codeql_analysis", ["settings", "languages", "python", "export_queries", "0", "tree_sha256"], "coverage"),
+    ]
+
+    invalid_digest = deepcopy(after)
+    invalid_digest["jobs"]["job_codeql_analysis"]["settings"]["asset_lock_sha256"] = "not-a-sha256"
+    with pytest.raises(MaterialConfigurationChange, match="sha256"):
+        operational_changes(before, invalid_digest)
+
+    invalid_tree = deepcopy(after)
+    invalid_tree["jobs"]["job_codeql_analysis"]["settings"]["languages"]["cpp"]["export_queries"][0]["tree_sha256"] = "Z" * 64
+    with pytest.raises(MaterialConfigurationChange, match="sha256"):
+        operational_changes(before, invalid_tree)
+
+    material_pack = deepcopy(after)
+    material_pack["jobs"]["job_codeql_analysis"]["settings"]["languages"]["cpp"]["export_queries"][0]["file_count"] = 99
+    with pytest.raises(MaterialConfigurationChange, match="export_queries"):
+        operational_changes(before, material_pack)
+

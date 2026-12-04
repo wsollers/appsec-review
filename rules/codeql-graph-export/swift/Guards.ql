@@ -49,8 +49,17 @@ VarDecl mentioned(Expr e) {
   exists(DeclRefExpr access | access.getDecl() = result and e = getImmediateParent*(access))
 }
 
+/** `guard` is evaluated against `operand` of a sink candidate. */
+predicate sinkGuardOperand(Guard guard, Expr operand) {
+  exists(Expr sinkExpr |
+    GraphExport::sink(sinkExpr, operand, _, _, _) and
+    guardState(sinkExpr, operand, guard, _, _)
+  )
+}
+
 /** `guard` compares an expression the operand's value locally flows from or is equal to. */
 predicate comparesOperand(Guard guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   exists(Expr compared |
     compared = [guard.(Comparison).getLeftOperand(), guard.(Comparison).getRightOperand()]
   |
@@ -63,6 +72,7 @@ predicate comparesOperand(Guard guard, Expr operand) {
 }
 
 string constrains(Guard guard, Expr operand) {
+  sinkGuardOperand(guard, operand) and
   if comparesOperand(guard, operand)
   then result = "true"
   else
@@ -72,9 +82,12 @@ string constrains(Guard guard, Expr operand) {
 }
 
 string operatorOf(Guard guard) {
-  result = guard.(Comparison).getOperatorText()
-  or
-  not guard instanceof Comparison and result = ""
+  sinkGuardOperand(guard, _) and
+  (
+    result = guard.(Comparison).getOperatorText()
+    or
+    not guard instanceof Comparison and result = ""
+  )
 }
 
 /** The `role` ("lhs" or "rhs") operand of a comparison guard. */
@@ -92,16 +105,19 @@ predicate readsVariableOf(Expr e, Expr operand) {
 }
 
 string boundDisplay(Guard guard, Expr operand) {
-  exists(Comparison c | c = guard |
-    if readsVariableOf(c.getLeftOperand(), operand)
-    then result = c.getRightOperand().toString()
-    else
-      if readsVariableOf(c.getRightOperand(), operand)
-      then result = c.getLeftOperand().toString()
-      else result = c.getRightOperand().toString()
+  sinkGuardOperand(guard, operand) and
+  (
+    exists(Comparison c | c = guard |
+      if readsVariableOf(c.getLeftOperand(), operand)
+      then result = c.getRightOperand().toString()
+      else
+        if readsVariableOf(c.getRightOperand(), operand)
+        then result = c.getLeftOperand().toString()
+        else result = c.getRightOperand().toString()
+    )
+    or
+    not guard instanceof Comparison and result = ""
   )
-  or
-  not guard instanceof Comparison and result = ""
 }
 
 /** `MemoryLayout<T>.size`, `.stride` or `.alignment`. */
@@ -144,22 +160,25 @@ predicate operandColumns(
   Guard guard, string role, string path, int startLine, int startColumn, int endLine,
   int endColumn, string kind, string value
 ) {
-  exists(Expr e | e = operandAt(guard, role) |
-    GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
-      endColumn) and
-    kind = operandKind(e) and
-    value = operandValue(e)
+  sinkGuardOperand(guard, _) and
+  (
+    exists(Expr e | e = operandAt(guard, role) |
+      GraphExport::locationColumns(e.getLocation(), path, startLine, startColumn, endLine,
+        endColumn) and
+      kind = operandKind(e) and
+      value = operandValue(e)
+    )
+    or
+    not guard instanceof Comparison and
+    role = ["lhs", "rhs"] and
+    path = "" and
+    startLine = 0 and
+    startColumn = 0 and
+    endLine = 0 and
+    endColumn = 0 and
+    kind = "other" and
+    value = ""
   )
-  or
-  not guard instanceof Comparison and
-  role = ["lhs", "rhs"] and
-  path = "" and
-  startLine = 0 and
-  startColumn = 0 and
-  endLine = 0 and
-  endColumn = 0 and
-  kind = "other" and
-  value = ""
 }
 
 predicate guardState(Expr sinkExpr, Expr operand, Guard guard, string state, string polarity) {
