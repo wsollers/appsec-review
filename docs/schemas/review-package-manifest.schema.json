@@ -5,56 +5,180 @@
   "description": "The manifest assemble-review-packages/17 publishes beside the package bytes (review/packages.py); preceding /12, /13, /15 and /16 publications remain readable. assemble_packages validates the document before hashing it, and verify_package_manifest re-validates it, every referenced unit context document and every package body on each read.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "assembly_rule", "package_schema", "run_id", "manifest_sha256", "target_snapshot",
-               "settings", "graph_settings", "admission", "source_dispositions", "rules", "inputs", "evidence_map_sha256", "packages",
-               "unit_contexts", "units", "gaps", "cwe_reference", "counts", "audit"],
+  "required": [
+    "schema",
+    "assembly_rule",
+    "package_schema",
+    "run_id",
+    "manifest_sha256",
+    "target_snapshot",
+    "settings",
+    "graph_settings",
+    "admission",
+    "source_dispositions",
+    "rules",
+    "inputs",
+    "evidence_map_sha256",
+    "packages",
+    "unit_contexts",
+    "units",
+    "gaps",
+    "cwe_reference",
+    "counts",
+    "audit"
+  ],
   "properties": {
-    "schema": {"const": "appsec-review/review-package-manifest/1"},
-    "assembly_rule": {"enum": ["appsec-review/assemble-review-packages/12", "appsec-review/assemble-review-packages/13",
-                               "appsec-review/assemble-review-packages/15", "appsec-review/assemble-review-packages/16",
-                               "appsec-review/assemble-review-packages/17"]},
-    "package_schema": {"const": "appsec-review/review-package/7"},
-    "run_id": {"type": "string", "minLength": 1},
-    "manifest_sha256": {"$ref": "#/$defs/sha"},
-    "target_snapshot": {"type": ["string", "null"]},
-    "content_sha256": {"$ref": "#/$defs/sha"},
+    "schema": {
+      "const": "appsec-review/review-package-manifest/1"
+    },
+    "assembly_rule": {
+      "enum": [
+        "appsec-review/assemble-review-packages/12",
+        "appsec-review/assemble-review-packages/13",
+        "appsec-review/assemble-review-packages/15",
+        "appsec-review/assemble-review-packages/16",
+        "appsec-review/assemble-review-packages/17"
+      ]
+    },
+    "package_schema": {
+      "const": "appsec-review/review-package/7"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "manifest_sha256": {
+      "$ref": "#/$defs/sha"
+    },
+    "target_snapshot": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_sha256": {
+      "$ref": "#/$defs/sha"
+    },
     "settings": {
       "description": "The resolved package settings (PackageSettings.record).",
       "type": "object",
-      "required": ["admit_severities", "slice_strategies"],
+      "required": [
+        "admit_severities",
+        "slice_strategies"
+      ],
       "properties": {
-        "admit_severities": {"type": "array", "items": {"$ref": "#/$defs/severity"}},
-        "admission_basis": {"enum": ["reported", "assessed", "either"]},
-        "slice_strategies": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}}
+        "admit_severities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/severity"
+          }
+        },
+        "admission_basis": {
+          "enum": [
+            "reported",
+            "assessed",
+            "either"
+          ]
+        },
+        "slice_strategies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          }
+        },
+        "scanner_blind": {
+          "description": "True when Lane B hunt packages and unit contexts omit all scanner observations.",
+          "type": "boolean"
+        }
       }
     },
     "graph_settings": {
       "type": "object",
-      "additionalProperties": {"type": "integer", "minimum": 1}
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
     },
     "admission": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["lead_id", "effective_severity", "status", "reasons", "residual_coverage"],
+        "required": [
+          "lead_id",
+          "effective_severity",
+          "status",
+          "reasons",
+          "residual_coverage"
+        ],
         "properties": {
-          "lead_id": {"type": "string", "minLength": 1},
-          "effective_severity": {"$ref": "#/$defs/severity"},
-          "reported_severity": {"$ref": "#/$defs/severity"},
+          "lead_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "effective_severity": {
+            "$ref": "#/$defs/severity"
+          },
+          "reported_severity": {
+            "$ref": "#/$defs/severity"
+          },
           "assessed_severity": {
             "description": "The audited assessed severity (lead triage), or null when no step assessed the lead.",
-            "oneOf": [{"$ref": "#/$defs/severity"}, {"type": "null"}]
+            "oneOf": [
+              {
+                "$ref": "#/$defs/severity"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
-          "status": {"enum": ["admitted", "not_admitted"]},
-          "reasons": {"type": "array", "items": {"type": "string"}},
-          "residual_coverage": {"enum": ["review_pending", "exploration_reserve_cutoff", "outside_admission_policy",
-                                         "unassessed_unknown", "outside_review_scope"]},
+          "status": {
+            "enum": [
+              "admitted",
+              "not_admitted"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "residual_coverage": {
+            "enum": [
+              "review_pending",
+              "exploration_reserve_cutoff",
+              "outside_admission_policy",
+              "unassessed_unknown",
+              "outside_review_scope"
+            ]
+          },
           "exclusion": {
             "description": "Only for a lead outside the review scope: its non-first-party disposition (T-165) or stylistic (T-167).",
-            "enum": ["vendored", "sdk", "generated", "test", "stylistic"]
+            "enum": [
+              "vendored",
+              "sdk",
+              "generated",
+              "test",
+              "stylistic"
+            ]
           },
-          "exclusion_detail": {"type": "string", "maxLength": 500}
+          "exclusion_detail": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "package_id": {
+            "description": "Linked finding_lead package when clustered with a canonical primary lead.",
+            "type": "string",
+            "pattern": "^finding_lead-[0-9a-f]{64}$"
+          },
+          "canonical_lead_id": {
+            "description": "Canonical primary lead_id when clustered into a multi-lead finding_lead package.",
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },
@@ -62,52 +186,142 @@
       "description": "The source-disposition globs the scope was accepted under (SourceDispositions.record, T-165).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["rule", "vendored", "sdk", "generated", "test"],
+      "required": [
+        "rule",
+        "vendored",
+        "sdk",
+        "generated",
+        "test"
+      ],
       "properties": {
-        "rule": {"const": "appsec-review/source-disposition/1"},
-        "vendored": {"$ref": "#/$defs/patterns"},
-        "sdk": {"$ref": "#/$defs/patterns"},
-        "generated": {"$ref": "#/$defs/patterns"},
-        "test": {"$ref": "#/$defs/patterns"}
+        "rule": {
+          "const": "appsec-review/source-disposition/1"
+        },
+        "vendored": {
+          "$ref": "#/$defs/patterns"
+        },
+        "sdk": {
+          "$ref": "#/$defs/patterns"
+        },
+        "generated": {
+          "$ref": "#/$defs/patterns"
+        },
+        "test": {
+          "$ref": "#/$defs/patterns"
+        }
       }
     },
     "rules": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["families", "rank", "obligations", "neighborhood", "slice"],
+      "required": [
+        "families",
+        "rank",
+        "obligations",
+        "neighborhood",
+        "slice"
+      ],
       "properties": {
         "families": {
           "type": "object",
-          "additionalProperties": {"type": "string", "pattern": "^appsec-review/lead-family/[a-z_]+/[0-9]+$"}
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^appsec-review/lead-family/[a-z_]+/[0-9]+$"
+          }
         },
-        "rank": {"$ref": "#/$defs/rule"},
-        "obligations": {"$ref": "#/$defs/rule"},
-        "neighborhood": {"const": "appsec-review/package-neighborhood/3"},
-        "slice": {"const": "appsec-review/package-slice/2"}
+        "rank": {
+          "$ref": "#/$defs/rule"
+        },
+        "obligations": {
+          "$ref": "#/$defs/rule"
+        },
+        "neighborhood": {
+          "const": "appsec-review/package-neighborhood/3"
+        },
+        "slice": {
+          "const": "appsec-review/package-slice/2"
+        }
       }
     },
-    "inputs": {"type": "array", "items": {"$ref": "#/$defs/shard_identity"}},
-    "evidence_map_sha256": {"$ref": "#/$defs/sha"},
+    "inputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/shard_identity"
+      }
+    },
+    "evidence_map_sha256": {
+      "$ref": "#/$defs/sha"
+    },
     "packages": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["package_id", "kind", "lane", "lead_family", "partition_key", "unit_key", "lead_count",
-                     "sha256", "bytes", "unit_context_sha256"],
+        "required": [
+          "package_id",
+          "kind",
+          "lane",
+          "lead_family",
+          "partition_key",
+          "unit_key",
+          "lead_count",
+          "sha256",
+          "bytes",
+          "unit_context_sha256"
+        ],
         "properties": {
-          "package_id": {"type": "string", "pattern": "^(finding_lead|hunt)-[0-9a-f]{64}$"},
-          "kind": {"enum": ["finding_lead", "hunt"]},
-          "lane": {"enum": ["lead", "hunt"]},
-          "lead_family": {"type": ["string", "null"]},
-          "partition_key": {"type": "string", "minLength": 1},
-          "unit_key": {"type": ["string", "null"]},
-          "lead_count": {"$ref": "#/$defs/count"},
-          "sha256": {"$ref": "#/$defs/sha"},
-          "bytes": {"type": "integer", "minimum": 1},
+          "package_id": {
+            "type": "string",
+            "pattern": "^(finding_lead|hunt)-[0-9a-f]{64}$"
+          },
+          "kind": {
+            "enum": [
+              "finding_lead",
+              "hunt"
+            ]
+          },
+          "lane": {
+            "enum": [
+              "lead",
+              "hunt"
+            ]
+          },
+          "lead_family": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partition_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unit_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lead_count": {
+            "$ref": "#/$defs/count"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
           "unit_context_sha256": {
             "description": "The sha256 of the unit context document a hunt package references; null for a finding-lead package.",
-            "oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha"}]
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/sha"
+              }
+            ]
           }
         }
       }
@@ -118,21 +332,51 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["unit_key", "schema", "path", "sha256", "bytes", "counts"],
+        "required": [
+          "unit_key",
+          "schema",
+          "path",
+          "sha256",
+          "bytes",
+          "counts"
+        ],
         "properties": {
-          "unit_key": {"type": "string", "minLength": 1},
-          "schema": {"const": "appsec-review/package-unit-context/2"},
-          "path": {"type": "string", "pattern": "^unit-context/[0-9a-f]{64}\\.json$"},
-          "sha256": {"$ref": "#/$defs/sha"},
-          "bytes": {"type": "integer", "minimum": 1},
+          "unit_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "schema": {
+            "const": "appsec-review/package-unit-context/2"
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^unit-context/[0-9a-f]{64}\\.json$"
+          },
+          "sha256": {
+            "$ref": "#/$defs/sha"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
           "counts": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["context_entries", "source_ids", "entity_ids"],
+            "required": [
+              "context_entries",
+              "source_ids",
+              "entity_ids"
+            ],
             "properties": {
-              "context_entries": {"$ref": "#/$defs/count"},
-              "source_ids": {"$ref": "#/$defs/count"},
-              "entity_ids": {"$ref": "#/$defs/count"}
+              "context_entries": {
+                "$ref": "#/$defs/count"
+              },
+              "source_ids": {
+                "$ref": "#/$defs/count"
+              },
+              "entity_ids": {
+                "$ref": "#/$defs/count"
+              }
             }
           }
         }
@@ -143,51 +387,179 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["unit_key", "position", "unit_count", "score", "rule", "basis", "hunted", "lead_count",
-                     "package_ids"],
+        "required": [
+          "unit_key",
+          "position",
+          "unit_count",
+          "score",
+          "rule",
+          "basis",
+          "hunted",
+          "lead_count",
+          "package_ids"
+        ],
         "properties": {
-          "unit_key": {"type": "string", "minLength": 1},
-          "position": {"type": "integer", "minimum": 1},
-          "unit_count": {"type": "integer", "minimum": 1},
-          "score": {"type": "number"},
-          "rule": {"$ref": "#/$defs/rule"},
-          "basis": {"type": "array", "items": {"type": "object"}},
-          "hunted": {"type": "boolean"},
-          "source_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
-          "coverage_scope": {"enum": ["operation", "files"]},
-          "operation": {"type": ["object", "null"]},
-          "lead_count": {"$ref": "#/$defs/count"},
-          "package_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
-          "hunt_area": {"type": ["string", "null"], "description": "The hunting campaign plan area that hunts the unit (T-5030); null under the rank or when not hunted."},
-          "hunt_gap": {"type": ["string", "null"], "description": "Why an unhunted unit received no hunt package: below_hunt_cutoff (rank), not_reached:<area>, unassigned, not_in_plan or beyond_hunt_max_units:<area> (plan)."}
+          "unit_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "unit_count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "score": {
+            "type": "number"
+          },
+          "rule": {
+            "$ref": "#/$defs/rule"
+          },
+          "basis": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "hunted": {
+            "type": "boolean"
+          },
+          "source_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "coverage_scope": {
+            "enum": [
+              "operation",
+              "files"
+            ]
+          },
+          "operation": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "lead_count": {
+            "$ref": "#/$defs/count"
+          },
+          "package_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "hunt_area": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The hunting campaign plan area that hunts the unit (T-5030); null under the rank or when not hunted."
+          },
+          "hunt_gap": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why an unhunted unit received no hunt package: below_hunt_cutoff (rank), not_reached:<area>, unassigned, not_in_plan or beyond_hunt_max_units:<area> (plan)."
+          }
         }
       }
     },
     "behavior_model": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "additionalProperties": false,
-      "required": ["handoff", "artifacts"],
+      "required": [
+        "handoff",
+        "artifacts"
+      ],
       "properties": {
-        "handoff": {"type": "object", "required": ["path", "sha256"]},
-        "artifacts": {"type": "object", "required": ["dfd.json", "threat-model.json", "evidence.json"]}
+        "handoff": {
+          "type": "object",
+          "required": [
+            "path",
+            "sha256"
+          ]
+        },
+        "artifacts": {
+          "type": "object",
+          "required": [
+            "dfd.json",
+            "threat-model.json",
+            "evidence.json"
+          ]
+        }
       }
     },
-    "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}},
+    "gaps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gap"
+      }
+    },
     "cwe_reference": {
       "oneOf": [
-        {"type": "null"},
+        {
+          "type": "null"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["rule", "source", "snapshot_id", "manifest_sha256", "version", "gap", "accepted_count"],
+          "required": [
+            "rule",
+            "source",
+            "snapshot_id",
+            "manifest_sha256",
+            "version",
+            "gap",
+            "accepted_count"
+          ],
           "properties": {
-            "rule": {"$ref": "#/$defs/rule"},
-            "source": {"type": ["string", "null"]},
-            "snapshot_id": {"type": ["string", "null"]},
-            "manifest_sha256": {"type": ["string", "null"]},
-            "version": {"type": ["string", "null"]},
-            "gap": {"type": ["string", "null"]},
-            "accepted_count": {"$ref": "#/$defs/count"}
+            "rule": {
+              "$ref": "#/$defs/rule"
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "snapshot_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "manifest_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gap": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "accepted_count": {
+              "$ref": "#/$defs/count"
+            }
           }
         }
       ]
@@ -195,112 +567,307 @@
     "counts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["leads", "admitted", "kev_admitted", "non_lead_observations", "dispositions", "packages", "units",
-                   "neighborhood_bounds"],
+      "required": [
+        "leads",
+        "admitted",
+        "kev_admitted",
+        "non_lead_observations",
+        "dispositions",
+        "packages",
+        "units",
+        "neighborhood_bounds"
+      ],
       "properties": {
-        "leads": {"$ref": "#/$defs/family_severity_counts"},
-        "admitted": {"$ref": "#/$defs/family_severity_counts"},
-        "kev_admitted": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
-        "non_lead_observations": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "leads": {
+          "$ref": "#/$defs/family_severity_counts"
+        },
+        "admitted": {
+          "$ref": "#/$defs/family_severity_counts"
+        },
+        "kev_admitted": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/count"
+          }
+        },
+        "non_lead_observations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/count"
+          }
+        },
         "dispositions": {
           "description": "Accepted source files per disposition, and leads kept in scope (first_party) or excluded per reason (a disposition or stylistic).",
           "type": "object",
           "additionalProperties": false,
-          "required": ["rule", "files", "leads"],
+          "required": [
+            "rule",
+            "files",
+            "leads"
+          ],
           "properties": {
-            "rule": {"const": "appsec-review/source-disposition/1"},
-            "files": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
-            "leads": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}}
+            "rule": {
+              "const": "appsec-review/source-disposition/1"
+            },
+            "files": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "leads": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/count"
+              }
+            }
           }
         },
         "packages": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["finding_lead", "hunt"],
-          "properties": {"finding_lead": {"$ref": "#/$defs/count"}, "hunt": {"$ref": "#/$defs/count"}}
+          "required": [
+            "finding_lead",
+            "hunt"
+          ],
+          "properties": {
+            "finding_lead": {
+              "$ref": "#/$defs/count"
+            },
+            "hunt": {
+              "$ref": "#/$defs/count"
+            }
+          }
         },
         "units": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["total", "hunted", "below_cutoff"],
+          "required": [
+            "total",
+            "hunted",
+            "below_cutoff"
+          ],
           "properties": {
-            "total": {"$ref": "#/$defs/count"},
-            "hunted": {"$ref": "#/$defs/count"},
-            "below_cutoff": {"$ref": "#/$defs/count"}
+            "total": {
+              "$ref": "#/$defs/count"
+            },
+            "hunted": {
+              "$ref": "#/$defs/count"
+            },
+            "below_cutoff": {
+              "$ref": "#/$defs/count"
+            }
           }
         },
         "neighborhood_bounds": {
           "description": "Finding-lead neighborhoods per bound kind: bounded by the lead's correlated dataflow paths, or by call depth when no path correlates.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["call_depth", "dataflow_path"],
-          "properties": {"call_depth": {"$ref": "#/$defs/count"}, "dataflow_path": {"$ref": "#/$defs/count"}}
+          "required": [
+            "call_depth",
+            "dataflow_path"
+          ],
+          "properties": {
+            "call_depth": {
+              "$ref": "#/$defs/count"
+            },
+            "dataflow_path": {
+              "$ref": "#/$defs/count"
+            }
+          }
         }
       }
     },
     "audit": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["lane_a", "lane_b", "families_available"],
+      "required": [
+        "lane_a",
+        "lane_b",
+        "families_available"
+      ],
       "properties": {
         "lane_a": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "expected", "packaged", "by_family", "suppressed", "duplicates", "kev_admitted"],
+          "required": [
+            "status",
+            "expected",
+            "packaged",
+            "by_family",
+            "suppressed",
+            "duplicates",
+            "kev_admitted"
+          ],
           "properties": {
-            "status": {"const": "passed"},
-            "expected": {"$ref": "#/$defs/count"},
-            "packaged": {"$ref": "#/$defs/count"},
-            "by_family": {"$ref": "#/$defs/family_severity_counts"},
-            "suppressed": {"$ref": "#/$defs/count"},
-            "duplicates": {"$ref": "#/$defs/count"},
-            "kev_admitted": {"$ref": "#/$defs/count"}
+            "status": {
+              "const": "passed"
+            },
+            "expected": {
+              "$ref": "#/$defs/count"
+            },
+            "packaged": {
+              "$ref": "#/$defs/count"
+            },
+            "by_family": {
+              "$ref": "#/$defs/family_severity_counts"
+            },
+            "suppressed": {
+              "$ref": "#/$defs/count"
+            },
+            "duplicates": {
+              "$ref": "#/$defs/count"
+            },
+            "kev_admitted": {
+              "$ref": "#/$defs/count"
+            }
           }
         },
         "lane_b": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "listed_leads"],
-          "properties": {"status": {"const": "passed"}, "listed_leads": {"$ref": "#/$defs/count"}}
+          "required": [
+            "status",
+            "listed_leads"
+          ],
+          "properties": {
+            "status": {
+              "const": "passed"
+            },
+            "listed_leads": {
+              "$ref": "#/$defs/count"
+            }
+          }
         },
-        "families_available": {"type": "object", "additionalProperties": {"type": "boolean"}}
+        "families_available": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "eligible_sast_alerts": {
+      "description": "Optional summary of frozen eligible in-scope SAST alerts and out-of-scope exclusions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eligible_total",
+        "excluded_out_of_scope_total",
+        "admitted_total",
+        "clustered_duplicate_total"
+      ],
+      "properties": {
+        "eligible_total": {
+          "$ref": "#/$defs/count"
+        },
+        "excluded_out_of_scope_total": {
+          "$ref": "#/$defs/count"
+        },
+        "admitted_total": {
+          "$ref": "#/$defs/count"
+        },
+        "clustered_duplicate_total": {
+          "$ref": "#/$defs/count"
+        }
       }
     }
   },
   "$defs": {
-    "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "patterns": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}},
-    "count": {"type": "integer", "minimum": 0},
-    "rule": {"type": "string", "pattern": "^appsec-review/[a-z0-9-]+(/[a-z0-9_-]+)*/[0-9]+$"},
-    "severity": {"enum": ["critical", "high", "medium", "low", "info", "unknown"]},
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "patterns": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rule": {
+      "type": "string",
+      "pattern": "^appsec-review/[a-z0-9-]+(/[a-z0-9_-]+)*/[0-9]+$"
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info",
+        "unknown"
+      ]
+    },
     "family_severity_counts": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "propertyNames": {"$ref": "#/$defs/severity"},
-        "additionalProperties": {"$ref": "#/$defs/count"}
+        "propertyNames": {
+          "$ref": "#/$defs/severity"
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/count"
+        }
       }
     },
     "shard_identity": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "shard_id", "sha256"],
+      "required": [
+        "name",
+        "shard_id",
+        "sha256"
+      ],
       "properties": {
-        "name": {"type": "string", "minLength": 1},
-        "shard_id": {"type": "string", "minLength": 1},
-        "sha256": {"$ref": "#/$defs/sha"}
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shard_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha"
+        }
       }
     },
     "gap": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["gap_id", "producer", "scope", "state", "reason"],
+      "required": [
+        "gap_id",
+        "producer",
+        "scope",
+        "state",
+        "reason"
+      ],
       "properties": {
-        "gap_id": {"type": "string", "minLength": 1},
-        "producer": {"type": "string", "minLength": 1},
-        "scope": {"type": "string"},
-        "state": {"type": "string", "minLength": 1},
-        "reason": {"type": "string", "maxLength": 1000}
+        "gap_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "producer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000
+        }
       }
     }
   }

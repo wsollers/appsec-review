@@ -133,6 +133,7 @@ def unavailable_section(codes: Iterable[str]) -> dict[str, Any]:
                       "resolved_denominator": None, "admitted_denominator": None},
         "by_family": None,
         "by_scanner": None,
+        "sast_alert_summary": None,
         "review_incomplete": None,
         "accounting_complete": False,
         "integrity_gap_codes": gap_codes,
@@ -244,17 +245,30 @@ def _load_manifest(run_root: Path, review: Mapping[str, Any]) -> dict[str, Any]:
     _require(len({lead_id for lead_id, _, _ in admission}) == len(admission), code)
     packages_dir = PurePosixPath(manifest_ref["path"]).parent / "packages"
     lead_packages: dict[str, list[tuple[str, str, str]]] = {}
+    package_menus: list[dict[str, Any]] = []
     for entry in manifest["packages"]:
         if entry.get("kind") != "finding_lead" or entry.get("lane") != "lead":
             continue
         body = read_bound_json(run_root, {"path": (packages_dir / f"{entry['package_id']}.json").as_posix(),
                                           "sha256": entry["sha256"]})
+        package_menus.append({"package_id": entry["package_id"], "kind": "finding_lead",
+                              "lead_menu": list(body["lead_menu"])})
         lead_packages[entry["package_id"]] = [
             (str(lead["observation_id"]), str(lead.get("lead_family") or _UNLINKED),
              str(lead.get("scanner") or _UNLINKED)) for lead in body["lead_menu"]]
+    excluded_leads_doc: Mapping[str, Any] | None = None
+    excl_ref = document.get("excluded_leads")
+    if isinstance(excl_ref, Mapping) and isinstance(excl_ref.get("path"), str) and isinstance(excl_ref.get("sha256"), str):
+        try:
+            loaded_excl = read_bound_json(run_root, excl_ref)
+            if isinstance(loaded_excl, Mapping):
+                excluded_leads_doc = loaded_excl
+        except _READ_ERRORS:
+            excluded_leads_doc = None
     non_lead = manifest["counts"]["non_lead_observations"]
     non_lead_total = sum(int(value) for value in non_lead.values()) if isinstance(non_lead, Mapping) else int(non_lead)
-    return {"admission": admission, "lead_packages": lead_packages, "non_lead_observations": non_lead_total,
+    return {"admission": admission, "lead_packages": lead_packages, "package_menus": package_menus,
+            "excluded_leads_document": excluded_leads_doc, "non_lead_observations": non_lead_total,
             "index_manifest_sha256": manifest.get("manifest_sha256"),      # the accepted index set the leads came from
             "document": manifest,              # the verified manifest itself, for adapters; the section never reads it
             "sources": {"lead_packages": set_ref, "lead_package_manifest": manifest_ref}}
@@ -483,8 +497,34 @@ def _compute(review: Mapping[str, Any], manifest: Mapping[str, Any], lane: Mappi
         gaps.add("review_incomplete")
     reduced = sum(dispositions[name] for name in REDUCED_DISPOSITIONS)
     resolved = reduced + sum(dispositions[name] for name in SURVIVED_DISPOSITIONS)
+    from appsec_review.review.sast_accounting import build_sast_alert_accounting
+
     not_admitted = Counter(residual for _, status, residual in manifest["admission"] if status == "not_admitted")
     hunt_claims = sum(1 for claim in projection["claims"].values() if claim["lane"] == "hunt")
+    sast_accounting = build_sast_alert_accounting(
+        manifest=manifest.get("document") or {"admission": [
+            {"lead_id": lid, "status": st, "residual_coverage": res}
+            for lid, st, res in manifest["admission"]
+        ]},
+        lead_packages_doc={"packages": manifest.get("package_menus") or [
+            {"package_id": pid, "kind": "finding_lead",
+             "lead_menu": [{"observation_id": lid, "lead_family": fam, "scanner": scn}
+                           for lid, fam, scn in menu]}
+            for pid, menu in manifest["lead_packages"].items()
+        ]},
+        lane_doc=lane,
+        projection_doc=projection.get("document") or projection,
+        excluded_leads_doc=manifest.get("excluded_leads_document"),
+    )
+    sast_alert_summary = {
+        "eligible_total": sast_accounting["eligible_total"],
+        "excluded_out_of_scope_total": sast_accounting["excluded_out_of_scope_total"],
+        "complete_total": sast_accounting["complete_total"],
+        "incomplete_total": sast_accounting["incomplete_total"],
+        "unaccounted_total": sast_accounting["unaccounted_total"],
+        "all_eligible_complete": sast_accounting["all_eligible_complete"],
+        "by_disposition": sast_accounting["by_disposition"],
+    }
     return {
         "schema": TRIAGE_REDUCTION_SCHEMA,
         "available": True,
@@ -504,6 +544,7 @@ def _compute(review: Mapping[str, Any], manifest: Mapping[str, Any], lane: Mappi
                       "resolved_denominator": resolved, "admitted_denominator": len(admitted)},
         "by_family": dict(sorted(by_family.items())),
         "by_scanner": dict(sorted(by_scanner.items())),
+        "sast_alert_summary": sast_alert_summary,
         "review_incomplete": review["review_incomplete"],
         "accounting_complete": dispositions["unresolved"] == 0 and not review["review_incomplete"] and not gaps,
         "integrity_gap_codes": sorted(gaps),

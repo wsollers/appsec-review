@@ -1935,7 +1935,8 @@ class _Assembler:
                graph_shards: Iterable[str] = (), graph_scopes: Iterable[str] = (),
                neighborhood: Mapping[str, Any] | None = None,
                unit_context: UnitContext | None = None,
-               campaign: Mapping[str, Any] | None = None) -> tuple[str, bytes]:
+               campaign: Mapping[str, Any] | None = None,
+               scanner_blind: bool = False) -> tuple[str, bytes]:
         """Render one package body. With ``unit_context`` (hunt lane) the unit-wide material is referenced,
         not embedded: the body's ``context`` is empty, its ``scope`` omits ``source_ids`` and its
         ``retrieval.entity_ids`` exclude the identities the unit context document lists. The fingerprint
@@ -1965,6 +1966,8 @@ class _Assembler:
         if unit_context is not None:
             unit_entities = set(unit_context.document["entity_ids"])
             entities = [item for item in entities if item not in unit_entities]
+        if scanner_blind:
+            entities = [item for item in entities if not item.startswith("asr:tool_observation:")]
         shard_hashes = sorted({*(item[0].shard_sha256 for item in leads),
                                *(item.shard_sha256 for item in context if item.shard_sha256), *graph_shards,
                                *(item["publication"]["sha256"] for item in underlying),
@@ -2164,15 +2167,26 @@ class _Assembler:
                        None, body)
 
     # Lane B ---------------------------------------------------------------------------------------
-    def unit_context_document(self, unit: Any, context: list[ContextEntry]) -> UnitContext:
+    def unit_context_document(self, unit: Any, context: list[ContextEntry], *,
+                              scanner_blind: bool = False) -> UnitContext:
         """The unit-wide material of one hunted unit, published once and referenced by every partition.
 
         ``entity_ids`` are the identities every partition of the unit grants: the unit's source files,
         its context entries and the resolved underlying evidence of context-level control assessments.
         """
+        if scanner_blind:
+            context = [
+                item for item in context
+                if item.kind != "tool_observation" and not item.id.startswith("asr:tool_observation:")
+            ]
         assessments = [item.control_assessment for item in context if item.control_assessment is not None]
         underlying = [item for assessment in assessments for item in assessment["evidence"] if item["resolved"]]
         facets = self.unit_facets(unit.component_id, unit.source_ids, unit.paths)
+        entity_ids = sorted({*unit.source_ids, *(item.id for item in context),
+                             *(item["source_identity"] for item in underlying),
+                             *(identity for row in facets["tags"] for identity in row["entity_ids"])})
+        if scanner_blind:
+            entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
         # Pure content, with no run or manifest identity: the same accepted facts give the same document
         # and reference in any run. The hunt body that references it pins run_id and manifest_sha256.
         document = {
@@ -2181,35 +2195,56 @@ class _Assembler:
                       "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids)},
             "context": [item.record() for item in context],
             "facets": facets,
-            "entity_ids": sorted({*unit.source_ids, *(item.id for item in context),
-                                  *(item["source_identity"] for item in underlying),
-                                  *(identity for row in facets["tags"] for identity in row["entity_ids"])}),
+            "entity_ids": entity_ids,
         }
         validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
         return UnitContext(unit.key, document, canonical_json(document))
 
-    def hunts(self, ranked: RankedUnit, campaign: Mapping[str, Any] | None = None) -> list[Package]:
+    def hunts(self, ranked: RankedUnit, campaign: Mapping[str, Any] | None = None, *,
+              scanner_blind: bool = False) -> list[Package]:
         """The hunt partitions of one unit; ``campaign`` is the hunting campaign plan's area record for the unit
         (``hunting-campaign/1``, review/hunt_plan.py), carried by every partition as ``campaign_area``."""
         unit = ranked.unit
-        menu = [(lead, *self._locate(lead)[:2]) for lead in unit.leads]
-        menu.sort(key=lambda item: (SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id))
+        all_leads = [(lead, *self._locate(lead)[:2]) for lead in unit.leads]
+        all_leads.sort(key=lambda item: (SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id))
         # First-party scope gate (T-165): the menu and the package scope hold only first-party leads and files.
-        outside = sorted(lead.observation_id for lead, *_ in menu
+        outside = sorted(lead.observation_id for lead, *_ in all_leads
                          if self.scope.disposition_for(lead.path) != FIRST_PARTY)
         outside_sources = sorted(set(unit.source_ids) & self.outside_scope_ids)
         if outside or outside_sources:
             raise IntegrityError(f"hunt unit {unit.key} reaches outside the first-party scope: leads={outside[:5]} "
                                  f"sources={outside_sources[:5]}")
+        menu = [] if scanner_blind else all_leads
+        unit_base_context: Sequence[ContextEntry] = unit.context
+        if scanner_blind:
+            promoted_ids = {
+                row["identity"] for row in self.priority_routes
+                if row["payload"].get("routing_kind") == "promoted_lead"
+            }
+            unit_base_context = [
+                item for item in unit.context
+                if item.kind != "tool_observation"
+                and not item.id.startswith("asr:tool_observation:")
+                and item.role not in {"bounded_analysis", "corroboration", "duplicate_of"}
+                and item.id not in promoted_ids
+            ]
         bound = self.settings.max_context_entries
-        budget = bound - len({(item.role, item.id) for item in unit.context})
+        budget = bound - len({(item.role, item.id) for item in unit_base_context})
         graph_context, graph_omitted = ([], 0) if unit.operation else self.graph.unit_context(unit.paths, budget)
-        bounded_entries, bounded_gaps = self.bounded_analysis.for_leads(unit.leads)
-        context, omitted, unit_gaps = self._cap(
-            (*unit.context, *graph_context, *bounded_entries,
-             *self.scoped_tags(unit.component_id, unit.source_ids, unit.paths),
-             *self.scoped_controls(unit.component_id, unit.source_ids), *self.document_entries(unit.paths)),
-            unit.key, "lane_b_hunt")
+        bounded_entries, bounded_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(unit.leads)
+        raw_candidates: tuple[ContextEntry, ...] = (
+            *unit_base_context, *graph_context, *bounded_entries,
+            *self.scoped_tags(unit.component_id, unit.source_ids, unit.paths),
+            *self.scoped_controls(unit.component_id, unit.source_ids), *self.document_entries(unit.paths),
+        )
+        if scanner_blind:
+            raw_candidates = tuple(
+                item for item in raw_candidates
+                if item.kind != "tool_observation"
+                and not item.id.startswith("asr:tool_observation:")
+                and item.role not in {"bounded_analysis", "corroboration", "duplicate_of"}
+            )
+        context, omitted, unit_gaps = self._cap(raw_candidates, unit.key, "lane_b_hunt")
         unit_gaps.extend(self.document_gaps)
         if graph_omitted:
             omitted += graph_omitted
@@ -2219,29 +2254,38 @@ class _Assembler:
         families, graph_shards, graph_gaps = self.graph.families(unit.build_unit_id, unit.paths, unit.key)
         graph_scopes = self.graph.scopes(unit.build_unit_id, unit.paths)
         neighborhood = self.graph.unit_neighborhood(context, self.graph_settings.max_call_depth)
-        missing = [gap for gap in (*self.scope.gaps, *self.collection.gaps) if gap.state == "missing"]
+        missing = [
+            gap for gap in (*self.scope.gaps, *self.collection.gaps)
+            if gap.state == "missing" and not (scanner_blind and gap.scope.startswith("asr:tool_observation:"))
+        ]
         scope_record = {"component_id": unit.component_id, "trust_boundary_id": unit.trust_boundary_id,
                         "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids),
-                        "artifact_ids": sorted({identity for lead in unit.leads for identity, role in lead.related
-                                                if role == "artifact"})}
+                        "artifact_ids": [] if scanner_blind else sorted(
+                            {identity for lead in unit.leads for identity, role in lead.related
+                             if role == "artifact"})}
         if unit.operation is not None:
             scope_record["operation"] = dict(unit.operation)
         rank = ranked.rank_record()
         # The unit-wide material is published once (T-5000); every partition references it by hash, so
         # the byte cap below applies to the partition's own body and a menu of N leads yields
         # ceil(N / hunt_menu_partition_size) packages unless one partition's own leads exceed the cap.
-        unit_context = self.unit_context_document(unit, context)
+        unit_context = self.unit_context_document(unit, context, scanner_blind=scanner_blind)
         self.unit_contexts[unit.key] = unit_context
 
         def render(chunk: list, number: int, count: int) -> tuple[str, bytes, list[ScopeGap]]:
             key = f"{unit.key}#{number:05d}"
             following = f"{unit.key}#{number + 1:05d}" if number + 1 < count else None
-            _, chunk_bounded_gaps = self.bounded_analysis.for_leads([lead for lead, *_ in chunk])
+            _, chunk_bounded_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(
+                [lead for lead, *_ in chunk]
+            )
             base_gaps = [*unit_gaps, *chunk_bounded_gaps, *graph_gaps, *missing]
+            if scanner_blind:
+                base_gaps = [gap for gap in base_gaps if not gap.scope.startswith("asr:tool_observation:")]
             part_scope = {
                 **scope_record, "partition_key": key,
-                "artifact_ids": sorted({identity for lead, *_ in chunk for identity, role in lead.related
-                                        if role == "artifact"}),
+                "artifact_ids": [] if scanner_blind else sorted(
+                    {identity for lead, *_ in chunk for identity, role in lead.related if role == "artifact"}
+                ),
             }
             part_truncation = {"omitted_leads": 0, "omitted_context": omitted, "next_partition": following}
             package_id, body = self._build(
@@ -2249,7 +2293,8 @@ class _Assembler:
                 partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
                 gaps=base_gaps, truncation=part_truncation,
                 graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
-                neighborhood=neighborhood, unit_context=unit_context, campaign=campaign)
+                neighborhood=neighborhood, unit_context=unit_context, campaign=campaign,
+                scanner_blind=scanner_blind)
             if len(chunk) > 1 or len(body) <= self.settings.max_package_bytes:
                 return package_id, body, []
             part_nb = copy.deepcopy(dict(neighborhood)) if neighborhood is not None else None
@@ -2278,7 +2323,8 @@ class _Assembler:
                     partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
                     gaps=[*base_gaps, *trim_extra], truncation=part_truncation,
                     graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
-                    neighborhood=part_nb, unit_context=unit_context, campaign=part_campaign)
+                    neighborhood=part_nb, unit_context=unit_context, campaign=part_campaign,
+                    scanner_blind=scanner_blind)
             else:
                 return package_id, body, trim_extra
             return package_id, body, []
@@ -2293,9 +2339,12 @@ class _Assembler:
             middle = len(chunk) // 2
             return split(chunk[:middle]) + split(chunk[middle:])
 
-        size = self.settings.hunt_menu_partition_size
-        chunks = [chunk for offset in range(0, max(1, len(menu)), size)
-                  for chunk in split(menu[offset:offset + size])]
+        if scanner_blind:
+            chunks: list[list] = [[]]
+        else:
+            size = self.settings.hunt_menu_partition_size
+            chunks = [chunk for offset in range(0, max(1, len(menu)), size)
+                      for chunk in split(menu[offset:offset + size])]
         self.extra_gaps.extend((*unit_gaps, *bounded_gaps))
         packages = []
         for number, chunk in enumerate(chunks):
@@ -2350,8 +2399,21 @@ def audit_membership(collection: LeadCollection, packages: Iterable[Package],
                                 if lead.kev_listed is True and lead.effective_severity not in admitted)}
 
 
-def audit_hunts(hunted: Iterable[RankedUnit], packages: Iterable[Package]) -> dict[str, Any]:
+def audit_hunts(hunted: Iterable[RankedUnit], packages: Iterable[Package], *,
+                scanner_blind: bool = False) -> dict[str, Any]:
     """Every lead of a hunted unit appears in exactly one of its menu partitions; none is invented."""
+    if scanner_blind:
+        by_unit: dict[str, list[Package]] = defaultdict(list)
+        for package in packages:
+            if package.kind == "hunt":
+                by_unit[str(package.unit_key)].append(package)
+        for item in hunted:
+            found_pkgs = by_unit.pop(item.unit.key, [])
+            if len(found_pkgs) != 1 or found_pkgs[0].lead_ids:
+                raise IntegrityError(f"scanner-blind lane B hunt membership failed for {item.unit.key}")
+        if by_unit:
+            raise IntegrityError(f"hunt packages exist for units that were not selected: {sorted(by_unit)[:5]}")
+        return {"status": "passed", "listed_leads": 0}
     menus: dict[str, Counter[str]] = defaultdict(Counter)
     for package in packages:
         if package.kind == "hunt":
@@ -2498,7 +2560,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                       cwe_reference: CweReference | None = None,
                       graph_settings: GraphSettings | None = None, slice_sources: Any = None,
                       behavior_core: Any = None, hunt_selection: Any = None,
-                      document_navigation: bool = False) -> Assembly:
+                      document_navigation: bool = False,
+                      scanner_blind: bool = False) -> Assembly:
     """Assemble both lanes and the package manifest; raises on any membership or integrity failure.
 
     ``cwe_reference`` is the run-pinned MITRE CWE catalog (``review.references``); without it,
@@ -2529,6 +2592,13 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     groups = cluster_leads(admitted, assembler.graph.enclosing_functions, settings.lead_cluster_lines,
                            site=assembler.graph.lead_site)
     packages = [assembler.finding_leads(group) for group in groups]
+    clustered_siblings: dict[str, tuple[str, str]] = {}
+    for cluster, pkg in zip(groups, packages, strict=True):
+        if len(cluster) > 1:
+            canonical_lead_id = cluster[0].observation_id
+            for member in cluster:
+                if member.observation_id != canonical_lead_id:
+                    clustered_siblings[member.observation_id] = (pkg.package_id, canonical_lead_id)
     lane_a = audit_membership(collection, packages, settings.admit_severities, settings.admit_kev,
                              settings.exploration_enabled, settings.exploration_reserve,
                              admission_basis=settings.admission_basis)
@@ -2543,8 +2613,11 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         hunt_gaps = {gap.scope: CUTOFF_REASON for gap in cutoff_gaps}
     for item in hunted:
         packages.extend(assembler.hunts(
-            item, hunt_selection.campaign(item.unit, hunt_areas[item.unit.key]) if hunt_selection is not None else None))
-    lane_b = audit_hunts(hunted, packages)
+            item,
+            hunt_selection.campaign(item.unit, hunt_areas[item.unit.key]) if hunt_selection is not None else None,
+            scanner_blind=scanner_blind,
+        ))
+    lane_b = audit_hunts(hunted, packages, scanner_blind=scanner_blind)
     delivered_priority = {entry["id"] for package in packages for entry in package.resolved()["context"]}
     for row in assembler.priority_routes:
         if row["identity"] not in delivered_priority:
@@ -2578,10 +2651,11 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     kev_admitted = {family: sum(1 for lead in admitted if lead.family == family
                                 and lead.kev_listed is True
                                 and lead.reported_severity not in settings.admit_severities) for family in FAMILIES}
+    settings_record = {**settings.record(), "scanner_blind": True} if scanner_blind else settings.record()
     document: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "package_schema": PACKAGE_SCHEMA,
         "run_id": scope.run_id, "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,
-        "settings": settings.record(), "graph_settings": asdict(graph_settings),
+        "settings": settings_record, "graph_settings": asdict(graph_settings),
         "admission": sorted([
             *({"lead_id": lead.observation_id, "effective_severity": lead.effective_severity,
                "reported_severity": lead.reported_severity, "assessed_severity": lead.assessed_value,
@@ -2590,7 +2664,10 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                "residual_coverage": "review_pending" if lead.observation_id in admitted_ids
                else "exploration_reserve_cutoff" if admission_reasons(lead, settings)
                else "unassessed_unknown" if lead.effective_severity == "unknown"
-               else "outside_admission_policy"} for lead in collection.leads),
+               else "outside_admission_policy",
+               **({"package_id": clustered_siblings[lead.observation_id][0],
+                   "canonical_lead_id": clustered_siblings[lead.observation_id][1]}
+                  if lead.observation_id in clustered_siblings else {})} for lead in collection.leads),
             # Leads outside the review scope (T-165 dispositions, T-167 stylistic classes): not admitted
             # by scope, with the reason; the observation remains scanner coverage, never a gap.
             *({"lead_id": item.lead.observation_id, "effective_severity": item.lead.effective_severity,

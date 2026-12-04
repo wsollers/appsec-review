@@ -23,7 +23,7 @@ SCHEMA = "appsec-review/inference-review-excluded-leads/1"
 
 def _lead_row(lead: Lead, entry: Mapping[str, Any], hunted: bool, basis: str) -> dict[str, Any]:
     assessed = lead.assessed_severity
-    return {
+    row: dict[str, Any] = {
         "lead_id": lead.observation_id, "lead_family": lead.family, "scanner": lead.scanner, "rule_id": lead.rule_id,
         "path": lead.path, "start_line": lead.start_line, "location_exact": lead.location_exact,
         "reported_severity": lead.reported_severity, "effective_severity": lead.effective_severity,
@@ -35,6 +35,9 @@ def _lead_row(lead: Lead, entry: Mapping[str, Any], hunted: bool, basis: str) ->
         "exclusion": entry.get("exclusion"), "exclusion_detail": entry.get("exclusion_detail"),
         "hunted": hunted,
     }
+    if entry.get("canonical_lead_id") is not None:
+        row["canonical_lead_id"] = entry["canonical_lead_id"]
+    return row
 
 
 def excluded_leads_document(collection: LeadCollection, assembly: Assembly, *, run_id: str, manifest_sha256: str,
