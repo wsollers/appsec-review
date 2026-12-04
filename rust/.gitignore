@@ -1,0 +1,22 @@
+# Belt-and-suspenders local Rust ignores: binaries and downloaded crate packages never enter Git.
+/target/
+/**/target/
+/bin/
+vendor/
+downloads/
+**/.cargo/registry/
+**/.cargo/git/
+**/.cargo/bin/
+*.o
+*.obj
+*.a
+*.lib
+*.crate
+*.rlib
+*.rmeta
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.dwo

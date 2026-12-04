@@ -1,0 +1,21 @@
+[package]
+name = "appsec-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "appsec-kernel"
+path = "src/main.rs"
+
+[dependencies]
+clangd-normalize = { path = "../clangd-normalize" }
+evidence-index = { path = "../evidence-index" }
+graph-storage = { path = "../graph-storage" }
+index-build = { path = "../index-build" }
+jsonl-row-index = { path = "../jsonl-row-index" }
+kernel-protocol.workspace = true
+treesitter-normalize = { path = "../treesitter-normalize" }
+verify-shards = { path = "../verify-shards" }

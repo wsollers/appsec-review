@@ -30,11 +30,42 @@
 # licensed inputs (MSVC headers/libs) are mounted, never committed
 /msvc/
 /xwin-cache/
-# python
+# python (bytecode, virtualenvs, wheel/sdist outputs, tool caches, extension objects)
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+*.so
 .venv/
+venv/
 *.egg-info/
+*.egg
+*.whl
+.eggs/
+dist/
+wheels/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# rust heavy-IO kernels & local build spot (compiled binaries and downloaded crates never enter git)
+/build/
+/rust/target/
+/rust/**/target/
+/rust/bin/
+/rust/vendor/
+/rust/downloads/
+/rust/.cargo/registry/
+/rust/.cargo/git/
+/rust/.cargo/bin/
+.cargo/registry/
+.cargo/git/
+*.crate
+*.rlib
+*.rmeta
+/rust/**/*.pdb
+/rust/**/*.dwo
 # Build-generated source provenance; copied into run-owned immutable release records.
 /implementation-release.json
 # Pytest owns this disposable tree. Focused or concurrent sessions use named
