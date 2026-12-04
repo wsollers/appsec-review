@@ -13,8 +13,10 @@ import codecs
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 from typing import Any
 
 from appsec_review.jobs.engineering_contracts import PROFILE_DATA_HANDOFF_SCHEMA
@@ -68,15 +70,22 @@ class ProfileBounds:
         return cls(**{field: int(value[field]) for field in asdict(cls()) if field in value})
 
 
-def _safe_file(run_root: Path, identity: Mapping[str, Any], label: str) -> Path:
+def _verified_run_path(run_root: Path, identity: Mapping[str, Any], label: str) -> tuple[Path, str]:
     candidate = run_root / str(identity.get("path", ""))
     if candidate.is_symlink():
         raise ProfileIntegrityError(f"{label} is unavailable, a symlink, or outside the run")
     path = candidate.resolve()
-    if run_root.resolve() not in path.parents or not path.is_file():
+    if run_root.resolve() not in path.parents or path.is_symlink() or not path.is_file():
         raise ProfileIntegrityError(f"{label} is unavailable, a symlink, or outside the run")
     expected = identity.get("sha256")
-    if not isinstance(expected, str) or not _SHA256.fullmatch(expected) or file_sha256(path) != expected:
+    if not isinstance(expected, str) or not _SHA256.fullmatch(expected):
+        raise ProfileIntegrityError(f"{label} identity changed")
+    return path, expected
+
+
+def _safe_file(run_root: Path, identity: Mapping[str, Any], label: str) -> Path:
+    path, expected = _verified_run_path(run_root, identity, label)
+    if file_sha256(path) != expected:
         raise ProfileIntegrityError(f"{label} identity changed")
     return path
 
@@ -203,17 +212,36 @@ def ingest_profile_artifacts(run_root: Path, receipts: Sequence[Mapping[str, Any
                 gaps.append(f"ambiguous_profile_identity: duplicate accepted artifact {label}")
                 continue
             seen.add(identity)
-            path = _safe_file(run_root, candidate, f"profile artifact {label}")
-            if path.stat().st_size > bounds.max_artifact_bytes:
+            file_label = f"profile artifact {label}"
+            path, expected_sha = _verified_run_path(run_root, candidate, file_label)
+            try:
+                st_before = path.lstat()
+            except OSError as exc:
+                raise ProfileIntegrityError(
+                    f"{file_label} is unavailable, a symlink, or outside the run"
+                ) from exc
+            if not stat.S_ISREG(st_before.st_mode):
+                raise ProfileIntegrityError(f"{file_label} is unavailable, a symlink, or outside the run")
+            if st_before.st_size > bounds.max_artifact_bytes:
                 gaps.append(f"artifact_byte_bound: {label} exceeds {bounds.max_artifact_bytes} bytes")
                 continue
             with path.open("rb") as stream:
+                st_open = os.fstat(stream.fileno())
+                if (
+                    not stat.S_ISREG(st_open.st_mode)
+                    or st_open.st_ino != st_before.st_ino
+                    or st_open.st_dev != st_before.st_dev
+                ):
+                    raise ProfileIntegrityError(f"{file_label} is unavailable, a symlink, or outside the run")
+                if st_open.st_size > bounds.max_artifact_bytes:
+                    gaps.append(f"artifact_byte_bound: {label} exceeds {bounds.max_artifact_bytes} bytes")
+                    continue
                 data = stream.read(bounds.max_artifact_bytes + 1)
             if len(data) > bounds.max_artifact_bytes:
                 gaps.append(f"artifact_byte_bound: {label} exceeds {bounds.max_artifact_bytes} bytes")
                 continue
-            if hashlib.sha256(data).hexdigest() != candidate.get("sha256"):
-                raise ProfileIntegrityError(f"profile artifact {label} identity changed")
+            if hashlib.sha256(data).hexdigest() != expected_sha:
+                raise ProfileIntegrityError(f"{file_label} identity changed")
             format_name, format_gap = detect_profile_format(
                 label, data, str(candidate.get("profile_format", "")) or None)
             if format_gap:

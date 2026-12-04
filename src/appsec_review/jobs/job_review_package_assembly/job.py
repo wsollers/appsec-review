@@ -89,17 +89,23 @@ def build_job() -> Job:
         )
         manifest = verify_review_packages(core, directory, bounds=bounds)
         gaps = manifest["coverage_gaps"]
+        manifest_path = directory / "manifest.json"
+        manifest_rel = manifest_path.relative_to(run_root).as_posix()
         artifacts = [{"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path),
                       "size_bytes": path.stat().st_size}
                      for path in sorted(directory.glob("*.json"))]
+        manifest_entry = next((item for item in artifacts if item["path"] == manifest_rel), None)
+        package_manifest_sha = (
+            manifest_entry["sha256"] if manifest_entry is not None else file_sha256(manifest_path)
+        )
         unit.job.events.write("REVIEW_PACKAGES_PUBLISHED", package_count=len(manifest["packages"]),
                               coverage_gap_count=len(gaps), manifest_sha256=accepted_sha,
-                              package_manifest_sha256=file_sha256(directory / "manifest.json"),
+                              package_manifest_sha256=package_manifest_sha,
                               counts=manifest["counts"], unit_id=unit.unit_id)
         return {"schema": SCHEMA, "accepted_manifest_sha256": accepted_sha,
                 "package_directory": directory.relative_to(run_root).as_posix(),
                 "content_sha256": manifest["content_sha256"],
-                "manifest_sha256": file_sha256(directory / "manifest.json"),
+                "manifest_sha256": package_manifest_sha,
                 "artifacts": artifacts,
                 "counts": manifest["counts"], "package_count": len(manifest["packages"]),
                 "coverage_gap_count": len(gaps),

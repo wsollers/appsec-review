@@ -2585,10 +2585,14 @@ def build_job(*, executor_factory=None) -> Job:
             for path in _source_files(source):
                 relative_file = path.relative_to(source).as_posix()
                 original = target_source / Path(*PurePosixPath(relative_file).parts)
-                if not original.is_file() or original.is_symlink() or file_sha256(original) != file_sha256(path):
+                if not original.is_file() or original.is_symlink():
+                    raise ValueError("accepted native source mapping changed")
+                original_digest = file_sha256(original)
+                staged_digest = file_sha256(path)
+                if staged_digest != original_digest:
                     raise ValueError("accepted native source mapping changed")
                 files.append({"target_path": project_prefix(str(action["root"])) + relative_file,
-                              "scratch_path": f"source/{relative_file}", "sha256": file_sha256(path)})
+                              "scratch_path": f"source/{relative_file}", "sha256": staged_digest})
             build_files = [{"scratch_path": path.relative_to(case_root).as_posix(), "sha256": file_sha256(path)}
                            for path in _source_files(build)]
             context = {"source_dir": str(action["root"]), "build_dir": build_relative.as_posix()}
@@ -2684,9 +2688,14 @@ def build_job(*, executor_factory=None) -> Job:
                     continue
                 if bookkeeping_reason(path.relative_to(root).as_posix()) is not None:
                     continue
-                magic = path.read_bytes()[:4]
-                kind = "object" if path.suffix == ".o" else "library" if path.suffix in {".a", ".so"} else (
-                    "executable" if magic == b"\x7fELF" else None)
+                if path.suffix == ".o":
+                    kind: str | None = "object"
+                elif path.suffix in {".a", ".so"}:
+                    kind = "library"
+                else:
+                    with path.open("rb") as handle:
+                        magic = handle.read(4)
+                    kind = "executable" if magic == b"\x7fELF" else None
                 if kind:
                     outputs.append({"path": path.relative_to(root).as_posix(), "kind": kind,
                                     "sha256": file_sha256(path), "size_bytes": path.stat().st_size})

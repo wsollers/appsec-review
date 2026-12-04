@@ -136,7 +136,8 @@ def _copy_source(unit: UnitContext, dispatch: Mapping[str, Any], workspace: Path
 def _kind(path: Path) -> str | None:
     suffix, name = path.suffix.lower(), path.name.lower()
     try:
-        magic = path.read_bytes()[:4]
+        with path.open("rb") as handle:
+            magic = handle.read(4)
     except OSError:
         return None
     if magic == _WASM_MAGIC:
@@ -163,9 +164,12 @@ def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: 
                 continue
         except OSError:
             continue
-        relative, digest = path.relative_to(workspace).as_posix(), file_sha256(path)
+        relative = path.relative_to(workspace).as_posix()
         kind = _kind(path)
-        if kind is None or before.get(relative) == digest:
+        if kind is None:
+            continue
+        digest = file_sha256(path)
+        if before.get(relative) == digest:
             continue
         artifacts.append({"path": path.relative_to(run_root).as_posix(), "workspace_path": relative,
                           "sha256": digest, "size_bytes": path.stat().st_size, "kind": require_artifact_kind(kind),
