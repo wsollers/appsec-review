@@ -9,6 +9,7 @@ target bytes the CodeQL plan names. Nothing runs an analyzer or scans a target t
 """
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict
 import hashlib
@@ -421,11 +422,27 @@ def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
     native_scopes = [scope for scope in scopes if _native_scope(scope)]
     if not native_scopes:
         return assigned
-    files = {
-        str(scope["scope_id"]): {str(item["path"]) for item in (scope.get("files") or ())}
-        for scope in native_scopes
-    }
-    empty_file_scopes = [scope for scope in native_scopes if not files[str(scope["scope_id"])]]
+    scopes_by_file: dict[str, list[str]] = defaultdict(list)
+    native_meta: list[tuple[str, str, str]] = []
+    wildcard_empty_scopes: list[tuple[str, str]] = []
+    empty_scopes_by_rkey: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    has_empty_file_scopes = False
+    for scope in native_scopes:
+        scope_id = str(scope["scope_id"])
+        bu_id = str(scope.get("build_unit_id") or "")
+        rkey = project_root_key(scope.get("root"))
+        native_meta.append((scope_id, bu_id, rkey))
+        scope_paths = {str(item["path"]) for item in (scope.get("files") or ())}
+        if scope_paths:
+            for fpath in scope_paths:
+                scopes_by_file[fpath].append(scope_id)
+        else:
+            has_empty_file_scopes = True
+            if not rkey:
+                wildcard_empty_scopes.append((scope_id, bu_id))
+            else:
+                empty_scopes_by_rkey[rkey].append((scope_id, bu_id))
+
     for shard in sorted(shards, key=shard_key):
         producer = secondary_producer(shard)
         if producer is None:
@@ -438,42 +455,55 @@ def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
         with open_shard(run_root, shard) as database:
             paths = {str(row[0]) for row in database.execute("SELECT DISTINCT path FROM locations")}
         if paths:
-            overlap = sorted(
-                ((-len(paths & members), scope_id) for scope_id, members in files.items() if paths & members)
-            )
-            if overlap:
-                assigned[overlap[0][1]][producer.value].append(dict(shard))
-            elif empty_file_scopes:
+            overlap_counts: Counter[str] = Counter()
+            for p in paths:
+                for scope_id in scopes_by_file.get(p, ()):
+                    overlap_counts[scope_id] += 1
+            if overlap_counts:
+                winner = min((-count, scope_id) for scope_id, count in overlap_counts.items())[1]
+                assigned[winner][producer.value].append(dict(shard))
+            elif has_empty_file_scopes:
                 fallback: list[tuple[int, int, int, str]] = []
-                for scope in empty_file_scopes:
-                    scope_id = str(scope["scope_id"])
-                    rkey = project_root_key(scope.get("root"))
-                    hits = len(paths) if not rkey else sum(
-                        1 for p in paths if p == rkey or p.startswith(f"{rkey}/")
-                    )
-                    if hits > 0:
-                        bu_prio = 0 if _shard_build_unit_match(shard, str(scope.get("build_unit_id") or "")) else 1
-                        fallback.append((bu_prio, -hits, -len(rkey), scope_id))
+                n_paths = len(paths)
+                for scope_id, bu_id in wildcard_empty_scopes:
+                    bu_prio = 0 if _shard_build_unit_match(shard, bu_id) else 1
+                    fallback.append((bu_prio, -n_paths, 0, scope_id))
+                if empty_scopes_by_rkey:
+                    rkey_hits: Counter[str] = Counter()
+                    for p in paths:
+                        if not p:
+                            continue
+                        if p in empty_scopes_by_rkey:
+                            rkey_hits[p] += 1
+                        slash = p.find("/")
+                        while slash != -1:
+                            if slash > 0:
+                                prefix = p[:slash]
+                                if prefix in empty_scopes_by_rkey:
+                                    rkey_hits[prefix] += 1
+                            slash = p.find("/", slash + 1)
+                    for rkey, hits in rkey_hits.items():
+                        neg_hits = -hits
+                        neg_rlen = -len(rkey)
+                        for scope_id, bu_id in empty_scopes_by_rkey[rkey]:
+                            bu_prio = 0 if _shard_build_unit_match(shard, bu_id) else 1
+                            fallback.append((bu_prio, neg_hits, neg_rlen, scope_id))
                 if fallback:
-                    fallback.sort()
-                    assigned[fallback[0][3]][producer.value].append(dict(shard))
+                    assigned[min(fallback)[3]][producer.value].append(dict(shard))
         else:
             seeded = pmeta.get("seeded") if isinstance(pmeta.get("seeded"), Mapping) else {}
             explicit_scope = str(pmeta.get("scope_id") or seeded.get("scope_id") or "")
+            shard_rkey = project_root_key(pmeta.get("project_root")) if "project_root" in pmeta else None
             candidates: list[tuple[int, int, str]] = []
-            for scope in native_scopes:
-                scope_id = str(scope["scope_id"])
-                bu_id = str(scope.get("build_unit_id") or "")
-                rkey = project_root_key(scope.get("root"))
+            for scope_id, bu_id, rkey in native_meta:
                 if explicit_scope and explicit_scope == scope_id:
                     candidates.append((0, -len(rkey), scope_id))
                 elif bu_id and _shard_build_unit_match(shard, bu_id):
                     candidates.append((1, -len(rkey), scope_id))
-                elif "project_root" in pmeta and project_root_key(pmeta.get("project_root")) == rkey:
+                elif shard_rkey is not None and shard_rkey == rkey:
                     candidates.append((2, -len(rkey), scope_id))
             if candidates:
-                candidates.sort()
-                assigned[candidates[0][2]][producer.value].append(dict(shard))
+                assigned[min(candidates)[2]][producer.value].append(dict(shard))
     return assigned
 
 

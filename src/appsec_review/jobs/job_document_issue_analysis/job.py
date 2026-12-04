@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, fields
 import hashlib
+import heapq
 import inspect
 import json
 from pathlib import Path
@@ -123,9 +124,11 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
         if explicit_issue_cap
         else min(typed.max_source_files, effective_issue_records)
     )
-    ordered = sorted(rows, key=lambda row: (row[0], row[1]))
-    if len(ordered) > bound:
-        derived.gap(f"document navigation projection truncated: {len(ordered) - bound} records beyond {bound}")
+    if len(rows) > bound:
+        derived.gap(f"document navigation projection truncated: {len(rows) - bound} records beyond {bound}")
+        ordered = heapq.nsmallest(bound, rows, key=lambda row: (row[0], row[1])) if bound > 0 else []
+    else:
+        ordered = sorted(rows, key=lambda row: (row[0], row[1]))
     resolved: dict[str, Mapping[str, Any]] = {}
     shard_hashes = {(name, item.get("shard_id", "default")): item["sha256"]
                     for name, items in core.indexes.items() for item in items}
@@ -142,7 +145,7 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
                                   "location": row.get("location")}
         return resolved[identity]
 
-    for kind, key, item in ordered[:bound]:
+    for kind, key, item in ordered:
         gaps = [UNADJUDICATED_GAP]
         if kind == "drift":
             ids = [value for value in (item["handler_source_id"], item["spec_source_id"]) if value]

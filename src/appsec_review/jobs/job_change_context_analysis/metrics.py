@@ -8,6 +8,7 @@ never zero.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone, tzinfo
@@ -184,8 +185,21 @@ def deployment_facts(changes: list[Mapping[str, Any]], landed: Mapping[str, int]
     if deployments is None:
         return {str(change["change_id"]): {"status": "unavailable"} for change in changes}, []
     position = {commit: index for index, commit in enumerate(walked)}
-    events = [event for event in deployments["events"] if event["commit"] in position]
-    unmatched = len(deployments["events"]) - len(events)
+    raw_events = deployments["events"]
+    frontier: list[Mapping[str, Any]] = []
+    neg_positions: list[int] = []
+    matched = 0
+    min_pos: int | None = None
+    for event in raw_events:
+        pos = position.get(event["commit"])
+        if pos is None:
+            continue
+        matched += 1
+        if min_pos is None or pos < min_pos:
+            min_pos = pos
+            frontier.append(event)
+            neg_positions.append(-pos)
+    unmatched = len(raw_events) - matched
     gaps = ["deployment_commit_not_in_history"] if unmatched else []
     start, end = deployments["coverage"]["start"], deployments["coverage"]["end"]
     result: dict[str, dict[str, Any]] = {}
@@ -195,7 +209,8 @@ def deployment_facts(changes: list[Mapping[str, Any]], landed: Mapping[str, int]
         if when < start:
             result[change_id] = {"status": "outside_coverage"}
             continue
-        shipping = next((event for event in events if position[event["commit"]] <= int(change["position"])), None)
+        idx = bisect_left(neg_positions, -int(change["position"]))
+        shipping = frontier[idx] if idx < len(frontier) else None
         if shipping is None:
             result[change_id] = {"status": "not_deployed_in_coverage" if when <= end else "outside_coverage"}
             continue

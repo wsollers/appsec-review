@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from appsec_review.interchange import bounded_gap_messages
 
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, replace
@@ -1850,13 +1851,22 @@ def build_job() -> Job:
                 "normalized_observations": item.get("observation_count", 0),
                 "gaps": scope_gaps})
         gaps = list(dict.fromkeys([*plan_value.gaps, *normalized["gaps"]]))
+        scopes_by_key: dict[tuple[Any, Any], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
+        for idx, item in enumerate(scopes):
+            scopes_by_key[(item["language"], item["build_unit_id"])].append((idx, item))
         processing_decisions = []
         for raw in plan_value.decisions:
             decision = decision_from_mapping(raw)
             if decision.action is ApplicabilityAction.RUN:
-                matching = [item for item in scopes if item["language"] == decision.language and
-                            ((decision.project_id.startswith("source:") and item["build_unit_id"] is None) or
-                             item["build_unit_id"] == decision.project_id)]
+                exact = scopes_by_key.get((decision.language, decision.project_id), ())
+                if decision.project_id.startswith("source:"):
+                    unscoped = scopes_by_key.get((decision.language, None), ())
+                    if exact and unscoped:
+                        matching = [item for _, item in sorted([*exact, *unscoped], key=lambda pair: pair[0])]
+                    else:
+                        matching = [item for _, item in (exact or unscoped)]
+                else:
+                    matching = [item for _, item in exact]
                 matching_exports = [
                     export_by_scope[item["scope_id"]]
                     for item in matching if item["scope_id"] in export_by_scope
