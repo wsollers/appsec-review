@@ -964,3 +964,369 @@ def test_cmake_find_threads_in_sibling_subdirectory_does_not_leak_to_peer(tmp_pa
     assert "required_external_interface_unresolved:Threads::Threads" in refinement_unit(
         graph, refinement, _ids(graph)["."]
     )["blockers"]
+
+
+class _CountingEdge(dict):
+    def __init__(self, mapping, log):
+        super().__init__(mapping)
+        self._log = log
+
+    def __getitem__(self, key):
+        if key in ("producer_build_unit_id", "consumer_build_unit_id", "kind", "requirement"):
+            self._log.append((super().__getitem__("producer_build_unit_id"), super().__getitem__("consumer_build_unit_id")))
+        return super().__getitem__(key)
+
+    def __deepcopy__(self, memo):
+        return _CountingEdge({copy.deepcopy(k, memo): copy.deepcopy(v, memo) for k, v in self.items()}, self._log)
+
+
+class _IdCountingNode(dict):
+    def __init__(self, mapping, counter):
+        super().__init__(mapping)
+        self._counter = counter
+
+    def __getitem__(self, key):
+        if key == "build_unit_id":
+            self._counter[0] += 1
+        return super().__getitem__(key)
+
+    def __deepcopy__(self, memo):
+        return _IdCountingNode(
+            {copy.deepcopy(k, memo): copy.deepcopy(v, memo) for k, v in self.items()},
+            self._counter,
+        )
+
+
+def _complex_readiness_fixture(tmp_path: Path, *, unrelated_pairs: int = 8):
+    files: dict[str, str] = {
+        # Chain: c0 (static lib) -> c1 (static lib) -> c2 (order-only executable)
+        "chain_0/CMakeLists.txt": "project(c0)\nadd_library(c0_lib STATIC c0.c)\n",
+        "chain_0/c0.c": "int c0(void) { return 1; }\n",
+        "chain_1/CMakeLists.txt": (
+            "project(c1)\nadd_library(c1_lib STATIC c1.c)\ntarget_link_libraries(c1_lib PRIVATE c0_lib)\n"
+        ),
+        "chain_1/c1.c": "int c1(void) { return 2; }\n",
+        "chain_2/CMakeLists.txt": (
+            "project(c2)\nadd_executable(c2_app c2.c)\nadd_dependencies(c2_app c1_lib)\n"
+        ),
+        "chain_2/c2.c": "int main(void) { return 0; }\n",
+        # Fan-out: hub -> fo_prod (product), hub -> fo_ord (order-only)
+        "fan_hub/CMakeLists.txt": "project(hub)\nadd_library(hub_lib STATIC hub.c)\n",
+        "fan_hub/hub.c": "int hub(void) { return 3; }\n",
+        "fan_prod/CMakeLists.txt": (
+            "project(fo_prod)\nadd_executable(fo_prod_app fp.c)\ntarget_link_libraries(fo_prod_app PRIVATE hub_lib)\n"
+        ),
+        "fan_prod/fp.c": "int main(void) { return 0; }\n",
+        "fan_ord/CMakeLists.txt": (
+            "project(fo_ord)\nadd_executable(fo_ord_app fo.c)\nadd_dependencies(fo_ord_app hub_lib)\n"
+        ),
+        "fan_ord/fo.c": "int main(void) { return 0; }\n",
+        # Diamond: d_top -> d_left (product), d_top -> d_right (order-only), d_left + d_right -> d_sink
+        "d_top/CMakeLists.txt": "project(d_top)\nadd_library(d_top_lib STATIC dt.c)\n",
+        "d_top/dt.c": "int dt(void) { return 4; }\n",
+        "d_left/CMakeLists.txt": (
+            "project(d_left)\nadd_library(d_left_lib STATIC dl.c)\ntarget_link_libraries(d_left_lib PRIVATE d_top_lib)\n"
+        ),
+        "d_left/dl.c": "int dl(void) { return 5; }\n",
+        "d_right/CMakeLists.txt": (
+            "project(d_right)\nadd_executable(d_right_bin dr.c)\nadd_dependencies(d_right_bin d_top_lib)\n"
+        ),
+        "d_right/dr.c": "int main(void) { return 0; }\n",
+        "d_sink/CMakeLists.txt": (
+            "project(d_sink)\nadd_executable(d_sink_app ds.c)\n"
+            "target_link_libraries(d_sink_app PRIVATE d_left_lib)\n"
+            "add_dependencies(d_sink_app d_right_bin)\n"
+        ),
+        "d_sink/ds.c": "int main(void) { return 0; }\n",
+        # Contained child unit
+        "parent_pkg/CMakeLists.txt": "project(parent_pkg)\nadd_subdirectory(sub)\nadd_executable(p_app p.c)\n",
+        "parent_pkg/p.c": "int main(void) { return 0; }\n",
+        "parent_pkg/sub/CMakeLists.txt": "add_library(sub_lib STATIC sub.c)\n",
+        "parent_pkg/sub/sub.c": "int sub_fn(void) { return 6; }\n",
+        # External-requirement blocked unit
+        "ext_pkg/CMakeLists.txt": (
+            "project(ext_pkg)\nfind_package(NonexistentVendorPkg REQUIRED)\nadd_executable(ext_app e.c)\n"
+        ),
+        "ext_pkg/e.c": "int main(void) { return 0; }\n",
+    }
+    for idx in range(unrelated_pairs):
+        files[f"unrel_p_{idx:02d}/CMakeLists.txt"] = (
+            f"project(up_{idx:02d})\nadd_library(up_lib_{idx:02d} STATIC up.c)\n"
+        )
+        files[f"unrel_p_{idx:02d}/up.c"] = f"int up_{idx:02d}(void) {{ return {idx}; }}\n"
+        files[f"unrel_c_{idx:02d}/CMakeLists.txt"] = (
+            f"project(uc_{idx:02d})\nadd_executable(uc_app_{idx:02d} uc.c)\n"
+            f"target_link_libraries(uc_app_{idx:02d} PRIVATE up_lib_{idx:02d})\n"
+        )
+        files[f"unrel_c_{idx:02d}/uc.c"] = "int main(void) { return 0; }\n"
+    units = _units(tmp_path, files)
+    graph = compile_build_topology(units, source_fingerprint="readiness-fixture")
+    refinement = _refinement(graph, units)
+    return units, graph, refinement
+
+
+def _product_for_edge(graph, refinement, producer_id: str, consumer_id: str, *, path: str, sha256: str):
+    edge = next(
+        e for e in graph["edges"]
+        if e["producer_build_unit_id"] == producer_id and e["consumer_build_unit_id"] == consumer_id
+    )
+    bound = refinement_unit(graph, refinement, producer_id)
+    return {
+        **copy.deepcopy(edge["requirement"]),
+        "producer_build_unit_id": producer_id,
+        "topology_id": graph["topology_id"],
+        "recipe_revision": bound["recipe_digest"],
+        "role": "static_archive",
+        "axes": proven_product_axes(bound),
+        "path": path,
+        "sha256": sha256,
+    }
+
+
+def _assert_single_matches_whole(graph, states, *, products=(), verify_product=None, refinement=None, index=None):
+    from appsec_review.jobs.build_topology import ready_build_unit
+
+    whole = ready_build_units(
+        graph, states, products=products, verify_product=verify_product, refinement=refinement
+    )
+    ready_set = set(whole["ready"])
+    blocked_map = {item["build_unit_id"]: item["reasons"] for item in whole["blocked"]}
+    for node in graph["nodes"]:
+        uid = node["build_unit_id"]
+        single = ready_build_unit(
+            graph, uid, states, products=products, verify_product=verify_product,
+            refinement=refinement, index=index,
+        )
+        assert single["build_unit_id"] == uid
+        assert single["ready"] is (uid in ready_set), (uid, single, whole)
+        if uid in blocked_map:
+            assert single["reasons"] == blocked_map[uid], (uid, single, blocked_map[uid])
+        else:
+            assert single["reasons"] == [], (uid, single)
+
+
+def test_single_node_readiness_matches_whole_graph_across_topologies_and_product_mutations(tmp_path: Path):
+    from dataclasses import FrozenInstanceError
+    from appsec_review.jobs.build_topology import (
+         _compile_graph1, index_build_topology, index_refinement, ready_build_unit,
+    )
+
+    units, graph, refinement = _complex_readiness_fixture(tmp_path, unrelated_pairs=8)
+    ids = _ids(graph)
+    original_graph = copy.deepcopy(graph)
+    original_bytes = canonical_json(graph)
+
+    index = index_build_topology(graph)
+    ref_index = index_refinement(graph, refinement, index=index)
+    assert graph == original_graph
+    assert canonical_json(graph) == original_bytes
+    validate_build_topology(graph)
+    with pytest.raises(FrozenInstanceError):
+        index.topology_id = "mutated"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        index.nodes_by_id["mutated"] = {}  # type: ignore[index]
+
+    # Legacy graph/1 and missing refinement parity
+    legacy = _compile_graph1([{**unit, "recipe": None} for unit in units], source_fingerprint="readiness-fixture")
+    _assert_single_matches_whole(legacy, {})
+    _assert_single_matches_whole(graph, {}, refinement=None, index=index)
+
+    # Error parity on unknown unit or unknown state key
+    with pytest.raises(ValueError, match="unknown build unit"):
+        ready_build_unit(graph, "build-unit:missing", {}, refinement=refinement, index=index)
+    with pytest.raises(ValueError, match="state names an unknown build unit"):
+        ready_build_unit(graph, ids["d_sink"], {"build-unit:missing": "SUCCEEDED"}, refinement=refinement, index=index)
+
+    # Cold states
+    _assert_single_matches_whole(graph, {}, refinement=refinement, index=index)
+
+    # Archive file on disk for dynamic custody check
+    archive_dir = tmp_path / "custody"
+    archive_dir.mkdir()
+    left_archive = archive_dir / "libd_left.a"
+    left_archive.write_bytes(_archive())
+    hub_archive = archive_dir / "libhub.a"
+    hub_archive.write_bytes(_archive())
+
+    def verify(record):
+        disk_path = archive_dir / Path(record["path"]).name
+        if not disk_path.is_file():
+            return False
+        actual = disk_path.read_bytes()
+        return (
+            hashlib.sha256(actual).hexdigest() == record["sha256"]
+            and actual.startswith(b"!<arch>\n")
+        )
+
+    left_prod = _product_for_edge(
+        graph, refinement, ids["d_left"], ids["d_sink"],
+        path="install/libd_left.a", sha256=hashlib.sha256(_archive()).hexdigest(),
+    )
+    hub_prod = _product_for_edge(
+        graph, refinement, ids["fan_hub"], ids["fan_prod"],
+        path="install/libhub.a", sha256=hashlib.sha256(_archive()).hexdigest(),
+    )
+
+    # Failed producer, running producer, and missing verify_product
+    states = {
+        ids["d_top"]: "SUCCEEDED",
+        ids["d_left"]: "SUCCEEDED",
+        ids["d_right"]: "FAILED",
+        ids["chain_0"]: "FAILED",
+        ids["fan_hub"]: "SUCCEEDED",
+    }
+    _assert_single_matches_whole(graph, states, products=[left_prod, hub_prod], verify_product=None,
+                                 refinement=refinement, index=index)
+    _assert_single_matches_whole(graph, states, products=[left_prod, hub_prod], verify_product=verify,
+                                 refinement=refinement, index=index)
+    sink_failed_right = ready_build_unit(
+        graph, ids["d_sink"], states, products=[left_prod, hub_prod],
+        verify_product=verify, refinement=ref_index, index=index,
+    )
+    assert sink_failed_right == {
+        "build_unit_id": ids["d_sink"],
+        "ready": False,
+        "reasons": [f"producer_not_succeeded:{ids['d_right']}"],
+    }
+
+    # Wrong variant, missing variant axis, wrong role, wrong axes
+    states[ids["d_right"]] = "SUCCEEDED"
+    for bad_mutation in (
+        lambda p: p["variant"].__setitem__("abi", "musl"),
+        lambda p: p["variant"].__setitem__("abi", None),
+        lambda p: p.__setitem__("role", "runtime_shared"),
+        lambda p: p.__setitem__("axes", {"os": "windows", "isa": "x86_64", "abi": "msvc"}),
+    ):
+        bad_prod = copy.deepcopy(left_prod)
+        bad_mutation(bad_prod)
+        _assert_single_matches_whole(
+            graph, states, products=[bad_prod, hub_prod], verify_product=verify,
+            refinement=ref_index, index=index,
+        )
+        assert ready_build_unit(
+            graph, ids["d_sink"], states, products=[bad_prod, hub_prod],
+            verify_product=verify, refinement=ref_index, index=index,
+        )["ready"] is False
+
+    # Valid product -> d_sink is READY; then mutate product on disk WITHOUT rebuilding index/ref_index!
+    assert ready_build_unit(
+        graph, ids["d_sink"], states, products=[left_prod, hub_prod],
+        verify_product=verify, refinement=ref_index, index=index,
+    ) == {"build_unit_id": ids["d_sink"], "ready": True, "reasons": []}
+    _assert_single_matches_whole(
+        graph, states, products=[left_prod, hub_prod], verify_product=verify,
+        refinement=ref_index, index=index,
+    )
+
+    left_archive.write_bytes(b"corrupted-after-first-check")
+    assert ready_build_unit(
+        graph, ids["d_sink"], states, products=[left_prod, hub_prod],
+        verify_product=verify, refinement=ref_index, index=index,
+    ) == {
+        "build_unit_id": ids["d_sink"],
+        "ready": False,
+        "reasons": [f"required_product_unverified:{ids['d_left']}"],
+    }
+    _assert_single_matches_whole(
+        graph, states, products=[left_prod, hub_prod], verify_product=verify,
+        refinement=ref_index, index=index,
+    )
+
+    left_archive.write_bytes(_archive())
+    assert ready_build_unit(
+        graph, ids["d_sink"], states, products=[left_prod, hub_prod],
+        verify_product=verify, refinement=ref_index, index=index,
+    ) == {"build_unit_id": ids["d_sink"], "ready": True, "reasons": []}
+
+
+def test_single_node_readiness_does_not_revisit_unrelated_edges_or_pending_nodes(tmp_path: Path):
+    from appsec_review.jobs.build_topology import index_build_topology, index_refinement, ready_build_unit
+
+    _, graph, refinement = _complex_readiness_fixture(tmp_path, unrelated_pairs=30)
+    ids = _ids(graph)
+    edge_log: list[tuple[str, str]] = []
+    graph["edges"] = [_CountingEdge(edge, edge_log) for edge in graph["edges"]]
+
+    index = index_build_topology(graph)
+    ref_index = index_refinement(graph, refinement, index=index)
+
+    archive_bytes = _archive()
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    disk_ok = [True]
+    verified_producers: list[str] = []
+
+    def verify(record):
+        verified_producers.append(record["producer_build_unit_id"])
+        return disk_ok[0] and record["sha256"] == archive_sha
+
+    all_products = [
+        _product_for_edge(graph, refinement, ids["d_left"], ids["d_sink"],
+                          path="install/libd_left.a", sha256=archive_sha),
+        *(
+            _product_for_edge(
+                graph, refinement, ids[f"unrel_p_{idx:02d}"], ids[f"unrel_c_{idx:02d}"],
+                path=f"install/libup_{idx:02d}.a", sha256=archive_sha,
+            )
+            for idx in range(30)
+        ),
+    ]
+    states = {
+        ids["d_top"]: "SUCCEEDED",
+        ids["d_left"]: "SUCCEEDED",
+        ids["d_right"]: "SUCCEEDED",
+        **{ids[f"unrel_p_{idx:02d}"]: "SUCCEEDED" for idx in range(30)},
+    }
+
+    edge_log.clear()
+    verified_producers.clear()
+    for step in range(8):
+        disk_ok[0] = (step % 2 == 0)
+        res = ready_build_unit(
+            graph, ids["d_sink"], states, products=all_products,
+            verify_product=verify, refinement=ref_index, index=index,
+        )
+        assert res["ready"] is disk_ok[0]
+
+    # None of the 30 unrelated edges or upstream edges outside d_sink may be visited after indexing.
+    assert {consumer for _, consumer in edge_log} <= {ids["d_sink"]}
+    assert set(verified_producers) == {ids["d_left"]}
+    assert len(verified_producers) == 8
+
+
+def test_compile_build_topology_indexes_nodes_by_exact_id_without_quadratic_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import appsec_review.jobs.build_topology as bt
+
+    files: dict[str, str] = {
+        "Makefile": "all:\n\t$(MAKE) -C sub_make\n",
+        "sub_make/Makefile": "all:\n\tclang -c sm.c -o sm.o\n",
+        "sub_make/sm.c": "int sm(void) { return 0; }\n",
+    }
+    for idx in range(20):
+        files[f"lib_{idx:02d}/CMakeLists.txt"] = f"project(l{idx:02d})\nadd_library(L{idx:02d} STATIC l.c)\n"
+        files[f"lib_{idx:02d}/l.c"] = f"int l{idx:02d}(void) {{ return {idx}; }}\n"
+        files[f"app_{idx:02d}/CMakeLists.txt"] = (
+            f"project(a{idx:02d})\nadd_executable(A{idx:02d} a.c)\n"
+            f"target_link_libraries(A{idx:02d} PRIVATE L{idx:02d})\n"
+        )
+        files[f"app_{idx:02d}/a.c"] = "int main(void) { return 0; }\n"
+
+    units = _units(tmp_path, files)
+    assert len(units) >= 42
+
+    counter = [0]
+    real_compile_graph1 = bt._compile_graph1
+
+    def counting_graph1(*args, **kwargs):
+        legacy = real_compile_graph1(*args, **kwargs)
+        legacy["nodes"] = [_IdCountingNode(node, counter) for node in legacy["nodes"]]
+        return legacy
+
+    monkeypatch.setattr(bt, "_compile_graph1", counting_graph1)
+    graph = compile_build_topology(units, source_fingerprint="linear-node-join")
+    reads = counter[0]
+    reverse_graph = compile_build_topology(list(reversed(units)), source_fingerprint="linear-node-join")
+    assert graph == reverse_graph
+    # validate_build_topology also reads node["build_unit_id"] linearly; quadratic scan would exceed >900 reads.
+    assert reads <= 6 * len(units), f"expected linear O(U) node ID lookups, got {reads} for U={len(units)}"

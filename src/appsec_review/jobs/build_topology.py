@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import copy
+from dataclasses import dataclass
 from dataclasses import asdict
 import hashlib
 import heapq
@@ -12,6 +13,7 @@ from pathlib import PurePosixPath
 import posixpath
 import re
 import shlex
+from types import MappingProxyType
 from typing import Any
 
 from appsec_review.jobs.build_discovery import (
@@ -163,15 +165,17 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
         if not _variant(variant):
             raise ValueError(f"invalid build variant: {uid}")
         markers = list(unit.get("markers", ()))
+        marker_hashes: dict[str, Any] = {}
+        for item in markers:
+            marker_hashes.setdefault(str(item["path"]), item["sha256"])
         package = unit.get("descriptor_package", {})
         accepted = []
         for document in package.get("documents", ()):
             text = document.get("content")
+            doc_path = str(document["path"])
             if (not isinstance(text, str) or not _hash(document.get("sha256"))
                     or hashlib.sha256(text.encode("utf-8")).hexdigest() != document["sha256"]
-                    or (str(document["path"]) in {str(item["path"]) for item in markers}
-                        and document["sha256"] != next(
-                            item["sha256"] for item in markers if item["path"] == document["path"]))):
+                    or (doc_path in marker_hashes and document["sha256"] != marker_hashes[doc_path])):
                 gap("descriptor_identity_unresolved", [uid], "descriptor text does not resolve its accepted hash")
                 continue
             accepted.append(document)
@@ -959,17 +963,24 @@ def _scoped_documents(unit, facts_by_document):
     return scoped
 
 
-def compile_build_topology(units, *, source_fingerprint, component_relationships=(),
-                           environment=None, profiles=None, hints=()):
-    """Compile the complete accepted bundle. Hints have no authority over declaration bytes."""
-    bundle = topology_evidence_bundle(units, source_fingerprint=source_fingerprint,
-                                      environment=environment, profiles=profiles)
+def index_nodes_by_id(nodes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Index build-unit mappings by exact ``build_unit_id`` preserving first-match order."""
+    indexed: dict[str, Any] = {}
+    for node in nodes:
+        uid = node["build_unit_id"]
+        indexed.setdefault(uid if isinstance(uid, str) else str(uid), node)
+    return indexed
+
+
+def _compile_build_topology_from_bundle(bundle, *, source_fingerprint, environment=None):
     sources = bundle_units(bundle)
     legacy_inputs = [{**unit, "recipe": None} for unit in sources]
     windows, refusals = windows_selections(sources, parse_windows_msvc((environment or {}).get("windows_msvc")))
     legacy = _compile_graph1(legacy_inputs, source_fingerprint=source_fingerprint,
                              windows_bindings=windows, windows_refusals=refusals)
     nodes = copy.deepcopy(legacy["nodes"])
+    nodes_by_id = index_nodes_by_id(nodes)
+    resolved_make_units: set[str] = set()
     facts, bindings, declarations, relations = [], [], [], []
     seen_facts = set()
     facts_by_document = {}
@@ -989,7 +1000,7 @@ def compile_build_topology(units, *, source_fingerprint, component_relationships
         by_root.setdefault(unit["root"], []).append(unit["build_unit_id"])
     for unit in sources:
         uid = unit["build_unit_id"]
-        node = next(item for item in nodes if item["build_unit_id"] == uid)
+        node = nodes_by_id[uid]
         node["recipe_revision"] = None
         scoped = _scoped_documents(unit, facts_by_document)
         own_facts = [fact for path in scoped for fact in facts_by_document[path]]
@@ -1007,8 +1018,7 @@ def compile_build_topology(units, *, source_fingerprint, component_relationships
                 marker, commands = resolved
                 if re.search(r"(?m)^[@+-]*(?:gcc|g\+\+|clang|clang\+\+|cc|c\+\+|\$\(CC\)|\$\(CXX\))\s+\S+", commands):
                     node.update(disposition="independent", owner_build_unit_id=uid)
-                    legacy["coverage_gaps"] = [gap for gap in legacy["coverage_gaps"] if not (
-                        gap["code"] == "unresolved_ownership" and uid in gap["build_unit_ids"])]
+                    resolved_make_units.add(uid)
                 for match in re.finditer(r"\$\(MAKE\)\s+-C\s+([A-Za-z0-9_./-]+)", commands):
                     path = _resolve(unit["root"], match[1])
                     candidates = by_root.get(path, [])
@@ -1066,19 +1076,31 @@ def compile_build_topology(units, *, source_fingerprint, component_relationships
                                      "evidence": [{"path": fact["path"], "sha256": fact["sha256"],
                                                    "line": fact["line"], "relationship": fact["predicate"],
                                                    "declaration": str(fact["value"])}]})
+    if resolved_make_units:
+        legacy["coverage_gaps"] = [
+            gap for gap in legacy["coverage_gaps"]
+            if not (gap["code"] == "unresolved_ownership"
+                    and bool(resolved_make_units.intersection(gap["build_unit_ids"])))
+        ]
+    fact_entries_by_path_line: dict[tuple[str, int], list[tuple[int, str]]] = {}
+    for idx, fact in enumerate(facts):
+        fact_entries_by_path_line.setdefault((fact["path"], fact["line"]), []).append((idx, fact["fact_id"]))
     edges = []
     for edge in legacy["edges"]:
         if any(re.search(r"\b(?:DEBUG|OPTIMIZED|GENERAL)\b", evidence["declaration"] or "", re.IGNORECASE)
                for evidence in edge["evidence"]):
+            matched = {
+                entry
+                for evidence in edge["evidence"]
+                for entry in fact_entries_by_path_line.get((evidence["path"], evidence["line"]), ())
+            }
             relation = {"consumer_build_unit_id": edge["consumer_build_unit_id"],
                         "producer_build_unit_id": edge["producer_build_unit_id"],
                         "interface": edge["requirement"]["interface"] if edge["requirement"] else None,
                         "kind": edge["kind"], "operation": "native_link", "required": True,
                         "condition": "cmake_configuration_qualified", "resolution": "declared_conditional",
                         "reason": "configuration-qualified declaration is not unconditional scheduling",
-                        "fact_ids": [fact["fact_id"] for fact in facts if any(
-                            fact["path"] == evidence["path"] and fact["line"] == evidence["line"]
-                            for evidence in edge["evidence"])]}
+                        "fact_ids": [fid for _idx, fid in sorted(matched)]}
             relation["relation_id"] = _digest(relation)
             relations.append(relation)
         else:
@@ -1092,6 +1114,16 @@ def compile_build_topology(units, *, source_fingerprint, component_relationships
     graph["topology_id"] = topology_identity(graph)
     validate_build_topology(graph)
     return graph
+
+
+def compile_build_topology(units, *, source_fingerprint, component_relationships=(),
+                           environment=None, profiles=None, hints=()):
+    """Compile the complete accepted bundle. Hints have no authority over declaration bytes."""
+    bundle = topology_evidence_bundle(units, source_fingerprint=source_fingerprint,
+                                      environment=environment, profiles=profiles)
+    return _compile_build_topology_from_bundle(
+        bundle, source_fingerprint=source_fingerprint, environment=environment
+    )
 
 
 def topology_identity(graph):
@@ -1301,10 +1333,13 @@ def _node_requested_operations(unit, commands, facts):
     return native, sorted(reasons)
 
 
-def _selected_operations(unit, graph, recipe, selected):
+def _selected_operations(unit, graph, recipe, selected, *, unit_bindings=None, unit_facts=None):
     uid = unit["build_unit_id"]
-    fact_ids = {binding["fact_id"] for binding in graph["bindings"] if binding["build_unit_id"] == uid}
-    facts = [fact for fact in graph["facts"] if fact["fact_id"] in fact_ids]
+    if unit_bindings is None:
+        unit_bindings = [binding for binding in graph["bindings"] if binding["build_unit_id"] == uid]
+    fact_ids = {binding["fact_id"] for binding in unit_bindings}
+    facts = ([fact for fact in graph["facts"] if fact["fact_id"] in fact_ids]
+             if unit_facts is None else list(unit_facts))
     configuration = unit.get("build_variant", {}).get("configuration")
     platform = "x64" if selected["required_axes"]["isa"] == "x86_64" else None
     commands = [] if recipe is None else [*recipe["configure_commands"], *recipe["build_commands"]]
@@ -1335,11 +1370,11 @@ def _selected_operations(unit, graph, recipe, selected):
         included = {module for fact in facts if fact["predicate"] == "gradle:include"
                     for module in fact["value"]}
         gradle_modules = requested or included
-        selected_ids = {binding["fact_id"] for binding in graph["bindings"] if binding["build_unit_id"] == uid
-                        and (not binding["subject"].startswith(":") or binding["subject"] in gradle_modules)}
+        selected_ids = {binding["fact_id"] for binding in unit_bindings
+                        if not binding["subject"].startswith(":") or binding["subject"] in gradle_modules}
         facts = [fact for fact in facts if fact["fact_id"] in selected_ids]
-        captured_modules = {binding["subject"] for binding in graph["bindings"]
-                            if binding["build_unit_id"] == uid and binding["stage"] == "module_declaration"}
+        captured_modules = {binding["subject"] for binding in unit_bindings
+                            if binding["stage"] == "module_declaration"}
         if gradle_modules - captured_modules:
             reasons.append("requested_gradle_module_uncaptured")
     native_suffixes = {".vcxproj", ".vcproj"}
@@ -1408,12 +1443,12 @@ def _selected_operations(unit, graph, recipe, selected):
     if members:
         paths = {member["path"]: member for member in selected_members if member["captured"]}
         subjects = {member["subject"]: member for member in selected_members if member["captured"]}
-        selected_ids = {binding["fact_id"] for binding in graph["bindings"]
-                        if binding["build_unit_id"] == uid and binding["subject"] in subjects}
+        selected_ids = {binding["fact_id"] for binding in unit_bindings
+                        if binding["subject"] in subjects}
         property_facts = [fact for fact in facts if fact["fact_id"] in selected_ids]
         properties_by_id = {fact["fact_id"]: fact for fact in property_facts}
-        for binding in graph["bindings"]:
-            if binding["build_unit_id"] == uid and binding["subject"] in subjects:
+        for binding in unit_bindings:
+            if binding["subject"] in subjects:
                 fact = properties_by_id[binding["fact_id"]]
                 paths.setdefault(fact["path"], subjects[binding["subject"]])
         facts = [fact for fact in facts if fact["fact_id"] in selected_ids
@@ -1509,12 +1544,12 @@ def _selected_operations(unit, graph, recipe, selected):
                      "reasons": sorted(set(reasons))}
         operation["operation_id"] = _digest(operation)
         operations.append(operation)
+    members_by_subject: dict[str, Mapping[str, Any]] = {}
+    for item in selected_members:
+        members_by_subject.setdefault(item["subject"], item)
     contexts = {}
-    for binding in graph["bindings"]:
-        if binding["build_unit_id"] != uid:
-            continue
-        member = next((member for member in selected_members
-                       if member["subject"] == binding["subject"]), None)
+    for binding in unit_bindings:
+        member = members_by_subject.get(binding["subject"])
         context = {"configuration": member["configuration"] if member else configuration,
                    "platform": member["platform"] if member else platform}
         contexts.setdefault(binding["fact_id"], []).append(context)
@@ -1542,7 +1577,8 @@ def _compiler_axes(target):
     return axes
 
 
-def _native_enforcement(unit, graph, recipe, selection, operation, facts, profiles, policy, windows=None):
+def _native_enforcement(unit, graph, recipe, selection, operation, facts, profiles, policy, windows=None,
+                        *, facts_by_path=None, fact_order=None):
     facts = [fact for fact in facts if not fact["predicate"].startswith(("container:", "unity:"))
              and not (fact["predicate"] == "coverage_gap"
                       and fact["value"] == "unity_platform_plugin_semantics_partial")]
@@ -1560,10 +1596,13 @@ def _native_enforcement(unit, graph, recipe, selection, operation, facts, profil
     effective_paths = {fact["path"] for fact in facts}
     if direct_compilers:
         effective_paths = set()
-        source_facts = {}
-        for fact in graph["facts"]:
-            if fact["path"] in documents:
-                source_facts.setdefault(fact["path"], []).append(fact)
+        if facts_by_path is not None:
+            source_facts = {doc: list(facts_by_path[doc]) for doc in documents if doc in facts_by_path}
+        else:
+            source_facts = {}
+            for fact in graph["facts"]:
+                if fact["path"] in documents:
+                    source_facts.setdefault(fact["path"], []).append(fact)
         command_contexts = [(phase, argv) for phase, key in (
             ("configure", "configure_commands"), ("build", "build_commands")) for argv in recipe[key]]
         for phase, argv in command_contexts:
@@ -1590,8 +1629,17 @@ def _native_enforcement(unit, graph, recipe, selection, operation, facts, profil
                     effective_paths.add(included)
                     pending.append(included)
         selected_ids = {fact["fact_id"] for fact in facts}
-        facts = [*facts, *[{**fact, "selected_contexts": []} for fact in graph["facts"]
-                          if fact["path"] in effective_paths and fact["fact_id"] not in selected_ids]]
+        if facts_by_path is not None and fact_order is not None:
+            extra_facts = [
+                fact for doc in effective_paths
+                for fact in facts_by_path.get(doc, ())
+                if fact["fact_id"] not in selected_ids
+            ]
+            extra_facts.sort(key=lambda item: fact_order[item["fact_id"]])
+            facts = [*facts, *({**fact, "selected_contexts": []} for fact in extra_facts)]
+        else:
+            facts = [*facts, *[{**fact, "selected_contexts": []} for fact in graph["facts"]
+                              if fact["path"] in effective_paths and fact["fact_id"] not in selected_ids]]
         for argv in commands:
             index = 1
             while index < len(argv):
@@ -1818,31 +1866,167 @@ def capture_trust_blockers(recipe, profiles=None):
     return sorted(set(reasons))
 
 
-def refine_build_topology(graph, units, *, policy=None, profiles=None, environment=None, releases=None,
-                          bundle_profiles=_SAME_PROFILES):
-    """Bind a recipe to the accepted graph.
+@dataclass(frozen=True, slots=True)
+class BuildTopologyIndex:
+    """Immutable structural lookup index over a validated build topology graph.
 
-    ``bundle_profiles`` are the planning profiles bound into the graph's evidence bundle.
-    ``profiles`` are the compiler metadata used for enforcement and recorded in the refinement,
-    which can be a later approved prepared image's metadata.
+    Stores only static graph structure (nodes, edges, declarations, topological order,
+    and fact identities). Mutable execution states, retained product lists, and custody
+    verification callbacks are never stored or cached here.
     """
-    from appsec_review.config.build_selection import parse_build_selection
+
+    schema: str
+    topology_id: str
+    source_fingerprint: str
+    bundle_identity: str | None
+    node_ids: tuple[str, ...]
+    node_id_set: frozenset[str]
+    nodes_by_id: Mapping[str, Mapping[str, Any]]
+    order: tuple[str, ...]
+    incoming_edges_by_consumer: Mapping[str, tuple[Mapping[str, Any], ...]]
+    outgoing_edges_by_producer: Mapping[str, tuple[Mapping[str, Any], ...]]
+    producers_by_consumer: Mapping[str, tuple[str, ...]]
+    producer_set_by_consumer: Mapping[str, frozenset[str]]
+    consumers_by_producer: Mapping[str, tuple[str, ...]]
+    declarations_by_owner_product: Mapping[tuple[str, str], Mapping[str, Any]]
+    fact_ids: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class BuildRefinementIndex:
+    """Immutable structural lookup index over a validated topology refinement."""
+
+    graph_identity: str
+    refinement_id: str
+    units_by_id: Mapping[str, Mapping[str, Any]]
+
+
+def index_build_topology(graph: Mapping[str, Any] | BuildTopologyIndex) -> BuildTopologyIndex:
+    """Validate ``graph`` once and build read-only structural adjacency/declaration tables."""
+    if isinstance(graph, BuildTopologyIndex):
+        return graph
     validate_build_topology(graph)
-    if graph["schema"] != BUILD_TOPOLOGY_SCHEMA:
-        raise ValueError("graph/1 is inspectable but requires replanning for graph/2 execution")
-    if bundle_profiles is _SAME_PROFILES:
-        bundle_profiles = profiles
-    if compile_build_topology(units, source_fingerprint=graph["source_fingerprint"],
-                              environment=environment, profiles=bundle_profiles) != graph:
-        raise ValueError("refinement inputs differ from the complete accepted source bundle")
+    schema = str(graph["schema"])
+    node_ids: list[str] = []
+    nodes_by_id: dict[str, Mapping[str, Any]] = {}
+    for node in graph["nodes"]:
+        uid = node["build_unit_id"]
+        node_ids.append(uid)
+        nodes_by_id.setdefault(uid, node)
+    incoming: dict[str, list[Mapping[str, Any]]] = {}
+    outgoing: dict[str, list[Mapping[str, Any]]] = {}
+    producers_raw: dict[str, set[str]] = {}
+    consumers_raw: dict[str, set[str]] = {}
+    for edge in graph["edges"]:
+        producer = edge["producer_build_unit_id"]
+        consumer = edge["consumer_build_unit_id"]
+        incoming.setdefault(consumer, []).append(edge)
+        outgoing.setdefault(producer, []).append(edge)
+        producers_raw.setdefault(consumer, set()).add(producer)
+        consumers_raw.setdefault(producer, set()).add(consumer)
+    declarations_by_owner_product: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for item in graph.get("declarations", ()):
+        declarations_by_owner_product.setdefault(
+            (item["owner_build_unit_id"], item["product_id"]), item
+        )
+    fact_ids = frozenset(fact["fact_id"] for fact in graph.get("facts", ()))
+    order = tuple(_topological_order(graph))
+    return BuildTopologyIndex(
+        schema=schema,
+        topology_id=str(graph["topology_id"]),
+        source_fingerprint=str(graph["source_fingerprint"]),
+        bundle_identity=(str(graph["bundle_identity"])
+                         if graph.get("bundle_identity") is not None else None),
+        node_ids=tuple(node_ids),
+        node_id_set=frozenset(node_ids),
+        nodes_by_id=MappingProxyType(nodes_by_id),
+        order=order,
+        incoming_edges_by_consumer=MappingProxyType(
+            {uid: tuple(items) for uid, items in incoming.items()}
+        ),
+        outgoing_edges_by_producer=MappingProxyType(
+            {uid: tuple(items) for uid, items in outgoing.items()}
+        ),
+        producers_by_consumer=MappingProxyType(
+            {uid: tuple(sorted(items)) for uid, items in producers_raw.items()}
+        ),
+        producer_set_by_consumer=MappingProxyType(
+            {uid: frozenset(items) for uid, items in producers_raw.items()}
+        ),
+        consumers_by_producer=MappingProxyType(
+            {uid: tuple(sorted(items)) for uid, items in consumers_raw.items()}
+        ),
+        declarations_by_owner_product=MappingProxyType(declarations_by_owner_product),
+        fact_ids=fact_ids,
+    )
+
+
+def _resolve_topology(
+    graph: Mapping[str, Any] | BuildTopologyIndex,
+    index: BuildTopologyIndex | None = None,
+) -> BuildTopologyIndex:
+    if isinstance(graph, BuildTopologyIndex):
+        if index is not None and index.topology_id != graph.topology_id:
+            raise ValueError("topology index does not match graph identity")
+        return graph
+    if not isinstance(graph, Mapping):
+        raise ValueError("unsupported build topology document")
+    if index is not None:
+        if (graph.get("schema") != index.schema
+                or graph.get("topology_id") != index.topology_id
+                or graph.get("source_fingerprint") != index.source_fingerprint
+                or graph.get("bundle_identity") != index.bundle_identity):
+            raise ValueError("topology index does not match graph identity")
+        return index
+    return index_build_topology(graph)
+
+
+def _refine_verified_topology(
+    graph, units, *, policy=None, profiles=None, environment=None, releases=None,
+    topology: BuildTopologyIndex | None = None,
+):
+    from appsec_review.config.build_selection import parse_build_selection
+    resolved = _resolve_topology(graph, topology)
     policy = parse_build_selection(policy)
     values = []
     windows, refusals = windows_selections(units, parse_windows_msvc((environment or {}).get("windows_msvc")))
+    bindings_by_unit: dict[str, list[Mapping[str, Any]]] = {}
+    for item in graph["bindings"]:
+        bindings_by_unit.setdefault(item["build_unit_id"], []).append(item)
+    facts_by_path: dict[str, list[Mapping[str, Any]]] = {}
+    fact_order: dict[str, int] = {}
+    for idx, fact in enumerate(graph["facts"]):
+        fact_order[fact["fact_id"]] = idx
+        facts_by_path.setdefault(fact["path"], []).append(fact)
+    required_relations_by_consumer: dict[str, list[Mapping[str, Any]]] = {}
+    for relation in graph["relations"]:
+        if relation["required"]:
+            required_relations_by_consumer.setdefault(
+                relation["consumer_build_unit_id"], []
+            ).append(relation)
+    external_by_consumer: dict[str, list[Mapping[str, Any]]] = {}
+    for requirement in graph["external_requirements"]:
+        external_by_consumer.setdefault(
+            requirement["consumer_build_unit_id"], []
+        ).append(requirement)
+    blocking_gaps_by_unit: dict[str, list[str]] = {}
+    for gap in graph["coverage_gaps"]:
+        if gap["blocking"]:
+            for gid in gap["build_unit_ids"]:
+                blocking_gaps_by_unit.setdefault(gid, []).append(gap["code"])
+    connected_units: set[str] = set()
+    for edge in (*graph["edges"], *graph["relations"]):
+        connected_units.add(edge["producer_build_unit_id"])
+        connected_units.add(edge["consumer_build_unit_id"])
     for unit in sorted(units, key=lambda item: item["build_unit_id"]):
-        fact_ids = {item["fact_id"] for item in graph["bindings"]
-                    if item["build_unit_id"] == unit["build_unit_id"]}
-        declarations = [fact for fact in graph["facts"]
-                        if fact["fact_id"] in fact_ids and fact["condition"] is None]
+        uid = unit["build_unit_id"]
+        unit_bindings = bindings_by_unit.get(uid, ())
+        fact_ids = {item["fact_id"] for item in unit_bindings}
+        unit_facts = [
+            graph["facts"][fact_order[fid]]
+            for fid in sorted(fact_ids, key=fact_order.__getitem__)
+        ]
+        declarations = [fact for fact in unit_facts if fact["condition"] is None]
         platforms = {"android" for fact in declarations if fact["predicate"] == "android:plugin"}
         for fact in declarations:
             if fact["predicate"] in {"TargetFramework", "TargetFrameworks"}:
@@ -1858,13 +2042,18 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
             selection["selection_id"] = _digest({key: value for key, value in selection.items()
                                                 if key != "selection_id"})
         recipe = unit.get("recipe")
-        uid = unit["build_unit_id"]
         binding = windows.get(uid)
-        operations, facts = _selected_operations(unit, graph, recipe, selection)
-        enforcement = [_native_enforcement(unit, graph, recipe, selection, operation, facts, profiles,
-                                           policy, binding)
-                       for operation in operations if operation["kind"] in {
-                           "native_compile", "native_link", "native_aot"}]
+        operations, facts = _selected_operations(
+            unit, graph, recipe, selection, unit_bindings=unit_bindings, unit_facts=unit_facts
+        )
+        enforcement = [
+            _native_enforcement(
+                unit, graph, recipe, selection, operation, facts, profiles, policy, binding,
+                facts_by_path=facts_by_path, fact_order=fact_order,
+            )
+            for operation in operations
+            if operation["kind"] in {"native_compile", "native_link", "native_aot"}
+        ]
         requires_native = any(operation["kind"] in {"native_compile", "native_link", "native_aot"}
                               for operation in operations)
         blockers = [reason for reason in selection["reasons"]
@@ -1882,36 +2071,31 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
                 blockers.append("operation_unknown")
         if requires_native:
             blockers.extend(capture_trust_blockers(recipe, profiles))
-        for relation in graph["relations"]:
-            if relation["consumer_build_unit_id"] != unit["build_unit_id"] or not relation["required"]:
-                continue
+        has_native_link = any(operation["kind"] == "native_link" for operation in operations)
+        for relation in required_relations_by_consumer.get(uid, ()):
             applicable = _condition_applies(relation["condition"],
                                             unit.get("build_variant", {}).get("configuration"),
                                             "x64" if selection["required_axes"]["isa"] == "x86_64" else None)
-            if (relation["operation"] == "native_link"
-                    and not any(operation["kind"] == "native_link" for operation in operations)):
+            if relation["operation"] == "native_link" and not has_native_link:
                 continue
             if applicable is not False and relation["resolution"] != "resolved":
                 blockers.append("required_interface_unresolved:" + relation["relation_id"])
-        for requirement in graph["external_requirements"]:
-            if requirement["consumer_build_unit_id"] == unit["build_unit_id"]:
-                blockers.append("required_external_interface_unresolved:" + requirement["interface"])
-        for gap in graph["coverage_gaps"]:
-            if gap["blocking"] and unit["build_unit_id"] in gap["build_unit_ids"]:
-                blockers.append("active_coverage_gap:" + gap["code"])
+        for requirement in external_by_consumer.get(uid, ()):
+            blockers.append("required_external_interface_unresolved:" + requirement["interface"])
+        for gap_code in blocking_gaps_by_unit.get(uid, ()):
+            blockers.append("active_coverage_gap:" + gap_code)
         if binding:
             axes = selection["required_axes"]
             supported = {"os": "windows", "isa": "x86_64", "sdk": binding["profile"]["sdk_version"]}
             if (axes["os"] != "windows" or axes["isa"] != "x86_64" or
                     any(value is not None and value != supported.get(key) for key, value in axes.items())):
                 blockers.append("windows_msvc_selection_requires_supported_windows_x64_axes")
-            if any(uid in (edge["producer_build_unit_id"], edge["consumer_build_unit_id"])
-                   for edge in [*graph["edges"], *graph["relations"]]):
+            if uid in connected_units:
                 blockers.append("windows_msvc_connected_build_not_supported")
         capability = None if binding else refusals.get(uid) or native_build_capability_gap(unit)
         if capability:
             blockers.append(capability)
-        values.append({"build_unit_id": unit["build_unit_id"], "selection": selection,
+        values.append({"build_unit_id": uid, "selection": selection,
                        **({"windows_msvc": binding} if binding is not None else {}),
                        "recipe_digest": _digest(recipe) if recipe else None,
                        "operations": operations, "enforcement": enforcement,
@@ -1922,9 +2106,9 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
             continue
         consumer = by_unit[edge["consumer_build_unit_id"]]
         producer = by_unit[edge["producer_build_unit_id"]]
-        declaration = next((item for item in graph["declarations"] if
-                            item["owner_build_unit_id"] == edge["producer_build_unit_id"]
-                            and item["product_id"] == edge["requirement"]["product_id"]), None)
+        declaration = resolved.declarations_by_owner_product.get(
+            (edge["producer_build_unit_id"], edge["requirement"]["product_id"])
+        )
         if declaration is None:
             consumer["blockers"].append("required_product_role_unresolved")
             continue
@@ -1936,8 +2120,7 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
                                        "executable", "native_object"}:
             continue
         if edge["kind"] == "requires_host_tool":
-            producer_node = next(node for node in graph["nodes"]
-                                 if node["build_unit_id"] == edge["producer_build_unit_id"])
+            producer_node = resolved.nodes_by_id[edge["producer_build_unit_id"]]
             if producer_node["variant"]["execution_role"] != "host" or declaration["role"] != "executable":
                 consumer["blockers"].append("required_host_tool_role_unresolved")
             consumer_axes = producer_axes
@@ -1957,37 +2140,74 @@ def refine_build_topology(graph, units, *, policy=None, profiles=None, environme
     return value
 
 
-def validate_refinement(graph, refinement):
-    validate_build_topology(graph)
+def refine_build_topology(graph, units, *, policy=None, profiles=None, environment=None, releases=None,
+                          bundle_profiles=_SAME_PROFILES):
+    """Bind a recipe to the accepted graph.
+
+    ``bundle_profiles`` are the planning profiles bound into the graph's evidence bundle.
+    ``profiles`` are the compiler metadata used for enforcement and recorded in the refinement,
+    which can be a later approved prepared image's metadata.
+    """
+    topology = index_build_topology(graph)
+    if topology.schema != BUILD_TOPOLOGY_SCHEMA:
+        raise ValueError("graph/1 is inspectable but requires replanning for graph/2 execution")
+    if bundle_profiles is _SAME_PROFILES:
+        bundle_profiles = profiles
+    if compile_build_topology(units, source_fingerprint=graph["source_fingerprint"],
+                              environment=environment, profiles=bundle_profiles) != graph:
+        raise ValueError("refinement inputs differ from the complete accepted source bundle")
+    return _refine_verified_topology(
+        graph, units, policy=policy, profiles=profiles, environment=environment,
+        releases=releases, topology=topology,
+    )
+
+
+def compile_planning_topology(units, *, source_fingerprint, component_relationships=(),
+                              environment=None, profiles=None):
+    """Compile the evidence bundle, executable graph, and planning refinement in one pass."""
+    bundle = topology_evidence_bundle(
+        units, source_fingerprint=source_fingerprint, environment=environment, profiles=profiles
+    )
+    graph = _compile_build_topology_from_bundle(
+        bundle, source_fingerprint=source_fingerprint, environment=environment
+    )
+    topology = index_build_topology(graph)
+    refinement = _refine_verified_topology(
+        graph, units, profiles=profiles, environment=environment, topology=topology
+    )
+    return graph, bundle, refinement
+
+
+def _validate_refinement_against_topology(topology: BuildTopologyIndex, refinement: Mapping[str, Any]) -> None:
     if (not isinstance(refinement, Mapping) or refinement.get("schema") != REFINEMENT_SCHEMA
-            or graph["schema"] != BUILD_TOPOLOGY_SCHEMA
-            or refinement.get("graph_identity") != graph["topology_id"]
-            or refinement.get("bundle_identity") != graph["bundle_identity"]
-            or refinement.get("source_fingerprint") != graph["source_fingerprint"]
+            or topology.schema != BUILD_TOPOLOGY_SCHEMA
+            or refinement.get("graph_identity") != topology.topology_id
+            or refinement.get("bundle_identity") != topology.bundle_identity
+            or refinement.get("source_fingerprint") != topology.source_fingerprint
             or refinement.get("rules") != RULES
             or refinement.get("refinement_id") != _digest({
                 key: value for key, value in refinement.items() if key != "refinement_id"})
-            or {unit["build_unit_id"] for unit in refinement["units"]} !=
-            {node["build_unit_id"] for node in graph["nodes"]}):
+            or {unit["build_unit_id"] for unit in refinement["units"]} != topology.node_id_set):
         raise ValueError("refinement has changed or foreign accepted identities")
     expected_fields = {"schema", "graph_identity", "bundle_identity", "source_fingerprint", "rules",
                        "policy", "environment", "profiles", "releases", "units", "refinement_id"}
-    if set(refinement) != expected_fields or len(refinement["units"]) != len(graph["nodes"]):
+    if set(refinement) != expected_fields or len(refinement["units"]) != len(topology.node_ids):
         raise ValueError("refinement must exactly cover the immutable whole graph")
-    fact_ids = {fact["fact_id"] for fact in graph["facts"]}
+    fact_ids = topology.fact_ids
     native_kinds = {"native_compile", "native_link", "native_aot"}
     from appsec_review.config.build_selection import AXES
+    parsed_windows = parse_windows_msvc((refinement["environment"] or {}).get("windows_msvc"))
+    parsed_windows_dict = asdict(parsed_windows) if parsed_windows is not None else None
     for unit in refinement["units"]:
         fields = {"build_unit_id", "selection", "recipe_digest", "operations", "enforcement", "blockers"}
         if set(unit) - {"windows_msvc"} != fields:
             raise ValueError("unsupported refinement unit shape")
         if "windows_msvc" in unit:
             binding = unit["windows_msvc"]
-            profile = parse_windows_msvc((refinement["environment"] or {}).get("windows_msvc"))
-            node = next(row for row in graph["nodes"] if row["build_unit_id"] == unit["build_unit_id"])
-            if (not isinstance(binding, Mapping) or profile is None or
+            node = topology.nodes_by_id[unit["build_unit_id"]]
+            if (not isinstance(binding, Mapping) or parsed_windows is None or
                     set(binding) != {"project", "project_sha256", "profile", "configuration", "platform"}
-                    or binding["profile"] != asdict(profile) or binding["configuration"] != "Release"
+                    or binding["profile"] != parsed_windows_dict or binding["configuration"] != "Release"
                     or binding["platform"] != "x64" or (node["family"], node["build_system"]) != ("native", "msbuild")
                     or not any(ref["path"] == binding["project"] and ref["sha256"] == binding["project_sha256"]
                                and ref["relationship"] == "build_descriptor" for ref in node["evidence"])):
@@ -2008,8 +2228,8 @@ def validate_refinement(graph, refinement):
                     or proof["enforcement_id"] != _digest({
                         key: value for key, value in proof.items() if key != "enforcement_id"})
                     or proof["recipe_digest"] != unit["recipe_digest"]
-                    or proof["source_fingerprint"] != graph["source_fingerprint"]
-                    or proof["catalog_bundle_identity"] != graph["bundle_identity"]
+                    or proof["source_fingerprint"] != topology.source_fingerprint
+                    or proof["catalog_bundle_identity"] != topology.bundle_identity
                     or proof["selection_id"] != unit["selection"]["selection_id"]
                     or proof["required_axes"] != unit["selection"]["required_axes"]
                     or set(proof["proven_axes"]) != set(AXES)
@@ -2022,9 +2242,37 @@ def validate_refinement(graph, refinement):
                 raise ValueError("native enforcement identity or recipe binding changed")
 
 
+def validate_refinement(graph, refinement):
+    topology = index_build_topology(graph)
+    _validate_refinement_against_topology(topology, refinement)
+
+
+def index_refinement(
+    graph: Mapping[str, Any] | BuildTopologyIndex,
+    refinement: Mapping[str, Any] | BuildRefinementIndex,
+    *,
+    index: BuildTopologyIndex | None = None,
+) -> BuildRefinementIndex:
+    """Validate ``refinement`` against ``graph`` once and build an immutable unit lookup index."""
+    topology = _resolve_topology(graph, index)
+    if isinstance(refinement, BuildRefinementIndex):
+        if topology.schema != BUILD_TOPOLOGY_SCHEMA or refinement.graph_identity != topology.topology_id:
+            raise ValueError("refinement has changed or foreign accepted identities")
+        return refinement
+    _validate_refinement_against_topology(topology, refinement)
+    units_by_id: dict[str, Mapping[str, Any]] = {}
+    for unit in refinement["units"]:
+        units_by_id.setdefault(unit["build_unit_id"], unit)
+    return BuildRefinementIndex(
+        graph_identity=str(refinement["graph_identity"]),
+        refinement_id=str(refinement["refinement_id"]),
+        units_by_id=MappingProxyType(units_by_id),
+    )
+
+
 def refinement_unit(graph, refinement, uid, recipe=None):
-    validate_refinement(graph, refinement)
-    unit = next(item for item in refinement["units"] if item["build_unit_id"] == uid)
+    ref_index = index_refinement(graph, refinement)
+    unit = ref_index.units_by_id[uid]
     if recipe is not None and unit["recipe_digest"] != _digest(recipe):
         raise ValueError("selected recipe has no matching immutable refinement")
     return unit
@@ -2065,76 +2313,156 @@ def verify_product_contract(bound, products):
                     raise ValueError("native retained product axis is unresolved or incompatible: " + key)
 
 
-def ready_build_units(graph, states, *, products=(), verify_product=None, refinement=None):
-    if graph["schema"] == "appsec-review/build-topology/1":
-        _validate_graph1(graph)
-        return {"ready": [], "blocked": [{"build_unit_id": node["build_unit_id"],
-                                         "reasons": ["legacy_graph_requires_accepted_replanning"]}
-                                        for node in graph["nodes"]]}
-    validate_build_topology(graph)
-    if set(states) - {node["build_unit_id"] for node in graph["nodes"]}:
+_NATIVE_PRODUCT_ROLES = frozenset(
+    {"static_archive", "import_library", "runtime_shared", "executable", "native_object"}
+)
+
+
+def _unit_blocker_reasons(
+    topology: BuildTopologyIndex,
+    ref_index: BuildRefinementIndex,
+    uid: str,
+    states: Mapping[str, str],
+    products_by_producer: Mapping[str, Sequence[Mapping[str, Any]]],
+    verify_product: Callable[[Mapping[str, Any]], bool] | None,
+) -> list[str]:
+    bound = ref_index.units_by_id[uid]
+    reasons = list(bound["blockers"])
+    consumer_variant = topology.nodes_by_id[uid]["variant"]
+    compatibility = ("configuration", "target_arch", "execution_role", "toolchain", "abi")
+    for edge in topology.incoming_edges_by_consumer.get(uid, ()):
+        producer = edge["producer_build_unit_id"]
+        kind = edge["kind"]
+        if states.get(producer) != "SUCCEEDED":
+            reasons.append("producer_not_succeeded:" + producer)
+        elif kind != "order_only":
+            requirement = edge["requirement"]
+            if any(value is None for value in requirement["variant"].values()):
+                reasons.append("unresolved_product_variant:" + producer)
+                continue
+            if kind == "requires_product" and requirement["kind"] == "library":
+                if any(consumer_variant[key] is None for key in compatibility):
+                    reasons.append("unresolved_consumer_variant:" + producer)
+                    continue
+                if any(consumer_variant[key] != requirement["variant"][key] for key in compatibility):
+                    reasons.append("incompatible_consumer_variant:" + producer)
+                    continue
+            producer_bound = ref_index.units_by_id[producer]
+            records = [
+                record for record in products_by_producer.get(producer, ())
+                if record.get("topology_id") == topology.topology_id
+                and record.get("recipe_revision") == producer_bound["recipe_digest"]
+                and _product_path(record.get("path")) and _hash(record.get("sha256"))
+                and all(record.get(key) == value for key, value in requirement.items())
+            ]
+            declaration = topology.declarations_by_owner_product.get(
+                (producer, requirement["product_id"])
+            )
+            required_role = declaration["role"] if declaration else None
+            axes = (
+                producer_bound if kind == "requires_host_tool" else bound
+            )["selection"]["required_axes"]
+            if required_role == "runtime_shared" and axes["os"] == "windows":
+                required_role = "import_library"
+            required_axes = (
+                {"os", "isa"} | ({"abi"} if requirement["kind"] == "library" else set())
+                if required_role in _NATIVE_PRODUCT_ROLES else set()
+            )
+            required_axes.update(key for key, value in axes.items() if value is not None)
+            records = [
+                record for record in records
+                if required_role is not None
+                and record.get("role") == required_role
+                and isinstance(record.get("axes"), Mapping)
+                and all(
+                    record["axes"].get(key) is not None
+                    and (axes[key] is None or record["axes"].get(key) == axes[key])
+                    for key in required_axes
+                )
+            ]
+            if verify_product is None or not any(verify_product(record) for record in records):
+                reasons.append("required_product_unverified:" + producer)
+    return sorted(set(reasons))
+
+
+def ready_build_unit(
+    graph: Mapping[str, Any] | BuildTopologyIndex,
+    uid: str,
+    states: Mapping[str, str],
+    *,
+    products: Sequence[Mapping[str, Any]] = (),
+    verify_product: Callable[[Mapping[str, Any]], bool] | None = None,
+    refinement: Mapping[str, Any] | BuildRefinementIndex | None = None,
+    index: BuildTopologyIndex | None = None,
+) -> dict[str, Any]:
+    """Evaluate readiness for a single build unit using the shared graph/2 readiness rules."""
+    topology = _resolve_topology(graph, index)
+    if uid not in topology.nodes_by_id:
+        raise ValueError(f"unknown build unit: {uid}")
+    if topology.schema == "appsec-review/build-topology/1":
+        return {
+            "build_unit_id": uid,
+            "ready": False,
+            "reasons": ["legacy_graph_requires_accepted_replanning"],
+        }
+    if any(key not in topology.nodes_by_id for key in states):
         raise ValueError("state names an unknown build unit")
     if refinement is None:
-        return {"ready": [], "blocked": [{"build_unit_id": node["build_unit_id"],
-                                         "reasons": ["accepted_refinement_missing"]} for node in graph["nodes"]]}
-    validate_refinement(graph, refinement)
+        return {
+            "build_unit_id": uid,
+            "ready": False,
+            "reasons": ["accepted_refinement_missing"],
+        }
+    ref_index = index_refinement(topology, refinement, index=topology)
+    node = topology.nodes_by_id[uid]
+    if node["disposition"] != "independent":
+        return {"build_unit_id": uid, "ready": False, "reasons": [node["disposition"]]}
+    if states.get(uid, "PENDING") not in {"PENDING", "READY", "BLOCKED_BY_DEPENDENCY"}:
+        return {"build_unit_id": uid, "ready": False, "reasons": []}
+    upstream = topology.producer_set_by_consumer.get(uid, frozenset())
+    products_by_producer: dict[str, list[Mapping[str, Any]]] = {}
+    if upstream:
+        for record in products:
+            prod_id = record.get("producer_build_unit_id")
+            if isinstance(prod_id, str) and prod_id in upstream:
+                products_by_producer.setdefault(prod_id, []).append(record)
+    reasons = _unit_blocker_reasons(
+        topology, ref_index, uid, states, products_by_producer, verify_product
+    )
+    return {"build_unit_id": uid, "ready": not reasons, "reasons": reasons}
+
+
+def ready_build_units(graph, states, *, products=(), verify_product=None, refinement=None, index=None):
+    topology = _resolve_topology(graph, index)
+    if topology.schema == "appsec-review/build-topology/1":
+        return {"ready": [], "blocked": [{"build_unit_id": uid,
+                                         "reasons": ["legacy_graph_requires_accepted_replanning"]}
+                                        for uid in topology.node_ids]}
+    if any(key not in topology.nodes_by_id for key in states):
+        raise ValueError("state names an unknown build unit")
+    if refinement is None:
+        return {"ready": [], "blocked": [{"build_unit_id": uid,
+                                         "reasons": ["accepted_refinement_missing"]}
+                                        for uid in topology.node_ids]}
+    ref_index = index_refinement(topology, refinement, index=topology)
+    products_by_producer: dict[str, list[Mapping[str, Any]]] = {}
+    for record in products:
+        prod_id = record.get("producer_build_unit_id")
+        if isinstance(prod_id, str):
+            products_by_producer.setdefault(prod_id, []).append(record)
     ready, blocked = [], []
-    for uid in topological_order(graph):
+    for uid in topology.order:
         if states.get(uid, "PENDING") not in {"PENDING", "READY", "BLOCKED_BY_DEPENDENCY"}:
             continue
-        bound = refinement_unit(graph, refinement, uid)
-        reasons = list(bound["blockers"])
-        for edge in graph["edges"]:
-            if edge["consumer_build_unit_id"] != uid:
-                continue
-            producer = edge["producer_build_unit_id"]
-            if states.get(producer) != "SUCCEEDED":
-                reasons.append("producer_not_succeeded:" + producer)
-            elif edge["kind"] != "order_only":
-                requirement = edge["requirement"]
-                if any(value is None for value in requirement["variant"].values()):
-                    reasons.append("unresolved_product_variant:" + producer)
-                    continue
-                if edge["kind"] == "requires_product" and requirement["kind"] == "library":
-                    consumer_variant = next(node["variant"] for node in graph["nodes"]
-                                            if node["build_unit_id"] == uid)
-                    compatibility = ("configuration", "target_arch", "execution_role", "toolchain", "abi")
-                    if any(consumer_variant[key] is None for key in compatibility):
-                        reasons.append("unresolved_consumer_variant:" + producer)
-                        continue
-                    if any(consumer_variant[key] != requirement["variant"][key] for key in compatibility):
-                        reasons.append("incompatible_consumer_variant:" + producer)
-                        continue
-                producer_bound = refinement_unit(graph, refinement, producer)
-                records = [record for record in products if
-                           record.get("producer_build_unit_id") == producer
-                           and record.get("topology_id") == graph["topology_id"]
-                           and record.get("recipe_revision") == producer_bound["recipe_digest"]
-                           and _product_path(record.get("path")) and _hash(record.get("sha256"))
-                           and all(record.get(key) == value for key, value in edge["requirement"].items())]
-                declaration = next((item for item in graph["declarations"] if
-                                    item["owner_build_unit_id"] == producer and
-                                    item["product_id"] == edge["requirement"]["product_id"]), None)
-                required_role = declaration["role"] if declaration else None
-                axes = (producer_bound if edge["kind"] == "requires_host_tool" else bound)["selection"]["required_axes"]
-                if required_role == "runtime_shared" and axes["os"] == "windows":
-                    required_role = "import_library"
-                required_axes = ({"os", "isa"} | ({"abi"} if edge["requirement"]["kind"] == "library" else set())
-                                 if required_role in {"static_archive", "import_library", "runtime_shared",
-                                                      "executable", "native_object"} else set())
-                required_axes.update(key for key, value in axes.items() if value is not None)
-                records = [record for record in records if required_role is not None and
-                           record.get("role") == required_role and isinstance(record.get("axes"), Mapping)
-                           and all(record["axes"].get(key) is not None and
-                                   (axes[key] is None or record["axes"].get(key) == axes[key])
-                                   for key in required_axes)]
-                if verify_product is None or not any(verify_product(record) for record in records):
-                    reasons.append("required_product_unverified:" + producer)
+        reasons = _unit_blocker_reasons(
+            topology, ref_index, uid, states, products_by_producer, verify_product
+        )
         if reasons:
-            blocked.append({"build_unit_id": uid, "reasons": sorted(set(reasons))})
+            blocked.append({"build_unit_id": uid, "reasons": reasons})
         else:
             ready.append(uid)
-    for node in graph["nodes"]:
+    for uid in topology.node_ids:
+        node = topology.nodes_by_id[uid]
         if node["disposition"] != "independent":
-            blocked.append({"build_unit_id": node["build_unit_id"], "reasons": [node["disposition"]]})
+            blocked.append({"build_unit_id": uid, "reasons": [node["disposition"]]})
     return {"ready": ready, "blocked": blocked}

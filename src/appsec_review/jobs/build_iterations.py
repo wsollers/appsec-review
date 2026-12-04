@@ -12,8 +12,9 @@ from typing import Any
 import uuid
 
 from appsec_review.jobs.build_topology import (
-    VARIANT_FIELDS, compile_build_topology, ready_build_units, topological_order,
-    validate_build_topology,
+    VARIANT_FIELDS, BuildRefinementIndex, compile_build_topology, index_build_topology,
+    index_nodes_by_id, index_refinement, ready_build_unit, ready_build_units, refinement_unit,
+    topological_order, validate_build_topology, verify_product_contract,
 )
 from appsec_review.jobs.build_workspace import (
     BuildWorkspace, NodeBinding, ProductSpec, ReconstructionMiss, WorkspaceError, sweep_workspaces,
@@ -106,7 +107,8 @@ class BuildIterations:
         self.run_root = run_root.resolve(strict=True)
         self.target = target.resolve(strict=True)
         self.graph = copy.deepcopy(dict(graph))
-        validate_build_topology(self.graph)
+        self.topology = index_build_topology(self.graph)
+        self._refinement_indices: dict[str, BuildRefinementIndex] = {}
         self.dispatches = {str(item["build_unit_id"]): copy.deepcopy(dict(item)) for item in dispatches}
         if len(self.dispatches) != len(dispatches):
             raise ValueError("iteration dispatches repeat a build unit")
@@ -149,7 +151,7 @@ class BuildIterations:
                        if self.releases.get(key) in {"", "undeclared"})
         if missing:
             raise ReconstructionMiss("missing release evidence: " + ", ".join(sorted(missing)))
-        node = next(item for item in self.graph["nodes"] if item["build_unit_id"] == uid)
+        node = self.topology.nodes_by_id[uid]
         toolchains = {None, self.releases["build_toolchain"]}
         if "windows_msvc" in selected_proof:
             toolchains.add("msvc")  # guard_action binds the operator's measured-image/tool hashes.
@@ -172,6 +174,15 @@ class BuildIterations:
     def _refinement(self, uid: str) -> Mapping[str, Any]:
         from appsec_review.jobs.build_topology_artifacts import load_refinement
         return load_refinement(self.run_root, self.dispatches[uid]["topology_refinement"], graph=self.graph)
+
+    def _refinement_index(self, uid: str) -> BuildRefinementIndex:
+        refinement = self._refinement(uid)
+        refinement_id = str(refinement["refinement_id"])
+        indexed = self._refinement_indices.get(refinement_id)
+        if indexed is None:
+            indexed = index_refinement(self.topology, refinement, index=self.topology)
+            self._refinement_indices[refinement_id] = indexed
+        return indexed
 
     @staticmethod
     def _decode_binding(value: Mapping[str, Any]) -> NodeBinding:
@@ -218,23 +229,21 @@ class BuildIterations:
                 if producer.view() != self._binding(uid, producer.upstream_products).view():
                     raise WorkspaceError("iteration producer binding differs from selected inputs")
                 products.extend(writer.product_interfaces(accepted[uid], producer))
-            dependencies = {edge["producer_build_unit_id"] for edge in self.graph["edges"]
-                            if edge["consumer_build_unit_id"] == binding.node_id}
+            dependencies = self.topology.producer_set_by_consumer.get(binding.node_id, frozenset())
+            ordered_dependencies = self.topology.producers_by_consumer.get(binding.node_id, ())
             expected = self._binding(binding.node_id, [
-                accepted[uid]["sha256"] for uid in dependencies if uid in producer_bindings])
+                accepted[uid]["sha256"] for uid in ordered_dependencies if uid in producer_bindings])
             if binding.view() != expected.view():
                 raise WorkspaceError("iteration binding differs from verified prerequisite products")
-            readiness = ready_build_units(
-                self.graph, {uid: "SUCCEEDED" for uid in producer_bindings},
+            readiness = ready_build_unit(
+                self.graph, binding.node_id, {uid: "SUCCEEDED" for uid in producer_bindings},
                 products=products, verify_product=lambda record: bool(writer.verify_product(
                     record["workspace_product"], producer_bindings[record["producer_build_unit_id"]])),
-                refinement=self._refinement(binding.node_id))
-            if binding.node_id not in readiness["ready"]:
+                refinement=self._refinement_index(binding.node_id), index=self.topology)
+            if not readiness["ready"]:
                 raise WorkspaceError("iteration prerequisites changed before writer acquisition")
-            if list(request["interfaces"]) != [value for value in products
-                    if value["producer_build_unit_id"] in {
-                        edge["producer_build_unit_id"] for edge in self.graph["edges"]
-                        if edge["consumer_build_unit_id"] == binding.node_id}]:
+            if list(request["interfaces"]) != [
+                    value for value in products if value["producer_build_unit_id"] in dependencies]:
                 raise WorkspaceError("iteration product interfaces changed before writer acquisition")
             if request["dispatch"]["image"].get("executor_kind") == "windows-container":
                 # This lane reads the original source generation, never writes the shared tree,
@@ -312,9 +321,8 @@ class BuildIterations:
                     raise WorkspaceError("iteration checkpoint requires a clean build receipt")
                 if not _clean_build_receipt(receipt):
                     raise WorkspaceError("iteration build did not succeed")
-                from appsec_review.jobs.build_topology import refinement_unit, verify_product_contract
                 verify_product_contract(
-                    refinement_unit(self.graph, self._refinement(binding.node_id), binding.node_id),
+                    refinement_unit(self.topology, self._refinement_index(binding.node_id), binding.node_id),
                     outcome.products)
                 product = writer.commit(outcome.products)
                 completed = retain(self.run_root, "completed", {
@@ -448,12 +456,13 @@ class BuildIterations:
             binding = self._decode_binding(entry["binding"])
             if key not in self.dispatches or self._binding(key, binding.upstream_products).view() != binding.view():
                 invalid.add(key)
-        while True:
-            expanded = invalid | {edge["consumer_build_unit_id"] for edge in self.graph["edges"]
-                                  if edge["producer_build_unit_id"] in invalid}
-            if expanded == invalid:
-                break
-            invalid = expanded
+        queue = list(invalid)
+        while queue:
+            producer = queue.pop()
+            for consumer in self.topology.consumers_by_producer.get(producer, ()):
+                if consumer not in invalid:
+                    invalid.add(consumer)
+                    queue.append(consumer)
         invalid.intersection_update(ledger["nodes"])
         after = copy.deepcopy(dict(ledger))
         after["nodes"] = {key: value for key, value in after["nodes"].items() if key not in invalid}
@@ -554,8 +563,8 @@ class BuildIterations:
         receipts: dict[str, Any] = {}
         bindings: dict[str, NodeBinding] = {}
         interfaces: list[dict[str, Any]] = []
-        order = topological_order(self.graph)
-        nodes = {item["build_unit_id"]: item for item in self.graph["nodes"]}
+        order = list(self.topology.order)
+        nodes = self.topology.nodes_by_id
         for uid in order:
             if uid not in self.dispatches:
                 if uid in ledger["nodes"]:
@@ -564,8 +573,8 @@ class BuildIterations:
                     uid, self._gap(uid, "immutable image/build dispatch is unavailable")))
                 states[uid] = receipts[uid]["terminal_status"]
                 continue
-            dependencies = sorted({edge["producer_build_unit_id"] for edge in self.graph["edges"]
-                                   if edge["consumer_build_unit_id"] == uid})
+            dependencies = self.topology.producers_by_consumer.get(uid, ())
+            dependency_set = self.topology.producer_set_by_consumer.get(uid, frozenset())
             upstreams = [ledger["nodes"][key]["product"]["sha256"]
                          for key in dependencies if states.get(key) == "SUCCEEDED"]
             try:
@@ -589,9 +598,8 @@ class BuildIterations:
                         raise ReconstructionMiss("missing ABI/variant evidence forbids reuse")
                     with self.workspace.writer() as writer:
                         product = writer.verify_product(prior["product"], binding)
-                        from appsec_review.jobs.build_topology import refinement_unit, verify_product_contract
                         verify_product_contract(refinement_unit(
-                            self.graph, self._refinement(uid), uid), product.products)
+                            self.topology, self._refinement_index(uid), uid), product.products)
                         found = writer.product_interfaces(prior["product"], binding)
                     receipt = read_reference(self.run_root, prior["receipt"])
                     if self.validate_receipt is not None:
@@ -612,11 +620,11 @@ class BuildIterations:
                     writer.verify_product(record["workspace_product"], bindings[producer])
                 return True
 
-            readiness = ready_build_units(self.graph, states, products=interfaces, verify_product=verify,
-                                          refinement=self._refinement(uid))
-            if uid not in readiness["ready"]:
-                reasons = next((item["reasons"] for item in readiness["blocked"]
-                                if item["build_unit_id"] == uid), ["prerequisites unavailable"])
+            readiness = ready_build_unit(
+                self.graph, uid, states, products=interfaces, verify_product=verify,
+                refinement=self._refinement_index(uid), index=self.topology)
+            if not readiness["ready"]:
+                reasons = readiness["reasons"] or ["prerequisites unavailable"]
                 states[uid] = "BLOCKED_BY_DEPENDENCY"
                 receipts[uid] = self._gap(uid, "; ".join(reasons))
                 continue
@@ -625,7 +633,7 @@ class BuildIterations:
             family = "cpp" if nodes[uid]["family"] == "native" else nodes[uid]["family"]
             ordinal = sum(1 for key in states if key != uid and nodes[key]["family"] == nodes[uid]["family"])
             label = f"build_{family}{ordinal or ''}"
-            relevant = [value for value in interfaces if value["producer_build_unit_id"] in dependencies]
+            relevant = [value for value in interfaces if value["producer_build_unit_id"] in dependency_set]
             request_ref = self._request(uid, binding, before, relevant, label, bindings)
             request = read_reference(self.run_root, request_ref)
             hold = "worker-" + request["attempt_id"]
@@ -732,8 +740,7 @@ class BuildIterations:
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 
     def _gap(self, uid: str, reason: str, *, failed: bool = False) -> dict[str, Any]:
-        dispatch = self.dispatches.get(uid, next(
-            (node for node in self.graph["nodes"] if node["build_unit_id"] == uid), {}))
+        dispatch = self.dispatches.get(uid, self.topology.nodes_by_id.get(uid, {}))
         return {"schema": LANGUAGE_RECEIPT_SCHEMA, "source_fingerprint": self.graph["source_fingerprint"],
                 "build_unit_id": uid, "family": dispatch.get("family"), "root": dispatch.get("root"),
                 **({k: dispatch[k] for k in ("image", "windows_msvc", "build_system")}
@@ -898,6 +905,11 @@ def product_specs(graph_node: Mapping[str, Any], receipt: Mapping[str, Any],
             return ("library", "import_library")
         return native_roles.get(kind)
 
+    declarations_by_key: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for value in declarations:
+        declarations_by_key.setdefault(
+            (value["owner_build_unit_id"], value["product_id"]), value
+        )
     for product in graph_node["products"]:
         interface = str(product["interface"]).removeprefix("cmake-target:")
         names = {interface, f"lib{interface}.a", f"lib{interface}.so", f"{interface}.dll",
@@ -906,9 +918,9 @@ def product_specs(graph_node: Mapping[str, Any], receipt: Mapping[str, Any],
         if not choices:
             choices = [("target/" + str(item["workspace_path"])) for item in candidates
                        if PurePosixPath(str(item.get("workspace_path", ""))).name in names]
-        declaration = next((value for value in declarations if
-                            value["owner_build_unit_id"] == graph_node["build_unit_id"]
-                            and value["product_id"] == product["product_id"]), None)
+        declaration = declarations_by_key.get(
+            (graph_node["build_unit_id"], product["product_id"])
+        )
         role = declaration["role"] if declaration is not None else None
         if role == "runtime_shared" and axes is not None and axes["os"] == "windows":
             role = "import_library"
@@ -950,14 +962,16 @@ def product_specs(graph_node: Mapping[str, Any], receipt: Mapping[str, Any],
         raise WorkspaceError("build produced no verifiable product bytes")
     if bound is None:
         return tuple(result)
+    candidates_by_path: dict[str, Mapping[str, Any]] = {}
+    for value in candidates:
+        candidates_by_path.setdefault("target/" + str(value.get("workspace_path", "")), value)
     typed = []
     for spec in result:
         if spec.role is not None:
             typed.append(spec)
             continue
         physical = physical_role(spec.path)
-        artifact = next((value for value in candidates if
-                         "target/" + str(value.get("workspace_path", "")) == spec.path), {})
+        artifact = candidates_by_path.get(spec.path, {})
         kind = artifact.get("kind")
         if physical is not None and kind != "managed-assembly":
             product_kind, role = physical
@@ -1030,7 +1044,7 @@ def failure_context(run_root: Path, node_id: str, products: Sequence[Mapping[str
     context = ReplayContext(
         run_root.name, request["attempt_id"], BuildIterations._decode_binding(request["binding"]),
         generation_identity, validation, request["dispatch"]["recipe"],
-        next(item["variant"] for item in graph["nodes"] if item["build_unit_id"] == node_id),
+        index_nodes_by_id(graph["nodes"])[node_id]["variant"],
         tuple(ProductSpec(**item) for item in products), configuration["releases"],
         {"failure": pointer["failure"], "graph": request["graph"], "configuration": request["configuration"],
          "source": reference(run_root, run_root / "artifacts/build/workspace/input.json"),
