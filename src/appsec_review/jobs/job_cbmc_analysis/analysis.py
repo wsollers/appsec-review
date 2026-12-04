@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 import hashlib
 import math
+import os
 from pathlib import Path, PurePosixPath
 import re
 import time
@@ -16,7 +17,8 @@ from appsec_review.jobs.cpp_index_scopes import IndexScope
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.storage import file_sha256, run_artifact, verify_run_artifact
 from .protocol import (
-    ASSUMPTIONS, CHECKS, CompileRejected, OutputRejected, compile_argv, function_entries, goto_functions_output, judgment, native_json,
+    ASSUMPTIONS, CHECKS, CompileRejected, OutputRejected, compile_argv, compile_working_directory,
+    function_entries, goto_functions_output, judgment, native_json,
 )
 
 TOOL_ID = "tool-cbmc"
@@ -30,15 +32,39 @@ class ExecutionIncomplete(RuntimeError):
     pass
 
 
-def stage_source(scope: IndexScope, destination: Path, settings: CbmcSettings) -> None:
-    """Only accepted files reach the mount; unlisted files and symlink ancestors cannot supply headers."""
-    if len(scope.files) > settings.max_source_files:
-        raise CompileRejected("accepted source file count exceeds the staging bound")
-    total = 0
+_STAGEABLE_SOURCE_SUFFIXES = frozenset({
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".cp",
+    ".hpp", ".hh", ".hxx", ".h++", ".hp",
+    ".inc", ".inl", ".ipp", ".tpp", ".tcc",
+    ".def", ".tbl", ".x", ".xm", ".i", ".ii", ".xpm", ".xbm",
+})
+_NON_HEADER_EXTENSIONLESS_NAMES = frozenset({
+    "authors", "changelog", "copying", "faq", "hacking", "howtoplay",
+    "install", "license", "makefile", "news", "readme",
+})
+
+
+def _is_stageable_source(relative: PurePosixPath) -> bool:
+    suffix = relative.suffix.lower()
+    if suffix in _STAGEABLE_SOURCE_SUFFIXES:
+        return True
+    return suffix == "" and relative.name.lower() not in _NON_HEADER_EXTENSIONLESS_NAMES
+
+
+def stage_source(scope: IndexScope, destination: Path, settings: CbmcSettings) -> tuple[Path, ...]:
+    """Only accepted C/C++ source and header files reach the mount; unlisted files and symlinks cannot supply headers."""
+    candidates: list[tuple[Mapping[str, Any], PurePosixPath]] = []
     for item in sorted(scope.files, key=lambda row: row["scratch_path"]):
         relative = PurePosixPath(str(item["scratch_path"]))
         if relative.is_absolute() or ".." in relative.parts or relative.parts[:1] != ("source",):
             raise ValueError("invalid accepted source-map path")
+        if _is_stageable_source(relative):
+            candidates.append((item, relative))
+    if len(candidates) > settings.max_source_files:
+        raise CompileRejected("accepted source file count exceeds the staging bound")
+    total = 0
+    staged_paths: list[Path] = []
+    for item, relative in candidates:
         source = scope.case_root / str(relative)
         if scope.case_root.resolve() not in source.resolve().parents:
             raise ValueError("accepted source escapes its case root")
@@ -61,6 +87,36 @@ def stage_source(scope: IndexScope, destination: Path, settings: CbmcSettings) -
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         target.chmod(0o444)
+        staged_paths.append(target)
+    for support_name in ("build", "sysroot"):
+        if _verified_support_dir(scope.case_root, support_name) is not None:
+            (destination / support_name).mkdir(parents=True, exist_ok=True)
+    return tuple(staged_paths)
+
+
+def _verified_support_dir(case_root: Path, name: str) -> Path | None:
+    candidate = case_root / name
+    if candidate.is_symlink():
+        raise ValueError(f"symlink in accepted {name} path")
+    if not candidate.exists():
+        return None
+    if not candidate.is_dir():
+        raise ValueError(f"accepted {name} path is not a directory")
+    resolved_case = case_root.resolve()
+    resolved_root = candidate.resolve()
+    if resolved_case not in resolved_root.parents:
+        raise ValueError(f"accepted {name} directory escapes its case root")
+    for dirpath, dirnames, filenames in os.walk(candidate, followlinks=False):
+        parent = Path(dirpath)
+        for entry_name in (*dirnames, *filenames):
+            entry = parent / entry_name
+            if entry.is_symlink():
+                if name == "build":
+                    raise ValueError("symlink in accepted build path")
+                target = entry.resolve()
+                if target != resolved_root and resolved_root not in target.parents:
+                    raise ValueError("symlink in accepted sysroot escapes sysroot")
+    return candidate
 
 
 def seed_locations(scope: IndexScope, seeds: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -77,7 +133,8 @@ def seed_locations(scope: IndexScope, seeds: Sequence[Mapping[str, Any]]) -> lis
 
 
 def map_native_locations(result: dict[str, Any], scope: IndexScope, target: Path) -> None:
-    sources = {str(item["scratch_path"]).removeprefix("source/"): item for item in scope.files}
+    sources = {str(item["scratch_path"]).removeprefix("source/"): item for item in scope.files
+               if _is_stageable_source(PurePosixPath(str(item["scratch_path"])))}
     line_counts: dict[str, int] = {}
 
     def resolve(position):
@@ -119,9 +176,26 @@ class Analysis:
         self.calls: list[dict[str, Any]] = []
         self.function_count = 0
         self.counter = 0
+        self._support_dirs: dict[tuple[Path, str], Path | None] = {}
+
+    def _compile_mounts(self, scope: IndexScope, target: Path) -> tuple[Mount, ...]:
+        same_target = target.resolve() == scope.case_root.resolve()
+        mounts: list[Mount] = []
+        for name in ("build", "sysroot"):
+            key = (scope.case_root, name)
+            if key not in self._support_dirs:
+                self._support_dirs[key] = _verified_support_dir(scope.case_root, name)
+            support_dir = self._support_dirs[key]
+            if support_dir is None:
+                continue
+            if not same_target:
+                (target / name).mkdir(parents=True, exist_ok=True)
+                mounts.append(Mount(support_dir, f"/target/{name}"))
+        return tuple(mounts)
 
     def execute(self, target: Path, argv: tuple[str, ...], *, goto: Mapping[str, Any] | None = None,
-                file_bound: int | None = None, expected_counterexample: bool = False):
+                file_bound: int | None = None, expected_counterexample: bool = False,
+                working_directory: str = "/target/source", extra_mounts: Sequence[Mount] = ()):
         remaining = math.floor(self.deadline - self.clock())
         if remaining <= 3:
             raise BudgetExhausted("total CBMC analysis budget exhausted")
@@ -132,10 +206,10 @@ class Analysis:
         self.counter += 1
         scratch = self.root / "executions" / f"{self.counter:05d}"
         scratch.mkdir(parents=True, exist_ok=False)
-        mounts = ()
+        mounts: list[Mount] = list(extra_mounts)
         if goto is not None:
             source = verify_run_artifact(self.unit.job.run_root, goto)
-            mounts = (Mount(source, "/inputs/unit.goto"),)
+            mounts.insert(0, Mount(source, "/inputs/unit.goto"))
         if self.factory is not None:
             executor = self.factory(self.unit, timeout)
         else:
@@ -153,8 +227,8 @@ class Analysis:
         elif argv[0] == "/usr/bin/goto-cc":
             expected.update({1, 6, 64})
         result = executor.execute(ExecutionRequest(
-            TOOL_ID, invocation, target, scratch, working_directory="/target/source",
-            extra_mounts=mounts,
+            TOOL_ID, invocation, target, scratch, working_directory=working_directory,
+            extra_mounts=tuple(mounts),
             file_size_limit_bytes=file_bound or self.settings.max_output_bytes,
             accepted_exit_codes=frozenset(expected),
         ))
@@ -192,7 +266,12 @@ class Analysis:
         first_call = len(self.calls)
         try:
             argv, replaced = compile_argv(row)
-            result, compiler_output, scratch, _ = self.execute(target, argv, file_bound=self.settings.max_goto_bytes)
+            workdir = compile_working_directory(row)
+            compile_mounts = self._compile_mounts(scope, target)
+            result, compiler_output, scratch, _ = self.execute(
+                target, argv, file_bound=self.settings.max_goto_bytes,
+                working_directory=workdir, extra_mounts=compile_mounts,
+            )
             binary = scratch / "unit.goto"
             if result.exit_code != 0:
                 raise ExecutionIncomplete(f"GOTO compilation failed with exit {result.exit_code}")

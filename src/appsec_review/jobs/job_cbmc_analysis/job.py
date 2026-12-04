@@ -1,7 +1,8 @@
 """Finding-seeded CBMC evidence; no native target execution or claim-state changes."""
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
@@ -14,12 +15,19 @@ from appsec_review.config.seeding import SeededSettings
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
 from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.cpp_index_scopes import (
-    IndexScope, accepted_cpp_scopes, container_compile_database, partition_compile_commands, project_prefix,
+    IndexScope, _read_json_artifact as _read_cpp_json_artifact, _scope as _cpp_scope,
+    container_compile_database, partition_compile_commands, project_prefix,
 )
+from appsec_review.observability.spans import count_work
 from appsec_review.provenance import common_metadata, json_selector, retain_native_output, select_native
-from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest
+from appsec_review.retrieval import (
+    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
+)
+from appsec_review.retrieval._query_work import connect_shard
 from appsec_review.retrieval.core import resolve_context_manifest
-from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.index import (
+    IndexSelection, _validate_payload_database, _verify_payload_publication, load_verified_manifest,
+)
 from appsec_review.retrieval.observations import classify
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.consume import accepted_upstream
@@ -27,6 +35,8 @@ from appsec_review.runtime.handoff import collect_artifacts
 from appsec_review.runtime.inputs import input_shard_owner, observe_output
 from appsec_review.seeding import units as unit_selection
 from appsec_review.storage import atomic_json, canonical_json, file_sha256, run_artifact, verify_run_artifact
+from appsec_review.storage.validation import current_validation, validation_scope
+from appsec_review.swift_policy import swift_enabled_from_run
 from .analysis import Analysis, stage_source
 from .datasets import CONTRACT, DATASETS, JOB_ID, SUMMARY_SCHEMA
 from .protocol import CompileRejected, IMPLEMENTATION, compile_argv
@@ -36,6 +46,7 @@ TOPOLOGY = {"load": ("accepted_inputs",), "analyze": ("bounded_checks",),
 SEED_PRODUCERS = {"job_evidence_collection", "job_codeql_analysis", "job_clang_static_analysis"}
 SEED_DATASETS = {(item.producer, item.output_kind) for item in CONTRACT.inputs
                  if item.producer in SEED_PRODUCERS and item.output_kind != "handoff"}
+_OWN_INDEX_SELECTION = IndexSelection(producer_indexes=((JOB_ID, "observations"),))
 
 
 def _snapshot(context: Any) -> str:
@@ -58,27 +69,80 @@ def _read(unit: UnitContext, reference: Mapping[str, Any]) -> dict[str, Any]:
     return json.loads(verify_run_artifact(unit.job.run_root, reference).read_text(encoding="utf-8"))
 
 
-def _inputs(context: Any):
-    manifest_path, manifest_sha = resolve_context_manifest(context)
-    manifest, _ = load_verified_manifest(context.run_root, manifest_path, manifest_sha)
-    snapshot = _snapshot(context)
-    if manifest["target_snapshot"] != snapshot:
-        raise ValueError("CBMC input manifest belongs to a different target snapshot")
-    bound = {"path": manifest_path.relative_to(context.run_root).as_posix(), "sha256": manifest_sha}
-    cpp = accepted_upstream(context.run_root, "job_cpp_compiled_analysis", required=False)
+def _verify_admitted_shards(run_root: Path, manifest: Mapping[str, Any],
+                            shards: Sequence[Mapping[str, Any]]) -> None:
+    if not shards:
+        return
+    swift_enabled = swift_enabled_from_run(run_root)
+    validation = current_validation(run_root)
+    for raw in shards:
+        identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+        candidate = _verify_payload_publication(run_root, identity)
+        summary_key = ("cbmc-admitted-shard", canonical_json({
+            "identity": raw, "target_snapshot": manifest.get("target_snapshot"),
+            "swift_enabled": swift_enabled,
+        }).decode("utf-8"), identity.sha256)
+        if validation is not None and summary_key in validation.records:
+            continue
+        count_work("shard_validations")
+        uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
+        with closing(connect_shard(uri)) as database:
+            _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled)
+        if validation is not None:
+            validation.records[summary_key] = True
+
+
+def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexScope], dict[str, str]]:
+    accepted = accepted_upstream(run_root, "job_cpp_compiled_analysis")
+    handoff = accepted.handoff
+    result_path = str(handoff.get("resolving_paths", {}).get("result", ""))
+    result_identity = next((item for item in handoff.get("artifacts", ())
+                            if item.get("path") == result_path), None)
+    if not isinstance(result_identity, Mapping):
+        raise ValueError("accepted C++ handoff does not bind its result")
+    result = _read_cpp_json_artifact(run_root, result_identity)
+    if result.get("schema") not in {"appsec-review/unit-execution/1", "appsec-review/unit-execution/2"}:
+        raise ValueError("accepted C++ result schema is unsupported")
+    published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
+    manifest_identity = published.get("index_manifest") if isinstance(published, Mapping) else None
+    if not isinstance(manifest_identity, Mapping):
+        raise ValueError("accepted C++ handoff does not publish an index manifest")
+    manifest_path = (run_root / str(manifest_identity.get("path", ""))).resolve()
+    manifest_sha = str(manifest_identity.get("sha256", ""))
+    if run_root.resolve() not in manifest_path.parents or not any(
+        item.get("path") == manifest_identity.get("path") and item.get("sha256") == manifest_sha
+        for item in handoff.get("artifacts", ())
+    ):
+        raise ValueError("accepted C++ index manifest is not bound to its handoff")
+    load_verified_manifest(run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION)
+    accepted_doc = {
+        "handoff": handoff,
+        "handoff_sha256": accepted.sha256,
+        "result": result,
+        "manifest": {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha},
+    }
+    catalogs = result.get("outputs", {}).get("catalog.projects", {}).get("projects", {})
+    scopes: list[IndexScope] = []
+    unavailable: dict[str, str] = {}
+    for case_id, catalog in sorted(catalogs.items()):
+        if catalog.get("terminal_status") in {"SKIPPED_NA", "NOT_APPLICABLE"}:
+            continue
+        if catalog.get("terminal_status") != "SUCCEEDED":
+            gaps = list(catalog.get("gaps", ()))
+            unavailable[case_id] = str(gaps[0]) if gaps else "accepted C++ build catalog is unavailable"
+            continue
+        if not catalog.get("compile_commands"):
+            unavailable[case_id] = "accepted C++ project has no compile commands"
+            continue
+        scopes.append(_cpp_scope(run_root, case_id, catalog))
+    return accepted_doc, scopes, unavailable
+
+
+def _accepted_cpp_scopes_for_snapshot(context: Any, snapshot: str, *, cpp: Any = None):
     if cpp is None:
-        catalog = accepted_upstream(context.run_root, "job_target_catalog", required=False)
-        if catalog is None:
-            return bound, [], {"catalog": "accepted target source inventory is unavailable"}, []
-        source_shards = [item for item in manifest["indexes"] if item["name"] == "source"
-                         and item.get("producer", {}).get("job") == "job_target_catalog"]
-        if not source_shards:
-            return bound, [], {"catalog": "accepted target source shard is unavailable"}, []
-        source_store = ShardSet(context.run_root, source_shards)
-        native = any(str((row.get("location") or {}).get("path") or row["native_id"]).lower().endswith(
-            (".c", ".cc", ".cpp", ".cxx", ".c++"))
-                     for row in source_store.entities(source_store.shards, kinds=("source_file",)))
-        return bound, [], ({"compiled": "accepted native compilation is unavailable"} if native else {}), []
+        cpp = accepted_upstream(context.run_root, "job_cpp_compiled_analysis", required=False)
+    if cpp is None:
+        raise ValueError("CBMC accepted C/C++ handoff is unavailable")
     summary_ref = cpp.handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("artifact")
     if not isinstance(summary_ref, Mapping) or not any(
         ref["path"] == summary_ref["path"] and ref["sha256"] == summary_ref["sha256"]
@@ -92,37 +156,68 @@ def _inputs(context: Any):
     accepted, scopes, unavailable = accepted_cpp_scopes(context.run_root)
     if accepted["handoff"].get("source_fingerprint") != snapshot:
         raise ValueError("CBMC accepted C/C++ input belongs to a different target")
-    admitted = {name for name in sorted(SEED_PRODUCERS)
-                if accepted_upstream(context.run_root, name, required=False) is not None}
-    shards = []
-    for item in manifest["indexes"]:
-        producer = item.get("producer", {}).get("job")
-        if item["name"] != "observations" or producer not in admitted:
-            continue
-        owner = input_shard_owner(context.run_root, item)
-        if (producer, owner.output_kind) in SEED_DATASETS:
-            shards.append(item)
-    source_hashes: dict[str, set[str]] = {}
     for scope in scopes:
         observe_output(context.run_root, "job_cpp_compiled_analysis", "cpp_case_material", scope.compile_database)
-        for source in scope.files:
-            source_hashes.setdefault(source["target_path"], set()).add(source["sha256"])
-    store = ShardSet(context.run_root, shards)
-    unmapped_native = set()
-    for row in store.entities(store.shards, kinds=("tool_observation",)):
-        location = row.get("location") or {}
-        expected = source_hashes.get(location.get("path"))
-        if expected is not None and location.get("file_sha256") not in expected:
-            raise ValueError("CBMC scanner seed and accepted build source identities differ")
-        if (expected is None and classify(row["payload"]) == "source_sast"
-                and str(location.get("path", "")).lower().endswith((".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh"))):
-            unmapped_native.add((location["path"], location["start_line"], location["end_line"]))
-    if unmapped_native:
-        unavailable = {**unavailable, "unmapped_native_seeds":
-                       f"{len(unmapped_native)} native scanner seed locations have no accepted compiled source scope"}
-    if scopes and not shards:
-        unavailable = {**unavailable, "scanner_seeds": "no admitted source scanner observation shard"}
-    return bound, scopes, unavailable, shards
+    return scopes, unavailable
+
+
+def _inputs(context: Any):
+    with validation_scope(context.run_root):
+        manifest_path, manifest_sha = resolve_context_manifest(context)
+        manifest, _ = load_verified_manifest(
+            context.run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION,
+        )
+        snapshot = _snapshot(context)
+        if manifest["target_snapshot"] != snapshot:
+            raise ValueError("CBMC input manifest belongs to a different target snapshot")
+        bound = {"path": manifest_path.relative_to(context.run_root).as_posix(), "sha256": manifest_sha}
+        cpp = accepted_upstream(context.run_root, "job_cpp_compiled_analysis", required=False)
+        if cpp is None:
+            catalog = accepted_upstream(context.run_root, "job_target_catalog", required=False)
+            if catalog is None:
+                return bound, [], {"catalog": "accepted target source inventory is unavailable"}, []
+            source_shards = [item for item in manifest["indexes"] if item["name"] == "source"
+                             and item.get("producer", {}).get("job") == "job_target_catalog"]
+            if not source_shards:
+                return bound, [], {"catalog": "accepted target source shard is unavailable"}, []
+            _verify_admitted_shards(context.run_root, manifest, source_shards)
+            source_store = ShardSet(context.run_root, source_shards)
+            native = any(str((row.get("location") or {}).get("path") or row["native_id"]).lower().endswith(
+                (".c", ".cc", ".cpp", ".cxx", ".c++"))
+                         for row in source_store.entities(source_store.shards, kinds=("source_file",)))
+            return bound, [], ({"compiled": "accepted native compilation is unavailable"} if native else {}), []
+        scopes, unavailable = _accepted_cpp_scopes_for_snapshot(context, snapshot, cpp=cpp)
+        admitted = {name for name in sorted(SEED_PRODUCERS)
+                    if accepted_upstream(context.run_root, name, required=False) is not None}
+        shards = []
+        for item in manifest["indexes"]:
+            producer = item.get("producer", {}).get("job")
+            if item["name"] != "observations" or producer not in admitted:
+                continue
+            owner = input_shard_owner(context.run_root, item)
+            if (producer, owner.output_kind) in SEED_DATASETS:
+                shards.append(item)
+        _verify_admitted_shards(context.run_root, manifest, shards)
+        source_hashes: dict[str, set[str]] = {}
+        for scope in scopes:
+            for source in scope.files:
+                source_hashes.setdefault(source["target_path"], set()).add(source["sha256"])
+        store = ShardSet(context.run_root, shards)
+        unmapped_native = set()
+        for row in store.entities(store.shards, kinds=("tool_observation",)):
+            location = row.get("location") or {}
+            expected = source_hashes.get(location.get("path"))
+            if expected is not None and location.get("file_sha256") not in expected:
+                raise ValueError("CBMC scanner seed and accepted build source identities differ")
+            if (expected is None and classify(row["payload"]) == "source_sast"
+                    and str(location.get("path", "")).lower().endswith((".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh"))):
+                unmapped_native.add((location["path"], location["start_line"], location["end_line"]))
+        if unmapped_native:
+            unavailable = {**unavailable, "unmapped_native_seeds":
+                           f"{len(unmapped_native)} native scanner seed locations have no accepted compiled source scope"}
+        if scopes and not shards:
+            unavailable = {**unavailable, "scanner_seeds": "no admitted source scanner observation shard"}
+        return bound, scopes, unavailable, shards
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +234,7 @@ class _ScopeCompilePartition:
 def _partition_scope(scope: IndexScope) -> _ScopeCompilePartition:
     prefix = project_prefix(scope.root)
     clang_supported, clang_unsupported = partition_compile_commands(scope.compile_commands)
-    container_rows = container_compile_database(scope.root, clang_supported)
+    container_rows = container_compile_database(scope.root, clang_supported, case_root=scope.case_root)
     admissible_rows: list[dict[str, Any]] = []
     admissible_container_rows: list[dict[str, Any]] = []
     admissible_rels: set[str] = set()
@@ -301,9 +396,18 @@ def plan(context: Any, settings: CbmcSettings) -> dict[str, Any]:
 
 def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettings,
             executor_factory=None) -> dict[str, Any]:
-    manifest, scopes, _, _ = _inputs(unit.job)
-    if manifest != document["input_manifest"] or _snapshot(unit.job) != document["target_snapshot"]:
-        raise ValueError("CBMC admitted inputs changed between selection and execution")
+    with validation_scope(unit.job.run_root):
+        manifest_path, manifest_sha = resolve_context_manifest(unit.job)
+        bound = {"path": manifest_path.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha}
+        snapshot = _snapshot(unit.job)
+        if bound != document["input_manifest"] or snapshot != document["target_snapshot"]:
+            raise ValueError("CBMC admitted inputs changed between selection and execution")
+        manifest_doc, _ = load_verified_manifest(
+            unit.job.run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION,
+        )
+        if manifest_doc["target_snapshot"] != snapshot:
+            raise ValueError("CBMC input manifest belongs to a different target snapshot")
+        scopes, _ = _accepted_cpp_scopes_for_snapshot(unit.job, snapshot) if document["work"] else ((), {})
     by_id = {scope.scope_id: scope for scope in scopes}
     engine = Analysis(unit, settings, executor_factory=executor_factory)
     staged: dict[str, Path] = {}
@@ -332,10 +436,9 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
         if scope.scope_id not in staged and scope.scope_id not in refused:
             target = engine.root / "source" / scope.scope_id
             try:
-                stage_source(scope, target, settings)
+                staged_paths = stage_source(scope, target, settings)
                 staged[scope.scope_id] = target
-                source_artifacts.extend(run_artifact(unit.job.run_root, target / source["scratch_path"])
-                                        for source in scope.files)
+                source_artifacts.extend(run_artifact(unit.job.run_root, path) for path in staged_paths)
             except CompileRejected as exc:
                 refused[scope.scope_id] = str(exc)
         if scope.scope_id in refused:
@@ -379,9 +482,10 @@ def _location(snapshot: str, seed: Mapping[str, Any], scopes: Mapping[str, Any],
 def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[str, Any],
             analysis_ref: Mapping[str, Any]) -> dict[str, Any]:
     snapshot = _snapshot(unit.job)
-    artifacts = collect_artifacts(unit.job.run_root, document, plan_ref, analysis_ref)
-    settings = CbmcSettings.from_mapping(unit.job.config.settings)
-    _, scopes, _, _ = _inputs(unit.job)
+    with validation_scope(unit.job.run_root):
+        artifacts = collect_artifacts(unit.job.run_root, document, plan_ref, analysis_ref)
+        settings = CbmcSettings.from_mapping(unit.job.config.settings)
+        scopes, _ = _accepted_cpp_scopes_for_snapshot(unit.job, snapshot) if document["results"] else ((), {})
     by_id = {scope.scope_id: scope for scope in scopes}
     indexes = []
     counts = dict(document["counts"])
@@ -436,16 +540,23 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
                                      path.relative_to(unit.job.run_root).as_posix(),
                                      {"job": JOB_ID, "unit": unit.unit_id},
                                      tuple(gap["reason"] for gap in document["gaps"]), shard_id))
-    upstream_path, upstream_sha = resolve_context_manifest(unit.job)
-    upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
-    inherited = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
-                 for item in upstream["indexes"] if item.get("producer", {}).get("job") != JOB_ID]
-    manifest = unit.job.run_root / "data" / "indices" / "manifests" / f"cbmc-{unit.job.attempt_id}.json"
-    write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=snapshot,
-                   target_root=Path(upstream["target_root"]), indexes=[*inherited, *indexes],
-                   upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
-                                        "sha256": upstream_sha},))
-    load_verified_manifest(unit.job.run_root, manifest, file_sha256(manifest))
+    with validation_scope(unit.job.run_root):
+        upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+        upstream, _ = load_verified_manifest(
+            unit.job.run_root, upstream_path, upstream_sha, selection=_OWN_INDEX_SELECTION,
+        )
+        if upstream["target_snapshot"] != snapshot:
+            raise ValueError("CBMC input manifest belongs to a different target snapshot")
+        inherited = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+                     for item in upstream["indexes"] if item.get("producer", {}).get("job") != JOB_ID]
+        manifest = unit.job.run_root / "data" / "indices" / "manifests" / f"cbmc-{unit.job.attempt_id}.json"
+        write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=snapshot,
+                       target_root=Path(upstream["target_root"]), indexes=[*inherited, *indexes],
+                       upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
+                                            "sha256": upstream_sha},))
+        load_verified_manifest(
+            unit.job.run_root, manifest, file_sha256(manifest), selection=_OWN_INDEX_SELECTION,
+        )
     coverage_unavailable = bool(document["gaps"]) and not any(
         item["property_count"] for item in document["results"]
     )

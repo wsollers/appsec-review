@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 import json
 from pathlib import PurePosixPath
+import posixpath
 import re
 from typing import Any
 
@@ -16,6 +17,47 @@ ASSUMPTIONS = (
     "Only the recorded properties, compile-argument projection and unwind limits were analyzed.",
     "Neither bounded passes nor counterexample candidates confirm or dismiss a finding.",
 )
+_ALLOWED_INCLUDE_ROOTS = (
+    PurePosixPath("/target/source"),
+    PurePosixPath("/target/build"),
+    PurePosixPath("/target/sysroot"),
+)
+_ALLOWED_WORKDIR_ROOTS = (
+    PurePosixPath("/target/source"),
+    PurePosixPath("/target/build"),
+)
+_JOINED_INCLUDE_PREFIXES = ("-idirafter", "-isystem", "-iquote")
+_REPLACED_DIAGNOSTIC_FLAGS = frozenset({
+    "-fdiagnostics-color", "-fdiagnostics-color=always",
+    "-fdiagnostics-color=auto", "-fdiagnostics-color=never", "-fno-diagnostics-color",
+    "-fcolor-diagnostics", "-fno-color-diagnostics",
+})
+_BENIGN_COMPILE_FLAGS = frozenset({
+    "-m32", "-m64", "-pthread", "-pipe",
+    "-funsigned-char", "-fsigned-char", "-fno-signed-char", "-fno-unsigned-char",
+    "-fPIC", "-fPIE", "-fpic", "-fpie", "-fno-PIC", "-fno-PIE", "-fno-pic", "-fno-pie",
+    "-fcommon", "-fno-common", "-fstrict-aliasing", "-fno-strict-aliasing",
+    "-fwrapv", "-fno-wrapv", "-ftrapv", "-fno-trapv", "-fno-delete-null-pointer-checks",
+    "-fomit-frame-pointer", "-fno-omit-frame-pointer",
+    "-ffunction-sections", "-fdata-sections", "-fno-function-sections", "-fno-data-sections",
+    "-fvisibility-inlines-hidden",
+    "-fstack-protector", "-fstack-protector-strong", "-fstack-protector-all",
+    "-fstack-protector-explicit", "-fno-stack-protector",
+    "-fcf-protection",
+    "-mmmx", "-msse", "-msse2", "-msse3", "-mssse3", "-msse4", "-msse4.1", "-msse4.2",
+    "-mavx", "-mavx2", "-maes", "-mpclmul", "-mpopcnt", "-mbmi", "-mbmi2", "-mfma", "-mf16c", "-mlzcnt",
+    "-mno-mmx", "-mno-sse", "-mno-sse2", "-mno-sse3", "-mno-ssse3",
+    "-mno-sse4", "-mno-sse4.1", "-mno-sse4.2", "-mno-avx", "-mno-avx2",
+    "-mno-aes", "-mno-pclmul", "-mno-popcnt", "-mno-bmi", "-mno-bmi2", "-mno-fma", "-mno-f16c", "-mno-lzcnt",
+    "-mfpmath=sse", "-mfpmath=387", "-mfpmath=sse+387", "-mfpmath=both",
+    "-mcmodel=small", "-mcmodel=medium", "-mcmodel=large", "-mcmodel=kernel",
+    "-O", "-O0", "-O1", "-O2", "-O3", "-Os", "-Og", "-Oz", "-Ofast",
+})
+_BENIGN_COMPILE_PATTERN = re.compile(
+    r"-(?:fvisibility=(?:default|hidden|internal|protected)"
+    r"|fcf-protection=(?:full|branch|return|none)"
+    r"|march=[A-Za-z0-9_.+-]+|mtune=[A-Za-z0-9_.+-]+)"
+)
 
 
 class CompileRejected(ValueError):
@@ -26,20 +68,52 @@ class OutputRejected(ValueError):
     """The native output is incomplete, inconsistent or outside its declared bounds."""
 
 
-def _include(value: str) -> str:
-    path = PurePosixPath(value)
-    if ".." in path.parts or "\\" in value or "\0" in value or value.startswith("@"):
-        raise CompileRejected("include path is not a canonical accepted-source path")
-    if not path.is_absolute():
-        path = PurePosixPath("/target/source") / path
-    if path != PurePosixPath("/target/source") and PurePosixPath("/target/source") not in path.parents:
-        raise CompileRejected("include path is outside the accepted source snapshot")
+def compile_working_directory(row: Mapping[str, Any]) -> str:
+    raw = row.get("directory", "/target/source")
+    if (not isinstance(raw, str) or not raw or "\\" in raw
+            or any(c in raw for c in "\0\r\n") or raw.startswith("@")):
+        raise CompileRejected("compile working directory is malformed")
+    stripped = raw.rstrip("/") or "/"
+    if not raw.startswith("/") or ".." in PurePosixPath(raw).parts or posixpath.normpath(raw) != stripped:
+        raise CompileRejected("compile working directory is not a canonical container path")
+    path = PurePosixPath(stripped)
+    if not any(path == root or root in path.parents for root in _ALLOWED_WORKDIR_ROOTS):
+        raise CompileRejected("compile working directory is outside the accepted source/build context")
     return str(path)
 
 
+def _include(value: str, working_directory: str = "/target/source") -> str:
+    if (not value or "\\" in value or any(c in value for c in "\0\r\n")
+            or value.startswith(("@", "="))):
+        raise CompileRejected("include path is not a canonical accepted-source path")
+    if value.startswith("/"):
+        if ".." in PurePosixPath(value).parts:
+            raise CompileRejected("include path is not a canonical accepted-source path")
+        path = PurePosixPath(posixpath.normpath(value))
+    else:
+        path = PurePosixPath(posixpath.normpath(f"{working_directory}/{value}"))
+    if not any(path == root or root in path.parents for root in _ALLOWED_INCLUDE_ROOTS):
+        raise CompileRejected("include path is outside the accepted source/build/sysroot snapshot")
+    return str(path)
+
+
+def _matches_selected_source(token: str, source: str, working_directory: str) -> bool:
+    if token == source:
+        return True
+    if token.startswith(("-", "@", "/")) or "\\" in token:
+        return False
+    return posixpath.normpath(f"{working_directory}/{token}") == source
+
+
 def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    source = str(row["file"])
-    if not source.startswith("/target/source/") or ".." in PurePosixPath(source).parts:
+    working_directory = compile_working_directory(row)
+    source_raw = row.get("file")
+    if (not isinstance(source_raw, str) or "\\" in source_raw
+            or any(c in source_raw for c in "\0\r\n")):
+        raise CompileRejected("translation unit is outside the accepted source snapshot")
+    source = source_raw
+    if (not source.startswith("/target/source/") or ".." in PurePosixPath(source).parts
+            or posixpath.normpath(source) != source):
         raise CompileRejected("translation unit is outside the accepted source snapshot")
     suffix = PurePosixPath(source).suffix.lower()
     if suffix not in {".c", ".cc", ".cpp", ".cxx", ".c++"}:
@@ -57,27 +131,32 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
     while position < len(arguments):
         value = arguments[position]
         position += 1
-        if value == source:
+        if _matches_selected_source(value, source, working_directory):
             sources += 1
         elif value in {"-o", "-MF", "-MT", "-MQ"}:
             if position == len(arguments):
                 raise CompileRejected(f"{value} has no operand")
             replaced.extend((value, arguments[position]))
             position += 1
-        elif value in {"-c", "-MD", "-MMD", "-MP"} or re.fullmatch(r"-g(?:[0-3]|gdb[0-3]?)?", value):
+        elif (value in {"-c", "-MD", "-MMD", "-MP"}
+              or value in _REPLACED_DIAGNOSTIC_FLAGS
+              or re.fullmatch(r"-g(?:[0-3]|gdb[0-3]?)?", value)):
             replaced.append(value)
         elif value.startswith("-W") and not value.startswith(("-Wa,", "-Wl,", "-Wp,")):
             replaced.append(value)
-        elif value in {"-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros"}:
+        elif value in {"-D", "-U", "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros"}:
             if position == len(arguments):
                 raise CompileRejected(f"{value} has no operand")
             operand = arguments[position]
             position += 1
-            admitted.extend((value, operand if value in {"-D", "-U"} else _include(operand)))
+            admitted.extend((value, operand if value in {"-D", "-U"} else _include(operand, working_directory)))
         elif value.startswith(("-D", "-U")) and len(value) > 2:
             admitted.append(value)
         elif value.startswith("-I") and len(value) > 2:
-            admitted.append("-I" + _include(value[2:]))
+            admitted.append("-I" + _include(value[2:], working_directory))
+        elif any(value.startswith(prefix) and len(value) > len(prefix) for prefix in _JOINED_INCLUDE_PREFIXES):
+            prefix = next(p for p in _JOINED_INCLUDE_PREFIXES if value.startswith(p) and len(value) > len(p))
+            admitted.extend((prefix, _include(value[len(prefix):], working_directory)))
         elif value.startswith("-std="):
             if is_cpp:
                 if re.fullmatch(r"-std=(?:c|gnu)\+\+(?:98|03)", value):
@@ -94,8 +173,7 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
                 admitted.append(value)
             else:
                 raise CompileRejected(f"unsupported C language standard for CBMC goto-cc: {value[:160]}")
-        elif value in {"-m32", "-m64", "-pthread", "-funsigned-char", "-fsigned-char",
-                       "-O0", "-O1", "-O2", "-O3", "-Os", "-Og"}:
+        elif value in _BENIGN_COMPILE_FLAGS or _BENIGN_COMPILE_PATTERN.fullmatch(value):
             admitted.append(value)
         else:
             raise CompileRejected(f"unsupported semantic compiler argument: {value[:160]}")
@@ -107,7 +185,6 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
             "which CBMC goto-cc does not support"
         )
     return ("/usr/bin/goto-cc", "-c", *admitted, source, "-o", "/scratch/unit.goto"), tuple(replaced)
-
 
 def _object(pairs):
     result = {}

@@ -704,7 +704,18 @@ def test_runtime_accepts_canonical_planning_and_execution_gaps(tmp_path, plannin
     assert all(gap in executed for gap in planning) and executed == published
     assert all(gap["unit_id"] is None for gap in published)
     outcomes = json.loads((Path(accepted["attempt_root"]) / "outcomes.json").read_bytes())
-    assert {gap["gap_id"] for gap in outcomes["gaps"]} == {gap["gap_id"] for gap in published}
+    canonical = [gap for gap in outcomes["gaps"] if gap["unit_id"] is None]
+    synthesized = [gap for gap in outcomes["gaps"] if gap["unit_id"] is not None]
+    assert {gap["gap_id"] for gap in canonical} == {gap["gap_id"] for gap in published}
+    expected_units = {
+        unit_id for unit_id, output in outputs.items()
+        if output.get("coverage_disposition") == "unavailable"
+    }
+    assert {gap["unit_id"] for gap in synthesized} == expected_units
+    assert all(
+        gap["reason"] == "producer status: COMPLETED_WITH_GAPS; coverage disposition: unavailable"
+        for gap in synthesized
+    )
 
 
 @pytest.mark.parametrize("failure", ["timeout", "malformed"], ids=["timeout", "malformed"])
@@ -1191,3 +1202,228 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
     cov_shards = [s for s in manifest["indexes"] if str(s.get("shard_id", "")).startswith("cbmc-coverage-")]
     cov_rows = list(ShardSet(run_root, cov_shards).coverage(cov_shards))
     assert any("CompileRejected (src/session.cpp)" in (row["gap"] or "") for row in cov_rows)
+
+
+def test_e6_4a_compile_argv_and_partition_scope_admit_build_sysroot_and_idirafter(tmp_path):
+    from appsec_review.jobs.job_cbmc_analysis.job import _partition_scope
+
+    scope, _, _ = fixture(tmp_path)
+    (scope.case_root / "build/libfc_ai.a.p").mkdir(parents=True, exist_ok=True)
+    (scope.case_root / "build/fc_config.h").write_text("#define FC_CONFIG_H 1\n")
+    (scope.case_root / "sysroot/usr/include/x86_64-linux-gnu").mkdir(parents=True, exist_ok=True)
+    (scope.case_root / "sysroot/usr/include/zlib.h").write_text("int zlibVersion(void);\n")
+
+    meson_cmd = {
+        "target_path": "native/main.c",
+        "directory": "/scratch/build",
+        "arguments": [
+            "cc",
+            "-I/scratch/build",
+            "-I/scratch/build/libfc_ai.a.p",
+            "-I/scratch/sysroot/usr/include",
+            "-idirafter/scratch/sysroot/usr/include/x86_64-linux-gnu",
+            "-idirafter", "/scratch/sysroot/usr/include",
+            "-isystem/scratch/sysroot/usr/include",
+            "-iquote/scratch/build",
+            "-c", "../source/main.c",
+            "-o", "libfc_ai.a.p/main.c.o",
+        ],
+    }
+    meson_scope = replace(scope, compile_commands=(meson_cmd,))
+    partition = _partition_scope(meson_scope)
+    assert len(partition.admissible_container_rows) == 1
+    assert not partition.rejected_rows
+    container_row = partition.admissible_container_rows[0]
+    assert container_row["directory"] == "/target/build"
+    argv, _ = compile_argv(container_row)
+    assert "-I/target/build" in argv
+    assert "-I/target/build/libfc_ai.a.p" in argv
+    assert "-I/target/sysroot/usr/include" in argv
+    pairs = list(zip(argv, argv[1:]))
+    assert ("-idirafter", "/target/sysroot/usr/include/x86_64-linux-gnu") in pairs
+    assert ("-idirafter", "/target/sysroot/usr/include") in pairs
+    assert ("-isystem", "/target/sysroot/usr/include") in pairs
+    assert ("-iquote", "/target/build") in pairs
+
+    for bad in ("-I/target/build/../etc", "-idirafter/etc", "-idirafter"):
+        with pytest.raises(CompileRejected):
+            compile_argv({"file": "/target/source/main.c", "arguments": ["cc", bad, "/target/source/main.c"]})
+
+
+def test_e6_4b_compile_argv_and_execution_admit_codegen_flags_and_build_directory(tmp_path):
+    from appsec_review.jobs.job_cbmc_analysis.protocol import compile_working_directory
+
+    scope, _, unit = fixture(tmp_path)
+    (scope.case_root / "build").mkdir(parents=True, exist_ok=True)
+    row = {
+        "file": "/target/source/main.c",
+        "directory": "/target/build",
+        "arguments": [
+            "cc",
+            "-I.",
+            "-I../source",
+            "-fdiagnostics-color=always",
+            "-D_FILE_OFFSET_BITS=64",
+            "-Wall",
+            "-Winvalid-pch",
+            "-std=gnu11",
+            "-O2",
+            "-g",
+            "-fPIC",
+            "-fPIE",
+            "-pthread",
+            "-mfpmath=sse",
+            "-msse",
+            "-msse2",
+            "-fstack-protector-strong",
+            "-fvisibility=hidden",
+            "-pipe",
+            "-MD",
+            "-MQ", "main.c.o",
+            "-MF", "main.c.o.d",
+            "-o", "main.c.o",
+            "-c", "../source/main.c",
+        ],
+    }
+    assert compile_working_directory(row) == "/target/build"
+    argv, replaced = compile_argv(row)
+    assert argv[:4] == ("/usr/bin/goto-cc", "-c", "-I/target/build", "-I/target/source")
+    assert "-std=gnu11" in argv
+    assert argv[-3:] == ("/target/source/main.c", "-o", "/scratch/unit.goto")
+    for preserved in ("-fPIC", "-fPIE", "-pthread", "-mfpmath=sse", "-msse", "-msse2", "-O2",
+                      "-fstack-protector-strong", "-fvisibility=hidden", "-pipe"):
+        assert preserved in argv
+    for stripped in ("-fdiagnostics-color=always", "-Wall", "-Winvalid-pch", "-g", "-MD", "-MQ", "-MF"):
+        assert stripped not in argv
+        assert stripped in replaced
+
+    with pytest.raises(CompileRejected):
+        compile_working_directory({"file": "/target/source/main.c", "directory": "/etc"})
+    with pytest.raises(CompileRejected, match=r"C\+\+98/03"):
+        compile_argv({"file": "/target/source/main.cpp", "arguments": ["c++", "-std=c++17", "/target/source/main.cpp"]})
+
+    executor = FakeExecutor(unit.job.run_root)
+    engine = Analysis(unit, settings(), executor_factory=lambda *_: executor)
+    staged = unit.job.attempt_root / "staged"
+    stage_source(scope, staged, settings())
+    results = engine.translation_unit(scope, row, [SEED], staged)
+    assert results[0]["judgment"] == "bounded_pass"
+    goto_cc_req = executor.requests[0]
+    assert goto_cc_req.argv[4] == "/usr/bin/goto-cc"
+    assert goto_cc_req.working_directory == "/target/build"
+
+
+def test_e6_4c_stage_source_filters_assets_and_mounts_verified_build_and_sysroot(tmp_path):
+    scope, row, unit = fixture(tmp_path)
+    header = scope.case_root / "source/limits"
+    header.write_text("#define MAX_VAL 10\n")
+    changelog = scope.case_root / "source/ChangeLog"
+    changelog.write_bytes(b"x" * 2048)
+    asset = scope.case_root / "source/data/terrain.blend"
+    asset.parent.mkdir(parents=True, exist_ok=True)
+    asset.write_bytes(b"B" * 8192)
+
+    build_dir = scope.case_root / "build"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    (build_dir / "fc_config.h").write_text("#define HAVE_CONFIG 1\n")
+    sysroot_dir = scope.case_root / "sysroot/usr/include"
+    sysroot_dir.mkdir(parents=True, exist_ok=True)
+    (sysroot_dir / "curl.h").write_text("typedef void CURL;\n")
+    (sysroot_dir / "curl_alias.h").symlink_to("curl.h")
+
+    files = (
+        *scope.files,
+        {"target_path": "native/limits", "scratch_path": "source/limits", "sha256": file_sha256(header)},
+        {"target_path": "native/ChangeLog", "scratch_path": "source/ChangeLog", "sha256": file_sha256(changelog)},
+        {"target_path": "native/data/terrain.blend", "scratch_path": "source/data/terrain.blend", "sha256": file_sha256(asset)},
+    )
+    rich_scope = replace(scope, files=files)
+    tight_settings = settings(max_source_bytes=1024)
+    destination = tmp_path / "staged"
+    staged_paths = stage_source(rich_scope, destination, tight_settings)
+    staged_rels = {p.relative_to(destination).as_posix() for p in staged_paths}
+    assert staged_rels == {"source/main.c", "source/limits"}
+    assert not (destination / "source/data/terrain.blend").exists()
+    assert not (destination / "source/ChangeLog").exists()
+    assert (destination / "build").is_dir()
+    assert (destination / "sysroot").is_dir()
+
+    bad_scope = replace(rich_scope, files=(*files, {"target_path": "native/bad.png", "scratch_path": "source/../bad.png", "sha256": "0" * 64}))
+    with pytest.raises(ValueError, match="invalid accepted source-map path"):
+        stage_source(bad_scope, tmp_path / "bad_staged", tight_settings)
+
+    executor = FakeExecutor(unit.job.run_root)
+    engine = Analysis(unit, tight_settings, executor_factory=lambda *_: executor)
+    results = engine.translation_unit(rich_scope, row, [SEED], destination)
+    assert results[0]["judgment"] == "bounded_pass"
+    mounts = {(m.source.resolve(), m.target, m.read_only) for m in executor.requests[0].extra_mounts}
+    assert mounts == {
+        (build_dir.resolve(), "/target/build", True),
+        ((scope.case_root / "sysroot").resolve(), "/target/sysroot", True),
+    }
+
+    outside = tmp_path / "outside.h"
+    outside.write_text("/* escape */\n")
+    (sysroot_dir / "escape.h").symlink_to(outside)
+    engine_escape = Analysis(unit, tight_settings, executor_factory=lambda *_: executor)
+    with pytest.raises(ValueError, match="escapes sysroot"):
+        engine_escape.translation_unit(rich_scope, row, [SEED], destination)
+    (sysroot_dir / "escape.h").unlink()
+
+    (build_dir / "bad_link.h").symlink_to(build_dir / "fc_config.h")
+    engine_build_link = Analysis(unit, tight_settings, executor_factory=lambda *_: executor)
+    with pytest.raises(ValueError, match="symlink in accepted build path"):
+        engine_build_link.translation_unit(rich_scope, row, [SEED], destination)
+
+
+def test_e6_4d_selective_manifest_validation_skips_unrelated_shards_across_units(tmp_path, monkeypatch):
+    from appsec_review.retrieval import EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest
+    from appsec_review.retrieval import index as retrieval_index
+
+    harness = runtime_fixture(tmp_path)
+    unrelated_shard = harness.root / "data/indices/analysis/unrelated_ast.sqlite"
+    builder = IndexBuilder(unrelated_shard, name="analysis", fingerprint="d" * 64,
+                           target_snapshot="f" * 64, shard_id="unrelated-ast")
+    loc = SourceLocation("f" * 64, "native/main.c", "e" * 64, 0, 10, 1, 1, 1, 1,
+                         producer_location={}, mapping_method="fixture", confidence=1.0)
+    builder.add_entity(EntityRecord(
+        LogicalIdentity.parse("asr:ast_node:" + "d" * 64), "ast", "node", "unrelated ast node",
+        {"kind": "translation_unit"}, loc))
+    ast_digest = builder.build()
+    ast_identity = IndexIdentity("analysis", "appsec-review/retrieval-index/2", ast_digest, "d" * 64,
+                                 unrelated_shard.relative_to(harness.root).as_posix(),
+                                 {"job": "job_tree_sitter_ast", "unit": "parse"}, (), "unrelated-ast")
+
+    input_manifest_rel = harness.claim["input_manifest_path"]
+    input_manifest_path = harness.root / input_manifest_rel
+    existing = json.loads(input_manifest_path.read_bytes())
+    existing_identities = [
+        IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+        for raw in existing["indexes"]
+    ]
+    write_manifest(input_manifest_path, run_id=existing["run_id"], target_snapshot=existing["target_snapshot"],
+                   target_root=Path(existing["target_root"]), indexes=[*existing_identities, ast_identity])
+    new_sha = file_sha256(input_manifest_path)
+    harness.claim["input_manifest_sha256"] = new_sha
+    claim_path = harness.root / harness.claim["attempt_path"] / "claim.json"
+    claim_doc = json.loads(claim_path.read_bytes())
+    claim_doc["input_manifest_sha256"] = new_sha
+    from appsec_review.storage import canonical_json
+    claim_path.chmod(0o600)
+    claim_path.write_bytes(canonical_json(claim_doc))
+
+    validated_shards: list[tuple[str, str]] = []
+    real_validate = retrieval_index._validate_payload_database
+
+    def spy_validate(run_root, database, identity, document, **kwargs):
+        validated_shards.append((identity.producer.get("job", ""), identity.shard_id))
+        return real_validate(run_root, database, identity, document, **kwargs)
+
+    monkeypatch.setattr(retrieval_index, "_validate_payload_database", spy_validate)
+    from appsec_review.jobs.job_cbmc_analysis import job as cbmc_job
+    monkeypatch.setattr(cbmc_job, "_validate_payload_database", spy_validate)
+
+    run_units(harness)
+    assert all(job_name != "job_tree_sitter_ast" for job_name, _ in validated_shards), validated_shards
+    assert ("job_evidence_collection", "seeds") in validated_shards
+    assert any(job_name == "job_cbmc_analysis" for job_name, _ in validated_shards)
