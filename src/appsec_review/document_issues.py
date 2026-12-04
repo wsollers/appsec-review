@@ -6,7 +6,9 @@ missing search result, nor treats a scanner report as an independently verified 
 
 from __future__ import annotations
 
+from collections import defaultdict
 import hashlib
+import heapq
 import json
 from pathlib import Path
 import re
@@ -41,11 +43,13 @@ def _source_lines(core: RetrievalCore, max_files: int, max_file_bytes: int) -> t
     source = view.select("source", job="job_target_catalog")
     if not source:
         return [], ["accepted source index is unavailable"]
-    rows = sorted(view.entities(source, ("source_file",)), key=lambda row: row.identity)
+    all_rows = list(view.entities(source, ("source_file",)))
     gaps = []
-    if len(rows) > max_files:
-        gaps.append(f"source mapping truncated: {len(rows) - max_files} accepted file(s) exceeded bound")
-        rows = rows[:max_files]
+    if len(all_rows) > max_files:
+        gaps.append(f"source mapping truncated: {len(all_rows) - max_files} accepted file(s) exceeded bound")
+        rows = heapq.nsmallest(max_files, all_rows, key=lambda row: row.identity) if max_files > 0 else []
+    else:
+        rows = sorted(all_rows, key=lambda row: row.identity)
     result = []
     for row in rows:
         location = row.location
@@ -146,6 +150,9 @@ def analyze_document_hunts(core: RetrievalCore, package_directory: Path, *, max_
                            max_file_bytes: int = 1048576) -> dict[str, Any]:
     manifest, source_routes, source_gaps = verify_document_issue_inputs(
         core, package_directory, max_files=max_files, max_file_bytes=max_file_bytes)
+    routes_by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for item in source_routes:
+        routes_by_key[(item["method"], _route_key(item["route"]))].append(item)
     candidates = []
     for entry in manifest["packages"]:
         if entry["kind"] != "document_hunt":
@@ -156,8 +163,7 @@ def analyze_document_hunts(core: RetrievalCore, package_directory: Path, *, max_
         matches = []
         if subject.startswith("route:"):
             method, _, route = subject.removeprefix("route:").partition(" ")
-            matches = [item for item in source_routes if item["method"] == method and
-                       _route_key(item["route"]) == _route_key(route)]
+            matches = list(routes_by_key.get((method, _route_key(route)), ()))
         status = "unique" if len(matches) == 1 else "ambiguous" if matches else "unmapped"
         gaps = list(package["coverage_gaps"])
         gaps.extend({"gap_id": _hash([RULE, reason]), "producer": RULE,

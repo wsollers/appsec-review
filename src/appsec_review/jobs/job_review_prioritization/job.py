@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from appsec_review.interchange import bounded_gap_messages
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -267,26 +268,113 @@ def _ordered(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
                                              item["rule_id"]))
 
 
+class _SourceIndex:
+    __slots__ = ("total_bytes", "lf_offsets", "line_starts", "line_max_ascii_cols")
+
+    def __init__(self, source: bytes) -> None:
+        self.total_bytes = len(source)
+        lf_offsets: list[int] = []
+        pos = source.find(b"\n")
+        while pos != -1:
+            lf_offsets.append(pos)
+            pos = source.find(b"\n", pos + 1)
+        self.lf_offsets = lf_offsets
+
+        line_starts: list[int] = []
+        line_max_ascii_cols: list[int] = []
+        offset = 0
+        for raw_line in source.splitlines(keepends=True):
+            line_starts.append(offset)
+            offset += len(raw_line)
+            body = raw_line.rstrip(b"\r\n")
+            if body.isascii():
+                line_max_ascii_cols.append(len(body))
+            else:
+                first_non_ascii = next(idx for idx, b in enumerate(body) if b >= 0x80)
+                line_max_ascii_cols.append(first_non_ascii + 1)
+        self.line_starts = line_starts
+        self.line_max_ascii_cols = line_max_ascii_cols
+
+
+class _UnitIndex:
+    __slots__ = ("_root",)
+
+    def __init__(self, units: list[Mapping[str, Any]]) -> None:
+        items = sorted(
+            (int(unit["start_line"]), idx, int(unit["end_line"]), unit)
+            for idx, unit in enumerate(units)
+        )
+        self._root = self._build(items, 0, len(items))
+
+    @classmethod
+    def _build(cls, items: list[tuple[int, int, int, Mapping[str, Any]]], lo: int, hi: int) -> tuple[Any, ...] | None:
+        if lo >= hi:
+            return None
+        mid = (lo + hi) // 2
+        start_line, orig_idx, end_line, unit = items[mid]
+        left = cls._build(items, lo, mid)
+        right = cls._build(items, mid + 1, hi)
+        max_end = end_line
+        if left is not None and left[4] > max_end:
+            max_end = left[4]
+        if right is not None and right[4] > max_end:
+            max_end = right[4]
+        return (start_line, end_line, orig_idx, unit, max_end, left, right)
+
+    def at_line(self, line: int) -> list[Mapping[str, Any]]:
+        if self._root is None:
+            return []
+        hits: list[tuple[int, Mapping[str, Any]]] = []
+        stack = [self._root]
+        while stack:
+            node = stack.pop()
+            if node[4] < line:
+                continue
+            if node[5] is not None:
+                stack.append(node[5])
+            if node[0] <= line:
+                if line <= node[1]:
+                    hits.append((node[2], node[3]))
+                if node[6] is not None:
+                    stack.append(node[6])
+        hits.sort(key=lambda pair: pair[0])
+        return [unit for _, unit in hits]
+
+
 def _innermost(units: list[Mapping[str, Any]], line: int, *, source: bytes | None = None,
-               start_byte: int | None = None, start_column: int | None = None) -> str | None:
-    candidates = [unit for unit in units if unit["start_line"] <= line <= unit["end_line"]]
+               start_byte: int | None = None, start_column: int | None = None,
+               _source_index: _SourceIndex | None = None,
+               _candidates: list[Mapping[str, Any]] | None = None) -> str | None:
+    candidates = (
+        [unit for unit in units if unit["start_line"] <= line <= unit["end_line"]]
+        if _candidates is None
+        else _candidates
+    )
     if start_byte is not None:
-        if (type(start_byte) is not int or source is None or not 0 <= start_byte < len(source)
-                or source[:start_byte].count(b"\n") + 1 != line):
+        if type(start_byte) is not int:
             return None
+        if _source_index is not None:
+            if not 0 <= start_byte < _source_index.total_bytes:
+                return None
+            if bisect_left(_source_index.lf_offsets, start_byte) + 1 != line:
+                return None
+        else:
+            if source is None or not 0 <= start_byte < len(source) or source[:start_byte].count(b"\n") + 1 != line:
+                return None
     elif start_column is not None:
-        if type(start_column) is not int or start_column < 1 or source is None:
+        if type(start_column) is not int or start_column < 1:
             return None
-        lines = source.splitlines(keepends=True)
-        if not 1 <= line <= len(lines):
+        if _source_index is None:
+            if source is None:
+                return None
+            _source_index = _SourceIndex(source)
+        if not 1 <= line <= len(_source_index.line_starts):
             return None
-        body = lines[line - 1].rstrip(b"\r\n")
-        prefix = body[:start_column - 1]
         # Upstream normalizers do not retain a column encoding. ASCII prefixes agree in byte,
         # code-point and UTF-16 coordinates; non-ASCII positions need an explicit byte offset.
-        if start_column > len(body) or not prefix.isascii():
+        if start_column > _source_index.line_max_ascii_cols[line - 1]:
             return None
-        start_byte = sum(map(len, lines[:line - 1])) + start_column - 1
+        start_byte = _source_index.line_starts[line - 1] + start_column - 1
     if start_byte is None:
         return candidates[0]["function_id"] if len(candidates) == 1 else None
     candidates = [unit for unit in candidates if unit["start_byte"] <= start_byte < unit["end_byte"]]
@@ -346,6 +434,7 @@ def build_job() -> Job:
         # Non-first-party files the AST job's node budget did not cover: named exclusions, not ``ast_unavailable``.
         excluded: dict[str, str] = {}
         shard_rows: list[Mapping[str, Any]] = []
+        paths_by_language: dict[str, list[str]] | None = None
         for disposition in tree.get("dispositions", ()):
             for gap in disposition.get("gaps", ()):
                 path, _, reason = str(gap).partition(": ")
@@ -358,11 +447,18 @@ def build_job() -> Job:
                     excluded[path] = (f"excluded ({'node budget' if 'limit' in reason else reason}, "
                                       f"{item.get('disposition') or 'non-first-party'})")
             if "artifact" not in disposition:
+                if paths_by_language is None:
+                    paths_by_language = defaultdict(list)
+                    for fpath, fval in files.items():
+                        flang = fval["language"]
+                        paths_by_language[flang].append(fpath)
+                        if fpath.endswith(".tsx") and flang != "TSX":
+                            paths_by_language["TSX"].append(fpath)
                 language = str(disposition.get("language"))
-                for path, value in files.items():
-                    if value["language"] == language or (language == "TSX" and path.endswith(".tsx")):
-                        reasons[path].append(f"tree-sitter scope {disposition.get('terminal_status')}: "
-                                             f"{disposition.get('reason') or 'no shard'}")
+                scope_reason = (f"tree-sitter scope {disposition.get('terminal_status')}: "
+                                f"{disposition.get('reason') or 'no shard'}")
+                for path in paths_by_language.get(language, ()):
+                    reasons[path].append(scope_reason)
                 continue
             shard_rows.append(disposition["artifact"])
         del tree
@@ -561,21 +657,34 @@ def build_job() -> Job:
         else:
             codeql = {"status": "SKIPPED_POLICY", "paths": [], "languages": {}, "gaps": ["semantic_paths_disabled"]}
         gaps.extend([*semgrep["gaps"], *codeql["gaps"]])
-        cached_path: str | None = None
-        cached_source = b""
+        source_cache: dict[str, _SourceIndex] = {}
+        unit_index_cache: dict[str, _UnitIndex] = {}
 
         def owner(location: Mapping[str, Any], producer: str, feature: str) -> str | None:
-            nonlocal cached_path, cached_source
             path, line = location["path"], int(location["start_line"])
             units = facts.get(path, {}).get("units", [])
             if not units:
                 return None
-            if (location.get("start_byte") is not None or location.get("start_column") is not None) and path != cached_path:
-                cached_source = _target_bytes(unit, path, files[path]["sha256"], files[path])
-                cached_path = path
-            identity = _innermost(units, line, source=cached_source,
-                                  start_byte=location.get("start_byte"), start_column=location.get("start_column"))
-            possible = [item["function_id"] for item in units if item["start_line"] <= line <= item["end_line"]]
+            unit_index = unit_index_cache.get(path)
+            if unit_index is None:
+                unit_index = _UnitIndex(units)
+                unit_index_cache[path] = unit_index
+            source_index: _SourceIndex | None = None
+            if location.get("start_byte") is not None or location.get("start_column") is not None:
+                source_index = source_cache.get(path)
+                if source_index is None:
+                    raw_source = _target_bytes(unit, path, files[path]["sha256"], files[path])
+                    source_index = _SourceIndex(raw_source)
+                    source_cache[path] = source_index
+            line_candidates = unit_index.at_line(line)
+            identity = _innermost(
+                units, line,
+                start_byte=location.get("start_byte"),
+                start_column=location.get("start_column"),
+                _source_index=source_index,
+                _candidates=line_candidates,
+            )
+            possible = [item["function_id"] for item in line_candidates] if identity is None and line_candidates else []
             if identity is None and possible:
                 reason = (f"{path}:{line}:{location.get('start_column')}: "
                           f"semantic_function_attribution_unavailable:{producer}:{feature}")
