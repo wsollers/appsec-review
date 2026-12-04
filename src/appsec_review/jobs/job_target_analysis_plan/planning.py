@@ -15,7 +15,10 @@ from appsec_review.jobs.build_discovery import (
     BUILD_RECIPE_SCHEMA, DISCOVERED_BUILD_SYSTEMS, validate_build_recipe,
 )
 from appsec_review.jobs.component_ownership import resolve_ownership
-from appsec_review.jobs.build_topology import VARIANT_FIELDS, compile_build_topology, validate_build_topology
+from appsec_review.jobs.build_topology import (
+    VARIANT_FIELDS, compile_build_topology, compile_planning_topology, index_nodes_by_id,
+    validate_build_topology,
+)
 from appsec_review.tool_inputs import SOURCE_SUFFIXES as TOOL_SOURCE_SUFFIXES, supports_path
 
 
@@ -245,6 +248,7 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
     selected = []
     skipped = []
     component_scanners: dict[str, list[str]] = {str(item["component_id"]): [] for item in components}
+    owned_sets = {cid: set(component_paths) for cid, component_paths in owned.items()}
     for tool_id in SCANNERS:
         scope = _scanner_scope(tool_id, files, artifacts)
         if scope:
@@ -252,8 +256,9 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
             selected.append({"scanner_id": tool_id, "scope": [{"path": path, "sha256": all_hashes[path]} for path in scope],
                              "provenance": "deterministic", "reason": reason,
                              "expected_index_family": "observations"})
-            for component_id, component_paths in owned.items():
-                if set(scope).intersection(component_paths):
+            scope_set = set(scope)
+            for component_id, component_paths in owned_sets.items():
+                if not scope_set.isdisjoint(component_paths):
                     component_scanners[component_id].append(tool_id)
         else:
             skipped.append({"scanner_id": tool_id, "reason": "no accepted catalog input satisfies deterministic applicability",
@@ -334,15 +339,12 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
 def _publish_build_graph(plan: dict[str, Any]) -> None:
     topology = plan["build_topology"]
     environment = plan.get("build_environment")
-    graph = compile_build_topology(
+    graph, bundle, refinement = compile_planning_topology(
         topology["build_actions"], source_fingerprint=plan["source_fingerprint"],
         component_relationships=topology["relationships"], environment=environment)
     topology["executable_graph"] = graph
-    from appsec_review.jobs.build_topology import topology_evidence_bundle, refine_build_topology
-    topology["evidence_bundle"] = topology_evidence_bundle(
-        topology["build_actions"], source_fingerprint=plan["source_fingerprint"], environment=environment)
-    topology["planning_refinement"] = refine_build_topology(
-        graph, topology["build_actions"], environment=environment)
+    topology["evidence_bundle"] = bundle
+    topology["planning_refinement"] = refinement
     plan["coverage_gaps"] = list(dict.fromkeys([
         *(gap for gap in plan["coverage_gaps"] if not gap.startswith("executable build graph: ")),
         *(f"executable build graph: {gap['code']}: {gap['reason']}" for gap in graph["coverage_gaps"]),
@@ -509,7 +511,7 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
     if any(cyclic(node, set(), visited) for node in edges):
         errors.append("component proposal dependencies contain a cycle")
     recipes = proposal.get("build_recipes")
-    units = {str(item["build_unit_id"]): item for item in catalog.get("build_units", ())}
+    units = index_nodes_by_id(catalog.get("build_units", ()))
     if not isinstance(recipes, list) or len(recipes) > bounds.max_proposals:
         errors.append("build_recipes must be a bounded list")
     else:
@@ -560,7 +562,7 @@ def merge_proposal(plan: Mapping[str, Any], proposal: Mapping[str, Any], catalog
             relation = {"kind": "depends_on", "component_id": item["component_id"], "dependency_component_id": dependency}
             if relation not in result["build_topology"]["relationships"]:
                 result["build_topology"]["relationships"].append(relation)
-    recipes = {item["build_unit_id"]: item for item in proposal["build_recipes"]}
+    recipes = index_nodes_by_id(proposal["build_recipes"])
     for action in result["build_topology"]["build_actions"]:
         recipe = recipes.get(action.get("build_unit_id"))
         if recipe is not None:
@@ -958,7 +960,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 current = replace(current, repair_errors=tuple(errors), prior_response=None)
                 continue
             augmented = evidence_catalog(catalog, documents.values())
-            units = {unit["build_unit_id"]: unit for unit in augmented.get("build_units", ())}
+            units = index_nodes_by_id(augmented.get("build_units", ()))
             recipes = proposal.get("build_recipes")
             if isinstance(recipes, list):
                 proposal["build_recipes"] = [
@@ -1026,7 +1028,8 @@ def validate_plan(plan: Mapping[str, Any], catalog: Mapping[str, Any]) -> None:
         raise ValueError("analysis plan contains an unregistered build system")
     if any(item.get("executable") is not False for item in plan.get("build_topology", {}).get("build_actions", [])):
         raise ValueError("analysis planning may not authorize executable build actions")
-    units = {str(item["build_unit_id"]): item for item in catalog.get("build_units", ())}
+    units = index_nodes_by_id(catalog.get("build_units", ()))
+    default_variant = dict.fromkeys(VARIANT_FIELDS)
     action_ids = [str(action.get("build_unit_id", ""))
                   for action in plan.get("build_topology", {}).get("build_actions", [])]
     if len(action_ids) != len(set(action_ids)) or set(action_ids) != set(units):
@@ -1044,7 +1047,7 @@ def validate_plan(plan: Mapping[str, Any], catalog: Mapping[str, Any]) -> None:
                 action.get("engine_project", {}) != accepted_unit.get("engine_project", {}) or
                 action.get("descriptor_facts", {}) != accepted_unit.get("descriptor_facts", {}) or
                 action.get("required_image_profile") != accepted_unit.get("required_image_profile", accepted_unit["family"]) or
-                action.get("build_variant") != accepted_unit.get("build_variant", dict.fromkeys(VARIANT_FIELDS)) or
+                action.get("build_variant") != accepted_unit.get("build_variant", default_variant) or
                 action.get("root") != accepted_unit.get("root")):
             raise ValueError("analysis plan build action facts differ from the accepted catalog")
         recipe = action.get("recipe")
