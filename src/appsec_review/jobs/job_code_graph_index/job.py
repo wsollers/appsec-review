@@ -512,8 +512,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             restored = [item for item in loaded.get("restored_secondary", ())
                         if (str(item["name"]), str(item.get("shard_id", "default"))) not in {
                             (str(entry["name"]), str(entry.get("shard_id", "default"))) for entry in upstream["indexes"]}]
+            upstream_indexes = [*upstream["indexes"], *restored]
             present = {(str(item["name"]), str(item.get("shard_id", "default")), str(item["sha256"]))
-                       for item in (*upstream["indexes"], *restored)}
+                       for item in upstream_indexes}
             consumed_shards = _consumed_scope_shards(loaded["scopes"])
             consumed = {(shard["name"], shard["shard_id"], shard["sha256"])
                         for shard in map(s.shard_ref, consumed_shards)}
@@ -522,8 +523,11 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 raise IntegrityError("the accepted manifest no longer holds the shards this graph was built from: "
                                      + ", ".join(f"{name}/{shard_id}" for name, shard_id, _ in missing[:10])
                                      + (f"; {len(missing) - 10} additional shards omitted" if len(missing) > 10 else ""))
+            loaded_catalog = loaded["catalog"]
+            loaded_codeql_handoff = loaded["codeql_handoff"]
+            del loaded, upstream, restored, present, consumed
             base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
-                    for item in (*upstream["indexes"], *restored) if (item.get("producer") or {}).get("job") != JOB_ID]
+                    for item in upstream_indexes if (item.get("producer") or {}).get("job") != JOB_ID]
             raw_graph_shards = [shard for scope in published["scopes"] for shard in scope["shards"]]
             indexes = [IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))})
                        for shard in raw_graph_shards]
@@ -531,7 +535,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 run_root,
                 run_id=unit.job.run_id,
                 target_snapshot=unit.job.source_fingerprint,
-                upstream_shards=[*upstream["indexes"], *restored],
+                upstream_shards=upstream_indexes,
                 graph_shards=raw_graph_shards,
                 settings=alternate_cpg_settings(unit),
             )
@@ -543,6 +547,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 unit_id=unit.unit_id,
                 file_shas=alt_file_shas,
                 attempt_id=unit.job.attempt_id,
+                consume_cpg=True,
             )
             del alt_cpg, alt_file_shas
             manifest_path = run_root / "data" / "indices" / "manifests" / f"code-graph-{unit.job.attempt_id}.json"
@@ -560,11 +565,12 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     *consumed_shards,
                     *(
                         item
-                        for item in (*upstream["indexes"], *restored)
+                        for item in upstream_indexes
                         if (item.get("producer") or {}).get("job") in _CONSUMED_JOBS
                     ),
                 ],
             )
+            del upstream_indexes, consumed_shards, base, raw_graph_shards
             families: dict[str, dict[str, int]] = {family.value: {state.value: 0 for state in Coverage} for family in Family}
             for scope in published["scopes"]:
                 for row in scope["coverage"]:
@@ -572,7 +578,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             scorecard = assemble_scorecard(
                 run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                 scopes=[scope["scorecard"] for scope in published["scopes"] if isinstance(scope.get("scorecard"), Mapping)],
-                catalog=loaded["catalog"], dispositions=job_dispositions(unit.job.config.settings))
+                catalog=loaded_catalog, dispositions=job_dispositions(unit.job.config.settings))
             scorecard_path = unit.unit_root / "graph-quality-scorecard.json"
             atomic_json(scorecard_path, scorecard)
             rendering_path = unit.unit_root / "graph-quality-scorecard.txt"
@@ -592,8 +598,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                       "entrypoints_linked": int(alt_counts["entrypoints_linked"]),
                       "reachable_sink_paths_precomputed": int(alt_counts["reachable_sink_paths_precomputed"])}
             summary_path = unit.unit_root / "code-graph-summary.json"
-            atomic_json(summary_path, {"schema": SCHEMA, "codeql_handoff": loaded["codeql_handoff"],
-                                       "catalog": loaded["catalog"], "counts": counts, "families": families,
+            atomic_json(summary_path, {"schema": SCHEMA, "codeql_handoff": loaded_codeql_handoff,
+                                       "catalog": loaded_catalog, "counts": counts, "families": families,
                                        "scopes": [{key: scope[key] for key in (
                                            "scope_id", "language", "build_unit_id", "export_status", "coverage",
                                            "database", "counts", "gaps")} for scope in published["scopes"]],

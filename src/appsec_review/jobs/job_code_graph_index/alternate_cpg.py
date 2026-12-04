@@ -23,8 +23,9 @@ across all 9 target languages (``cpp``, ``java``, ``javascript``, ``python``,
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
+import gc
 import hashlib
 import heapq
 import json
@@ -34,6 +35,7 @@ import re
 import sqlite3
 import tempfile
 from typing import Any
+import zlib
 
 from appsec_review.indexing.store import ShardSet, open_shard
 from appsec_review.graph.correlate import _flow_groups
@@ -652,6 +654,7 @@ def synthesize_alternate_cpg(
     run_id: str = "offline",
     target_snapshot: str = "0" * 64,
     settings: AlternateCpgSettings | None = None,
+    consume_inputs: bool = False,
 ) -> dict[str, Any]:
     """Build the universal Alternate CPG across all 9 target languages."""
     cfg = settings or AlternateCpgSettings()
@@ -669,6 +672,16 @@ def synthesize_alternate_cpg(
     gaps: list[str] = []
     nodes_by_id: dict[str, dict[str, Any]] = {}
     edges_by_id: dict[str, dict[str, Any]] = {}
+
+    def _consume_seq(seq: Sequence[Any], *, force: bool = False) -> Iterable[Any]:
+        if (consume_inputs or force) and isinstance(seq, list):
+            for idx in range(len(seq)):
+                item = seq[idx]
+                seq[idx] = None
+                yield item
+            seq.clear()
+        else:
+            yield from seq
 
     fns_by_path_name: dict[tuple[str, str], list[str]] = defaultdict(list)
     fns_by_lang_qname: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -875,7 +888,7 @@ def synthesize_alternate_cpg(
 
     ts_cfg_node_map: dict[str, str] = {}
     pending_ts_calls: list[dict[str, Any]] = []
-    for ts_file in tree_sitter_files:
+    for ts_file in _consume_seq(tree_sitter_files):
         if hasattr(ts_file, "functions") and hasattr(ts_file, "path") and not isinstance(ts_file, Mapping):
             ts_file = {
                 "path": getattr(ts_file, "path", "unknown"),
@@ -1103,7 +1116,9 @@ def synthesize_alternate_cpg(
                         )
                         break
 
-    for sym in symbol_declarations:
+    ts_cfg_node_map.clear()
+
+    for sym in _consume_seq(symbol_declarations):
         if not isinstance(sym, Mapping):
             continue
         payload = sym.get("payload") if isinstance(sym.get("payload"), Mapping) else sym
@@ -1168,7 +1183,7 @@ def synthesize_alternate_cpg(
             gaps.append(f"ambiguous_guard_context: {norm_p}:{line}")
         return best_fn, [], None
 
-    for csym in clangd_symbols:
+    for csym in _consume_seq(clangd_symbols):
         if not isinstance(csym, Mapping):
             continue
         payload = csym.get("payload") if isinstance(csym.get("payload"), Mapping) else csym
@@ -1197,7 +1212,7 @@ def synthesize_alternate_cpg(
         )
 
     semantic_call_pairs: set[tuple[str, str]] = set()
-    for crel in clangd_relations:
+    for crel in _consume_seq(clangd_relations):
         if not isinstance(crel, Mapping) or str(crel.get("kind") or "") not in {"CALLS", "REFERENCES"}:
             continue
         src_fn = external_id_to_fn.get(str(crel.get("source_id") or ""))
@@ -1525,9 +1540,12 @@ def synthesize_alternate_cpg(
                     gaps.append(f"dataflow_unmapped_step: {fid}:{step.get('n')}")
                     prev_fn = None
 
+    if consume_inputs and isinstance(codeql_facts, list):
+        codeql_facts.clear()
+
     callsite_callers: dict[str, list[str]] = defaultdict(list)
     callsite_targets: dict[str, list[str]] = defaultdict(list)
-    for rel in codeql_relations:
+    for rel in _consume_seq(codeql_relations):
         if not isinstance(rel, Mapping):
             continue
         rkind, src_id, dst_id = str(rel.get("kind") or ""), str(rel.get("source_id") or ""), str(rel.get("target_id") or "")
@@ -1589,7 +1607,13 @@ def synthesize_alternate_cpg(
                     )
                     semantic_call_pairs.add((c_fn, t_fn))
 
-    for obs in sarif_observations:
+    codeql_entity_by_id.clear()
+    callsite_callers.clear()
+    callsite_targets.clear()
+    handled_calls.clear()
+    semantic_call_pairs.clear()
+
+    for obs in _consume_seq(sarif_observations):
         if not isinstance(obs, Mapping):
             continue
         payload = obs.get("payload") if isinstance(obs.get("payload"), Mapping) else obs
@@ -1639,7 +1663,7 @@ def synthesize_alternate_cpg(
                     gaps.append(f"sarif_unmapped_step: {obs.get('identity')}:{flow_index}:{sline}")
                     prev_fn = None
 
-    for route in route_entrypoints:
+    for route in _consume_seq(route_entrypoints):
         if not isinstance(route, Mapping):
             continue
         payload = route.get("payload") if isinstance(route.get("payload"), Mapping) else route
@@ -1756,7 +1780,7 @@ def synthesize_alternate_cpg(
             )
 
     symref_targets: dict[tuple[str, int, str], list[str]] = defaultdict(list)
-    for sref in symbol_references:
+    for sref in _consume_seq(symbol_references):
         if not isinstance(sref, Mapping):
             continue
         cpath = _safe_rel_path(sref.get("caller_path") or sref.get("path"))
@@ -1785,7 +1809,7 @@ def synthesize_alternate_cpg(
             result[canonical_json(guard)] = guard
         return result
 
-    for call_item in pending_ts_calls:
+    for call_item in _consume_seq(pending_ts_calls, force=True):
         caller_fn = call_item["caller_fn_id"]
         blk_id = call_item["block_id"]
         raw_callee = call_item["callee_name"]
@@ -1949,6 +1973,21 @@ def synthesize_alternate_cpg(
 
     sorted_nodes = [nodes_by_id[nid] for nid in sorted(nodes_by_id)]
     sorted_edges = [edges_by_id[eid] for eid in sorted(edges_by_id)]
+    nodes_by_id.clear()
+    edges_by_id.clear()
+    calls_edge_index.clear()
+    fns_by_path_name.clear()
+    fns_by_lang_qname.clear()
+    fns_by_lang_name.clear()
+    fns_by_name.clear()
+    fns_by_path.clear()
+    external_id_to_fn.clear()
+    fn_blocks.clear()
+    fn_entry_block.clear()
+    symref_targets.clear()
+    semantic_sink_locs.clear()
+    if consume_inputs:
+        _reclaim_heap()
     cpg_base: dict[str, Any] = {
         "schema": ALTERNATE_CPG_SCHEMA,
         "run_id": run_id,
@@ -2822,13 +2861,14 @@ def build_run_alternate_cpg(
             cql_facts.extend(_located_entities(g_set))
             cql_rels.extend(_relations_with_provenance(g_set))
 
-    for row in [*clangd_syms, *cql_facts, *symbol_decls, *routes, *sarif_obs]:
-        loc = row.get("location") or {}
-        path, sha = loc.get("path"), loc.get("file_sha256")
-        if path and sha:
-            if path in file_shas and file_shas[path] != sha:
-                raise IntegrityError(f"alternate CPG conflicting accepted source identity: {path}")
-            file_shas[path] = sha
+    for rows in (clangd_syms, cql_facts, symbol_decls, routes, sarif_obs):
+        for row in rows:
+            loc = row.get("location") or {}
+            path, sha = loc.get("path"), loc.get("file_sha256")
+            if path and sha:
+                if path in file_shas and file_shas[path] != sha:
+                    raise IntegrityError(f"alternate CPG conflicting accepted source identity: {path}")
+                file_shas[path] = sha
     for file in ts_files:
         for fn in file.get("functions", ()):
             loc = fn.get("location") or {}
@@ -2850,7 +2890,10 @@ def build_run_alternate_cpg(
         run_id=run_id,
         target_snapshot=target_snapshot,
         settings=settings,
+        consume_inputs=True,
     )
+    del ts_files, cql_facts, cql_rels, sarif_obs, clangd_syms, clangd_rels, symbol_decls, routes
+    _reclaim_heap()
     cpg["gaps"] = list(dict.fromkeys([*gaps, *cpg.get("gaps", ())]))
     return cpg, file_shas
 
@@ -2878,6 +2921,71 @@ def _attempt_segment(run_root: Path, unit_root: Path, attempt_id: str | None) ->
 _RETRIEVAL_CANONICAL_ENCODER = json.JSONEncoder(
     sort_keys=True, separators=(",", ":"), ensure_ascii=False,
 )
+_MALLOC_TRIM_FN: Callable[[int], Any] | None = None
+_MALLOC_TRIM_RESOLVED = False
+
+
+def _reclaim_heap() -> None:
+    """Run Python GC and trim glibc ptmalloc2 free pages when available."""
+    global _MALLOC_TRIM_FN, _MALLOC_TRIM_RESOLVED
+    gc.collect()
+    if not _MALLOC_TRIM_RESOLVED:
+        _MALLOC_TRIM_RESOLVED = True
+        if os.name == "posix":
+            try:
+                import ctypes
+
+                libc = ctypes.CDLL("libc.so.6")
+                fn = libc.malloc_trim
+                fn.argtypes = [ctypes.c_size_t]
+                fn.restype = ctypes.c_int
+                _MALLOC_TRIM_FN = fn
+            except Exception:
+                _MALLOC_TRIM_FN = None
+    if _MALLOC_TRIM_FN is not None:
+        try:
+            _MALLOC_TRIM_FN(0)
+        except Exception:
+            pass
+
+
+class _CompressedOneShotMapping(Mapping[str, Any]):
+    """Zlib-backed Mapping for IndexBuilder payloads; drops compressed bytes once items() runs."""
+
+    __slots__ = ("_z",)
+
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        if data:
+            raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            self._z: bytes | None = zlib.compress(raw, level=1)
+        else:
+            self._z = b""
+
+    def _decode(self, *, consume: bool = False) -> dict[str, Any]:
+        buf = self._z
+        if not buf:
+            if consume:
+                self._z = None
+            return {}
+        decoded: dict[str, Any] = json.loads(zlib.decompress(buf).decode("utf-8"))
+        if consume:
+            self._z = None
+        return decoded
+
+    def __bool__(self) -> bool:
+        return bool(self._z)
+
+    def __getitem__(self, key: str) -> Any:
+        return self._decode()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._decode())
+
+    def __len__(self) -> int:
+        return len(self._decode())
+
+    def items(self):  # type: ignore[override]
+        return self._decode(consume=True).items()
 
 
 def _canonical_json_sha256(value: Any) -> str:
@@ -2897,7 +3005,8 @@ def _atomic_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> str:
     try:
         with os.fdopen(descriptor, "wb") as stream:
             for item in records:
-                encoded = (json.dumps(dict(item), sort_keys=True) + "\n").encode("utf-8")
+                obj = item if type(item) is dict else dict(item)
+                encoded = (json.dumps(obj, sort_keys=True) + "\n").encode("utf-8")
                 digest.update(encoded)
                 stream.write(encoded)
             stream.flush()
@@ -2921,23 +3030,51 @@ def publish_alternate_cpg(
     unit_id: str,
     file_shas: Mapping[str, str] | None = None,
     attempt_id: str | None = None,
+    consume_cpg: bool = False,
 ) -> tuple[dict[str, Any], IndexIdentity]:
     """Write portable Alternate CPG JSONL/JSON artifacts and the indexed SQLite shard."""
     if not _SAFE_SEGMENT.fullmatch(job_id):
         raise IntegrityError(f"invalid alternate CPG job segment: {job_id!r}")
+    attempt_seg = _attempt_segment(run_root, unit_root, attempt_id)
     snapshot = str(cpg.get("target_snapshot") or "").strip() or ("0" * 64)
-    shas = file_shas or {}
+    shas: Mapping[str, str] = file_shas if file_shas is not None else {}
     gaps = list(cpg.get("gaps", ()))
     fingerprint = _canonical_json_sha256({
         "schema": INDEX_SCHEMA, "index": "analysis", "shard_id": ALTERNATE_CPG_SHARD_ID,
-        "graph": cpg, "file_shas": dict(shas),
+        "graph": cpg, "file_shas": shas if type(shas) is dict else dict(shas),
     })
+
+    run_id_val = str(cpg.get("run_id") or "offline")
+    languages_val = list(cpg.get("languages", ()))
+    max_hops_val = int(cpg.get("max_hops") or 10)
+    counts_val = dict(cpg.get("counts", {}))
+    resolution_breakdown_val = dict(cpg.get("resolution_breakdown", {}))
+    max_slice_depth_val = int(cpg.get("max_slice_depth", 8))
+    traversal_val = dict(cpg.get("traversal", {}))
+    cpg_settings = {
+        "max_slice_depth": max_slice_depth_val,
+        "max_hops": max_hops_val,
+    }
 
     out_dir = unit_root / "alternate-cpg" / fingerprint
     out_dir.mkdir(parents=True, exist_ok=True)
     nodes_path = out_dir / "cpg-nodes.jsonl"
     edges_path = out_dir / "cpg-edges.jsonl"
     paths_path = out_dir / "cpg-paths.jsonl"
+    shard_path = (
+        run_root / "data" / "indices" / "analysis" / "attempts" / job_id / attempt_seg
+        / "alternate-cpg" / f"{fingerprint}.sqlite"
+    )
+    builder: IndexBuilder | None = IndexBuilder(
+        shard_path,
+        name="analysis",
+        fingerprint=fingerprint,
+        target_snapshot=snapshot,
+        shard_id=ALTERNATE_CPG_SHARD_ID,
+    )
+    seen_entity_ids: set[str] = set()
+    seen_relation_ids: set[str] = set()
+    can_consume = consume_cpg and isinstance(cpg, MutableMapping)
 
     def record_payload(name: str, record: Any, label: str) -> tuple[dict[str, Any], bool]:
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
@@ -2955,15 +3092,22 @@ def publish_alternate_cpg(
         return {name: bounded}, limited
 
     node_logical_ids: dict[str, LogicalIdentity] = {}
-    entities_by_id: dict[str, EntityRecord] = {}
-    cpg_settings = {
-        "max_slice_depth": int(cpg.get("max_slice_depth", 8)),
-        "max_hops": int(cpg.get("max_hops", 10)),
-    }
+    nodes_list: Any = cpg.pop("nodes", []) if can_consume else cpg.get("nodes", ())
+
+    def _iter_raw_nodes() -> Iterable[Mapping[str, Any]]:
+        if can_consume and isinstance(nodes_list, list):
+            for idx in range(len(nodes_list)):
+                item = nodes_list[idx]
+                nodes_list[idx] = None
+                yield item
+            nodes_list.clear()
+        else:
+            yield from nodes_list
 
     def _iter_enriched_nodes() -> Iterable[dict[str, Any]]:
-        for raw_n in cpg.get("nodes", ()):
-            n = dict(raw_n)
+        assert builder is not None
+        for raw_n in _iter_raw_nodes():
+            n = raw_n if (can_consume and type(raw_n) is dict) else dict(raw_n)
             ekind = _NODE_ENTITY_KIND.get(str(n["node_kind"]), EntityKind.AST_NODE)
             lid = LogicalIdentity.derive(ekind, snapshot, {"cpg_node_id": str(n["node_id"])})
             node_logical_ids[str(n["node_id"])] = lid
@@ -3027,43 +3171,89 @@ def publish_alternate_cpg(
                 "cpg_settings": cpg_settings,
             }
             search_text = f"{n['node_kind']} {n['name']} {n.get('qualified_name', '')} {n['language']} {npath}"
-            if lid.value not in entities_by_id:
-                entities_by_id[lid.value] = EntityRecord(
+            if lid.value not in seen_entity_ids:
+                seen_entity_ids.add(lid.value)
+                builder.add_entity(EntityRecord(
                     identity=lid,
                     native_id=str(n["node_id"]),
                     name=str(n["name"]),
                     text=search_text[:512],
-                    payload=payload,
+                    payload=_CompressedOneShotMapping(payload) if can_consume else payload,
                     location=loc_obj,
-                )
+                ))
             yield n
 
     remember_digest(run_root, nodes_path, _atomic_jsonl(nodes_path, _iter_enriched_nodes()))
+    nodes_list = None
+    if consume_cpg and isinstance(file_shas, MutableMapping):
+        file_shas.clear()
+    shas = {}
+    if can_consume:
+        _reclaim_heap()
 
     # Group edges by (RelationKind, src_logical, dst_logical) so RelationRecord.relation_id never collides.
-    grouped_edges: dict[tuple[RelationKind, str, str], list[dict[str, Any]]] = defaultdict(list)
+    grouped_edges: dict[tuple[RelationKind, str, str], list[Any]] = defaultdict(list)
+    edges_list: Any = cpg.pop("edges", []) if can_consume else cpg.get("edges", ())
+
+    def _iter_raw_edges() -> Iterable[Mapping[str, Any]]:
+        if can_consume and isinstance(edges_list, list):
+            for idx in range(len(edges_list)):
+                item = edges_list[idx]
+                edges_list[idx] = None
+                yield item
+            edges_list.clear()
+        else:
+            yield from edges_list
 
     def _iter_edges() -> Iterable[dict[str, Any]]:
-        for raw_e in cpg.get("edges", ()):
-            edge = dict(raw_e)
+        for raw_e in _iter_raw_edges():
+            edge = raw_e if (can_consume and type(raw_e) is dict) else dict(raw_e)
             src_lid = node_logical_ids.get(str(edge["source_id"]))
             dst_lid = node_logical_ids.get(str(edge["target_id"]))
             if src_lid is not None and dst_lid is not None:
                 rkind = _EDGE_RELATION_KIND.get(str(edge["edge_kind"]), RelationKind.FLOWS_TO)
-                grouped_edges[(rkind, src_lid.value, dst_lid.value)].append(edge)
+                stored_edge: Any = (
+                    zlib.compress(
+                        json.dumps(edge, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                        level=1,
+                    )
+                    if can_consume
+                    else edge
+                )
+                grouped_edges[(rkind, src_lid.value, dst_lid.value)].append(stored_edge)
             yield edge
 
     remember_digest(run_root, edges_path, _atomic_jsonl(edges_path, _iter_edges()))
+    edges_list = None
     node_logical_ids.clear()
+    node_logical_ids = {}
+    if can_consume:
+        _reclaim_heap()
 
-    relations_by_id: dict[str, RelationRecord] = {}
-    for group_key in sorted(grouped_edges, key=lambda k: (k[0].value, k[1], k[2])):
+    group_keys: list[Any] = sorted(grouped_edges, key=lambda k: (k[0].value, k[1], k[2]))
+    for idx in range(len(group_keys)):
+        group_key = group_keys[idx]
+        group_keys[idx] = None
         rkind, src_val, dst_val = group_key
-        elist = grouped_edges.pop(group_key)
+        raw_group = grouped_edges.pop(group_key)
+        elist: list[dict[str, Any]] = (
+            [json.loads(zlib.decompress(buf).decode("utf-8")) for buf in raw_group]
+            if can_consume
+            else raw_group
+        )
+        del raw_group
         elist.sort(key=lambda e: str(e["edge_id"]))
+        first_edge_kind = elist[0]["edge_kind"]
         best_tier = min((str(e["resolution_tier"]) for e in elist), key=lambda t: _TIER_RANK.get(t, 9))
         edge_payload, limited = record_payload("cpg_edges", elist, f"{src_val}->{dst_val}")
         exact = not limited and all(bool(edge.get("exact")) for edge in elist)
+        del elist
+        rel_payload: Mapping[str, Any] = {
+            "schema": ALTERNATE_CPG_SCHEMA,
+            "cpg_edge_kind": first_edge_kind,
+            "resolution_tier": best_tier,
+            **edge_payload,
+        }
         rel = RelationRecord(
             kind=rkind,
             source_id=src_val,
@@ -3071,63 +3261,75 @@ def publish_alternate_cpg(
             exact=exact,
             confidence=0.95 if exact else 0.70,
             ambiguity=None if exact else "alternate_context_only: inexact, disputed, or unverified projection",
-            payload={
-                "schema": ALTERNATE_CPG_SCHEMA,
-                "cpg_edge_kind": elist[0]["edge_kind"],
-                "resolution_tier": best_tier,
-                **edge_payload,
-            },
+            payload=_CompressedOneShotMapping(rel_payload) if can_consume else rel_payload,
         )
-        relations_by_id.setdefault(rel.relation_id, rel)
+        if rel.relation_id not in seen_relation_ids:
+            seen_relation_ids.add(rel.relation_id)
+            builder.add_relation(rel)
+    del group_keys
+    grouped_edges.clear()
+    grouped_edges = {}
+    seen_relation_ids.clear()
+    seen_relation_ids = set()
+    if can_consume:
+        _reclaim_heap()
+
+    paths_list: Any = cpg.pop("paths", []) if can_consume else cpg.get("paths", ())
+
+    def _iter_raw_paths() -> Iterable[Mapping[str, Any]]:
+        if can_consume and isinstance(paths_list, list):
+            for idx in range(len(paths_list)):
+                item = paths_list[idx]
+                paths_list[idx] = None
+                yield item
+            paths_list.clear()
+        else:
+            yield from paths_list
 
     def _iter_paths() -> Iterable[dict[str, Any]]:
-        for raw_p in cpg.get("paths", ()):
-            prec = dict(raw_p)
+        assert builder is not None
+        for raw_p in _iter_raw_paths():
+            prec = raw_p if (can_consume and type(raw_p) is dict) else dict(raw_p)
             plid = LogicalIdentity.derive(
                 EntityKind.DATAFLOW_PATH, snapshot, {"cpg_path_id": str(prec["path_id"])}
             )
             path_payload, _ = record_payload("cpg_path", prec, str(prec["path_id"]))
-            if plid.value not in entities_by_id:
-                entities_by_id[plid.value] = EntityRecord(
+            if plid.value not in seen_entity_ids:
+                seen_entity_ids.add(plid.value)
+                full_path_payload: Mapping[str, Any] = {
+                    "schema": ALTERNATE_CPG_SCHEMA,
+                    "cpg_record": "cpg_path",
+                    "path_id": prec["path_id"],
+                    "hop_count": prec["hop_count"],
+                    "resolution_tier": prec["resolution_tier"],
+                    "entrypoint_linked": prec["entrypoint_linked"],
+                    "sink_class": prec.get("sink_class"),
+                    **path_payload,
+                }
+                builder.add_entity(EntityRecord(
                     identity=plid,
                     native_id=str(prec["path_id"]),
                     name=f"{prec.get('source_name', '')}->{prec.get('sink_name', '')}",
                     text=f"cpg_path {prec.get('source_name', '')} {prec.get('sink_name', '')} {prec.get('sink_class') or ''}",
-                    payload={
-                        "schema": ALTERNATE_CPG_SCHEMA,
-                        "cpg_record": "cpg_path",
-                        "path_id": prec["path_id"],
-                        "hop_count": prec["hop_count"],
-                        "resolution_tier": prec["resolution_tier"],
-                        "entrypoint_linked": prec["entrypoint_linked"],
-                        "sink_class": prec.get("sink_class"),
-                        **path_payload,
-                    },
+                    payload=_CompressedOneShotMapping(full_path_payload) if can_consume else full_path_payload,
                     location=None,
-                )
+                ))
             yield prec
 
     remember_digest(run_root, paths_path, _atomic_jsonl(paths_path, _iter_paths()))
+    paths_list = None
+    seen_entity_ids.clear()
+    seen_entity_ids = set()
+    if can_consume:
+        cpg.clear()
+        _reclaim_heap()
 
-    attempt_seg = _attempt_segment(run_root, unit_root, attempt_id)
-    shard_path = (
-        run_root / "data" / "indices" / "analysis" / "attempts" / job_id / attempt_seg
-        / "alternate-cpg" / f"{fingerprint}.sqlite"
-    )
-    builder = IndexBuilder(
-        shard_path,
-        name="analysis",
-        fingerprint=fingerprint,
-        target_snapshot=snapshot,
-        shard_id=ALTERNATE_CPG_SHARD_ID,
-    )
-    for ent_key in sorted(entities_by_id):
-        builder.add_entity(entities_by_id.pop(ent_key))
-    for rel_key in sorted(relations_by_id):
-        builder.add_relation(relations_by_id.pop(rel_key))
-    gaps = tuple(dict.fromkeys(gaps))
-    builder.add_coverage("alternate_cpg", "partial" if gaps else "complete", "; ".join(gaps) or None)
+    gaps_tuple = tuple(dict.fromkeys(gaps))
+    builder.add_coverage("alternate_cpg", "partial" if gaps_tuple else "complete", "; ".join(gaps_tuple) or None)
     shard_sha = builder.build()
+    builder = None
+    if can_consume:
+        _reclaim_heap()
     remember_digest(run_root, shard_path, shard_sha)
 
     shard_identity = IndexIdentity(
@@ -3142,22 +3344,22 @@ def publish_alternate_cpg(
             "kind": "alternate_cpg",
             "schema": ALTERNATE_CPG_SCHEMA,
         },
-        gaps,
+        gaps_tuple,
         ALTERNATE_CPG_SHARD_ID,
     )
 
     summary_doc = {
         "schema": ALTERNATE_CPG_SCHEMA,
         "record_type": "alternate_cpg_summary",
-        "run_id": str(cpg.get("run_id") or "offline"),
+        "run_id": run_id_val,
         "target_snapshot": snapshot,
-        "languages": list(cpg.get("languages", ())),
-        "max_hops": int(cpg.get("max_hops") or 10),
-        "counts": dict(cpg.get("counts", {})),
-        "resolution_breakdown": dict(cpg.get("resolution_breakdown", {})),
-        "gaps": list(gaps),
-        "max_slice_depth": int(cpg.get("max_slice_depth", 8)),
-        "traversal": dict(cpg.get("traversal", {})),
+        "languages": languages_val,
+        "max_hops": max_hops_val,
+        "counts": counts_val,
+        "resolution_breakdown": resolution_breakdown_val,
+        "gaps": list(gaps_tuple),
+        "max_slice_depth": max_slice_depth_val,
+        "traversal": traversal_val,
         "artifacts": {
             "nodes": nodes_path.relative_to(run_root).as_posix(),
             "edges": edges_path.relative_to(run_root).as_posix(),

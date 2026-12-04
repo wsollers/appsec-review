@@ -1168,3 +1168,131 @@ def test_extract_tree_sitter_files_prefilters_irrelevant_ast_nodes(tmp_path: Pat
     assert len(files) == 1 and files[0]["path"] == "src/server.c"
     assert [f["name"] for f in files[0]["functions"]] == ["serve_packet"]
     assert [c["name"] for c in files[0]["calls"]] == ["dispatch_pkt"]
+
+
+def test_publish_alternate_cpg_consume_cpg_produces_byte_identical_outputs(tmp_path: Path) -> None:
+    import copy
+
+    run_id = "2026-12-03-consume-eq"
+    login_sha = "d" * 64
+    py_ast = _make_two_fn_ast(
+        fn_type="function_definition",
+        body_type="block",
+        if_type="if_statement",
+        ret_type="return_statement",
+        call_type="call",
+        entry_name="handle_login",
+        helper_name="exec_sql",
+        guard_expr="input_val is None",
+        sink_call="cursor.execute",
+    )
+    ts_py = synthesize_file_cfg(py_ast, language="python", path="auth/login.py", file_sha256=login_sha)
+    routes_keep = [
+        {
+            "route": "/login",
+            "handler_name": "handle_login",
+            "path": "auth/login.py",
+            "start_line": 2,
+            "language": "python",
+        }
+    ]
+    ts_list_consume = [copy.deepcopy(ts_py)]
+    routes_consume = copy.deepcopy(routes_keep)
+
+    cpg_keep = synthesize_alternate_cpg(
+        tree_sitter_files=[ts_py],
+        route_entrypoints=routes_keep,
+        run_id=run_id,
+        target_snapshot=SNAPSHOT,
+        consume_inputs=False,
+    )
+    cpg_consume = synthesize_alternate_cpg(
+        tree_sitter_files=ts_list_consume,
+        route_entrypoints=routes_consume,
+        run_id=run_id,
+        target_snapshot=SNAPSHOT,
+        consume_inputs=True,
+    )
+    assert cpg_consume == cpg_keep
+    assert ts_list_consume == []
+    assert routes_consume == []
+
+    # Include an unmapped-file node so gap emission is also exercised identically.
+    extra_node = {
+        "schema": cpg_keep["schema"],
+        "record_type": "cpg_node",
+        "node_id": "cpg:fn:unmapped",
+        "node_kind": "function",
+        "name": "unmapped_helper",
+        "qualified_name": "unmapped_helper",
+        "language": "python",
+        "path": "auth/missing_sha.py",
+        "start_line": 3,
+        "end_line": 7,
+        "function_id": "cpg:fn:unmapped",
+        "block_kind": None,
+        "guard_expression": None,
+        "guard_polarity": None,
+        "guard_dominators": [],
+        "parameters": ["q"],
+        "calls": [],
+        "defs": [],
+        "uses": [],
+        "is_entrypoint": False,
+        "entrypoint_sources": [],
+        "sink_class": None,
+        "resolution_tier": "syntactic_fallback",
+        "producers": ["tree_sitter"],
+        "location": None,
+    }
+    cpg_keep["nodes"].append(copy.deepcopy(extra_node))
+    cpg_consume["nodes"].append(copy.deepcopy(extra_node))
+    snapshot_before_keep = copy.deepcopy(cpg_keep)
+
+    rel_unit = Path("data/jobs/job_code_graph_index/attempts/attempt_0001/units/acceptance.publish_handoff")
+    run_a = tmp_path / "run_keep"
+    run_b = tmp_path / "run_consume"
+    unit_a = run_a / rel_unit
+    unit_b = run_b / rel_unit
+    unit_a.mkdir(parents=True)
+    unit_b.mkdir(parents=True)
+
+    shas_keep = {"auth/login.py": login_sha}
+    shas_consume = {"auth/login.py": login_sha}
+
+    summary_a, shard_a = publish_alternate_cpg(
+        run_a,
+        unit_a,
+        cpg_keep,
+        job_id="job_code_graph_index",
+        unit_id="acceptance.publish_handoff",
+        file_shas=shas_keep,
+        attempt_id="attempt_0001",
+        consume_cpg=False,
+    )
+    summary_b, shard_b = publish_alternate_cpg(
+        run_b,
+        unit_b,
+        cpg_consume,
+        job_id="job_code_graph_index",
+        unit_id="acceptance.publish_handoff",
+        file_shas=shas_consume,
+        attempt_id="attempt_0001",
+        consume_cpg=True,
+    )
+
+    assert cpg_keep == snapshot_before_keep
+    assert shas_keep == {"auth/login.py": login_sha}
+    assert cpg_consume == {}
+    assert shas_consume == {}
+
+    assert shard_b == shard_a
+    assert shard_b.fingerprint == shard_a.fingerprint
+    assert shard_b.sha256 == shard_a.sha256
+    assert summary_b == summary_a
+
+    for artifact_key in ("nodes", "edges", "paths", "shard"):
+        bytes_a = (run_a / summary_a["artifacts"][artifact_key]).read_bytes()
+        bytes_b = (run_b / summary_b["artifacts"][artifact_key]).read_bytes()
+        assert bytes_b == bytes_a
+
