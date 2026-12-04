@@ -393,3 +393,224 @@ def test_lcov_fn_malformed_ranges_remain_artifact_gaps(tmp_path, records):
     assert len(partial["files"]) == 1 and partial["files"][0]["artifact_sha256"] == good["sha256"]
     assert (tmp_path / bad["path"]).read_bytes() == payload
     assert file_sha256(tmp_path / bad["path"]) == bad["sha256"]
+
+
+def _reference_bind_coverage_paths(
+    document,
+    catalog_hashes: dict[str, str],
+    *,
+    build_root: str = ".",
+    max_path_candidates: int = 20,
+) -> tuple[list[dict[str, object]], list[str]]:
+    rows: list[dict[str, object]] = []
+    gaps: list[str] = []
+    catalog = sorted(catalog_hashes)
+    normalized_root = "" if build_root in {"", "."} else build_root.strip("/").replace("\\", "/")
+    for item in document.files:
+        normalized = _normalize_report_path(item.source_path)
+        direct = [normalized]
+        if normalized_root:
+            if normalized.startswith(normalized_root + "/"):
+                direct.append(normalized[len(normalized_root) + 1:])
+            else:
+                direct.append(f"{normalized_root}/{normalized}")
+        exact = [path for path in direct if path in catalog_hashes]
+        matches = sorted(set(exact or [
+            path for path in catalog
+            if normalized == path or normalized.endswith("/" + path) or path.endswith("/" + normalized)
+        ]))
+        row = {
+            "producer_path": item.source_path,
+            "normalized_path": normalized,
+            "format": document.format,
+            "totals": item.totals.as_dict(),
+        }
+        if len(matches) == 1:
+            rows.append({
+                **row,
+                "path": matches[0],
+                "file_sha256": catalog_hashes[matches[0]],
+                "binding": "exact" if matches[0] in exact else "unique-suffix",
+                "binding_candidates": matches,
+            })
+        elif not matches:
+            rows.append({**row, "path": None, "file_sha256": None, "binding": "unresolved", "binding_candidates": []})
+            gaps.append(f"unresolved_source_path: {item.source_path}")
+        else:
+            retained = matches[:max_path_candidates]
+            rows.append({
+                **row,
+                "path": None,
+                "file_sha256": None,
+                "binding": "ambiguous",
+                "binding_candidates": retained,
+            })
+            gaps.append(f"ambiguous_source_path: {item.source_path} matched {len(matches)} catalog paths")
+            if len(matches) > max_path_candidates:
+                gaps.append(
+                    f"path_candidate_truncation: {item.source_path} retained {max_path_candidates} of {len(matches)}"
+                )
+    return rows, gaps
+
+
+def test_suffix_binding_indexes_catalog_once_and_skips_unrelated_candidates_on_misses(tmp_path: Path) -> None:
+    from collections.abc import Mapping
+
+    stats = {"candidate_visits": 0, "catalog_iterations": 0}
+
+    class _TrackedPath(str):
+        def endswith(self, suffix, *args) -> bool:  # type: ignore[override]
+            stats["candidate_visits"] += 1
+            return super().endswith(suffix, *args)
+
+    class _CountingCatalog(Mapping[str, str]):
+        def __init__(self, raw: dict[str, str]) -> None:
+            self._data = {_TrackedPath(k): v for k, v in raw.items()}
+
+        def __getitem__(self, key: str) -> str:
+            return self._data[key]
+
+        def __iter__(self):
+            stats["catalog_iterations"] += 1
+            return iter(self._data)
+
+        def __len__(self) -> int:
+            return len(self._data)
+
+        def __contains__(self, key: object) -> bool:
+            return key in self._data
+
+    plain_catalog: dict[str, str] = {
+        f"unrelated/pkg_{idx // 20:03d}/mod_{idx % 20:02d}/file_{idx:04d}.c": f"{idx + 1:064x}"
+        for idx in range(2000)
+    }
+    special_entries = {
+        "src/core/exact_hit.c": "a" * 64,
+        "projects/alpha/src/rel_hit.c": "b" * 64,
+        "projects/beta/src/rel_hit.c": "c" * 64,
+        "root_local.c": "d" * 64,
+        "ambig_exact.c": "e" * 64,
+        "projects/alpha/ambig_exact.c": "f" * 64,
+        "services/payment/internal/ledger_a.c": "11" * 32,
+        "services/auth/session_b.c": "22" * 32,
+        "services/auth/win_b.c": "33" * 32,
+        "outer/sub/both_dirs.c": "44" * 32,
+        "both_dirs.c": "55" * 32,
+        **{f"dup_zone/z_{k:02d}/hot_dup.c": f"{9000 + k:064x}" for k in range(11)},
+    }
+    plain_catalog.update(special_entries)
+    tracked_catalog = _CountingCatalog(plain_catalog)
+
+    miss_lines = [f"SF:generated/no_such_{m:03d}.c\nDA:1,0\nend_of_record\n" for m in range(60)]
+    miss_lines.extend(f"SF:nonexistent_dir/file_{m:04d}.c\nDA:1,0\nend_of_record\n" for m in range(20))
+    miss_doc = parse_coverage("".join(miss_lines).encode("utf-8"), "lcov")
+
+    miss_rows, miss_gaps = bind_coverage_paths(miss_doc, tracked_catalog, max_path_candidates=4)
+    expected_miss_rows, expected_miss_gaps = _reference_bind_coverage_paths(
+        miss_doc, plain_catalog, max_path_candidates=4
+    )
+    assert (miss_rows, miss_gaps) == (expected_miss_rows, expected_miss_gaps)
+    unknown_miss_visits = stats["candidate_visits"]
+
+    stats["candidate_visits"] = 0
+    stats["catalog_iterations"] = 0
+
+    def _lcov(paths: list[str]) -> bytes:
+        return "".join(f"SF:{p}\nDA:1,1\nDA:2,0\nend_of_record\n" for p in paths).encode("utf-8")
+
+    art_alpha_1 = _artifact(
+        tmp_path,
+        "data/build/alpha/cov1.info",
+        _lcov([
+            "src/rel_hit.c",
+            "projects/alpha/root_local.c",
+            "ambig_exact.c",
+            "internal/ledger_a.c",
+            "/runner/work/build/services/auth/session_b.c",
+            *[f"missing/alpha1_{i:02d}.c" for i in range(15)],
+        ]),
+    )
+    art_alpha_2 = _artifact(
+        tmp_path,
+        "data/build/alpha/cov2.info",
+        _lcov([
+            "sub/both_dirs.c",
+            "hot_dup.c",
+            "C:\\agent\\work\\repo\\services\\auth\\win_b.c",
+            *[f"missing/alpha2_{i:02d}.c" for i in range(15)],
+        ]),
+    )
+    art_root_1 = _artifact(
+        tmp_path,
+        "data/build/root/cov1.info",
+        _lcov([
+            "src/core/exact_hit.c",
+            "ledger_a.c",
+            "file:///ci/workspace/services/auth/session_b.c",
+            *[f"missing/root1_{i:02d}.c" for i in range(15)],
+        ]),
+    )
+    art_root_2 = _artifact(
+        tmp_path,
+        "data/build/root/cov2.info",
+        _lcov([
+            "hot_dup.c",
+            "wrong_parent/file_0042.c",
+            *[f"missing/root2_{i:02d}.c" for i in range(15)],
+        ]),
+    )
+    receipts = [
+        {
+            "build_unit_id": "bu-alpha",
+            "family": "native",
+            "root": "projects/alpha",
+            "terminal_status": "SUCCEEDED",
+            "artifacts": [art_alpha_1, art_alpha_2],
+        },
+        {
+            "build_unit_id": "bu-root",
+            "family": "native",
+            "root": ".",
+            "terminal_status": "SUCCEEDED",
+            "artifacts": [art_root_1, art_root_2],
+        },
+    ]
+    bounds = CoverageBounds(max_path_candidates=4)
+    actual_ingested = ingest_coverage_artifacts(tmp_path, receipts, tracked_catalog, bounds=bounds)
+    expected_ingested = ingest_coverage_artifacts(tmp_path, receipts, plain_catalog, bounds=bounds)
+    assert actual_ingested == expected_ingested
+
+    alpha_files = {row["producer_path"]: row for row in actual_ingested["units"][0]["files"]}
+    assert alpha_files["src/rel_hit.c"]["binding"] == "exact"
+    assert alpha_files["src/rel_hit.c"]["path"] == "projects/alpha/src/rel_hit.c"
+    assert alpha_files["src/rel_hit.c"]["file_sha256"] == "b" * 64
+    assert alpha_files["projects/alpha/root_local.c"]["binding"] == "exact"
+    assert alpha_files["projects/alpha/root_local.c"]["path"] == "root_local.c"
+    assert alpha_files["projects/alpha/root_local.c"]["file_sha256"] == "d" * 64
+    assert alpha_files["ambig_exact.c"]["binding"] == "ambiguous"
+    assert alpha_files["ambig_exact.c"]["binding_candidates"] == ["ambig_exact.c", "projects/alpha/ambig_exact.c"]
+    assert alpha_files["internal/ledger_a.c"]["binding"] == "unique-suffix"
+    assert alpha_files["internal/ledger_a.c"]["file_sha256"] == "11" * 32
+    assert alpha_files["/runner/work/build/services/auth/session_b.c"]["binding"] == "unique-suffix"
+    assert alpha_files["/runner/work/build/services/auth/session_b.c"]["file_sha256"] == "22" * 32
+    assert alpha_files["sub/both_dirs.c"]["binding"] == "ambiguous"
+    assert alpha_files["sub/both_dirs.c"]["binding_candidates"] == ["both_dirs.c", "outer/sub/both_dirs.c"]
+    assert alpha_files["hot_dup.c"]["binding"] == "ambiguous"
+    assert alpha_files["hot_dup.c"]["binding_candidates"] == [f"dup_zone/z_{k:02d}/hot_dup.c" for k in range(4)]
+    assert "ambiguous_source_path: hot_dup.c matched 11 catalog paths" in actual_ingested["units"][0]["gaps"]
+    assert "path_candidate_truncation: hot_dup.c retained 4 of 11" in actual_ingested["units"][0]["gaps"]
+
+    assert unknown_miss_visits == 0
+    assert stats["catalog_iterations"] == 1
+    assert stats["candidate_visits"] == 0
+
+    exact_only_doc = parse_coverage(b"SF:src/core/exact_hit.c\nDA:1,1\nend_of_record\n", "lcov")
+    assert bind_coverage_paths(exact_only_doc, tracked_catalog) == _reference_bind_coverage_paths(
+        exact_only_doc, plain_catalog
+    )
+    assert stats["catalog_iterations"] == 1
+
+    ambig_one_doc = parse_coverage(b"SF:hot_dup.c\nDA:1,1\nend_of_record\n", "lcov")
+    assert bind_coverage_paths(
+        ambig_one_doc, plain_catalog, max_path_candidates=1
+    ) == _reference_bind_coverage_paths(ambig_one_doc, plain_catalog, max_path_candidates=1)
