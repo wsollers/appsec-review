@@ -4,10 +4,12 @@ The tag, basis, subject, producer and citation are ordinary tag-assignment field
 Keep how the operation was observed separate from how its site was selected.
 """
 
-from typing import Literal, TypedDict
+from collections.abc import Mapping
+from typing import Any, Literal, TypedDict
 
 
 Origin = Literal["scanner_independent", "scanner_derived", "unknown"]
+SelectionCards = Mapping[str, tuple[Origin, Mapping[str, Any]]]
 
 
 class BehaviorEvidence(TypedDict):

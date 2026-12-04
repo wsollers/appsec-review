@@ -21,6 +21,7 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from .cloud import build_cloud
 from .collation import collect_facets
 from .model_pass import run_model_pass
+from .operations import collect_behavior_facts, graph_selection_cards
 from .pii import collect_pii_flows
 from .crosswalk import Crosswalk, evaluate, load_crosswalk
 from .producers import (
@@ -303,11 +304,14 @@ def build_job(*, infer=None) -> Job:
         records, gaps = collect_source_facts(
             indexes, scope, vocabulary, rules, limit,
             enable_swift=unit.job.tools.enable_swift)
+        cards = graph_selection_cards(indexes, limit)
         graph_records, graph_gaps = collect_graph_facts(
-            indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift)
+            indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards)
+        behavior_records, behavior_gaps = collect_behavior_facts(
+            indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards)
         flow_records, flow_gaps = collect_pii_flows(indexes, scope, vocabulary, rules, graph_records, limit)
-        return _assignment_set(unit, "source-facts", [*records, *graph_records, *flow_records],
-                               sorted(set(gaps + graph_gaps + flow_gaps)))
+        return _assignment_set(unit, "source-facts", [*records, *graph_records, *behavior_records, *flow_records],
+                               sorted(set(gaps + graph_gaps + behavior_gaps + flow_gaps)))
 
     def observation_facts(unit: UnitContext) -> Mapping[str, Any]:
         vocabulary, rules, _ = _unit_taxonomy(unit)

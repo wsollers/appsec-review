@@ -229,6 +229,19 @@ class CollationRules:
 
 
 @dataclass(frozen=True, slots=True)
+class OperationRule:
+    id: str
+    tag: str
+    operation: str
+    language: str
+    sink_class: str | None
+    catalog_rules: frozenset[str]
+    names: frozenset[str]
+    declared_in: frozenset[str]
+    written_calls: bool
+
+
+@dataclass(frozen=True, slots=True)
 class CapabilityRules:
     sha256: str
     languages: Mapping[str, str]
@@ -240,9 +253,45 @@ class CapabilityRules:
     collation: CollationRules | None = None
     pii_environment_keys: frozenset[str] = frozenset()
     pii_output_classes: frozenset[str] = frozenset()
+    operation_rules: tuple[OperationRule, ...] = ()
 
 
 _EXTRACTORS = {"sarif-rule-cwe-tags", "cert-rule-id", "advisory-severity", "package-capability"}
+
+
+def _operation_rule(rule: Mapping[str, Any], vocabulary: Vocabulary) -> OperationRule:
+    from appsec_review.graph.catalog import LANGUAGE_ALIASES
+
+    label = rule["id"]
+    operation = rule.get("operation")
+    tags = {"allocate": "func:memory:allocate", "release": "func:memory:release",
+            **dict.fromkeys(("acquire", "unlock", "wait", "signal"), "func:thread:synchronize")}
+    _require(isinstance(operation, str) and operation in tags and rule.get("emit") == [tags[operation]],
+             f"operation must emit its own behavior leaf: {label}")
+    language = rule.get("language")
+    _require(isinstance(language, str) and language in LANGUAGE_ALIASES.values(),
+             f"operation language must be canonical: {label}")
+    common = {"id", "emit", "operation", "language"}
+    if "sink_class" in rule:
+        _require(set(rule) <= common | {"sink_class", "catalog_rules"} and operation == "allocate"
+                 and rule["sink_class"] == "allocation_size", f"invalid allocation site rule: {label}")
+    else:
+        _require(set(rule) <= common | {"names", "declared_in", "written_calls"}
+                 and {"names", "declared_in"} <= set(rule), f"operation requires callees and owners: {label}")
+    exact = {}
+    for key in ("names", "declared_in", "catalog_rules"):
+        values = rule.get(key, [])
+        _require(isinstance(values, list) and (key not in rule or bool(values))
+                 and all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_:./-]+", item) for item in values)
+                 and len(set(values)) == len(values), f"operation requires exact {key}: {label}")
+        exact[key] = frozenset(values)
+    written = rule.get("written_calls", False)
+    _require(isinstance(written, bool) and (not written or language in {"cpp", "rust"}),
+             f"unsupported written-call grammar: {label}")
+    if written:
+        vocabulary.validate_tag(tags[operation], "declared")
+    return OperationRule(label, tags[operation], operation, language, rule.get("sink_class"),
+                         exact["catalog_rules"], exact["names"], exact["declared_in"], written)
 
 
 def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary: Vocabulary) -> CapabilityRules:
@@ -271,6 +320,7 @@ def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary:
     package_rules = rules("package_rules", "declared")
     observation_rules = rules("observation_rules", "reported")
     graph_rules = rules("graph_rules", "invoked")
+    operations = tuple(_operation_rule(rule, vocabulary) for rule in rules("operation_rules", "invoked"))
     from appsec_review.graph.contract import SinkClass, SourceClass
     for rule in graph_rules:
         _require(set(rule) <= {"id", "family", "classes", "languages", "emit", "rationale"},
@@ -324,7 +374,8 @@ def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary:
         vocabulary.validate_tag("data:pii", "invoked")
         vocabulary.validate_tag("data:pii-flow", "invoked")
     return CapabilityRules(sha256, languages, path_rules, package_rules, observation_rules, gaps, graph_rules,
-                           collation, pii_environment_keys=frozenset(keys), pii_output_classes=frozenset(outputs))
+                           collation, pii_environment_keys=frozenset(keys), pii_output_classes=frozenset(outputs),
+                           operation_rules=operations)
 
 
 def _known_tag(vocabulary: Vocabulary, tag: str, where: str) -> None:

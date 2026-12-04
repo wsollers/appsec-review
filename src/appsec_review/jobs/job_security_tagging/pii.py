@@ -99,6 +99,8 @@ def collect_pii_flows(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabu
                        "graph_upstream": row.payload["upstream"],
                        "behavior": behavior_evidence("pii-flow", evidence_origin="scanner_independent",
                                                      selection_origin=source.get("selection_origin", "unknown"))}
+            if "selection_card" in source:
+                primary["selection_card"] = source["selection_card"]
             for subject in scope.subjects("dataflow_path", row.identity, sink["path"]):
                 records.append(assignment(
                     vocabulary=vocabulary, tag="data:pii-flow", basis="invoked", subject=subject,

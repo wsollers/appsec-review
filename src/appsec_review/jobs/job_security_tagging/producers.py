@@ -31,6 +31,7 @@ from appsec_review.retrieval.source_resolution import read_source_bytes, source_
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
 
+from .behavior import SelectionCards
 from .taxonomy import (
     CapabilityRules, TaxonomyError, Vocabulary, assignment, merge_assignments, normalize_cert, normalize_cwe, segment,
 )
@@ -87,28 +88,38 @@ class AcceptedIndexes:
     def rows(self, identity: Mapping[str, Any], kinds: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
         """Return at most ``limit`` entities of ``kinds`` in identity order, and whether the bound was hit."""
         placeholders = ",".join("?" for _ in kinds)
+        return self._rows(identity, f"e.kind IN ({placeholders})", kinds, limit)
+
+    def written_calls(self, identity: Mapping[str, Any], names: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
+        """Bound the matching syntax calls, not every identifier or every node in the syntax tree."""
+        placeholders = ",".join("?" for _ in names)
+        return self._rows(identity, "e.kind = 'ast_node' AND "
+                          "json_extract(e.payload_json, '$.syntax.category') = 'call_expression' AND "
+                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit)
+
+    def _rows(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
+              limit: int) -> tuple[list[Row], bool]:
         with self._open(identity) as database:
-            values = database.execute(
+            hits = database.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path, l.file_sha256, "
                 "l.start_byte, l.end_byte, l.start_line, l.end_line, l.start_column, l.end_column, "
                 "l.target_snapshot, l.mapping_method, l.confidence "
                 ", l.ambiguous, l.producer_location_json "
                 f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                f"WHERE e.kind IN ({placeholders}) ORDER BY e.identity LIMIT ?",
-                (*kinds, limit + 1)).fetchall()
+                f"WHERE {predicate} ORDER BY e.identity LIMIT ?", (*values, limit + 1)).fetchall()
         rows = []
-        for value in values[:limit]:
+        for value in hits[:limit]:
             location = None
             if value["path"] is not None:
                 location = {key: value[key] for key in (
                     "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
                     "start_column", "end_column", "target_snapshot", "mapping_method", "confidence")}
-                if identity["name"] == "graph":
+                if identity["name"] in {"graph", "analysis"}:
                     location["ambiguous"] = bool(value["ambiguous"])
                     location["producer_location"] = json.loads(value["producer_location_json"])
             rows.append(Row(value["identity"], value["kind"], value["native_id"], value["name"],
                             json.loads(value["payload_json"]), location))
-        return rows, len(values) > limit
+        return rows, len(hits) > limit
 
     def source_bytes(self, location: Mapping[str, Any]) -> bytes:
         """Resolve only this accepted location, through the existing bounded custody verifier."""
@@ -276,11 +287,7 @@ class InexactLocation(ValueError):
         self.method = method
 
 
-def _graph_location(row: Row, snapshot: str) -> SourceLocation:
-    """Recheck the graph contract and identity, never trusting a published eligibility flag alone."""
-    validate_payload(row.payload)
-    if row.kind != row.payload["family"] or row.kind not in {"entry_point", "sink_site"}:
-        raise ValueError("family differs from the accepted entity kind")
+def _exact_location(row: Row, snapshot: str) -> SourceLocation:
     if not isinstance(row.location, Mapping):
         raise ValueError("source location is missing")
     location = SourceLocation(**row.location)
@@ -293,17 +300,31 @@ def _graph_location(row: Row, snapshot: str) -> SourceLocation:
         raise ValueError("source location is ambiguous")
     if location.confidence != 1.0 or location.end_byte <= location.start_byte:
         raise InexactLocation(str(location.mapping_method))
+    return location
+
+
+def _graph_location(row: Row, snapshot: str) -> SourceLocation:
+    """Recheck the graph contract and identity, never trusting a published eligibility flag alone."""
+    validate_payload(row.payload)
+    if row.kind != row.payload["family"] or row.kind not in {"entry_point", "sink_site", "call_site"}:
+        raise ValueError("family differs from the accepted entity kind")
+    location = _exact_location(row, snapshot)
     result = row.payload["result"]
     scope = row.payload["scope"]
     if (not isinstance(scope["scope_id"], str) or not isinstance(scope["language"], str)
             or not scope["language"] or any(scope[key] is not None
             and (not isinstance(scope[key], str) or not scope[key]) for key in ("component_id", "build_unit_id"))):
         raise ValueError("graph scope identities are malformed")
-    field = "source_class" if row.kind == "entry_point" else "sink_class"
-    if not isinstance(result.get(field), str) or not result[field]:
-        raise ValueError("operation class is missing")
     native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
-              "start_byte": location.start_byte, "end_byte": location.end_byte, field: result[field]}
+              "start_byte": location.start_byte, "end_byte": location.end_byte}
+    if row.kind == "call_site":
+        native.update(caller_symbol=result["caller"]["symbol"], callee_name=result["callee"]["display"])
+        LogicalIdentity(EntityKind.SYMBOL, native["caller_symbol"])
+    else:
+        field = "source_class" if row.kind == "entry_point" else "sink_class"
+        if not isinstance(result.get(field), str) or not result[field]:
+            raise ValueError("operation class is missing")
+        native[field] = result[field]
     if row.kind == "sink_site":
         argument = result.get("argument_index")
         if type(argument) is not int or argument < -1:
@@ -342,9 +363,18 @@ def _classified_pii_read(row: Row, source: SourceFile, loc: SourceLocation, rule
             and result.get("catalog_rule") == "cpp.source.api." + api)
 
 
+def _site_subjects(scope: Scope, location: SourceLocation) -> list[dict[str, Any]]:
+    site = LogicalIdentity.derive(EntityKind.SOURCE_SPAN, scope.target_snapshot, {
+        "path": location.path, "sha256": location.file_sha256,
+        "start_byte": location.start_byte, "end_byte": location.end_byte})
+    return scope.subjects("source_span", site.value, location.path,
+                          native_address=f"graph-site:{location.path}:{location.start_byte}:{location.end_byte}")
+
+
 def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                         rules: CapabilityRules, limit: int, *,
-                        enable_swift: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
+                        enable_swift: bool = False,
+                        selection_cards: SelectionCards | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Observed operations only: no vulnerability, control-satisfaction or deployment inference.
 
     The existing per-shard entity bound also bounds graph reads. Source verification holds only
@@ -440,11 +470,7 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             continue
         if ownership.status in {"ambiguous", "unowned"}:
             gap("component_ownership", ownership.status)
-        site = LogicalIdentity.derive(EntityKind.SOURCE_SPAN, scope.target_snapshot, {
-            "path": location.path, "sha256": location.file_sha256,
-            "start_byte": location.start_byte, "end_byte": location.end_byte})
-        subjects = scope.subjects("source_span", site.value, location.path,
-                                  native_address=f"graph-site:{location.path}:{location.start_byte}:{location.end_byte}")
+        subjects = _site_subjects(scope, location)
         evidence = {**_evidence(row, identity), "graph_family": row.kind,
                     "graph_producer": dict(row.payload["producer"]), "graph_scope": dict(row.payload["scope"]),
                     "graph_upstream": list(row.payload["upstream"]),
@@ -465,6 +491,10 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                                    if k in identity["producer"]},
                 "location": {**evidence["location"], "producer_location": source_native(location.producer_location)},
             }
+            selection, card = (selection_cards or {}).get(row.payload["scope"]["scope_id"], ("unknown", None))
+            pii_evidence.update(evidence_origin="scanner_independent", selection_origin=selection)
+            if card is not None:
+                pii_evidence["selection_card"] = card
             records.extend(assignment(
                 vocabulary=vocabulary, tag="data:pii", basis="invoked", subject=subject,
                 producer={"name": "codeql-export", "rule_id": "pii-environment-read", "version": rules.sha256},
