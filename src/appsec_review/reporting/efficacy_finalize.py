@@ -29,6 +29,9 @@ from appsec_review.reporting.smoke_effectiveness import (
 )
 from appsec_review.reporting.smoke_score import load_answer_key, render_summary, score_run, write_outputs
 from appsec_review.reporting.smoke_scorecard import render_scorecard
+from appsec_review.reporting.benchmark_evidence import admit
+from appsec_review.reporting import benchmark_publication as benchmark
+from appsec_review.reporting.smoke_benchmark import measure_benchmark
 
 _LOG = logging.getLogger(__name__)
 
@@ -69,9 +72,15 @@ def run_efficacy_finalization(
     eff_payload: dict[str, Any] | None = None
     smoke_scorecard_receipt: dict[str, Any] | None = None
     smoke_eff_receipt: dict[str, Any] | None = None
+    admission = None
+    benchmark_reason = "auto_smoke_score_disabled"
 
     if settings.auto_smoke_score:
-        matched_key = discover_matching_smoke_key(
+        try:
+            admission = admit(run, smoke_guide_root)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            benchmark_reason = str(exc)[:240]
+        matched_key = admission.key_path if admission else discover_matching_smoke_key(
             smoke_guide_root,
             repository=identity.repository,
             target_id=identity.target_id,
@@ -152,6 +161,21 @@ def run_efficacy_finalization(
         out_dir=out_dir,
     )
 
+    benchmark_receipt = None
+    if admission:
+        dest = benchmark.output_dir(run, None)
+        dest.mkdir(parents=True, exist_ok=True)
+        benchmark.clear_outputs(dest)
+        try:
+            measured = measure_benchmark(run, admission, runs_dir=effective_runs_dir, history_root=history_root,
+                                         guide=smoke_guide_root, ror=ror_payload)
+            benchmark_receipt = benchmark.publish_benchmark(
+                run, measured, settings, render_pdf=render_pdf, repository_root=repo_root,
+                executor_factory=executor_factory)
+        except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
+            benchmark_receipt = benchmark.failure_receipt(run, admission.key_sha256, exc)
+        if out_dir is not None:
+            benchmark.export_outputs(run, out_dir, benchmark_receipt)
     return {
         "status": ror_receipt["status"],
         "run_id": run.name,
@@ -164,6 +188,8 @@ def run_efficacy_finalization(
         "model_comparison_receipt": mc_receipt,
         "smoke_effectiveness_receipt": smoke_eff_receipt,
         "smoke_scorecard_receipt": smoke_scorecard_receipt,
+        "smoke_benchmark_receipt": benchmark_receipt,
+        "smoke_benchmark_skip_reason": None if admission else benchmark_reason,
         "ror_payload": ror_payload,
         "model_comparison_payload": mc_payload,
         "smoke_effectiveness": eff_payload,

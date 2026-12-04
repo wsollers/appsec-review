@@ -15,7 +15,7 @@ import math
 from .code_flow import role_box_kind, role_title
 from .model import (
     BarChart, Block, Box, Bullets, Code, DfdDiagram, Document, Field, Fields, FlowDiagram, Heading,
-    IdList, Item, Legend, Note, PageBreak, Para, RadarChart, Stats, Table, Timeline, Truncation,
+    IdList, Item, Legend, Note, PageBreak, Para, PngFigure, RadarChart, Stats, Table, Timeline, Truncation,
 )
 from .text import clean, esc, esc_line, token
 from .tokens import (
@@ -655,6 +655,8 @@ def _block(block: Block) -> str:
         return _dfd_diagram(block)
     if isinstance(block, PageBreak):
         return ""
+    if isinstance(block, PngFigure):
+        return f'<figure><img src="{block.filename}" alt="{esc_line(block.title)}"></figure>'
     raise TypeError(f"unknown block {type(block).__name__}")
 
 

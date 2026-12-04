@@ -15,7 +15,7 @@ from typing import Iterable, Sequence
 
 from .code_flow import role_box_kind, role_title
 from .model import (Bar, BarChart, Block, Box, Bullets, Code, DfdDiagram, Document, Fields, Field, FlowDiagram,
-                    Heading, IdList, Item, Lane, Legend, Note, PageBreak, Para, RadarChart, Segment, Stats, Table,
+                    Heading, IdList, Item, Lane, Legend, Note, PageBreak, Para, PngFigure, RadarChart, Segment, Stats, Table,
                     Timeline, Truncation)
 from .text import clean, tex, tex_code_line, tex_mono, token
 
@@ -685,6 +685,8 @@ def _block(block: Block) -> list[str]:
         return _legend()
     if isinstance(block, PageBreak):
         return [r"\clearpage"]
+    if isinstance(block, PngFigure):
+        return [rf"\noindent\includegraphics[width=\linewidth,height=0.78\textheight,keepaspectratio]{{{block.filename}}}\par"]
     if isinstance(block, BarChart):
         return _bar_chart(block)
     if isinstance(block, Timeline):
@@ -719,6 +721,8 @@ def render_latex(document: Document, template_dir: Path | None = None) -> str:
         rf"  renderer={{{tex(document.renderer)}}},",
         rf"  pdftitle={{{pdftitle}}}}}"]
     preamble = "\n".join(setup)
+    if any(isinstance(block, PngFigure) for block in document.blocks):
+        preamble = "\\usepackage{graphicx}\n\\geometry{landscape,margin=15mm}\n" + preamble
     body: list[str] = []
     for block in document.blocks:
         body.extend(_block(block))
