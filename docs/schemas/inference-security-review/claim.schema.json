@@ -147,6 +147,69 @@
         "$ref": "common.schema.json#/$defs/adjudication_id"
       },
       "maxItems": 64
+    },
+    "origin_lanes": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/lane"
+      },
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
+    "proposal_packages": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/package_id"
+      },
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true
+    },
+    "origin_submissions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lane",
+          "package_id",
+          "origin_cell_ids",
+          "statement",
+          "preconditions",
+          "proposal_event_sha256"
+        ],
+        "properties": {
+          "lane": {
+            "$ref": "common.schema.json#/$defs/lane"
+          },
+          "package_id": {
+            "$ref": "common.schema.json#/$defs/package_id"
+          },
+          "origin_cell_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "common.schema.json#/$defs/cell_id"
+            },
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true
+          },
+          "statement": {
+            "$ref": "common.schema.json#/$defs/text"
+          },
+          "preconditions": {
+            "$ref": "common.schema.json#/$defs/preconditions"
+          },
+          "proposal_event_sha256": {
+            "$ref": "common.schema.json#/$defs/sha256"
+          }
+        }
+      },
+      "maxItems": 64
+    },
+    "statement_disagreement": {
+      "type": "boolean"
     }
   },
   "allOf": [

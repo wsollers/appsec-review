@@ -8,17 +8,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Collection, Iterable
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Sequence
 
 from appsec_review.review.evidence import satisfies
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
-    Claim, ClaimState, EvidenceRelation, Gap, GapClass, Predicate, RelationKind, make_gap,
+    CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, Lane, Predicate,
+    RelationKind, Role, make_gap,
 )
 from appsec_review.review import obligations
+from appsec_review.review.team_contracts import (
+    BLUE_ADJUDICATION_SUMMARY_SCHEMA,
+    BlueClaimClassification,
+    BlueClaimSummary,
+)
 from appsec_review.review.warrants import (
     WARRANT_RULE_VERSION, PredicateWarrant, warrant_satisfies_contradiction, warrant_satisfies_support,
 )
+
+if TYPE_CHECKING:
+    from appsec_review.review.ledger import Projection
 
 RULES_VERSION = "adjudication-rules/1"
 
@@ -242,3 +251,217 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         counted_relation_ids=counted, policy_sha256=active_policy, linked_gap_ids=linked,
         rehomed_from=rehomed_from, rehomed_to=rehomed_to,
     )
+
+
+_REFUTED_CLAIM_STATES: frozenset[str] = frozenset({
+    ClaimState.CONTRADICTED.value,
+    ClaimState.NOT_REACHABLE.value,
+    ClaimState.NOT_EXPLOITABLE_IN_OBSERVED_CONFIGURATION.value,
+})
+_RETAINED_CLAIM_STATES: frozenset[str] = frozenset({
+    ClaimState.CONFIRMED.value,
+    ClaimState.SUPPORTED.value,
+})
+_UNRESOLVED_CLAIM_STATES: frozenset[str] = frozenset({
+    ClaimState.PROPOSED.value,
+    ClaimState.INSUFFICIENT_EVIDENCE.value,
+    ClaimState.COVERAGE_GAP.value,
+})
+_NEGATIVE_SUPPORT_PREDICATES: frozenset[str] = frozenset({
+    "non_reachability",
+    "non_exploitability",
+})
+
+
+def is_blue_challenging_relation(
+    relation: EvidenceRelation,
+    blue_cell_ids: set[str] | frozenset[str],
+) -> bool:
+    """Return ``True`` when ``relation`` is an explicit refutation challenge produced by a Blue cell."""
+    if getattr(relation, "provenance", None) is not None:
+        return False
+    cell_id = getattr(relation, "producing_cell_id", None) or getattr(relation, "origin_cell_id", None)
+    if not cell_id or cell_id not in blue_cell_ids:
+        return False
+    kind = relation.kind if isinstance(relation.kind, RelationKind) else RelationKind(str(relation.kind))
+    if kind is RelationKind.CONTRADICTS:
+        return True
+    predicate_val = relation.predicate.value if isinstance(relation.predicate, Predicate) else str(relation.predicate)
+    return kind is RelationKind.SUPPORTS and predicate_val in _NEGATIVE_SUPPORT_PREDICATES
+
+
+def classify_blue_claim(
+    *,
+    claim_id: str,
+    final_state: ClaimState | str,
+    deciding_row: DecidingRow | str | None = None,
+    origin_lanes: Sequence[Lane | str] = (),
+    proposal_packages: Sequence[str] = (),
+    blue_cells: Sequence[CellRecord] = (),
+    relations: Sequence[EvidenceRelation] = (),
+) -> BlueClaimSummary:
+    """Classify one distinct claim's Blue review exposure, challenge, and adjudication outcome."""
+    matching_cells = [
+        cell for cell in blue_cells if cell.role is Role.BLUE_TEAM_REFUTER and cell.claim_id == claim_id
+    ]
+    blue_cell_ids = tuple(sorted({cell.cell_id for cell in matching_cells}))
+    blue_completed_cell_ids = tuple(
+        sorted({cell.cell_id for cell in matching_cells if cell.status is CellStatus.SUCCEEDED})
+    )
+    exposed_to_blue = bool(blue_cell_ids)
+    not_referred = not exposed_to_blue
+    blue_id_set = frozenset(blue_cell_ids)
+    blue_contradicting_relation_ids = tuple(
+        sorted(
+            {
+                rel.relation_id
+                for rel in relations
+                if rel.claim_id == claim_id and is_blue_challenging_relation(rel, blue_id_set)
+            }
+        )
+    )
+    direct_challenge = exposed_to_blue and bool(blue_contradicting_relation_ids)
+    state_str = final_state.value if isinstance(final_state, ClaimState) else str(final_state)
+    row_str = (
+        deciding_row.value
+        if isinstance(deciding_row, DecidingRow)
+        else (str(deciding_row) if deciding_row is not None else None)
+    )
+    lanes_tuple = tuple(lane.value if isinstance(lane, Lane) else str(lane) for lane in origin_lanes)
+    packages_tuple = tuple(str(pkg) for pkg in proposal_packages)
+
+    if not exposed_to_blue:
+        classification = BlueClaimClassification.NOT_REFERRED
+        decisive_refutation = False
+        unresolved_challenge = False
+        retained = state_str in _RETAINED_CLAIM_STATES
+    elif direct_challenge and state_str in _REFUTED_CLAIM_STATES:
+        classification = BlueClaimClassification.DECISIVE_REFUTATION
+        decisive_refutation = True
+        unresolved_challenge = False
+        retained = False
+    elif state_str in _UNRESOLVED_CLAIM_STATES and (
+        direct_challenge or len(blue_completed_cell_ids) < len(blue_cell_ids)
+    ):
+        classification = BlueClaimClassification.UNRESOLVED_CHALLENGE
+        decisive_refutation = False
+        unresolved_challenge = True
+        retained = False
+    elif direct_challenge and state_str in _RETAINED_CLAIM_STATES:
+        classification = BlueClaimClassification.OVERRIDDEN_CHALLENGE
+        decisive_refutation = False
+        unresolved_challenge = False
+        retained = True
+    elif state_str in _RETAINED_CLAIM_STATES or (state_str in _UNRESOLVED_CLAIM_STATES and not direct_challenge):
+        classification = BlueClaimClassification.RETAINED_UNCHALLENGED
+        decisive_refutation = False
+        unresolved_challenge = False
+        retained = state_str in _RETAINED_CLAIM_STATES
+    else:
+        classification = BlueClaimClassification.DISMISSED_NON_BLUE
+        decisive_refutation = False
+        unresolved_challenge = False
+        retained = False
+
+    return BlueClaimSummary(
+        claim_id=claim_id,
+        origin_lanes=lanes_tuple,
+        proposal_packages=packages_tuple,
+        exposed_to_blue=exposed_to_blue,
+        blue_cell_ids=blue_cell_ids,
+        blue_completed_cell_ids=blue_completed_cell_ids,
+        blue_contradicting_relation_ids=blue_contradicting_relation_ids,
+        direct_challenge=direct_challenge,
+        decisive_refutation=decisive_refutation,
+        unresolved_challenge=unresolved_challenge,
+        retained=retained,
+        not_referred=not_referred,
+        final_state=state_str,
+        deciding_row=row_str,
+        classification=classification,
+    )
+
+
+def summarize_blue_adjudication(
+    projection: Projection,
+    adjudications: Sequence[Adjudication | Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Summarize distinct-claim Blue adjudication outcomes across ``projection``."""
+    adj_by_claim: dict[str, tuple[ClaimState | str, DecidingRow | str | None]] = {}
+    for item in adjudications:
+        if isinstance(item, Mapping):
+            cid = str(item["claim_id"])
+            adj_by_claim[cid] = (item["state"], item.get("deciding_row"))
+        else:
+            adj_by_claim[item.claim_id] = (item.state, item.deciding_row)
+
+    all_blue_cells = tuple(
+        cell
+        for records in projection.cells.values()
+        for cell in records
+        if cell.role is Role.BLUE_TEAM_REFUTER
+    )
+
+    duplicate_ids: list[str] = []
+    summaries: list[BlueClaimSummary] = []
+    for claim_id, view in sorted(projection.claims.items()):
+        if claim_id in adj_by_claim:
+            final_state, deciding_row = adj_by_claim[claim_id]
+        else:
+            final_state, deciding_row = view.claim.state, None
+        state_str = final_state.value if isinstance(final_state, ClaimState) else str(final_state)
+        if state_str == ClaimState.DUPLICATE.value or view.claim.state is ClaimState.DUPLICATE:
+            duplicate_ids.append(claim_id)
+            continue
+        origin_lanes = tuple(lane.value for lane in (view.origin_lanes or (view.claim.lane,)))
+        proposal_packages = view.proposal_packages or (view.claim.package_id,)
+        summaries.append(
+            classify_blue_claim(
+                claim_id=claim_id,
+                final_state=final_state,
+                deciding_row=deciding_row,
+                origin_lanes=origin_lanes,
+                proposal_packages=proposal_packages,
+                blue_cells=all_blue_cells,
+                relations=projection.relations.get(claim_id, ()),
+            )
+        )
+
+    return {
+        "schema": BLUE_ADJUDICATION_SUMMARY_SCHEMA,
+        "distinct_claims_total": len(summaries),
+        "duplicate_claim_ids": duplicate_ids,
+        "counts": {
+            "exposed_to_blue": sum(1 for s in summaries if s.exposed_to_blue),
+            "not_referred": sum(1 for s in summaries if s.not_referred),
+            "direct_challenges": sum(1 for s in summaries if s.direct_challenge),
+            "decisive_refutations": sum(1 for s in summaries if s.decisive_refutation),
+            "unresolved_challenges": sum(1 for s in summaries if s.unresolved_challenge),
+            "overridden_challenges": sum(
+                1 for s in summaries if s.classification is BlueClaimClassification.OVERRIDDEN_CHALLENGE
+            ),
+            "retained_unchallenged": sum(
+                1 for s in summaries if s.classification is BlueClaimClassification.RETAINED_UNCHALLENGED
+            ),
+            "dismissed_non_blue": sum(
+                1 for s in summaries if s.classification is BlueClaimClassification.DISMISSED_NON_BLUE
+            ),
+            "retained_total": sum(1 for s in summaries if s.retained),
+        },
+        "claims": [s.to_json() for s in summaries],
+    }
+
+
+def select_unreviewed_claim_ids(
+    candidate_claim_ids: Sequence[str],
+    already_reviewed_claim_ids: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Return distinct candidate claim IDs in deterministic first-seen order excluding already-reviewed IDs."""
+    seen: set[str] = set(already_reviewed_claim_ids)
+    selected: list[str] = []
+    for claim_id in candidate_claim_ids:
+        if not claim_id or claim_id in seen:
+            continue
+        seen.add(claim_id)
+        selected.append(claim_id)
+    return tuple(selected)

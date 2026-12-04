@@ -23,6 +23,7 @@ from appsec_review.review.models import (
 )
 from appsec_review.storage.atomic import atomic_bytes, canonical_json
 from appsec_review.review import attack_chains as chains
+from appsec_review.review.team_contracts import OriginSubmission
 
 EVENT_SCHEMA = "appsec-review/ledger-event/1"
 CLAIM_SCHEMA = "appsec-review/claim/1"
@@ -490,6 +491,10 @@ class ClaimView:
     # Lane of every proposal of this claim id, sorted; more than one entry means duplicate proposals
     # that merged into this claim (lead lane wins, then lowest package_id).
     proposal_lanes: tuple[Lane, ...] = ()
+    origin_lanes: tuple[Lane, ...] = ()
+    proposal_packages: tuple[str, ...] = ()
+    origin_submissions: tuple[OriginSubmission, ...] = ()
+    statement_disagreement: bool = False
 
     @property
     def duplicate_proposals(self) -> dict[Lane, int]:
@@ -546,11 +551,18 @@ class Projection:
     def _base_json(self) -> dict[str, Any]:
         return {
             "schema": "appsec-review/claim-projection/1", "ledger_head_sha256": self.head,
-            "claims": [{**claim_json(view.claim), "state_history": [
-                {"from_state": change.from_state.value, "to_state": change.to_state.value, "round": change.round,
-                 "reason": change.reason, "event_content_sha256": change.event_content_sha256,
-                 "adjudication_id": change.adjudication_id}
-                for change in view.history]} for _, view in sorted(self.claims.items())],
+            "claims": [{
+                **claim_json(view.claim),
+                "state_history": [
+                    {"from_state": change.from_state.value, "to_state": change.to_state.value, "round": change.round,
+                     "reason": change.reason, "event_content_sha256": change.event_content_sha256,
+                     "adjudication_id": change.adjudication_id}
+                    for change in view.history],
+                "origin_lanes": [lane.value for lane in (view.origin_lanes or (view.claim.lane,))],
+                "proposal_packages": list(view.proposal_packages or (view.claim.package_id,)),
+                "origin_submissions": [sub.to_json() for sub in view.origin_submissions],
+                "statement_disagreement": view.statement_disagreement,
+            } for _, view in sorted(self.claims.items())],
             "relations": {claim_id: [relation_json(item) for item in items]
                           for claim_id, items in sorted(self.relations.items())},
             "gaps": [gap_json(gap) for gap in self.gaps],
@@ -634,6 +646,33 @@ def _chain_projection(events: Sequence[Mapping[str, Any]], claims: Mapping[str, 
             raise IntegrityError("chain decision does not follow deterministic continuity/challenge policy")
         result[chain_id] = ChainView(proposal, artifact, checked, decision)
     return result
+
+
+def _build_origin_submissions(proposals: Sequence[tuple[Claim, str]]) -> tuple[OriginSubmission, ...]:
+    ordered = sorted(
+        proposals,
+        key=lambda pair: (_LANE_ORDER[pair[0].lane], pair[0].package_id, pair[1], pair[0].statement),
+    )
+    submissions: list[OriginSubmission] = []
+    seen: set[tuple[str, str, tuple[str, ...], str, tuple[str, ...], str]] = set()
+    for claim, digest in ordered:
+        if not (claim.package_id and claim.origin_cell_ids and claim.statement and digest):
+            continue
+        key = (claim.lane.value, claim.package_id, claim.origin_cell_ids, claim.statement, claim.preconditions, digest)
+        if key in seen:
+            continue
+        seen.add(key)
+        submissions.append(
+            OriginSubmission(
+                lane=claim.lane.value,
+                package_id=claim.package_id,
+                origin_cell_ids=claim.origin_cell_ids,
+                statement=claim.statement,
+                preconditions=claim.preconditions,
+                proposal_event_sha256=digest,
+            )
+        )
+    return tuple(submissions)
 
 
 def _merge_proposals(proposals: list[tuple[Claim, str]]) -> tuple[Claim, tuple[str, ...]]:
@@ -738,8 +777,22 @@ def project(events: Iterable[Mapping[str, Any]]) -> Projection:
     for claim_id, items in proposals.items():
         claim, event_ids = _merge_proposals(items)
         state, duplicate_of, history = _walk(claim_id, transitions.pop(claim_id, []))
-        claims[claim_id] = ClaimView(replace(claim, state=state, duplicate_of=duplicate_of), history, event_ids,
-                                     tuple(sorted((item.lane for item, _ in items), key=_LANE_ORDER.__getitem__)))
+        proposal_lanes = tuple(sorted((item.lane for item, _ in items), key=_LANE_ORDER.__getitem__))
+        present_lanes = {item.lane for item, _ in items}
+        origin_lanes = tuple(lane for lane in Lane if lane in present_lanes)
+        proposal_packages = tuple(sorted({item.package_id for item, _ in items}))
+        origin_submissions = _build_origin_submissions(items)
+        statements = {sub.statement for sub in origin_submissions} or {item.statement for item, _ in items}
+        claims[claim_id] = ClaimView(
+            replace(claim, state=state, duplicate_of=duplicate_of),
+            history,
+            event_ids,
+            proposal_lanes,
+            origin_lanes=origin_lanes,
+            proposal_packages=proposal_packages,
+            origin_submissions=origin_submissions,
+            statement_disagreement=len(statements) > 1,
+        )
     if transitions:
         raise IntegrityError(f"state transition for unknown claim: {sorted(transitions)[0]}")
     by_claim: dict[str, list[EvidenceRelation]] = defaultdict(list)
