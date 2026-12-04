@@ -206,3 +206,272 @@ def test_fetched_roots_seed_the_dependency_output_pass() -> None:
 
     assert {(root.root, root.role) for root in result.roots} == {
         ("build/_deps/fmt-src", DEPENDENCY_SOURCE), ("build/_deps/fmt-build", DEPENDENCY_OUTPUT)}
+
+
+class _InspectionCounter:
+    def __init__(self) -> None:
+        self.count = 0
+
+
+class _TrackedPath(str):
+    """Real ``str`` path that counts hash and equality inspections during graph walks."""
+
+    __slots__ = ("_counter",)
+
+    def __new__(cls, value: str, counter: _InspectionCounter) -> _TrackedPath:
+        instance = super().__new__(cls, value)
+        instance._counter = counter
+        return instance
+
+    def __hash__(self) -> int:
+        self._counter.count += 1
+        return super().__hash__()
+
+    def __eq__(self, other: object) -> bool:
+        self._counter.count += 1
+        return super().__eq__(other)
+
+
+def _reference_dependency_outputs(
+    rows: list[dict[str, Any]],
+    sources: dict[str, str],
+    *,
+    build_dir: str,
+    preexisting: Preexisting,
+) -> tuple[list[tuple[str, str, str, str, str, str]], tuple[str, ...]]:
+    """Small exhaustive specification of dependency_outputs for oracle comparison."""
+    import posixpath
+    from appsec_review.jobs.job_language_build.native_layout import collapse, LayoutRoot
+
+    def under(path: str, root: str) -> bool:
+        return path == root or path.startswith(root + "/")
+
+    def extract(items: Any) -> list[str]:
+        return [
+            str(item["workspace_path"] if isinstance(item, dict) else item)
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item["workspace_path"] if isinstance(item, dict) else item, str)
+            and (item["workspace_path"] if isinstance(item, dict) else item)
+        ]
+
+    edges = [
+        (extract(r.get("outputs")), extract(r.get("inputs")), str(r.get("origin") or "execution-capture"))
+        for r in rows
+    ]
+    source_roots = sorted(sources)
+
+    def source_of(path: str) -> str | None:
+        return next((root for root in source_roots if under(path, root)), None)
+
+    dep: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for outs, ins, origin in edges:
+            if not outs or not ins or all(o in dep for o in outs):
+                continue
+            if all(source_of(i) is not None or i in dep for i in ins):
+                for o in outs:
+                    dep.setdefault(o, origin)
+                changed = True
+
+    target_outs = sorted({o for outs, _, _ in edges for o in outs if o not in dep})
+    target_ins = sorted({i for _, ins, _ in edges for i in ins if source_of(i) is None and i not in dep})
+
+    def eligible(d: str) -> bool:
+        return (bool(d) and d != build_dir and preexisting.created(d)
+                and not any(under(p, d) for p in target_outs)
+                and not any(under(p, d) for p in target_ins)
+                and not any(under(r, d) for r in source_roots))
+
+    def name_of(out: str) -> str:
+        stack, seen, names = [out], set(), set()
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            root = source_of(cur)
+            if root is not None:
+                names.add(sources[root])
+            for outs, ins, _ in edges:
+                if cur in outs:
+                    stack.extend(ins)
+        return names.pop() if len(names) == 1 else ""
+
+    found: dict[str, tuple[str, str]] = {}
+    tagged: list[str] = []
+    for out, origin in sorted(dep.items()):
+        if source_of(out) is not None:
+            continue
+        d, best = posixpath.dirname(out), None
+        while eligible(d):
+            best = d
+            d = posixpath.dirname(d)
+        if best is None:
+            tagged.append(out)
+            continue
+        cur = found.get(best)
+        nm = name_of(out)
+        found[best] = (origin if cur is None else cur[0], nm if cur is None or cur[1] == nm else "")
+
+    roots = collapse([
+        LayoutRoot(r, DEPENDENCY_OUTPUT, "execution-capture", "fact", nm or posixpath.basename(r),
+                   "every captured compile and link output under it has only dependency-source inputs", orig)
+        for r, (orig, nm) in found.items()
+    ])
+    return ([(r.root, r.role, r.basis, r.confidence, r.name, r.evidence_ref) for r in roots], tuple(tagged))
+
+
+def _complex_attribution_fixture(
+    chain_len: int,
+    counter: _InspectionCounter | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, str], Preexisting]:
+    def wrap(path: str) -> str:
+        return _TrackedPath(path, counter) if counter is not None else path
+
+    def edge(inputs: list[str], outputs: list[str], origin: str) -> dict[str, Any]:
+        return {
+            "inputs": [{"workspace_path": wrap(path)} for path in inputs],
+            "outputs": [{"workspace_path": wrap(path)} for path in outputs],
+            "origin": origin,
+        }
+
+    rows: list[dict[str, Any]] = []
+    # 1. Reversed dependency chain in an eligible output directory (tests both propagation & ancestry).
+    for idx in range(chain_len - 1, 0, -1):
+        rows.append(edge([f"build/chain_dep/s_{idx:03d}.o"], [f"build/chain_dep/s_{idx + 1:03d}.o"],
+                         "execution-capture:chain-step"))
+    rows.append(edge(["deps/chainlib/s_000.c"], ["build/chain_dep/s_001.o"], "execution-capture:chain-seed"))
+
+    # 2. Reversed dependency chain sharing a directory with target outputs (isolates tagged propagation).
+    for idx in range(chain_len - 1, 0, -1):
+        rows.append(edge([f"build/mixed/m_{idx:03d}.o"], [f"build/mixed/m_{idx + 1:03d}.o"],
+                         "execution-capture:mixed-step"))
+    rows.append(edge(["deps/chainlib/m_000.c"], ["build/mixed/m_001.o"], "execution-capture:mixed-seed"))
+    rows.append(edge(["src/main.c"], ["build/mixed/main.o"], "execution-capture:target-compile"))
+
+    # 3. Single-dependency diamond (unanimous name) & multi-dependency diamond (competing names).
+    rows.extend([
+        edge(["deps/zlib/adler.c"], ["build/diamond_one/left.o"], "execution-capture:d1-left"),
+        edge(["deps/zlib/crc.c"], ["build/diamond_one/right.o"], "execution-capture:d1-right"),
+        edge(["build/diamond_one/left.o", "build/diamond_one/right.o"], ["build/diamond_one/a_libz.a"],
+             "execution-capture:d1-link"),
+        edge(["deps/zlib/z.c"], ["build/diamond_two/z.o"], "execution-capture:d2-z"),
+        edge(["deps/fmt/f.cc"], ["build/diamond_two/f.o"], "execution-capture:d2-f"),
+        edge(["build/diamond_two/z.o", "build/diamond_two/f.o"], ["build/diamond_two/a_combined.a"],
+             "execution-capture:d2-link"),
+    ])
+
+    # 4. Mixed target + dependency inputs (all-inputs eligibility must reject target contamination).
+    rows.append(edge(["build/diamond_one/a_libz.a", "build/mixed/main.o"], ["build/mixed/app"],
+                     "execution-capture:target-link"))
+
+    # 5. Cycle with no seed (must never self-justify as dependency output).
+    rows.extend([
+        edge(["build/unseeded_cycle/a.o"], ["build/unseeded_cycle/b.o"], "execution-capture:cyc-1"),
+        edge(["build/unseeded_cycle/b.o"], ["build/unseeded_cycle/a.o"], "execution-capture:cyc-2"),
+        edge(["build/unseeded_cycle/b.o"], ["build/unseeded_cycle/c.o"], "execution-capture:cyc-3"),
+    ])
+
+    # 6. Seeded cycle reaching two distinct dependency sources across the SCC.
+    rows.extend([
+        edge(["deps/fmt/seed.cc"], ["build/seeded_cycle/x.o"], "execution-capture:scyc-seed1"),
+        edge(["build/seeded_cycle/y.o"], ["build/seeded_cycle/x.o"], "execution-capture:scyc-back"),
+        edge(["build/seeded_cycle/x.o"], ["build/seeded_cycle/y.o"], "execution-capture:scyc-fwd"),
+        edge(["deps/zlib/seed2.c"], ["build/seeded_cycle/y.o"], "execution-capture:scyc-seed2"),
+    ])
+
+    # 7. Alternatives producing the same path & competing origins (same-pass order vs pass-readiness order).
+    rows.extend([
+        edge(["deps/fmt/alt1.cc"], ["build/alt_same_pass/out.o"], "execution-capture:first"),
+        edge(["deps/fmt/alt2.cc"], ["build/alt_same_pass/out.o"], "execution-capture:second"),
+        edge(["build/alt_pass_order/z_mid.o"], ["build/alt_pass_order/a_out.o"], "execution-capture:delayed"),
+        edge(["deps/fmt/direct.cc"], ["build/alt_pass_order/a_out.o"], "execution-capture:immediate"),
+        edge(["deps/fmt/mid.cc"], ["build/alt_pass_order/z_mid.o"], "execution-capture:mid"),
+        edge(["src/fallback.c"], ["build/alt_target_and_dep/obj.o"], "execution-capture:ineligible-alt"),
+        edge(["deps/zlib/real.c"], ["build/alt_target_and_dep/obj.o"], "execution-capture:eligible-alt"),
+    ])
+
+    sources = {
+        "deps/chainlib": "chainlib",
+        "deps/fmt": "fmt",
+        "deps/zlib": "zlib",
+    }
+    preexisting = Preexisting(["src/main.c", "src/fallback.c", "CMakeLists.txt"])
+    return rows, sources, preexisting
+
+
+def test_reversed_chain_diamond_cycles_and_competing_origins_match_oracle_in_linear_work() -> None:
+    inspections: dict[int, int] = {}
+    for chain_len in (40, 80):
+        plain_rows, sources, preexisting = _complex_attribution_fixture(chain_len)
+        expected_roots, expected_tagged = _reference_dependency_outputs(
+            plain_rows, sources, build_dir="build", preexisting=preexisting,
+        )
+
+        counter = _InspectionCounter()
+        tracked_rows, sources, preexisting = _complex_attribution_fixture(chain_len, counter=counter)
+        counter.count = 0
+        roots, tagged = dependency_outputs(
+            tracked_rows, sources, build_dir="build", preexisting=preexisting,
+        )
+        inspections[chain_len] = counter.count
+
+        actual_roots = [(r.root, r.role, r.basis, r.confidence, r.name, r.evidence_ref) for r in roots]
+        assert actual_roots == expected_roots == [
+            ("build/alt_pass_order", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "fmt", "execution-capture:immediate"),
+            ("build/alt_same_pass", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "fmt", "execution-capture:first"),
+            ("build/alt_target_and_dep", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "zlib", "execution-capture:eligible-alt"),
+            ("build/chain_dep", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "chainlib", "execution-capture:chain-seed"),
+            ("build/diamond_one", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "zlib", "execution-capture:d1-link"),
+            ("build/diamond_two", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "diamond_two", "execution-capture:d2-link"),
+            ("build/seeded_cycle", DEPENDENCY_OUTPUT, "execution-capture", "fact",
+             "seeded_cycle", "execution-capture:scyc-seed1"),
+        ]
+        expected_chain_tags = tuple(f"build/mixed/m_{idx:03d}.o" for idx in range(1, chain_len + 1))
+        assert tagged == expected_tagged == expected_chain_tags
+
+    propagation_only: dict[int, int] = {}
+    for chain_len in (40, 80):
+        counter = _InspectionCounter()
+        mixed_rows = [
+            {
+                "inputs": [{"workspace_path": _TrackedPath(f"build/s_{idx:03d}.o", counter)}],
+                "outputs": [{"workspace_path": _TrackedPath(f"build/s_{idx + 1:03d}.o", counter)}],
+                "origin": "execution-capture:step",
+            }
+            for idx in range(chain_len - 1, 0, -1)
+        ] + [
+            {
+                "inputs": [{"workspace_path": _TrackedPath("deps/lib/s_000.c", counter)}],
+                "outputs": [{"workspace_path": _TrackedPath("build/s_001.o", counter)}],
+                "origin": "execution-capture:seed",
+            },
+            {
+                "inputs": [{"workspace_path": _TrackedPath("main.c", counter)}],
+                "outputs": [{"workspace_path": _TrackedPath("build/main.o", counter)}],
+                "origin": "execution-capture:target",
+            },
+        ]
+        counter.count = 0
+        m_roots, m_tagged = dependency_outputs(
+            mixed_rows, {"deps/lib": "lib"}, build_dir="build", preexisting=Preexisting(["main.c"]),
+        )
+        propagation_only[chain_len] = counter.count
+        assert m_roots == []
+        assert m_tagged == tuple(f"build/s_{idx:03d}.o" for idx in range(1, chain_len + 1))
+
+    prop_ratio = propagation_only[80] / propagation_only[40]
+    full_ratio = inspections[80] / inspections[40]
+    assert prop_ratio < 2.5 and full_ratio < 2.5, (
+        f"Doubling reversed chain from 40 to 80 scaled inspections non-linearly: "
+        f"propagation={prop_ratio:.2f}x ({propagation_only[40]} -> {propagation_only[80]}), "
+        f"propagation+ancestry={full_ratio:.2f}x ({inspections[40]} -> {inspections[80]})"
+    )

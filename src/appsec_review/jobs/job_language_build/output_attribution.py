@@ -17,10 +17,12 @@ An incomplete capture disables both and raises ``build-output-capture-incomplete
 
 from __future__ import annotations
 
-import posixpath
 from bisect import bisect_right
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from heapq import heappop, heappush
+import posixpath
+from typing import Any
 
 from appsec_review.container_runtime.capture_files import resolve_file_events
 from appsec_review.jobs.job_language_build.native_layout import (
@@ -163,55 +165,220 @@ def _paths(values: object) -> list[str]:
     return result
 
 
+_UNSET = object()
+_MANY = object()
+_Edge = tuple[list[str], list[str], str]
+
+
+def _join_names(left: object, right: object) -> object:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    if left is _MANY or right is _MANY:
+        return _MANY
+    return left if left == right else _MANY
+
+
+def _source_lookup(sources: Mapping[str, str], source_roots: Sequence[str]) -> Callable[[str], str | None]:
+    if not source_roots:
+        return lambda _path: None
+    irregular = any(not root or root.endswith("/") for root in source_roots)
+    cache: dict[str, str | None] = {}
+
+    def source_of(path: str) -> str | None:
+        cached = cache.get(path, _UNSET)
+        if cached is not _UNSET:
+            return cached  # type: ignore[return-value]
+        matched: str | None = None
+        if irregular:
+            matched = next((root for root in source_roots if _under(path, root)), None)
+        else:
+            slash = path.find("/")
+            while slash != -1:
+                if slash > 0:
+                    prefix = path[:slash]
+                    if prefix in sources:
+                        matched = prefix
+                        break
+                slash = path.find("/", slash + 1)
+            else:
+                if path in sources:
+                    matched = path
+        cache[path] = matched
+        return matched
+
+    return source_of
+
+
+def _propagate_dependencies(
+    edges: Sequence[_Edge],
+    source_of: Callable[[str], str | None],
+) -> tuple[dict[str, str], dict[str, list[int]]]:
+    """Classify dependency outputs in exact fixed-point pass/row order via a ready queue."""
+    dependency: dict[str, str] = {}
+    consumers: dict[str, list[int]] = {}
+    producer_edges: dict[str, list[int]] = {}
+    remaining = [0] * len(edges)
+    ready: list[tuple[int, int]] = []
+
+    for edge_idx, (outputs, inputs, _origin) in enumerate(edges):
+        if inputs:
+            for output in outputs:
+                producer_edges.setdefault(output, []).append(edge_idx)
+        if not outputs or not inputs:
+            continue
+        unsatisfied = {path for path in inputs if source_of(path) is None}
+        if not unsatisfied:
+            ready.append((0, edge_idx))
+        else:
+            remaining[edge_idx] = len(unsatisfied)
+            for path in unsatisfied:
+                consumers.setdefault(path, []).append(edge_idx)
+
+    while ready:
+        pass_num, edge_idx = heappop(ready)
+        outputs, _inputs, origin = edges[edge_idx]
+        for output in outputs:
+            if output in dependency:
+                continue
+            dependency[output] = origin
+            for consumer_idx in consumers.get(output, ()):
+                remaining[consumer_idx] -= 1
+                if remaining[consumer_idx] == 0:
+                    next_pass = pass_num if consumer_idx > edge_idx else pass_num + 1
+                    heappush(ready, (next_pass, consumer_idx))
+
+    return dependency, producer_edges
+
+
+def _blocked_directories(
+    edges: Sequence[_Edge],
+    dependency: Mapping[str, str],
+    source_roots: Sequence[str],
+    source_of: Callable[[str], str | None],
+) -> set[str]:
+    blocked: set[str] = set()
+
+    def block_ancestors(path: str) -> None:
+        current = path
+        while current and current not in blocked:
+            blocked.add(current)
+            slash = current.rfind("/")
+            current = current[:slash] if slash > 0 else ""
+
+    for root in source_roots:
+        block_ancestors(root)
+    for outputs, inputs, _origin in edges:
+        for output in outputs:
+            if output not in dependency:
+                block_ancestors(output)
+        for path in inputs:
+            if path not in dependency and source_of(path) is None:
+                block_ancestors(path)
+    return blocked
+
+
+def _name_resolver(
+    edges: Sequence[_Edge],
+    producer_edges: Mapping[str, Sequence[int]],
+    sources: Mapping[str, str],
+    source_of: Callable[[str], str | None],
+) -> Callable[[str], str]:
+    """Memoized SCC ancestry join: one shared walk across paths and producer edges."""
+    memo: dict[str | int, object] = {}
+
+    def name_of(start: str) -> str:
+        cached = memo.get(start, _UNSET)
+        if cached is not _UNSET:
+            return cached if isinstance(cached, str) else ""
+
+        index_of: dict[str | int, int] = {}
+        lowlink: dict[str | int, int] = {}
+        local_val: dict[str | int, object] = {}
+        scc_stack: list[str | int] = []
+        call_stack: list[tuple[str | int, Sequence[str | int], int]] = []
+        next_index = 0
+
+        def push(node: str | int) -> None:
+            nonlocal next_index
+            index_of[node] = lowlink[node] = next_index
+            next_index += 1
+            scc_stack.append(node)
+            if isinstance(node, str):
+                root = source_of(node)
+                local_val[node] = sources[root] if root is not None else None
+                neighbors: Sequence[str | int] = producer_edges.get(node, ())
+            else:
+                local_val[node] = None
+                neighbors = edges[node][1]
+            call_stack.append((node, neighbors, 0))
+
+        push(start)
+        while call_stack:
+            node, neighbors, pos = call_stack[-1]
+            if pos < len(neighbors):
+                call_stack[-1] = (node, neighbors, pos + 1)
+                nxt = neighbors[pos]
+                memo_val = memo.get(nxt, _UNSET)
+                if memo_val is not _UNSET:
+                    local_val[node] = _join_names(local_val[node], memo_val)
+                elif nxt not in index_of:
+                    push(nxt)
+                elif index_of[nxt] < lowlink[node]:
+                    lowlink[node] = index_of[nxt]
+                continue
+
+            call_stack.pop()
+            if lowlink[node] == index_of[node]:
+                scc_val: object = None
+                scc_members: list[str | int] = []
+                while True:
+                    member = scc_stack.pop()
+                    scc_members.append(member)
+                    scc_val = _join_names(scc_val, local_val[member])
+                    if type(member) is type(node) and member == node:
+                        break
+                for member in scc_members:
+                    memo[member] = scc_val
+
+            if call_stack:
+                parent = call_stack[-1][0]
+                memo_val = memo.get(node, _UNSET)
+                if memo_val is not _UNSET:
+                    local_val[parent] = _join_names(local_val[parent], memo_val)
+                elif lowlink[node] < lowlink[parent]:
+                    lowlink[parent] = lowlink[node]
+
+        resolved = memo[start]
+        return resolved if isinstance(resolved, str) else ""
+
+    return name_of
+
+
 def dependency_outputs(rows: Sequence[Mapping[str, Any]], sources: Mapping[str, str], *, build_dir: str,
                        preexisting: Preexisting) -> tuple[list[LayoutRoot], tuple[str, ...]]:
     """Dependency output roots, plus dependency outputs left in mixed directories."""
-    edges = [(_paths(row.get("outputs")), _paths(row.get("inputs")), str(row.get("origin") or "execution-capture"))
-             for row in rows]
+    edges: list[_Edge] = [
+        (_paths(row.get("outputs")), _paths(row.get("inputs")), str(row.get("origin") or "execution-capture"))
+        for row in rows
+    ]
     source_roots = sorted(sources)
-
-    def source_of(path: str) -> str | None:
-        return next((root for root in source_roots if _under(path, root)), None)
-
-    dependency: dict[str, str] = {}
-    changed = True
-    while changed:
-        changed = False
-        for outputs, inputs, origin in edges:
-            if not outputs or not inputs or all(output in dependency for output in outputs):
-                continue
-            if all(source_of(path) is not None or path in dependency for path in inputs):
-                for output in outputs:
-                    dependency.setdefault(output, origin)
-                changed = True
-    target_outputs = sorted({output for outputs, _inputs, _origin in edges for output in outputs
-                             if output not in dependency})
-    target_inputs = sorted({path for outputs, inputs, _origin in edges for path in inputs
-                            if source_of(path) is None and path not in dependency})
-
-    def holds(directory: str, paths: Sequence[str]) -> bool:
-        return any(_under(path, directory) for path in paths)
+    source_of = _source_lookup(sources, source_roots)
+    dependency, producer_edges = _propagate_dependencies(edges, source_of)
+    blocked = _blocked_directories(edges, dependency, source_roots, source_of)
+    eligible_cache: dict[str, bool] = {}
 
     def eligible(directory: str) -> bool:
-        return (bool(directory) and directory != build_dir and preexisting.created(directory)
-                and not holds(directory, target_outputs) and not holds(directory, target_inputs)
-                and not any(_under(root, directory) for root in source_roots))
+        cached = eligible_cache.get(directory)
+        if cached is not None:
+            return cached
+        ok = (bool(directory) and directory != build_dir
+              and directory not in blocked and preexisting.created(directory))
+        eligible_cache[directory] = ok
+        return ok
 
-    def name_of(output: str) -> str:
-        pending, seen, names = [output], set(), set()
-        while pending:
-            path = pending.pop()
-            if path in seen:
-                continue
-            seen.add(path)
-            root = source_of(path)
-            if root is not None:
-                names.add(sources[root])
-            for outputs, inputs, _origin in edges:
-                if path in outputs:
-                    pending.extend(inputs)
-        return names.pop() if len(names) == 1 else ""
-
+    name_of = _name_resolver(edges, producer_edges, sources, source_of)
     found: dict[str, tuple[str, str]] = {}
     tagged: list[str] = []
     for output, origin in sorted(dependency.items()):
@@ -220,14 +387,20 @@ def dependency_outputs(rows: Sequence[Mapping[str, Any]], sources: Mapping[str, 
         directory, best = posixpath.dirname(output), None
         while eligible(directory):
             best = directory
-            directory = posixpath.dirname(directory)
+            nxt = posixpath.dirname(directory)
+            if nxt == directory:
+                break
+            directory = nxt
         if best is None:
             tagged.append(output)
             continue
         current = found.get(best)
-        name = name_of(output)
-        found[best] = (origin if current is None else current[0],
-                       name if current is None or current[1] == name else "")
+        if current is not None and current[1] == "":
+            found[best] = (current[0], "")
+        else:
+            name = name_of(output)
+            found[best] = (origin if current is None else current[0],
+                           name if current is None or current[1] == name else "")
     roots = [LayoutRoot(root, DEPENDENCY_OUTPUT, "execution-capture", "fact",
                         name or posixpath.basename(root),
                         "every captured compile and link output under it has only dependency-source inputs",
