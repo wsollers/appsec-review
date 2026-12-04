@@ -674,3 +674,442 @@ def test_match_package_uses_manifest_ecosystems_when_sqlite_metadata_omits_ecosy
         )
         assert unindexed["status"] == "partial"
         assert unindexed["gaps"] == ["ecosystem_not_in_snapshot:crates.io"]
+
+
+# --- batched OSV consumer lookups and legacy read-only snapshot parity -------------------------------
+
+
+def _populated_consumer_archives(noise_count: int = 320) -> dict[str, list[dict[str, Any]]]:
+    archives: dict[str, list[dict[str, Any]]] = {"npm": [], "PyPI": [], "crates.io": [], "Go": []}
+    ecosystems = ("npm", "PyPI", "crates.io", "Go")
+    for idx in range(noise_count):
+        eco = ecosystems[idx % len(ecosystems)]
+        pkg = f"NoisePkg-{idx % 60}" if idx % 2 == 0 else f"noisepkg-{idx % 60}"
+        archives[eco].append(
+            _advisory(
+                f"GHSA-NOISE-{idx:04d}",
+                eco,
+                pkg,
+                ranges=[(SV, _events(("introduced", "1.0.0"), ("fixed", "2.0.0")))],
+                aliases=[f"CVE-2025-{1000 + idx:04d}"],
+            )
+        )
+    # Hot npm package consumed by many dependencies, with affected, fixed, withdrawn, and GIT advisories.
+    archives["npm"].extend([
+        _advisory("GHSA-hot-1", "npm", "HotWidget", ranges=[(SV, _events(("introduced", "1.0.0"), ("fixed", "2.0.0")))],
+                  aliases=[f"CVE-2026-{2000 + idx:04d}" for idx in range(12)]),
+        _advisory("GHSA-hot-2", "npm", "hotwidget", ranges=[(SV, _events(("introduced", "0"), ("fixed", "1.0.5")))],
+                  aliases=["CVE-2026-2100"]),
+        _advisory("GHSA-hot-git", "npm", "HotWidget", ranges=[(GIT, _events(("introduced", "deadbeef")))],
+                  aliases=["CVE-2026-2101"]),
+        _advisory("GHSA-hot-withdrawn", "npm", "HotWidget",
+                  ranges=[(SV, _events(("introduced", "0"), ("fixed", "9.0.0")))],
+                  withdrawn="2026-02-01T00:00:00Z", aliases=["CVE-2026-2102"]),
+    ])
+    # Mixed-case PyPI package and same-name cross-ecosystem packages.
+    archives["PyPI"].extend([
+        _advisory("PYSEC-req-1", "PyPI", "Requests", ranges=[(ECO, _events(("introduced", "0"), ("fixed", "2.32.0")))],
+                  versions=["1.1.0"], aliases=["CVE-2026-3001"]),
+        _advisory("PYSEC-shared", "PyPI", "Shared-Lib", ranges=[(ECO, _events(("introduced", "0"), ("fixed", "2.0.0")))],
+                  versions=["1.1.0"], aliases=["CVE-2026-3002"]),
+    ])
+    archives["npm"].append(
+        _advisory("GHSA-shared-npm", "npm", "shared-lib",
+                  ranges=[(SV, _events(("introduced", "1.0.0"), ("fixed", "2.0.0")))],
+                  aliases=["CVE-2026-3003"])
+    )
+    archives["crates.io"].append(
+        _advisory("RUSTSEC-shared", "crates.io", "SHARED-LIB",
+                  ranges=[(SV, _events(("introduced", "1.0.0"), ("fixed", "1.5.0")))],
+                  aliases=["CVE-2026-3004"])
+    )
+    return archives
+
+
+def _unbatched_inventory_reference(
+    database: sqlite3.Connection,
+    dependencies: list[dict[str, Any]],
+    *,
+    max_pairs: int,
+    version_matching: bool,
+) -> tuple[list[dict[str, Any]], list[tuple[str, str, str | None]], list[str]]:
+    """Reference implementation issuing the original per-dependency SQL queries."""
+    pairs: list[dict[str, Any]] = []
+    coverage: list[tuple[str, str, str | None]] = []
+    gaps: list[str] = []
+    indexed = None
+    ecosystem_gaps: dict[str, int] = {}
+    if version_matching:
+        osv_matching.require_index(database)
+        indexed = osv_matching.indexed_ecosystems(database)
+    for row in dependencies:
+        identity = str(row.get("identity", ""))
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        ecosystem, lookup_name, identity_basis = products._purl_osv_identity(payload.get("purl"), payload.get("name"))
+        area = f"dependency-advisory-lookup:{identity}"
+        if not lookup_name:
+            reason = "dependency identity has no package name usable for OSV lookup"
+            coverage.append((area, "unavailable", reason))
+            gaps.append(f"unresolved_dependency_identity: {identity}: {reason}")
+            continue
+        remaining = max_pairs - len(pairs)
+        if remaining <= 0:
+            gaps.append(f"truncated: dependency inventory advisory pairs exceeded {max_pairs}")
+            coverage.append((area, "unavailable", "dependency advisory pair bound exhausted"))
+            continue
+        if ecosystem:
+            records = database.execute(
+                "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+                "WHERE p.ecosystem=? AND p.name=? COLLATE NOCASE ORDER BY p.advisory_id LIMIT ?",
+                (ecosystem, lookup_name, remaining + 1),
+            ).fetchall()
+        else:
+            records = database.execute(
+                "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+                "WHERE p.name=? COLLATE NOCASE ORDER BY p.ecosystem, p.advisory_id LIMIT ?",
+                (lookup_name, remaining + 1),
+            ).fetchall()
+        truncated = len(records) > remaining
+        records = records[:remaining]
+        if truncated:
+            gaps.append(f"truncated: {identity}: OSV package matches exceeded remaining pair bound {remaining}")
+        decided: dict[str, dict[str, Any]] = {}
+        if version_matching and ecosystem:
+            version, version_gap = products._resolved_version(payload)
+            undecided: dict[str, int] = {}
+            for advisory, matched_ecosystem, matched_name in records:
+                if version is None:
+                    match: dict[str, Any] = {
+                        "matcher": osv_matching.SCHEMA,
+                        "status": "undetermined",
+                        "version": None,
+                        "gaps": [version_gap],
+                    }
+                else:
+                    rec = database.execute(
+                        "SELECT withdrawn, raw_json FROM advisory WHERE id = ?",
+                        (str(advisory),),
+                    ).fetchone()
+                    verdict = (
+                        {"status": "undetermined", "gaps": ["advisory_record_missing"], "evidence": None}
+                        if rec is None
+                        else osv_matching.evaluate_record(
+                            rec[1], rec[0], str(matched_ecosystem), str(matched_name), version
+                        )
+                    )
+                    match = {
+                        "matcher": osv_matching.SCHEMA,
+                        "status": verdict["status"],
+                        "version": version,
+                        **({"evidence": verdict["evidence"]} if verdict["evidence"] else {}),
+                        **({"gaps": verdict["gaps"]} if verdict["gaps"] else {}),
+                    }
+                decided[str(advisory)] = match
+                for gap in match.get("gaps", ()):
+                    undecided[gap] = undecided.get(gap, 0) + 1
+            for gap, count in sorted(undecided.items()):
+                gaps.append(
+                    f"{gap}: {identity}: {count} OSV advisory(ies) were not decided for version "
+                    f"{version!r} and remain unverified leads"
+                )
+            incomplete = osv_matching.ecosystem_gap(ecosystem, indexed)
+            if incomplete is not None:
+                ecosystem_gaps[incomplete] = ecosystem_gaps.get(incomplete, 0) + 1
+            reasons = sorted({*undecided, *([incomplete] if incomplete else ()), *(["truncated"] if truncated else ())})
+            coverage.append((
+                area,
+                "partial" if reasons else "complete",
+                ("OSV version matching is incomplete: " + ", ".join(reasons))[:300] if reasons else None,
+            ))
+        else:
+            uncertainty = (
+                "version applicability is not evaluated by the feed index"
+                if ecosystem
+                else "ecosystem and version applicability are unresolved for name-only lookup"
+            )
+            coverage.append((area, "partial" if records or not ecosystem else "complete",
+                             uncertainty if records or not ecosystem else None))
+        for advisory, matched_ecosystem, matched_name in records:
+            match = decided.get(str(advisory))
+            if match is not None and match["status"] in {"not_affected", "withdrawn"}:
+                continue
+            verified = match is not None and match["status"] == "affected"
+            pairs.append({
+                **({"version_match": match} if match is not None else {}),
+                "package": str(payload.get("name") or matched_name),
+                "version": products._text(payload.get("version")),
+                "purl": products._text(payload.get("purl")),
+                "advisory": str(advisory),
+                "severity": None,
+                "scanner": "dependency-intelligence-osv-lookup",
+                "observation": identity,
+                "dependency_identity": identity,
+                "lookup_basis": products.RANGE_MATCH_BASIS if verified else "dependency-inventory-osv-lookup",
+                "osv_ecosystem": str(matched_ecosystem),
+                "osv_package_name": str(matched_name),
+                "identity_basis": identity_basis,
+                "applicability_verified": verified,
+                "maximal_exposure": payload.get("maximal_exposure"),
+                "resolution_basis": payload.get("resolution_basis"),
+            })
+    for gap, count in sorted(ecosystem_gaps.items()):
+        gaps.append(
+            f"{gap}: {count} dependency(ies) were matched against an OSV index that does not record "
+            "that ecosystem's whole advisory archive; an empty result is not a clean result"
+        )
+    return pairs, coverage, gaps
+
+
+def _consumer_dependencies(scale: int = 1) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    idx = 0
+
+    def add(name: str | None, purl: str | None, version: str | None) -> None:
+        nonlocal idx
+        idx += 1
+        rows.append({
+            "identity": f"asr:dependency_package:{idx:064x}",
+            "payload": {"name": name, "version": version, "purl": purl, "maximal_exposure": "PROD",
+                        "resolution_basis": "package_metadata"},
+        })
+
+    for rep in range(20 * scale):
+        case_variant = "hotwidget" if rep % 2 == 0 else "HOTWIDGET"
+        ver = "1.1.0" if rep % 3 != 0 else "2.5.0"
+        add(case_variant, f"pkg:npm/{case_variant}@{ver}", ver)
+    for _ in range(5 * scale):
+        add("HotWidget", "pkg:npm/HotWidget", "^1.0.0")
+    for rep in range(6 * scale):
+        add("rEqUeStS", "pkg:pypi/rEqUeStS@1.1.0" if rep % 2 == 0 else "pkg:pypi/requests@2.0.0",
+            "1.1.0" if rep % 2 == 0 else "2.0.0")
+    # Same package name across distinct ecosystems plus name-only fallback.
+    add("shared-lib", "pkg:npm/shared-lib@1.2.0", "1.2.0")
+    add("SHARED-LIB", "pkg:pypi/SHARED-LIB@1.1.0", "1.1.0")
+    add("Shared-Lib", "pkg:cargo/Shared-Lib@1.2.0", "1.2.0")
+    add("shared-lib", "pkg:nuget/shared-lib@1.2.0", "1.2.0")
+    for _ in range(4 * scale):
+        add("shared-lib", None, None)
+    # Many misses (both repeated and distinct) plus unresolved empty identity.
+    for miss in range(20):
+        add(f"missing-pkg-{miss}", f"pkg:npm/missing-pkg-{miss}@1.0.0", "1.0.0")
+    for _ in range(15 * scale):
+        add("repeated-miss", "pkg:pypi/repeated-miss@0.1.0", "0.1.0")
+    for _ in range(5 * scale):
+        add("native-miss-only", None, None)
+    add("", None, None)
+    return rows
+
+
+def test_inventory_lookup_batches_duplicate_and_miss_queries_with_exact_reference_parity(tmp_path: Path) -> None:
+    db_path = _build_index(tmp_path, _populated_consumer_archives(320))
+    before_sha = file_sha256(db_path)
+    deps_small = _consumer_dependencies(scale=1)
+    deps_large = _consumer_dependencies(scale=4)
+
+    with _open(db_path) as ref_conn:
+        expected_vm = _unbatched_inventory_reference(ref_conn, deps_small, max_pairs=500, version_matching=True)
+        expected_plain = _unbatched_inventory_reference(ref_conn, deps_small, max_pairs=500, version_matching=False)
+        expected_capped = _unbatched_inventory_reference(ref_conn, deps_small, max_pairs=7, version_matching=True)
+
+    with _open(db_path) as conn:
+        statements_small: list[str] = []
+        conn.set_trace_callback(statements_small.append)
+        actual_vm = products._inventory_advisory_pairs(conn, deps_small, max_pairs=500, version_matching=True)
+        conn.set_trace_callback(None)
+
+        actual_plain = products._inventory_advisory_pairs(conn, deps_small, max_pairs=500, version_matching=False)
+        actual_capped = products._inventory_advisory_pairs(conn, deps_small, max_pairs=7, version_matching=True)
+
+        statements_large: list[str] = []
+        conn.set_trace_callback(statements_large.append)
+        actual_large = products._inventory_advisory_pairs(conn, deps_large, max_pairs=2_000, version_matching=True)
+        conn.set_trace_callback(None)
+
+        # Representative query-plan check on populated snapshot without mutating it.
+        select_statements = [stmt for stmt in statements_small if stmt.lstrip().upper().startswith("SELECT")]
+        assert select_statements
+        for stmt in select_statements:
+            if "FROM metadata" in stmt:
+                continue
+            details = [str(row[3]) for row in conn.execute("EXPLAIN QUERY PLAN " + stmt).fetchall()]
+            assert not any(detail.startswith("SCAN ") for detail in details), f"Unindexed scan for {stmt}: {details}"
+            assert any("SEARCH" in detail for detail in details), f"Expected indexed SEARCH for {stmt}: {details}"
+
+    with _open(db_path) as ref_conn:
+        expected_large = _unbatched_inventory_reference(ref_conn, deps_large, max_pairs=2_000, version_matching=True)
+
+    assert actual_vm == expected_vm
+    assert actual_plain == expected_plain
+    assert actual_capped == expected_capped
+    assert actual_large == expected_large
+    # 60+ dependencies with repeated hot packages and misses should run a handful of batched SQL queries,
+    # not one SELECT per dependency + one SELECT per advisory evaluation.
+    assert len(statements_small) <= 14, f"Expected batched SQL statements, got {len(statements_small)}"
+    assert len(statements_large) <= len(statements_small) + 2
+    assert file_sha256(db_path) == before_sha
+
+
+def _strip_to_legacy_osv_indexes(source_db: Path, legacy_db: Path) -> None:
+    legacy_db.parent.mkdir(parents=True, exist_ok=True)
+    legacy_db.write_bytes(source_db.read_bytes())
+    with sqlite3.connect(legacy_db) as writable:
+        indexes = [
+            row[0]
+            for row in writable.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'"
+            ).fetchall()
+        ]
+        for idx_name in indexes:
+            if idx_name not in {"package_lookup", "alias_lookup"}:
+                writable.execute(f'DROP INDEX "{idx_name}"')
+        writable.commit()
+
+
+def test_dependency_advisories_hydrates_legacy_readonly_snapshot_without_mutation_or_per_fact_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_db = _build_index(tmp_path / "sync", _populated_consumer_archives(280))
+    legacy_dir = tmp_path / "feeds_legacy/osv/index"
+    legacy_db = legacy_dir / "osv.sqlite"
+    _strip_to_legacy_osv_indexes(new_db, legacy_db)
+    legacy_db.chmod(0o444)
+
+    new_feed_db = tmp_path / "feeds_new/osv/index/osv.sqlite"
+    new_feed_db.parent.mkdir(parents=True, exist_ok=True)
+    new_feed_db.write_bytes(new_db.read_bytes())
+
+    try:
+        legacy_sha_before = file_sha256(legacy_db)
+        with _open(legacy_db) as check_conn:
+            legacy_indexes_before = {
+                row[0]
+                for row in check_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'"
+                ).fetchall()
+            }
+        assert legacy_indexes_before == {"package_lookup", "alias_lookup"}
+
+        # Build inventory + scanner shards exercising shared advisories, >10 aliases, unlisted package,
+        # unknown advisory, and mixed-case ecosystems.
+        inv_path = tmp_path / "data/indices/inventory/dependencies.sqlite"
+        inv_builder = IndexBuilder(
+            inv_path, name="inventory", fingerprint="a" * 64, target_snapshot=SNAPSHOT, shard_id="dependency-intelligence"
+        )
+        for dep in _consumer_dependencies(scale=1):
+            ident = LogicalIdentity(EntityKind.DEPENDENCY_PACKAGE, dep["identity"])
+            label = str(dep["payload"].get("name") or "unnamed")
+            inv_builder.add_entity(
+                EntityRecord(ident, f"dep-{dep['identity'][-6:]}", label, f"dep {label}", dict(dep["payload"]))
+            )
+        inv_builder.add_coverage("dependency-inventory", "complete")
+        inv_shard = IndexIdentity(
+            "inventory", "appsec-review/retrieval-index/2", inv_builder.build(), "a" * 64,
+            inv_path.relative_to(tmp_path).as_posix(), {"job": "job_dependency_intelligence"}, (),
+            "dependency-intelligence",
+        )
+
+        obs_path = tmp_path / "data/indices/observations/osv_scanner.sqlite"
+        obs_builder = IndexBuilder(
+            obs_path, name="observations", fingerprint="b" * 64, target_snapshot=SNAPSHOT, shard_id="osv_scanner"
+        )
+        scanner_pairs = [
+            ("HotWidget", "1.1.0", "pkg:npm/HotWidget@1.1.0", "GHSA-hot-1"),
+            ("unlisted-pkg", "1.0.0", "pkg:npm/unlisted-pkg@1.0.0", "GHSA-hot-1"),
+            ("mystery-pkg", "1.0.0", "pkg:npm/mystery-pkg@1.0.0", "GHSA-DOES-NOT-EXIST"),
+        ]
+        for idx, (pkg, ver, purl, adv) in enumerate(scanner_pairs):
+            obs_id = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"idx": idx})
+            obs_builder.add_entity(
+                EntityRecord(
+                    obs_id, f"obs-{idx}", f"{pkg} {adv}", f"scanner {pkg} {adv}",
+                    {
+                        "scanner_identity": "osv_scanner",
+                        "observation": {
+                            "matches": [
+                                {
+                                    "vulnerability": {"id": adv, "severity": "HIGH"},
+                                    "artifact": {"name": pkg, "version": ver, "purl": purl},
+                                }
+                            ]
+                        },
+                    },
+                )
+            )
+        obs_builder.add_coverage("osv_scanner", "complete")
+        obs_shard = IndexIdentity(
+            "observations", "appsec-review/retrieval-index/2", obs_builder.build(), "b" * 64,
+            obs_path.relative_to(tmp_path).as_posix(), {"job": "job_evidence_collection"}, (), "osv_scanner",
+        )
+
+        shards = (asdict(obs_shard), asdict(inv_shard))
+        shard_set = ShardSet(tmp_path, shards)
+
+        original_feed_db = products._feed_database
+        osv_statements: dict[str, list[str]] = {}
+
+        def traced_feed_database(ctx: products.ProductContext, feed: str, logical: str):
+            conn, gap = original_feed_db(ctx, feed, logical)
+            if conn is not None and feed == "osv":
+                bucket = osv_statements.setdefault(str(ctx.feeds["osv"]["directory"]), [])
+                conn.set_trace_callback(bucket.append)
+            return conn, gap
+
+        monkeypatch.setattr(products, "_feed_database", traced_feed_database)
+
+        def run_for(feed_root: Path, db_file: Path, mode: str) -> products.Derived:
+            feeds = {
+                "osv": {
+                    "feed_id": "osv",
+                    "status": "pinned",
+                    "directory": str(feed_root),
+                    "snapshot_id": "osv-fixture",
+                    "files": {"index/osv.sqlite": file_sha256(db_file)},
+                },
+                **{name: {"status": "unavailable", "reason": "fixture omits feed"} for name in ("nvd", "kev", "epss")},
+            }
+            ctx = products.ProductContext(tmp_path, SNAPSHOT, shard_set, {}, feeds, {}, 60, "dep-adv/test", mode)
+            return products._build_dependency_advisories(ctx, shards)
+
+        for mode in ("index", "disabled"):
+            osv_statements.clear()
+            derived_new = run_for(tmp_path / "feeds_new/osv", new_feed_db, mode)
+            derived_legacy = run_for(tmp_path / "feeds_legacy/osv", legacy_db, mode)
+
+            # Normalize index_sha256 in version_matches (expected to carry each pinned DB's own sha256) before comparing.
+            def normalize_derived(item: products.Derived, expected_db: Path) -> str:
+                db_sha = file_sha256(expected_db)
+                entities = []
+                for ent in item.entities:
+                    payload = json.loads(json.dumps(ent.payload))
+                    for vm in payload.get("result", {}).get("version_matches", ()):
+                        assert vm["index_sha256"] == db_sha
+                        vm["index_sha256"] = "<pinned-osv-sha256>"
+                    entities.append((ent.identity.value, ent.name, payload))
+                relations = [(r.kind.value, r.source_id, r.target_id, r.payload) for r in item.relations]
+                return json.dumps([entities, relations, item.coverage, item.gaps], sort_keys=True)
+
+            assert normalize_derived(derived_legacy, legacy_db) == normalize_derived(derived_new, new_feed_db)
+            by_pair = {
+                (e.payload["result"]["package"], e.payload["result"]["advisory"]): e.payload
+                for e in derived_legacy.entities
+            }
+            # >10 aliases capped at first 10 sorted aliases
+            assert len(by_pair[("hotwidget", "GHSA-hot-1")]["result"]["intelligence"]["aliases"]) == 10
+            # Unlisted package and unknown advisory preserve exact gaps
+            assert by_pair[("unlisted-pkg", "GHSA-hot-1")]["result"]["intelligence"]["package_listed"] is False
+            assert any("uncertain_package_identity" in g for g in by_pair[("unlisted-pkg", "GHSA-hot-1")]["gaps"])
+            assert by_pair[("mystery-pkg", "GHSA-DOES-NOT-EXIST")]["result"]["intelligence"]["advisory_known"] is False
+            assert any("identity_mismatch" in g for g in by_pair[("mystery-pkg", "GHSA-DOES-NOT-EXIST")]["gaps"])
+
+            for root_key, stmts in osv_statements.items():
+                assert not any(
+                    s.lstrip().upper().startswith(("CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE"))
+                    for s in stmts
+                ), f"Mutating SQL attempted on {root_key}: {stmts}"
+                assert len(stmts) <= 18, f"Expected batched hydration queries on {root_key}, got {len(stmts)}"
+
+        assert (legacy_db.stat().st_mode & 0o777) == 0o444
+        assert file_sha256(legacy_db) == legacy_sha_before
+    finally:
+        if legacy_db.exists():
+            legacy_db.chmod(0o644)

@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import string
 from typing import Any
 from urllib.parse import unquote
 
@@ -476,6 +477,29 @@ def _resolved_version(payload: Mapping[str, Any]) -> tuple[str | None, str | Non
     return resolved, None
 
 
+_ASCII_NOCASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_SQL_BATCH_SIZE = 200
+
+
+def _nocase_key(value: str) -> str:
+    """SQLite built-in ``COLLATE NOCASE`` folds ASCII ``A-Z`` to ``a-z`` only."""
+    return value.translate(_ASCII_NOCASE)
+
+
+def _placeholders(count: int) -> str:
+    return ",".join("?" * count)
+
+
+def _format_version_match(verdict: Mapping[str, Any], version: str, matcher_schema: str) -> dict[str, Any]:
+    return {
+        "matcher": matcher_schema,
+        "status": verdict["status"],
+        "version": version,
+        **({"evidence": verdict["evidence"]} if verdict["evidence"] else {}),
+        **({"gaps": verdict["gaps"]} if verdict["gaps"] else {}),
+    }
+
+
 def _range_match(database: sqlite3.Connection, advisory: str, ecosystem: str, name: str,
                  version: str | None, version_gap: str | None) -> dict[str, Any]:
     """One candidate advisory decided for the resolved version by ``appsec_review.osv_matching``."""
@@ -485,13 +509,76 @@ def _range_match(database: sqlite3.Connection, advisory: str, ecosystem: str, na
     record = database.execute("SELECT withdrawn, raw_json FROM advisory WHERE id = ?", (advisory,)).fetchone()
     verdict = ({"status": "undetermined", "gaps": ["advisory_record_missing"], "evidence": None} if record is None
                else osv_matching.evaluate_record(record[1], record[0], ecosystem, name, version))
-    return {"matcher": osv_matching.SCHEMA, "status": verdict["status"], "version": version,
-            **({"evidence": verdict["evidence"]} if verdict["evidence"] else {}),
-            **({"gaps": verdict["gaps"]} if verdict["gaps"] else {})}
+    return _format_version_match(verdict, version, osv_matching.SCHEMA)
+
+
+def _batch_load_ecosystem_packages(
+    database: sqlite3.Connection,
+    ecosystem: str,
+    names: Sequence[str],
+    cache: dict[tuple[str, str], list[tuple[str, str, str]]],
+    *,
+    max_per_package: int,
+) -> None:
+    for nocase_name in names:
+        cache[(ecosystem, nocase_name)] = []
+    rows = database.execute(
+        "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+        f"WHERE p.ecosystem = ? AND (p.name COLLATE NOCASE) IN ({_placeholders(len(names))}) "
+        "ORDER BY p.advisory_id, p.name",
+        (ecosystem, *names),
+    ).fetchall()
+    for row in rows:
+        advisory_id, matched_ecosystem, matched_name = str(row[0]), str(row[1]), str(row[2])
+        bucket = cache.get((ecosystem, _nocase_key(matched_name)))
+        if bucket is not None and len(bucket) < max_per_package:
+            bucket.append((advisory_id, matched_ecosystem, matched_name))
+
+
+def _batch_load_name_only_packages(
+    database: sqlite3.Connection,
+    names: Sequence[str],
+    cache: dict[str, list[tuple[str, str, str]]],
+    *,
+    max_per_package: int,
+) -> None:
+    for nocase_name in names:
+        cache[nocase_name] = []
+    rows = database.execute(
+        "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+        f"WHERE (p.name COLLATE NOCASE) IN ({_placeholders(len(names))}) "
+        "ORDER BY p.ecosystem, p.advisory_id, p.name",
+        tuple(names),
+    ).fetchall()
+    for row in rows:
+        advisory_id, matched_ecosystem, matched_name = str(row[0]), str(row[1]), str(row[2])
+        bucket = cache.get(_nocase_key(matched_name))
+        if bucket is not None and len(bucket) < max_per_package:
+            bucket.append((advisory_id, matched_ecosystem, matched_name))
+
+
+def _batch_load_advisory_rows(
+    database: sqlite3.Connection,
+    advisory_ids: Sequence[str],
+    cache: dict[str, tuple[Any, ...] | None],
+    *,
+    full_columns: bool,
+) -> None:
+    columns = "id, summary, modified, published, withdrawn, raw_json" if full_columns else "id, withdrawn, raw_json"
+    for offset in range(0, len(advisory_ids), _SQL_BATCH_SIZE):
+        chunk = advisory_ids[offset : offset + _SQL_BATCH_SIZE]
+        for advisory_id in chunk:
+            cache[advisory_id] = None
+        for row in database.execute(
+            f"SELECT {columns} FROM advisory WHERE id IN ({_placeholders(len(chunk))})",
+            tuple(chunk),
+        ).fetchall():
+            cache[str(row[0])] = tuple(row)
 
 
 def _inventory_advisory_pairs(database: sqlite3.Connection, dependencies: Sequence[Mapping[str, Any]], *,
                               max_pairs: int, version_matching: bool = False,
+                              _advisory_rows: dict[str, tuple[Any, ...] | None] | None = None,
                               ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str | None]], list[str]]:
     """Attempt bounded OSV package lookup for every heuristic/normalized dependency entity.
 
@@ -505,14 +592,27 @@ def _inventory_advisory_pairs(database: sqlite3.Connection, dependencies: Sequen
     gaps: list[str] = []
     indexed: Sequence[str] | None = None
     ecosystem_gaps: dict[str, int] = {}
+    osv_module: Any = None
     if version_matching:
-        from appsec_review import osv_matching
-        osv_matching.require_index(database)
-        indexed = osv_matching.indexed_ecosystems(database)
+        from appsec_review import osv_matching as osv_module
+        osv_module.require_index(database)
+        indexed = osv_module.indexed_ecosystems(database)
+
+    parsed_dependencies: list[tuple[str, Mapping[str, Any], str, str, str]] = []
     for row in dependencies:
         identity = str(row.get("identity", ""))
         payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
         ecosystem, lookup_name, identity_basis = _purl_osv_identity(payload.get("purl"), payload.get("name"))
+        parsed_dependencies.append((identity, payload, ecosystem, lookup_name, identity_basis))
+
+    package_cache: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    name_only_cache: dict[str, list[tuple[str, str, str]]] = {}
+    full_advisory_columns = _advisory_rows is not None
+    advisory_cache: dict[str, tuple[Any, ...] | None] = _advisory_rows if _advisory_rows is not None else {}
+    verdict_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    max_per_package = max(max_pairs + 1, 1)
+
+    for index, (identity, payload, ecosystem, lookup_name, identity_basis) in enumerate(parsed_dependencies):
         area = f"dependency-advisory-lookup:{identity}"
         if not lookup_name:
             reason = "dependency identity has no package name usable for OSV lookup"
@@ -524,18 +624,45 @@ def _inventory_advisory_pairs(database: sqlite3.Connection, dependencies: Sequen
             gaps.append(f"truncated: dependency inventory advisory pairs exceeded {max_pairs}")
             coverage.append((area, "unavailable", "dependency advisory pair bound exhausted"))
             continue
+        nocase_name = _nocase_key(lookup_name)
         if ecosystem:
-            records = database.execute(
-                "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
-                "WHERE p.ecosystem=? AND p.name=? COLLATE NOCASE ORDER BY p.advisory_id LIMIT ?",
-                (ecosystem, lookup_name, remaining + 1),
-            ).fetchall()
+            if (ecosystem, nocase_name) not in package_cache:
+                batch_names: list[str] = []
+                seen_names: set[str] = set()
+                for _id, _pl, next_eco, next_name, _basis in parsed_dependencies[index:]:
+                    if next_eco != ecosystem or not next_name:
+                        continue
+                    next_nocase = _nocase_key(next_name)
+                    if (ecosystem, next_nocase) in package_cache or next_nocase in seen_names:
+                        continue
+                    seen_names.add(next_nocase)
+                    batch_names.append(next_nocase)
+                    if len(batch_names) >= _SQL_BATCH_SIZE:
+                        break
+                _batch_load_ecosystem_packages(
+                    database, ecosystem, batch_names, package_cache, max_per_package=max_per_package
+                )
+            cached_records = package_cache[(ecosystem, nocase_name)]
         else:
-            records = database.execute(
-                "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
-                "WHERE p.name=? COLLATE NOCASE ORDER BY p.ecosystem, p.advisory_id LIMIT ?",
-                (lookup_name, remaining + 1),
-            ).fetchall()
+            if nocase_name not in name_only_cache:
+                batch_names = []
+                seen_names = set()
+                for _id, _pl, next_eco, next_name, _basis in parsed_dependencies[index:]:
+                    if next_eco or not next_name:
+                        continue
+                    next_nocase = _nocase_key(next_name)
+                    if next_nocase in name_only_cache or next_nocase in seen_names:
+                        continue
+                    seen_names.add(next_nocase)
+                    batch_names.append(next_nocase)
+                    if len(batch_names) >= _SQL_BATCH_SIZE:
+                        break
+                _batch_load_name_only_packages(
+                    database, batch_names, name_only_cache, max_per_package=max_per_package
+                )
+            cached_records = name_only_cache[nocase_name]
+
+        records = cached_records[: remaining + 1]
         truncated = len(records) > remaining
         records = records[:remaining]
         if truncated:
@@ -543,18 +670,65 @@ def _inventory_advisory_pairs(database: sqlite3.Connection, dependencies: Sequen
         decided: dict[str, dict[str, Any]] = {}
         if version_matching and ecosystem:
             version, version_gap = _resolved_version(payload)
+            if version is not None and any(advisory not in advisory_cache for advisory, _eco, _name in records):
+                missing_advisories: list[str] = []
+                seen_advisories: set[str] = set()
+                for advisory, _eco, _name in records:
+                    if advisory not in advisory_cache and advisory not in seen_advisories:
+                        seen_advisories.add(advisory)
+                        missing_advisories.append(advisory)
+                if len(missing_advisories) < _SQL_BATCH_SIZE:
+                    for _id, next_payload, next_eco, next_name, _basis in parsed_dependencies[index + 1 :]:
+                        if not next_eco or not next_name:
+                            continue
+                        next_bucket = package_cache.get((next_eco, _nocase_key(next_name)))
+                        if not next_bucket or _resolved_version(next_payload)[0] is None:
+                            continue
+                        for next_adv, _m_eco, _m_name in next_bucket[:max_pairs]:
+                            if next_adv not in advisory_cache and next_adv not in seen_advisories:
+                                seen_advisories.add(next_adv)
+                                missing_advisories.append(next_adv)
+                                if len(missing_advisories) >= _SQL_BATCH_SIZE:
+                                    break
+                        if len(missing_advisories) >= _SQL_BATCH_SIZE:
+                            break
+                _batch_load_advisory_rows(
+                    database,
+                    missing_advisories[:_SQL_BATCH_SIZE],
+                    advisory_cache,
+                    full_columns=full_advisory_columns,
+                )
             undecided: dict[str, int] = {}
             for advisory, matched_ecosystem, matched_name in records:
-                match = _range_match(database, str(advisory), str(matched_ecosystem), str(matched_name),
-                                     version, version_gap)
-                decided[str(advisory)] = match
+                if version is None:
+                    match = {
+                        "matcher": osv_module.SCHEMA,
+                        "status": "undetermined",
+                        "version": None,
+                        "gaps": [version_gap],
+                    }
+                else:
+                    verdict_key = (advisory, matched_ecosystem, matched_name, version)
+                    verdict = verdict_cache.get(verdict_key)
+                    if verdict is None:
+                        advisory_row = advisory_cache.get(advisory)
+                        if advisory_row is None:
+                            verdict = {"status": "undetermined", "gaps": ["advisory_record_missing"], "evidence": None}
+                        else:
+                            withdrawn = advisory_row[4] if full_advisory_columns else advisory_row[1]
+                            raw_json = advisory_row[5] if full_advisory_columns else advisory_row[2]
+                            verdict = osv_module.evaluate_record(
+                                raw_json, withdrawn, matched_ecosystem, matched_name, version
+                            )
+                        verdict_cache[verdict_key] = verdict
+                    match = _format_version_match(verdict, version, osv_module.SCHEMA)
+                decided[advisory] = match
                 for gap in match.get("gaps", ()):
                     undecided[gap] = undecided.get(gap, 0) + 1
             for gap, count in sorted(undecided.items()):
                 gaps.append(f"{gap}: {identity}: {count} OSV advisory(ies) were not decided for version "
                             f"{version!r} and remain unverified leads")
-            from appsec_review import osv_matching
-            incomplete = osv_matching.ecosystem_gap(ecosystem, indexed)
+            incomplete = osv_module.ecosystem_gap(ecosystem, indexed)
             if incomplete is not None:
                 ecosystem_gaps[incomplete] = ecosystem_gaps.get(incomplete, 0) + 1
             reasons = sorted({*undecided, *([incomplete] if incomplete else ()),
@@ -567,7 +741,7 @@ def _inventory_advisory_pairs(database: sqlite3.Connection, dependencies: Sequen
             coverage.append((area, "partial" if records or not ecosystem else "complete",
                              uncertainty if records or not ecosystem else None))
         for advisory, matched_ecosystem, matched_name in records:
-            match = decided.get(str(advisory))
+            match = decided.get(advisory)
             if match is not None and match["status"] in {"not_affected", "withdrawn"}:
                 continue
             verified = match is not None and match["status"] == "affected"
@@ -575,11 +749,11 @@ def _inventory_advisory_pairs(database: sqlite3.Connection, dependencies: Sequen
                 **({"version_match": match} if match is not None else {}),
                 "package": str(payload.get("name") or matched_name),
                 "version": _text(payload.get("version")), "purl": _text(payload.get("purl")),
-                "advisory": str(advisory), "severity": None,
+                "advisory": advisory, "severity": None,
                 "scanner": "dependency-intelligence-osv-lookup", "observation": identity,
                 "dependency_identity": identity,
                 "lookup_basis": RANGE_MATCH_BASIS if verified else "dependency-inventory-osv-lookup",
-                "osv_ecosystem": str(matched_ecosystem), "osv_package_name": str(matched_name),
+                "osv_ecosystem": matched_ecosystem, "osv_package_name": matched_name,
                 "identity_basis": identity_basis, "applicability_verified": verified,
                 "maximal_exposure": payload.get("maximal_exposure"),
                 "resolution_basis": payload.get("resolution_basis"),
@@ -632,7 +806,9 @@ def preferred_cvss(metrics: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | 
 
 
 def _reference_joins(context: ProductContext, databases: Mapping[str, sqlite3.Connection | None],
-                     feed_gaps: Mapping[str, str | None], cve_ids: Sequence[str]) -> tuple[dict[str, Any], list[str]]:
+                     feed_gaps: Mapping[str, str | None], cve_ids: Sequence[str], *,
+                     _lookup_cache: dict[tuple[str, str], dict[str, Any] | None] | None = None,
+                     ) -> tuple[dict[str, Any], list[str]]:
     """Join CVE ids to the pinned NVD, KEV and EPSS indexes; every miss is a named per-join gap."""
     from appsec_review.jobs.job_third_party_data_sync.steps.epss_sync.feed import lookup as epss_lookup
     from appsec_review.jobs.job_third_party_data_sync.steps.kev_sync.feed import lookup as kev_lookup
@@ -658,7 +834,12 @@ def _reference_joins(context: ProductContext, databases: Mapping[str, sqlite3.Co
             gaps.append(f"{feed}_stale_feed: the pinned {feed.upper()} snapshot is older than the configured "
                         "freshness bound")
         for cve in selected:
-            record = lookup(database, cve)
+            if _lookup_cache is not None and (feed, cve) in _lookup_cache:
+                record = _lookup_cache[(feed, cve)]
+            else:
+                record = lookup(database, cve)
+                if _lookup_cache is not None:
+                    _lookup_cache[(feed, cve)] = record
             if feed == "kev":
                 joined["kev"].append({"cve_id": cve, "listed": record is not None,
                                       **({key: record[key] for key in ("date_added", "due_date",
@@ -719,11 +900,13 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
             entry["scanners"].add(pair["scanner"] or row["shard_id"])
             entry["lookup_bases"].add("scanner-reported-match")
             entry["location"] = entry["location"] or row["location"]
+    advisory_rows: dict[str, tuple[Any, ...] | None] = {}
     dependency_rows = list(shards.entities(dependencies, kinds=("dependency_package",)))
     if database is not None:
         inventory_pairs, lookup_coverage, lookup_gaps = _inventory_advisory_pairs(
             database, dependency_rows, max_pairs=context.max_facts,
-            version_matching=context.osv_version_matching == "index")
+            version_matching=context.osv_version_matching == "index",
+            _advisory_rows=advisory_rows)
         derived.coverage.extend(lookup_coverage)
         derived.gaps.extend(lookup_gaps)
         for pair in inventory_pairs:
@@ -750,7 +933,35 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
         derived.gap(f"feed_unavailable: {feed_gap}; {len(dependency_rows)} dependency inventory row(s) "
                     "could not be checked against OSV")
     try:
-        for key in sorted(grouped, key=lambda item: tuple(str(part) for part in item))[:context.max_facts]:
+        selected_keys = sorted(grouped, key=lambda item: tuple(str(part) for part in item))[:context.max_facts]
+        listed_by_advisory: dict[str, set[str]] = defaultdict(set)
+        aliases_by_advisory: dict[str, list[str]] = defaultdict(list)
+        fixed_versions_cache: dict[tuple[str, str], list[str]] = {}
+        cve_lookup_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+        if database is not None and selected_keys:
+            selected_advisories = list(dict.fromkeys(key[3] for key in selected_keys))
+            unfetched_advisories = [aid for aid in selected_advisories if aid not in advisory_rows]
+            if unfetched_advisories:
+                _batch_load_advisory_rows(database, unfetched_advisories, advisory_rows, full_columns=True)
+            known_advisories = [aid for aid in selected_advisories if advisory_rows.get(aid) is not None]
+            for offset in range(0, len(known_advisories), _SQL_BATCH_SIZE):
+                chunk = known_advisories[offset : offset + _SQL_BATCH_SIZE]
+                placeholders = _placeholders(len(chunk))
+                for row in database.execute(
+                    f"SELECT advisory_id, name FROM package WHERE advisory_id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall():
+                    listed_by_advisory[str(row[0])].add(str(row[1]))
+                for row in database.execute(
+                    f"SELECT advisory_id, alias FROM alias WHERE advisory_id IN ({placeholders}) "
+                    "ORDER BY advisory_id, alias",
+                    tuple(chunk),
+                ).fetchall():
+                    alias_bucket = aliases_by_advisory[str(row[0])]
+                    if len(alias_bucket) < 10:
+                        alias_bucket.append(str(row[1])[:64])
+
+        for key in selected_keys:
             entry = grouped[key]
             package, version, purl, advisory = key
             scanner_reported = "scanner-reported-match" in entry["lookup_bases"]
@@ -770,21 +981,22 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
             if database is None:
                 gaps.append(f"feed_unavailable: {feed_gap}")
             else:
-                record = database.execute("SELECT id, summary, modified, published, withdrawn, raw_json FROM advisory "
-                                          "WHERE id = ?", (advisory,)).fetchone()
+                record = advisory_rows.get(advisory)
                 if record is None:
                     gaps.append("identity_mismatch: advisory is not present in the pinned OSV snapshot")
                     intelligence["advisory_known"] = False
                 else:
-                    listed = database.execute("SELECT 1 FROM package WHERE advisory_id = ? AND name = ? LIMIT 1",
-                                              (advisory, package)).fetchone() is not None
+                    listed = package in listed_by_advisory.get(advisory, ())
+                    fixed = fixed_versions_cache.get((advisory, package))
+                    if fixed is None:
+                        fixed = _fixed_versions(str(record[5] or ""), package)
+                        fixed_versions_cache[(advisory, package)] = fixed
                     intelligence.update({
-                        "advisory_known": True, "summary": str(record["summary"] or "")[:512],
-                        "modified": record["modified"], "published": record["published"],
-                        "withdrawn": record["withdrawn"], "package_listed": listed,
-                        "aliases": [str(item[0])[:64] for item in database.execute(
-                            "SELECT alias FROM alias WHERE advisory_id = ? ORDER BY alias LIMIT 10", (advisory,))],
-                        "fixed_versions": _fixed_versions(str(record["raw_json"] or ""), package)})
+                        "advisory_known": True, "summary": str(record[1] or "")[:512],
+                        "modified": record[2], "published": record[3],
+                        "withdrawn": record[4], "package_listed": listed,
+                        "aliases": list(aliases_by_advisory.get(advisory, ())),
+                        "fixed_versions": list(fixed)})
                     if not listed:
                         gaps.append("uncertain_package_identity: the pinned advisory does not list this package name")
                 if feed.get("stale"):
@@ -793,7 +1005,9 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
             if not cve_ids:
                 gaps.append("no_cve_identity: neither the advisory id nor its OSV aliases name a CVE; NVD, KEV "
                             "and EPSS were not joined")
-            joins, join_gaps = _reference_joins(context, databases, feed_gaps, cve_ids)
+            joins, join_gaps = _reference_joins(
+                context, databases, feed_gaps, cve_ids, _lookup_cache=cve_lookup_cache
+            )
             gaps.extend(join_gaps)
             # The joins sit at the top of ``result`` so that nested CVSS metrics stay within the
             # shard payload depth bound (retrieval sanitizes deeper values to "<truncated>").

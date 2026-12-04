@@ -194,3 +194,138 @@ def test_index_skips_non_string_aliases_and_non_object_affected_entries(tmp_path
     indexed = osv.index(settings, fetched, tmp_path / "idx")
     assert indexed["record_count"] == 1
 
+
+def _populated_osv_archives(count: int = 320) -> dict[str, dict[str, object]]:
+    ecosystems = ("PyPI", "npm", "crates.io", "Go")
+    archives: dict[str, dict[str, object]] = {eco: {} for eco in ecosystems}
+    for idx in range(count):
+        eco = ecosystems[idx % len(ecosystems)]
+        advisory_id = f"GHSA-{idx:04d}"
+        cased_name = f"PkgAlpha-{idx % 40}" if idx % 2 == 0 else f"pkgalpha-{idx % 40}"
+        packages = [(eco, cased_name)]
+        if idx % 7 == 0:
+            other_eco = ecosystems[(idx + 1) % len(ecosystems)]
+            packages.append((other_eco, "SharedCrossEco"))
+        aliases = (f"CVE-2026-{idx:04d}", f"OSV-ALIAS-{idx:04d}")
+        archives[eco][f"{advisory_id}.json"] = _record(
+            advisory_id,
+            *packages,
+            modified="2026-02-01T00:00:00Z",
+            aliases=aliases,
+            summary=f"summary {advisory_id}",
+        )
+    # Duplicate revision across archives: PyPI holds older GHSA-DUP, npm holds newer GHSA-DUP
+    # that replaces stale package and alias memberships.
+    archives["PyPI"]["GHSA-DUP-old.json"] = _record(
+        "GHSA-DUP",
+        ("PyPI", "stale-only"),
+        ("PyPI", "kept-pkg"),
+        modified="2025-06-01T00:00:00Z",
+        aliases=("CVE-2025-9991", "GHSA-STALE-ALIAS"),
+    )
+    archives["npm"]["GHSA-DUP-new.json"] = _record(
+        "GHSA-DUP",
+        ("PyPI", "kept-pkg"),
+        ("npm", "fresh-pkg"),
+        modified="2026-03-01T00:00:00Z",
+        aliases=("CVE-2026-9992",),
+    )
+    return archives
+
+
+def test_index_replaces_stale_duplicate_advisory_packages_and_aliases_and_preserves_schema(tmp_path: Path) -> None:
+    ecosystems = ["PyPI", "npm", "crates.io", "Go"]
+    settings = _settings(tmp_path, ecosystems=ecosystems)
+    fetched = _fetched(tmp_path, _populated_osv_archives(80))
+    indexed = osv.index(settings, fetched, tmp_path / "index")
+    assert indexed["schema"] == osv.INDEX_SCHEMA == "appsec-review/osv-index/2"
+    assert indexed["record_count"] == 81
+    with sqlite3.connect(f"file:{indexed['database_path']}?mode=ro&immutable=1", uri=True) as connection:
+        dup_packages = connection.execute(
+            "SELECT ecosystem, name FROM package WHERE advisory_id = ? ORDER BY ecosystem, name",
+            ("GHSA-DUP",),
+        ).fetchall()
+        dup_aliases = connection.execute(
+            "SELECT alias FROM alias WHERE advisory_id = ? ORDER BY alias",
+            ("GHSA-DUP",),
+        ).fetchall()
+    assert dup_packages == [("PyPI", "kept-pkg"), ("npm", "fresh-pkg")]
+    assert dup_aliases == [("CVE-2026-9992",)]
+
+
+def test_populated_snapshot_uses_indexed_searches_for_nocase_and_reverse_advisory_predicates(tmp_path: Path) -> None:
+    ecosystems = ["PyPI", "npm", "crates.io", "Go"]
+    settings = _settings(tmp_path, ecosystems=ecosystems)
+    fetched = _fetched(tmp_path, _populated_osv_archives(320))
+    indexed = osv.index(settings, fetched, tmp_path / "index")
+    database = Path(indexed["database_path"])
+    before_sha256 = hashlib.sha256(database.read_bytes()).hexdigest()
+
+    predicates = [
+        (
+            "ecosystem_nocase_single",
+            "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+            "WHERE p.ecosystem = ? AND p.name = ? COLLATE NOCASE ORDER BY p.advisory_id LIMIT 25",
+            ("PyPI", "PKGALPHA-4"),
+            "name=?",
+        ),
+        (
+            "ecosystem_nocase_batch",
+            "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+            "WHERE p.ecosystem = ? AND (p.name COLLATE NOCASE) IN (?, ?, ?) ORDER BY p.advisory_id, p.name",
+            ("PyPI", "pkgalpha-4", "PKGALPHA-8", "does-not-exist"),
+            "name=?",
+        ),
+        (
+            "name_only_nocase_single",
+            "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+            "WHERE p.name = ? COLLATE NOCASE ORDER BY p.ecosystem, p.advisory_id LIMIT 100",
+            ("SHAREDCROSSECO",),
+            "name=?",
+        ),
+        (
+            "name_only_nocase_batch",
+            "SELECT DISTINCT p.advisory_id, p.ecosystem, p.name FROM package p "
+            "WHERE (p.name COLLATE NOCASE) IN (?, ?, ?) ORDER BY p.ecosystem, p.advisory_id, p.name",
+            ("sharedcrosseco", "PKGALPHA-4", "does-not-exist"),
+            "name=?",
+        ),
+        (
+            "package_membership_by_advisory",
+            "SELECT 1 FROM package WHERE advisory_id = ? AND name = ? LIMIT 1",
+            ("GHSA-0004", "PkgAlpha-4"),
+            "advisory_id=?",
+        ),
+        (
+            "package_membership_batch_by_advisory",
+            "SELECT advisory_id, name FROM package WHERE advisory_id IN (?, ?, ?)",
+            ("GHSA-0004", "GHSA-0008", "GHSA-9999"),
+            "advisory_id=?",
+        ),
+        (
+            "alias_by_advisory",
+            "SELECT alias FROM alias WHERE advisory_id = ? ORDER BY alias LIMIT 10",
+            ("GHSA-0004",),
+            "advisory_id=?",
+        ),
+        (
+            "alias_batch_by_advisory",
+            "SELECT advisory_id, alias FROM alias WHERE advisory_id IN (?, ?, ?) ORDER BY advisory_id, alias",
+            ("GHSA-0004", "GHSA-0008", "GHSA-9999"),
+            "advisory_id=?",
+        ),
+    ]
+
+    with sqlite3.connect(f"file:{database.as_posix()}?mode=ro&immutable=1", uri=True) as connection:
+        for label, sql, params, required_term in predicates:
+            plan = connection.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()
+            details = [str(row[3]) for row in plan]
+            assert not any(detail.startswith("SCAN ") for detail in details), f"{label} scanned table: {details}"
+            assert any("SEARCH" in detail and "INDEX" in detail and required_term in detail for detail in details), (
+                f"{label} did not use indexed search on {required_term}: {details}"
+            )
+        # Verify mixed-case results match across ecosystems without mutating the read-only snapshot.
+        cross_eco = connection.execute(predicates[2][1], predicates[2][2]).fetchall()
+        assert len({row[1] for row in cross_eco}) == 4
+
+    assert hashlib.sha256(database.read_bytes()).hexdigest() == before_sha256
