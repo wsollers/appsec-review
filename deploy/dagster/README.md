@@ -29,6 +29,14 @@ Use the integrated `main` checkout for both deployment and review launches, not 
 worktree's configuration or virtual environment. Reload the stack with `lifecycle.py reload` after
 integrating application code, then verify the loaded code location before launching.
 
+For the [known smoke benchmark](../../docs/operations/smoke-scorecard.md#end-of-run-benchmark-plates),
+start/reload passes a public repository/revision/digest catalog to the code location, not the guide.
+The terminal completion op starts a non-root, offline Python scorer only for a matching completed
+review. The guide is a read-only mount in that transient container only; the established report
+renderer receives the generated plates, not the guide. The Linux Docker engine must resolve the
+guide relative to the checkout's source bind, and the application dependency image must include
+the pinned Pillow release. This adds no stack service or monitoring responsibility.
+
 ## Result cache
 
 `result-cache` runs Microsoft Garnet 2.2.5, a Redis-compatible server, from the upstream Linux image

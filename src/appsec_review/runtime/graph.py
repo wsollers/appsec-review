@@ -91,22 +91,24 @@ class GraphRunner:
         orchestration: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
         terminal: dict[str, Path] = {}
+        completed: dict[str, str] = {}
         try:
-            return self._run(target_root=target_root, source_fingerprint=source_fingerprint, run_id=run_id,
-                             force_from=force_from, trigger=trigger, orchestration=orchestration,
-                             terminal=terminal)
+            result = self._run(target_root=target_root, source_fingerprint=source_fingerprint, run_id=run_id,
+                               force_from=force_from, trigger=trigger, orchestration=orchestration, terminal=terminal)
+            completed = {job: outcome["handoff_sha256"] for job, outcome in result["jobs"].items()}
+            return result
         finally:
             if "run_root" in terminal:
                 primary = sys.exception()
                 try:
-                    self._finish(terminal["run_root"])
+                    self._finish(terminal["run_root"], completed)
                 except BaseException as finalization:
                     if primary is not None:
                         raise BaseExceptionGroup("graph and terminal finalization failed",
                                                  [primary, finalization]) from None
                     raise
 
-    def _finish(self, run_root: Path) -> None:
+    def _finish(self, run_root: Path, completed: dict[str, str] | None = None) -> None:
         """After a terminal graph event and outside the resume lock: final metrics, then the report."""
         # Imported here: telemetry_render's own imports load this module, so a top-level import cycles.
         from appsec_review.reporting.efficacy_finalize import finalize_efficacy_report
@@ -120,11 +122,12 @@ class GraphRunner:
                 write_run_metrics(run_root)
             except Exception as exc:  # derived telemetry must not replace the run's own outcome
                 LOGGER.warning("run metrics for %s were not written: %s", run_root.name, type(exc).__name__)
+                completed = {}
             finalize_telemetry_report(run_root, self.config.telemetry_report,
                                       repository_root=self.config.runtime.repository_root)
             finalize_efficacy_report(run_root, self.config.efficacy_report,
                                      runs_dir=self.config.runtime.runs_dir,
-                                     repository_root=self.config.runtime.repository_root)
+                                     repository_root=self.config.runtime.repository_root, completed_handoffs=completed or {})
 
     def _run(
         self,

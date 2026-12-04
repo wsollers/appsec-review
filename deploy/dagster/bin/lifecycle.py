@@ -12,11 +12,13 @@ create containers, so only they carry ``GITHUB_TOKEN`` from this shell's ``gh`` 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 from typing import Mapping
 
 from host import (IMAGE_SERVICES, IMAGE_VARIABLE, actual_platform, compose_environment, deployment_profile,
@@ -40,6 +42,25 @@ commands = {
     "stop": ["stop"],
 }
 LAUNCHING = {"start", "reload"}
+
+
+def benchmark_catalog(root: Path) -> str:
+    """Public eligibility only. The guide itself is never a Compose service mount."""
+    from appsec_review.config.efficacy_report import parse_efficacy_report
+    from appsec_review.reporting.benchmark_evidence import guide_keys
+    with (root / "appsec-review.toml").open("rb") as stream:
+        settings = parse_efficacy_report(tomllib.load(stream).get("reporting", {}).get("efficacy_report"))
+    guide = (root / settings.smoke_guide_dir).resolve()
+    keys: dict[str, str | None] = {}
+    if guide.is_dir() and settings.enabled and settings.auto_smoke_score:
+        if guide in (*root.parents, root) or root in guide.parents:
+            raise ValueError("the operator smoke guide must be separate from the shared checkout")
+        for repo, rev, _, digest, _ in guide_keys(guide):
+            slot = f"{repo}@{rev}"
+            keys[slot] = None if slot in keys else digest
+    return json.dumps({"keys": keys, "guide_setting": settings.smoke_guide_dir,
+                       "guide_relative": Path(os.path.relpath(guide, root)).as_posix()},
+                      sort_keys=True, separators=(",", ":"))
 
 
 def compose_base(platform: str, profile: str) -> list[str]:
@@ -164,6 +185,11 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
         # that create containers fix the code-location's GITHUB_TOKEN.
         environment = {**compose_environment(environ), **settings.compose_environment(), **modules,
                        IMAGE_VARIABLE: image_id}
+        try:
+            environment["APPSEC_BENCHMARK_CATALOG"] = benchmark_catalog(repository)
+        except (OSError, ValueError) as exc:
+            print(f"benchmark completion unavailable: {exc}", file=sys.stderr)
+            environment["APPSEC_BENCHMARK_CATALOG"] = '{"keys":{}}'
     else:
         environment = non_launching_environment(environment_file, environ)
     from appsec_review.config.host_pins import HOST_PINS_ENV, HOST_PINS_PATH

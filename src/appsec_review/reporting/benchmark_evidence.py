@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+from itertools import islice
 import json
 from pathlib import Path
 import re
@@ -129,22 +130,29 @@ class Admission:
     sources: dict[str, str]
 
 
+def guide_keys(guide: Path):
+    """Enumerate operator-owned keys. Only identities and digests leave the scorer/host."""
+    keys = Evidence(guide)
+    paths = list(islice(guide.glob("*/answer-key.json"), 65))
+    require(len(paths) <= 64, "operator smoke guide exceeds key search bound")
+    for path in sorted([guide / "answer-key.json", *paths]):
+        if not path.exists():
+            continue
+        rel = path.relative_to(guide).as_posix()
+        doc = keys.doc(rel)
+        repo, revision = repository(doc.get("repository")), doc.get("commit")
+        if (doc.get("schema") == KEY_SCHEMA and isinstance(doc.get("planted"), list) and repo
+                and isinstance(revision, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision)):
+            # smoke-score hashes compact JSON without a newline; effectiveness hashes the file bytes.
+            yield repo, revision, path, keys.sources[rel], sha256(canonical_json(doc).removesuffix(b"\n"))
+
+
 def admit(run: Path, guide: Path) -> Admission:
     require(guide.is_dir(), "operator smoke guide unavailable")
     evidence = Evidence(run)
     repo, revision = binding(evidence)
     Attempt(evidence, "job_final_publication_gate")
-    keys = Evidence(guide)
-    matches = []
-    for path in sorted([guide / "answer-key.json", *guide.glob("*/answer-key.json")]):
-        if not path.exists():
-            continue
-        rel = path.relative_to(guide).as_posix()
-        doc = keys.doc(rel)
-        if (doc.get("schema") == KEY_SCHEMA and isinstance(doc.get("planted"), list)
-                and repository(doc.get("repository")) == repo and doc.get("commit") == revision):
-            # smoke-score hashes compact JSON without a newline; effectiveness hashes the file bytes.
-            matches.append((path, keys.sources[rel], sha256(canonical_json(doc).removesuffix(b"\n"))))
+    matches = [(p, raw, canon) for r, rev, p, raw, canon in guide_keys(guide) if (r, rev) == (repo, revision)]
     require(len(matches) == 1, "no unique operator key matching full repository and revision")
     assert evidence.target_snapshot is not None
     return Admission(repo, revision, evidence.target_snapshot, *matches[0], evidence.sources)

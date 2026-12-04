@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -31,7 +32,7 @@ from appsec_review.reporting.smoke_score import load_answer_key, render_summary,
 from appsec_review.reporting.smoke_scorecard import render_scorecard
 from appsec_review.reporting.benchmark_evidence import admit
 from appsec_review.reporting import benchmark_publication as benchmark
-from appsec_review.reporting.smoke_benchmark import measure_benchmark
+from appsec_review.reporting.benchmark_job import CATALOG_ENV, finish_benchmark
 
 _LOG = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ def run_efficacy_finalization(
     executor_factory: ExecutorFactory = ContainerExecutor,
     out_dir: Path | None = None,
     render_pdf_override: bool | None = None,
+    completed_handoffs: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Execute archival, Run-over-Run report generation, and optional auto smoke scoring."""
     run = Path(run_root).resolve()
@@ -74,23 +76,25 @@ def run_efficacy_finalization(
     smoke_eff_receipt: dict[str, Any] | None = None
     admission = None
     benchmark_reason = "auto_smoke_score_disabled"
+    deployed = CATALOG_ENV in os.environ
 
     if settings.auto_smoke_score:
-        try:
-            admission = admit(run, smoke_guide_root)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            benchmark_reason = str(exc)[:240]
-        matched_key = admission.key_path if admission else discover_matching_smoke_key(
-            smoke_guide_root,
-            repository=identity.repository,
-            target_id=identity.target_id,
-            snapshot_commit=identity.snapshot_commit,
-        )
+        if not deployed:
+            try:
+                admission = admit(run, smoke_guide_root)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                benchmark_reason = str(exc)[:240]
+            matched_key = admission.key_path if admission else discover_matching_smoke_key(
+                smoke_guide_root,
+                repository=identity.repository,
+                target_id=identity.target_id,
+                snapshot_commit=identity.snapshot_commit,
+            )
         key_doc = load_answer_key(matched_key) if matched_key is not None else None
         score_doc = score_run(run, key_doc)
         write_outputs(run, score_doc, render_summary(score_doc))
 
-        eff_payload = build_smoke_effectiveness(run, key_path=matched_key)
+        eff_payload = build_smoke_effectiveness(run, key_path=matched_key, score=score_doc)
         smoke_eff_receipt = write_smoke_effectiveness_outputs(
             run,
             eff_payload,
@@ -162,19 +166,13 @@ def run_efficacy_finalization(
     )
 
     benchmark_receipt = None
-    if admission:
-        dest = benchmark.output_dir(run, None)
-        dest.mkdir(parents=True, exist_ok=True)
-        benchmark.clear_outputs(dest)
-        try:
-            measured = measure_benchmark(run, admission, runs_dir=effective_runs_dir, history_root=history_root,
-                                         guide=smoke_guide_root, ror=ror_payload)
-            benchmark_receipt = benchmark.publish_benchmark(
-                run, measured, settings, render_pdf=render_pdf, repository_root=repo_root,
-                executor_factory=executor_factory)
-        except (OSError, ValueError, KeyError, TypeError, ImportError) as exc:
-            benchmark_receipt = benchmark.failure_receipt(run, admission.key_sha256, exc)
-        if out_dir is not None:
+    if admission or deployed:
+        benchmark_receipt, benchmark_reason = finish_benchmark(
+            run, settings, repository_root=repo_root, runs_dir=effective_runs_dir, history_root=history_root,
+            guide=smoke_guide_root, render_pdf=render_pdf, ror=ror_payload, admission=admission,
+            scores=(score_doc, eff_payload) if admission and eff_payload is not None else None,
+            completed_handoffs=completed_handoffs, executor_factory=executor_factory)
+        if benchmark_receipt and out_dir is not None:
             benchmark.export_outputs(run, out_dir, benchmark_receipt)
     return {
         "status": ror_receipt["status"],
@@ -189,7 +187,7 @@ def run_efficacy_finalization(
         "smoke_effectiveness_receipt": smoke_eff_receipt,
         "smoke_scorecard_receipt": smoke_scorecard_receipt,
         "smoke_benchmark_receipt": benchmark_receipt,
-        "smoke_benchmark_skip_reason": None if admission else benchmark_reason,
+        "smoke_benchmark_skip_reason": benchmark_reason,
         "ror_payload": ror_payload,
         "model_comparison_payload": mc_payload,
         "smoke_effectiveness": eff_payload,
@@ -203,6 +201,7 @@ def finalize_efficacy_report(
     runs_dir: Path | None = None,
     repository_root: Path | None = None,
     renderer: Callable[..., dict[str, Any]] | None = None,
+    completed_handoffs: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort completion hook; never raises out of orchestration completion."""
     if not settings.enabled:
@@ -213,12 +212,17 @@ def finalize_efficacy_report(
     if not has_accepted_publication_gate(run):
         return None
     try:
-        return (renderer or run_efficacy_finalization)(
+        result = (renderer or run_efficacy_finalization)(
             run,
             settings,
             runs_dir=runs_dir,
             repository_root=repository_root,
+            completed_handoffs=completed_handoffs,
         )
+        receipt = result.get("smoke_benchmark_receipt")
+        if receipt is not None and receipt["status"] == "render_failed":
+            _LOG.warning("benchmark for %s failed; see data/efficacy/smoke-benchmark/benchmark.receipt.json", run.name)
+        return result
     except Exception as exc:
         _LOG.warning("efficacy report for run %s was not produced: %s", run.name, type(exc).__name__)
         return None

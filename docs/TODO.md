@@ -505,7 +505,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5271 | [Align Alternate CPG transport directions with the core](#t-5271-align-alternate-cpg-transport-directions-with-the-core) | graph | done (2026-11-25, c8dd1350 + follow-up) |
 | T-5272 | [Carry authenticated attack paths and standard scores into report inputs](#t-5272-carry-authenticated-attack-paths-and-standard-scores-into-report-inputs) | review | open |
 | T-5273 | [Complete whole-job-safe operational tuning declarations](#t-5273-complete-whole-job-safe-operational-tuning-declarations) | pipeline | done (2026-11-25, all-job tuning implementation and canonical documentation) |
-| T-5274 | [Dispatch smoke benchmark finalization on the operator host](#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host) | pipeline | open |
+| T-5274 | [Dispatch smoke benchmark finalization on the operator host](#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host) | pipeline | done (2026-12-04, `reporting/benchmark_job.py`) |
 
 ## Active entries
 
@@ -6718,12 +6718,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5274 — Dispatch smoke benchmark finalization on the operator host
 
-- **State:** open
+- **State:** done (2026-12-04, `src/appsec_review/reporting/benchmark_job.py`; deployment commissioning not run)
 - **Area:** pipeline
 - **Why:** The blind Dagster completion hook has no operator answer key. The host launch command returns after submission and the watch command is read-only; neither delivers an automatic host-side completion.
 - **Scope:** Deliver the completed application run identity and accepted publication pin to an operator-owned completion consumer that invokes the existing efficacy path. Do not mount the guide into workers or make monitoring perform writes.
 - **Done when:** A qualifying completed deployment run produces its run-owned benchmark without a manual CLI invocation; an unqualified run produces none and workers never receive keys or benchmark inputs.
-- **Refs:** `src/appsec_review/reporting/efficacy_finalize.py`, `deploy/dagster/bin/ops.py`, `docs/operations/smoke-scorecard.md`.
+- **Refs:** `src/appsec_review/reporting/benchmark_job.py`, `src/appsec_review/reporting/benchmark_scorer.py`, `deploy/dagster/bin/lifecycle.py`, `docs/operations/smoke-scorecard.md#end-of-run-benchmark-plates`.
 
 ## Legacy backlog
 

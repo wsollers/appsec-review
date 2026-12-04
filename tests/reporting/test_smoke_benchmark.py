@@ -1,5 +1,6 @@
 """Offline evidence and publication contracts for the operator benchmark."""
 from dataclasses import asdict
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,8 @@ from appsec_review.reporting.benchmark_evidence import (
     Attempt, BenchmarkGap, Evidence, admit, blue_counts, proposal_counts, sha256,
 )
 from appsec_review.reporting.benchmark_publication import DIRECTORY, publish_benchmark
+from appsec_review.reporting.benchmark_job import CATALOG_ENV, delivery, finish_benchmark
+from appsec_review.reporting.benchmark_scorer import PLATFORM_MOUNTS, RUNS, scorer_command
 from appsec_review.reporting.smoke_benchmark import (
     CONFIG, SCHEMA, Row, _operator_events, change_events, confirmed_counts, generated_count, keyed_counts, triage_counts,
 )
@@ -179,3 +182,65 @@ def test_pdf_stages_exact_generated_pngs_and_no_pdf_removes_old_output(tmp_path)
     result = publish_benchmark(run, payload, EfficacyReportSettings(), render_pdf=True, **kw)
     assert result["status"] == "render_failed" and "frozen report image pin" in result["execution"]["error"]
     assert not (run / DIRECTORY / "benchmark.pdf").exists()
+
+
+def test_scorer_has_only_allowlisted_mounts_and_immutable_image():
+    image = "sha256:" + "d"*64
+    mounts = [{"Type": "bind", "Destination": dest, "Source": f"/host{dest}", "RW": False}
+              for dest in (*PLATFORM_MOUNTS, "/root/.config", "/var/run/docker.sock", "/opt/app/targets")]
+    mounts.append({"Type": "bind", "Destination": str(RUNS), "Source": "/host/opt/app/runs", "RW": True})
+    parent = {"Image": image, "Mounts": mounts}
+    def command():
+        return scorer_command(parent, image, "../guide", RUNS / "r/data/efficacy/.scoring-test", ["r"],
+                              name="appsec-benchmark-test", user="1000:1000", module_policy="1")
+    args = command()
+    binds = [args[i+1] for i, value in enumerate(args) if value == "--mount"]
+    assert set(b.split("dst=")[1].split(",")[0] for b in binds) == {*PLATFORM_MOUNTS, str(RUNS), "/operator-guide", "/benchmark-output"}
+    assert all(b.endswith(",readonly") for b in binds if "dst=/benchmark-output" not in b)
+    assert args[args.index("--network")+1] == "none" and "APPSEC_REVIEW_REQUIRE_SIGNED_MODULES=1" in args
+    parent["Image"] = "sha256:" + "e"*64
+    with pytest.raises(BenchmarkGap, match="image differs"):
+        command()
+
+
+def test_completion_skip_redelivery_and_report_only_retry(tmp_path, monkeypatch):
+    from appsec_review.reporting import benchmark_scorer
+    run, guide = tmp_path / "r", tmp_path / "unmounted-guide"
+    binding_doc = {"schema": "appsec-review/source-history-binding/1", "binding": "exact",
+                   "source": {"source_count": 1, "root": ".", "github_repository": "acme/smoke"}, "snapshot_commit": REV}
+    _attempt(run, "job_source_history_analysis", {"binding.json": binding_doc})
+    _attempt(run, "job_final_publication_gate", {})
+    _attempt(run, "job_final_report_publication", {})
+    summary = run / "data/telemetry/summary.json"
+    summary.parent.mkdir()
+    summary.write_bytes(canonical_json({"schema": "appsec-review/run-metrics/7", "run_id": run.name,
+                                        "event_counts": {"RUN_COMPLETED": 1}}))
+    kw = dict(repository_root=ROOT, runs_dir=tmp_path, history_root=tmp_path/"history", guide=guide,
+              ror={"current_run_id": run.name}, render_pdf=True)
+    settings = EfficacyReportSettings()
+    key = "a"*64
+    measured = []
+    def scorer(root, runs, history, catalog, context, ror, timeout):
+        measured.append(context)
+        return {"schema": SCHEMA, "repository": "acme/smoke", "source_revision": REV, "run_id": run.name,
+                "target_snapshot": context["target_snapshot"], "answer_key_sha256": key, "events": [],
+                "rows": [asdict(Row(run.name, "b"*64))], "run_over_run_sha256": sha256(canonical_json(ror)),
+                "omitted_earlier_runs": 0, "stability_pairs": {"eligible": 0, "assessed": 0, "possible": 0}}
+    monkeypatch.setattr(benchmark_scorer, "launch", scorer)
+    monkeypatch.setenv(CATALOG_ENV, json.dumps({"keys": {f"other/smoke@{REV}": key}, "guide_setting": settings.smoke_guide_dir}))
+    assert finish_benchmark(run, settings, **kw)[0] is None
+    monkeypatch.setenv(CATALOG_ENV, json.dumps({"keys": {f"acme/smoke@{REV}": key}, "guide_setting": settings.smoke_guide_dir}))
+    assert finish_benchmark(run, settings, completed_handoffs={}, **kw)[0] is None
+    assert measured == [] and not (run / DIRECTORY).exists()
+    handoffs = delivery(run, key)["handoffs"]
+    first, _ = finish_benchmark(run, settings, completed_handoffs=handoffs, **kw)
+    assert first["status"] == "render_failed"  # missing frozen LaTeX pin
+    kw["render_pdf"] = False
+    repaired, _ = finish_benchmark(run, settings, **kw)
+    assert repaired["status"] == "latex_only" and len(measured) == 1
+    stamp = (run / DIRECTORY / "benchmark.receipt.json").stat().st_mtime_ns
+    assert finish_benchmark(run, settings, completed_handoffs=handoffs, **kw)[0] == repaired
+    assert (run / DIRECTORY / "benchmark.receipt.json").stat().st_mtime_ns == stamp and len(measured) == 1
+    (run / DIRECTORY / "team-scorecard-1.png").unlink()
+    assert finish_benchmark(run, settings, **kw)[0]["status"] == "latex_only"
+    assert len(measured) == 2 and (run / DIRECTORY / "team-scorecard-1.png").is_file()
