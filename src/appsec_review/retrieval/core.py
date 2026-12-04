@@ -184,13 +184,23 @@ def _accepted_handoff(run_root: Path, job_id: str, expected_sha256: str) -> tupl
 
 
 def _handoff_manifest_roots(
-    run_root: Path, handoffs: Mapping[str, str], seen: frozenset[tuple[str, str]] = frozenset(),
+    run_root: Path,
+    handoffs: Mapping[str, str],
+    seen: frozenset[tuple[str, str]] = frozenset(),
+    resolved: dict[tuple[str, str], dict[tuple[str, str], Path]] | None = None,
+    manifest_schemas: dict[tuple[str, str], bool] | None = None,
 ) -> dict[tuple[str, str], Path]:
+    resolved = {} if resolved is None else resolved
+    manifest_schemas = {} if manifest_schemas is None else manifest_schemas
     roots: dict[tuple[str, str], Path] = {}
     for job_id, handoff_sha in sorted(handoffs.items()):
         key = (job_id, handoff_sha)
         if key in seen:
             raise RetrievalIntegrityError("accepted handoff dependency cycle")
+        cached = resolved.get(key)
+        if cached is not None:
+            roots.update(cached)
+            continue
         handoff, _ = _accepted_handoff(run_root, job_id, handoff_sha)
         manifests: dict[tuple[str, str], Path] = {}
         for output in handoff.get("outputs", {}).values():
@@ -203,18 +213,30 @@ def _handoff_manifest_roots(
             path = (run_root / relative).resolve()
             if run_root not in path.parents or not _artifact_in_handoff(handoff, relative, sha256):
                 raise RetrievalIntegrityError(f"index manifest is not bound to {job_id} handoff")
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if document.get("schema") != MANIFEST_SCHEMA:
+            manifest_id = (relative, sha256)
+            is_index_manifest = manifest_schemas.get(manifest_id)
+            if is_index_manifest is None:
+                document = json.loads(path.read_text(encoding="utf-8"))
+                is_index_manifest = document.get("schema") == MANIFEST_SCHEMA
+                manifest_schemas[manifest_id] = is_index_manifest
+            if not is_index_manifest:
                 continue
-            manifests[(relative, sha256)] = path
+            manifests[manifest_id] = path
         if manifests:
-            roots.update(manifests)
+            branch_roots = manifests
         else:
             upstream = handoff.get("upstream_handoff_sha256", {})
             if not isinstance(upstream, Mapping):
                 raise RetrievalIntegrityError(f"invalid upstream handoff set for {job_id}")
-            roots.update(_handoff_manifest_roots(
-                run_root, {str(name): str(value) for name, value in upstream.items()}, seen | {key}))
+            branch_roots = _handoff_manifest_roots(
+                run_root,
+                {str(name): str(value) for name, value in upstream.items()},
+                seen | {key},
+                resolved,
+                manifest_schemas,
+            )
+        resolved[key] = dict(branch_roots)
+        roots.update(branch_roots)
     return roots
 
 
