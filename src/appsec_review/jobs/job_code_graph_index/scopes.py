@@ -26,16 +26,19 @@ from appsec_review.graph.contract import (
 from appsec_review.graph.correlate import CORRELATION_RULE
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import COLUMNS_PATH, CoverageRow
-from appsec_review.indexing.store import ShardSet, accepted_handoff, handoff_manifests, open_shard, shard_key
+from appsec_review.indexing.store import ShardSet, open_shard, shard_key
 from appsec_review.jobs.job_code_graph_index import producers
 from appsec_review.jobs.job_codeql_analysis.job import GRAPH_EXPORTS_SCHEMA
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     SourceLocation,
 )
-from appsec_review.retrieval.index import INDEX_SCHEMA
+from appsec_review.retrieval.index import INDEX_SCHEMA, MANIFEST_SCHEMA, IndexSelection, load_verified_manifest
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.consume import accepted_upstream
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage.shared import consume_handoff, safe_path
+from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 
 JOB_ID = "job_code_graph_index"
 CODEQL_JOB = "job_codeql_analysis"
@@ -76,7 +79,7 @@ def artifact(run_root: Path, path: Path) -> dict[str, Any]:
     resolved = path.resolve()
     if run_root.resolve() not in resolved.parents or not resolved.is_file() or path.is_symlink():
         raise IntegrityError(f"code-graph artifact is outside the run or missing: {path.name}")
-    return {"path": resolved.relative_to(run_root.resolve()).as_posix(), "sha256": file_sha256(resolved),
+    return {"path": resolved.relative_to(run_root.resolve()).as_posix(), "sha256": observed_digest(run_root, resolved),
             "size_bytes": resolved.stat().st_size}
 
 
@@ -149,10 +152,11 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
     result and plan, and per scope the export manifest identity the handoff carries. The export job's
     own ``export-checkpoint.json`` is never consulted.
     """
-    accepted = accepted_handoff(run_root, CODEQL_JOB)
+    accepted = accepted_upstream(run_root, CODEQL_JOB, required=False)
     if accepted is None:
         raise IntegrityError("an accepted job_codeql_analysis handoff is required")
     handoff = accepted.handoff
+    consume_handoff(run_root, handoff)
     if handoff.get("job_id") != CODEQL_JOB:
         raise IntegrityError("accepted CodeQL handoff names a different producer")
     if handoff.get("source_fingerprint") != source_fingerprint:
@@ -316,29 +320,69 @@ def analyzer_producer(shard: Mapping[str, Any]) -> Producer | None:
     return ANALYZER_JOBS.get(str(producer.get("job")))
 
 
+_ENVELOPE_SELECTION = IndexSelection(producer_indexes=())
+
+
+def _handoff_index_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    bound = {(str(item.get("path")), str(item.get("sha256"))) for item in handoff.get("artifacts", ())
+             if isinstance(item, Mapping)}
+
+    def _candidates(value: Any) -> Iterable[tuple[str, str]]:
+        if isinstance(value, Mapping):
+            path, sha = value.get("path"), value.get("sha256")
+            if isinstance(path, str) and path.endswith(".json") and isinstance(sha, str) and len(sha) == 64:
+                yield path, sha
+            for child in value.values():
+                yield from _candidates(child)
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for child in value:
+                yield from _candidates(child)
+
+    seen: set[str] = set()
+    manifests: list[Mapping[str, Any]] = []
+    for rel, sha in _candidates(handoff.get("outputs", {})):
+        if rel in seen or (bound and (rel, sha) not in bound):
+            continue
+        seen.add(rel)
+        path = safe_path(run_root, rel)
+        if not path.is_file():
+            continue
+        try:
+            probed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(probed, Mapping) or probed.get("schema") != MANIFEST_SCHEMA:
+            continue
+        document, _ = load_verified_manifest(run_root, path, sha, selection=_ENVELOPE_SELECTION)
+        manifests.append({"path": rel, "sha256": sha, "document": document})
+    return manifests
+
+
 def restored_secondary(run_root: Path, present: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """clangd, IR and AST shards an accepted producer published but the accepted manifest dropped.
 
     ``job_codeql_analysis`` publishes a manifest of its own shards only (its siblings are referenced
     as verified upstream manifests, not composed), so by the time this job runs the accepted manifest
     no longer lists the C/C++ secondary shards. They are taken back from the producers' own accepted
-    handoffs, whose manifests are re-verified, exactly as ``job_review_data_indexing`` restores dropped
-    shards; only shards the handoff's own job produced are eligible.
+    handoffs, whose manifest envelopes are verified without opening unrelated SQLite shards; only
+    shards the handoff's own job produced are eligible.
     """
     by_key = {shard_key(item) for item in present}
     restored: dict[tuple[str, str], dict[str, Any]] = {}
-    for job_id in SECONDARY_JOBS:
-        accepted = accepted_handoff(run_root, job_id)
-        if accepted is None:
-            continue
-        for manifest in handoff_manifests(run_root, accepted.handoff):
-            for shard in manifest["document"].get("indexes", ()):
-                if (shard.get("producer") or {}).get("job") != job_id or (
-                        secondary_producer(shard) is None and analyzer_producer(shard) is None):
-                    continue
-                key = shard_key(shard)
-                if key not in by_key and key not in restored:
-                    restored[key] = dict(shard)
+    with validation_scope(run_root):
+        for job_id in SECONDARY_JOBS:
+            accepted = accepted_upstream(run_root, job_id, required=False)
+            if accepted is None:
+                continue
+            consume_handoff(run_root, accepted.handoff)
+            for manifest in _handoff_index_manifests(run_root, accepted.handoff):
+                for shard in manifest["document"].get("indexes", ()):
+                    if (shard.get("producer") or {}).get("job") != job_id or (
+                            secondary_producer(shard) is None and analyzer_producer(shard) is None):
+                        continue
+                    key = shard_key(shard)
+                    if key not in by_key and key not in restored:
+                        restored[key] = dict(shard)
     return [restored[key] for key in sorted(restored)]
 
 
@@ -833,6 +877,7 @@ def _publish_one(run_root: Path, *, scope: Mapping[str, Any], family: Family | N
             builder.add_relation(relation)
     builder.add_coverage(area, status, "; ".join(producers.bounded_gaps(gaps, 12)) or None)
     sha = builder.build()
+    remember_digest(run_root, path, sha)
     index = IndexIdentity(GRAPH_INDEX, INDEX_SCHEMA, sha, fingerprint, path.relative_to(run_root).as_posix(),
                           _producer(scope, family, catalog_release, unit_id, kind),
                           tuple(producers.bounded_gaps(gaps, 50)), shard_id)

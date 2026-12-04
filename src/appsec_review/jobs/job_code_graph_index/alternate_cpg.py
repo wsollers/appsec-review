@@ -42,6 +42,7 @@ from appsec_review.runtime.consume import accepted_upstream
 from appsec_review.runtime.inputs import observe_output, observe_shard
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import safe_path
+from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 from appsec_review.retrieval import INDEX_SCHEMA, IndexBuilder, IndexIdentity
 from appsec_review.retrieval.model import (
     EntityKind,
@@ -2521,7 +2522,7 @@ def _accepted_cfg(
             raise IntegrityError("conflicting Tree-sitter CFG scope records")
         observe_shard(run_root, shard)
         shard_path = safe_path(run_root, shard["relative_path"])
-        if file_sha256(shard_path) != shard["sha256"]:
+        if observed_digest(run_root, shard_path) != shard["sha256"]:
             raise IntegrityError("accepted Tree-sitter shard identity mismatch")
         refs = record.get("cfg_artifacts")
         if not isinstance(refs, Mapping):
@@ -2778,36 +2779,12 @@ def build_run_alternate_cpg(
         s for s in upstream_shards if (s.get("producer") or {}).get("job") == "job_review_prioritization"
     ]
     gaps: list[str] = []
-    ts_files = _extract_tree_sitter_files(run_root, ts_shards, target_snapshot=target_snapshot, gaps=gaps)
-
     file_shas: dict[str, str] = {}
     symbol_decls: list[Mapping[str, Any]] = []
-    if cat_shards:
-        cat_set = ShardSet(run_root, cat_shards)
-        for sf in _located_entities(cat_set, kinds=("source_file",)):
-            loc = sf.get("location") if isinstance(sf.get("location"), Mapping) else {}
-            p = _safe_rel_path(loc.get("path") or sf.get("name"))
-            sha = str(loc.get("file_sha256") or (sf.get("payload") or {}).get("sha256") or "")
-            if p != "unknown" and re.fullmatch(r"[0-9a-f]{64}", sha):
-                file_shas[p] = sha
-        symbol_decls.extend(_located_entities(cat_set, kinds=("symbol",)))
-
     clangd_syms: list[Mapping[str, Any]] = []
     clangd_rels: list[Mapping[str, Any]] = []
-    if clangd_shards:
-        cl_set = ShardSet(run_root, clangd_shards)
-        clangd_syms.extend(_located_entities(cl_set, kinds=("symbol",)))
-        clangd_rels.extend(_relations_with_provenance(cl_set))
-
     sarif_obs: list[Mapping[str, Any]] = []
-    if obs_shards:
-        ob_set = ShardSet(run_root, obs_shards)
-        sarif_obs.extend(_located_entities(ob_set, kinds=("tool_observation",)))
-
     routes: list[Mapping[str, Any]] = []
-    if prio_shards:
-        pr_set = ShardSet(run_root, prio_shards)
-        routes.extend(_located_entities(pr_set, kinds=("review_signal", "priority_item")))
     fact_shards = [
         s
         for s in graph_shards
@@ -2815,10 +2792,35 @@ def build_run_alternate_cpg(
     ]
     cql_facts: list[Mapping[str, Any]] = []
     cql_rels: list[Mapping[str, Any]] = []
-    if fact_shards:
-        g_set = ShardSet(run_root, fact_shards)
-        cql_facts.extend(_located_entities(g_set))
-        cql_rels.extend(_relations_with_provenance(g_set))
+    with validation_scope(run_root):
+        ts_files = _extract_tree_sitter_files(run_root, ts_shards, target_snapshot=target_snapshot, gaps=gaps)
+        if cat_shards:
+            cat_set = ShardSet(run_root, cat_shards)
+            for sf in _located_entities(cat_set, kinds=("source_file",)):
+                loc = sf.get("location") if isinstance(sf.get("location"), Mapping) else {}
+                p = _safe_rel_path(loc.get("path") or sf.get("name"))
+                sha = str(loc.get("file_sha256") or (sf.get("payload") or {}).get("sha256") or "")
+                if p != "unknown" and re.fullmatch(r"[0-9a-f]{64}", sha):
+                    file_shas[p] = sha
+            symbol_decls.extend(_located_entities(cat_set, kinds=("symbol",)))
+
+        if clangd_shards:
+            cl_set = ShardSet(run_root, clangd_shards)
+            clangd_syms.extend(_located_entities(cl_set, kinds=("symbol",)))
+            clangd_rels.extend(_relations_with_provenance(cl_set))
+
+        if obs_shards:
+            ob_set = ShardSet(run_root, obs_shards)
+            sarif_obs.extend(_located_entities(ob_set, kinds=("tool_observation",)))
+
+        if prio_shards:
+            pr_set = ShardSet(run_root, prio_shards)
+            routes.extend(_located_entities(pr_set, kinds=("review_signal", "priority_item")))
+
+        if fact_shards:
+            g_set = ShardSet(run_root, fact_shards)
+            cql_facts.extend(_located_entities(g_set))
+            cql_rels.extend(_relations_with_provenance(g_set))
 
     for row in [*clangd_syms, *cql_facts, *symbol_decls, *routes, *sarif_obs]:
         loc = row.get("location") or {}
@@ -2886,15 +2888,18 @@ def _canonical_json_sha256(value: Any) -> str:
     return digest.hexdigest()
 
 
-def _atomic_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
+def _atomic_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> str:
     """Stream JSONL lines atomically without building one contiguous string/bytes buffer."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
     descriptor, temporary = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             for item in records:
-                stream.write((json.dumps(dict(item), sort_keys=True) + "\n").encode("utf-8"))
+                encoded = (json.dumps(dict(item), sort_keys=True) + "\n").encode("utf-8")
+                digest.update(encoded)
+                stream.write(encoded)
             stream.flush()
             timed_fsync(stream.fileno())
         os.replace(temporary, path)
@@ -2904,6 +2909,7 @@ def _atomic_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
         except FileNotFoundError:
             pass
         raise
+    return digest.hexdigest()
 
 
 def publish_alternate_cpg(
@@ -3032,7 +3038,7 @@ def publish_alternate_cpg(
                 )
             yield n
 
-    _atomic_jsonl(nodes_path, _iter_enriched_nodes())
+    remember_digest(run_root, nodes_path, _atomic_jsonl(nodes_path, _iter_enriched_nodes()))
 
     # Group edges by (RelationKind, src_logical, dst_logical) so RelationRecord.relation_id never collides.
     grouped_edges: dict[tuple[RelationKind, str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -3047,7 +3053,7 @@ def publish_alternate_cpg(
                 grouped_edges[(rkind, src_lid.value, dst_lid.value)].append(edge)
             yield edge
 
-    _atomic_jsonl(edges_path, _iter_edges())
+    remember_digest(run_root, edges_path, _atomic_jsonl(edges_path, _iter_edges()))
     node_logical_ids.clear()
 
     relations_by_id: dict[str, RelationRecord] = {}
@@ -3101,7 +3107,7 @@ def publish_alternate_cpg(
                 )
             yield prec
 
-    _atomic_jsonl(paths_path, _iter_paths())
+    remember_digest(run_root, paths_path, _atomic_jsonl(paths_path, _iter_paths()))
 
     attempt_seg = _attempt_segment(run_root, unit_root, attempt_id)
     shard_path = (
@@ -3122,6 +3128,7 @@ def publish_alternate_cpg(
     gaps = tuple(dict.fromkeys(gaps))
     builder.add_coverage("alternate_cpg", "partial" if gaps else "complete", "; ".join(gaps) or None)
     shard_sha = builder.build()
+    remember_digest(run_root, shard_path, shard_sha)
 
     shard_identity = IndexIdentity(
         "analysis",
