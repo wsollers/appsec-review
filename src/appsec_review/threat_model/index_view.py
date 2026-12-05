@@ -198,6 +198,7 @@ class IndexEvidenceView:
         self._pins = None if upstream_handoffs is None else dict(upstream_handoffs)
         self._inputs = frozenset((str(producer), str(output_kind)) for producer, output_kind in inputs)
         self._producers: dict[str, _Producer | None] = {}
+        self._control_rows_cache: tuple[str, list[Any]] | None = None
         self._disabled_jobs: frozenset[str] | None = None
         self._resolved_config_sha256 = resolved_config_sha256
 
@@ -442,6 +443,7 @@ class IndexEvidenceView:
                     name=rec_name,
                     payload=item,
                     publication=publication,
+                    artifact_pointer=f"/records/{idx}",
                 ))
         ordered = sorted(records, key=lambda item: (item.entity_id, item.name, item.publication.sha256))
         return Page(tuple(ordered[:bound]), len(ordered) > bound)
@@ -474,6 +476,37 @@ class IndexEvidenceView:
 
     # -- citation resolver -----------------------------------------------------------------------
 
+    def _control_pointer_resolves(self, found: _Producer, ref: EvidenceRef) -> bool:
+        if (ref.publication.job, ref.publication.output_kind) != OWASP_INPUT or OWASP_INPUT not in self._inputs:
+            return False
+        suffix = "obligation/subject" if ref.rule == "owasp.recognized_route" else "final_outcome"
+        pointer = re.fullmatch(rf"/records/([0-9]{{1,9}})/obligations/([0-9]{{1,9}})/{suffix}", ref.locator or "")
+        if not pointer or ref.entity_kind != "owasp_control-result":
+            return False
+        if self._control_rows_cache is None or self._control_rows_cache[0] != ref.publication.sha256:
+            artifact = next((a for a in found.owned_artifacts.get(OWASP_INPUT[1], ())
+                             if a["path"] == ref.entity_id and a["sha256"] == ref.publication.sha256), None)
+            if artifact is None:
+                return False
+            doc = self._read_artifact_json(found, *OWASP_INPUT, artifact)
+            if (not isinstance(doc, Mapping) or doc.get("schema") != OWASP_SHARD_SCHEMA
+                    or doc.get("family") != "control-result" or not isinstance(doc.get("records"), list)):
+                return False
+            self._control_rows_cache = ref.publication.sha256, doc["records"]
+        rows = self._control_rows_cache[1]
+        row_no, item_no = map(int, pointer.groups())
+        if row_no >= len(rows) or not isinstance(rows[row_no], Mapping):
+            return False
+        obligations = rows[row_no].get("obligations")
+        if not isinstance(obligations, list) or item_no >= len(obligations):
+            return False
+        item = obligations[item_no]
+        if not isinstance(item, Mapping):
+            return False
+        if suffix == "final_outcome":
+            return item.get("final_outcome") == "satisfied" and item.get("disposition") == "independently_assessed"
+        return isinstance(item.get("obligation"), Mapping) and isinstance(item["obligation"].get("subject"), Mapping)
+
     def resolves(self, ref: EvidenceRef) -> bool:
         """Whether a citation still points at admitted evidence. A bad reference is ``False``.
 
@@ -483,7 +516,8 @@ class IndexEvidenceView:
         one) equals the locator of the entity's location, and the reference carries no content
         digest (the shards store none to compare). ``run_artifact``: ``entity_id`` is a run-relative
         path bound, with ``publication.sha256``, in the admitted handoff of the declared producer
-        ``publication.job``; the artifact's bytes are not re-read. An integrity failure of admitted
+        ``publication.job``. Reviewed HTTP operation citations also resolve their JSON pointer
+        inside the hash-verified control-result shard. An integrity failure of admitted
         material (a changed shard or handoff) is not a bad reference and raises.
         """
         if not isinstance(ref, EvidenceRef) or not isinstance(ref.publication, Publication) \
@@ -496,7 +530,11 @@ class IndexEvidenceView:
             if publication.job not in {producer for producer, _ in self._inputs}:
                 return False
             found = self._producer(publication.job)
-            return found is not None and found.artifacts.get(ref.entity_id) == publication.sha256
+            if found is None or found.artifacts.get(ref.entity_id) != publication.sha256:
+                return False
+            if ref.rule in {"owasp.recognized_route", "owasp.reviewed_permission"}:
+                return self._control_pointer_resolves(found, ref)
+            return True
         if ref.kind != "index_entity" or (publication.job, publication.output_kind) not in self._inputs \
                 or ref.content_sha256 is not None or (ref.locator is not None and not isinstance(ref.locator, str)):
             return False

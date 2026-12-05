@@ -206,7 +206,7 @@ def _assess_controls(
                     and anchor.publication.job == "job_owasp_control_assessment"
                     and any(ev.rule == "owasp.reviewed_permission" and ev.basis is Basis.VERIFIED_SEMANTIC
                             and ev.entity_id == anchor.entity_id and ev.publication == anchor.publication
-                            and ev.locator == anchor.locator.removesuffix(":subject") + ":final_outcome"
+                            and ev.locator == anchor.locator.removesuffix("/obligation/subject") + "/final_outcome"
                             for ev in fact.evidence)):
                 rest = "Verify permission policy on the remaining operations and entry paths."
             elif (attrs.get("mitigation_kind") == BOUNDS_RULE and anchor.entity_kind == "dataflow_path"

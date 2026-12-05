@@ -53,7 +53,7 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
         context = boundary_evidence(record) if isinstance(record, Flow) else ()
         for item in (*record.evidence, *mitigation, *context):
             cited.setdefault(item.ref, item)
-    resolved = {ref for ref in sorted(cited) if resolves(cited[ref])}
+    resolved = {ref.ref for ref in sorted(cited.values(), key=lambda r: (r.publication.sha256, r.ref)) if resolves(ref)}
 
     def kept(record: Any) -> tuple[EvidenceRef, ...]:
         return tuple(item for item in record.evidence if item.ref in resolved)
@@ -206,7 +206,7 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
         assessments = threat.control_assessments
         if assessments and found != threat.mitigation.evidence:
             assessments = tuple(
-                row if set(row.evidence_refs) <= resolved else
+                row if row.expected is None or set(row.evidence_refs) <= resolved else
                 replace(row, state=ControlAssessmentState.CANNOT_VERIFY, established=None, evidence_refs=(),
                         missing_fact=f"Supply resolving evidence for {row.expected.requirement_id} on this operation. "
                                      + " ".join(threat.obligations))

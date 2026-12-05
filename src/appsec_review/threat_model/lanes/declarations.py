@@ -1142,9 +1142,15 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
     """Recognised route sites are topology; only a reviewed, satisfied site contributes control evidence."""
     row = rec.payload
     identity = "ASVS:5.0.0:V8.2.1"
-    if row.get("assessment_mode") != "assessment" or row.get("control_identity") != identity:
+    if (row.get("assessment_mode") != "assessment" or row.get("control_identity") != identity
+            or not rec.artifact_pointer or not re.fullmatch(r"/records/[0-9]+", rec.artifact_pointer)):
         return
-    for result in _seq_maps(row.get("obligations")):
+    obligations = row.get("obligations")
+    if not isinstance(obligations, (list, tuple)):
+        return
+    for index, result in enumerate(obligations):
+        if not isinstance(result, Mapping):
+            continue
         obligation = _mapping(result, "obligation")
         subject = _mapping(obligation, "subject")
         locator = _mapping(subject, "locator")
@@ -1164,8 +1170,9 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
                 or function.get("file_sha256") != locator["file_sha256"]
                 or not _text(obligation.get("obligation_id"))):
             continue
+        pointer = f"{rec.artifact_pointer}/obligations/{index}"
         site = cite_artifact(rec, Basis.OBSERVED_SYNTAX, "owasp.recognized_route",
-                             locator=str(obligation["obligation_id"]) + ":subject")
+                             locator=pointer + "/obligation/subject")
         attrs = {"interaction": "http_request_handle", "path": path, "component_id": scope["component_id"],
                  "build_unit_id": scope.get("build_unit_id"), "enclosing_symbol": subject.get("name")}
         out.append(_PendingFact(FactKind.INTERACTION, ["owasp_route", subject_id], f"HTTP operation in {path}",
@@ -1180,7 +1187,7 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
                            for verdict in (result, reviewer))):
             continue
         proof = cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "owasp.reviewed_permission",
-                              locator=str(obligation["obligation_id"]) + ":final_outcome")
+                              locator=pointer + "/final_outcome")
         out.append(_PendingFact(
             FactKind.MITIGATION_HINT, ["owasp_reviewed_permission", obligation["obligation_id"]],
             "Reviewed function-level permission", Basis.VERIFIED_SEMANTIC, proof, {

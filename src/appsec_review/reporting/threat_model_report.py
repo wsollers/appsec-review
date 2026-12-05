@@ -225,7 +225,9 @@ def _evidence_locator_map(evidence_doc: Mapping[str, Any]) -> dict[str, str]:
             continue
         locator = item.get("locator")
         if isinstance(locator, str) and locator.strip():
-            locators[ref_id] = _clean_locator(locator)
+            locators[ref_id] = (sanitize_report_text(f"{item['entity_id']}#{locator}", code=True, max_len=512)
+                                if item.get("kind") == "run_artifact" and locator.startswith("/records/")
+                                else _clean_locator(locator))
             continue
         if isinstance(locator, Mapping):
             path = _text(locator.get("path") or locator.get("file") or locator.get("uri"))

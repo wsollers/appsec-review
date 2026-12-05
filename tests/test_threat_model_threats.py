@@ -276,8 +276,9 @@ def test_independently_assessed_route_supports_function_permission_not_object_ow
            "target_snapshot": "target", "component_id": "api", "assessment_mode": "assessment",
            "obligations": [{**verdict, "final_outcome": "satisfied", "disposition": "independently_assessed",
                             "independent_assessment": verdict}]}
-    view = FakeEvidenceView().add_owasp("control-result", record(
-        "job_owasp_control_assessment", "owasp_workbench", "owasp_control-result", "index/controls.json", row))
+    view = FakeEvidenceView().add_owasp("control-result", replace(record(
+        "job_owasp_control_assessment", "owasp_workbench", "owasp_control-result", "index/controls.json", row),
+        artifact_pointer="/records/0"))
     facts = extract_declarations(view, reference(), LIMITS).facts
     assembly = built(process("server"), site(Interaction.NETWORK_RECEIVE, "api/socket.c", 22), *facts)
     threats, _ = enumerate_threats(assembly, reference(), LIMITS, mitigation_facts=facts)

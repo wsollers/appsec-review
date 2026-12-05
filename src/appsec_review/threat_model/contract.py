@@ -351,6 +351,7 @@ class EvidenceRecord:
     publication: Publication
     span: SourceSpan | None = None
     content_sha256: str | None = None
+    artifact_pointer: str | None = None
 
     def __post_init__(self) -> None:
         _text(self.entity_id, "entity identity")
