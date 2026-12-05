@@ -287,6 +287,194 @@
       "build_security_assessor": {
         "responsibility": "Explain supplied deterministic build-security checks through requested settings, observed compile/link evidence and actual artifact properties; missing or failed producers remain gaps."
       },
+      "club_blue_challenger": {
+        "lens": "skeptical",
+        "output_schema": "club-blue-challenge",
+        "outputs": [
+          "contradicts",
+          "qualifies"
+        ],
+        "path": "pipeline/prompt-fragments/roles/club_blue_challenger.md",
+        "prohibited": [
+          "accept_claim",
+          "assign_severity",
+          "change_configuration",
+          "execute_code",
+          "propose_claim",
+          "read_target_guidance",
+          "request_unlisted_tool",
+          "see_other_cell_output",
+          "set_claim_state",
+          "widen_scope"
+        ],
+        "responsibility": "Challenge each material team proposition on scope, alternative explanations, and counterevidence using admitted code-dissection and build or binary artifacts, returning contradicts, narrows, or unresolved with resolving citations, without exercising a veto or treating zero propositions as a refutation.",
+        "tools": [
+          "coverage",
+          "find",
+          "list_codeql_databases",
+          "query_artifacts",
+          "query_build_security",
+          "query_call_paths",
+          "query_cfg_function",
+          "query_ci_configuration",
+          "query_code_graph",
+          "query_codeql_neighborhood",
+          "query_cpg_slice",
+          "query_dataset_inventory",
+          "query_debug_symbols",
+          "query_engineering_signals",
+          "query_guard_dominators",
+          "query_precomputed",
+          "query_sanitizer_readiness",
+          "query_syntax",
+          "query_threat_boundaries",
+          "read_excerpt",
+          "resolve_evidence",
+          "search",
+          "trace"
+        ]
+      },
+      "club_inside_out_reviewer": {
+        "lens": "generative",
+        "output_schema": "club-reviewer-observation",
+        "outputs": [
+          "requests_evidence"
+        ],
+        "path": "pipeline/prompt-fragments/roles/club_inside_out_reviewer.md",
+        "prohibited": [
+          "accept_claim",
+          "assign_severity",
+          "change_configuration",
+          "execute_code",
+          "propose_claim",
+          "read_target_guidance",
+          "refute_claim",
+          "request_unlisted_tool",
+          "see_other_cell_output",
+          "set_claim_state",
+          "widen_scope"
+        ],
+        "responsibility": "Start from accepted implementation, AST/CFG/CPG/SVF structure, code graph facts, symbols, debug symbols, LLVM IR, decompiled binary mappings, build and link receipts, configuration, and persistence?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state revision and build limits.",
+        "tools": [
+          "coverage",
+          "find",
+          "list_codeql_databases",
+          "query_artifacts",
+          "query_build_security",
+          "query_call_paths",
+          "query_cfg_function",
+          "query_ci_configuration",
+          "query_code_graph",
+          "query_codeql_neighborhood",
+          "query_cpg_slice",
+          "query_dataset_inventory",
+          "query_debug_symbols",
+          "query_engineering_signals",
+          "query_guard_dominators",
+          "query_precomputed",
+          "query_sanitizer_readiness",
+          "query_syntax",
+          "query_threat_boundaries",
+          "read_excerpt",
+          "resolve_evidence",
+          "search",
+          "trace"
+        ]
+      },
+      "club_outside_in_reviewer": {
+        "lens": "generative",
+        "output_schema": "club-reviewer-observation",
+        "outputs": [
+          "requests_evidence"
+        ],
+        "path": "pipeline/prompt-fragments/roles/club_outside_in_reviewer.md",
+        "prohibited": [
+          "accept_claim",
+          "assign_severity",
+          "change_configuration",
+          "execute_code",
+          "propose_claim",
+          "read_target_guidance",
+          "refute_claim",
+          "request_unlisted_tool",
+          "see_other_cell_output",
+          "set_claim_state",
+          "widen_scope"
+        ],
+        "responsibility": "Start from user-visible and operator-visible promises?documentation, API and schema contracts, component ownership, lifecycle rules, DFD boundary expectations, and test intent?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state what available evidence cannot establish.",
+        "tools": [
+          "coverage",
+          "find",
+          "list_codeql_databases",
+          "query_artifacts",
+          "query_build_security",
+          "query_call_paths",
+          "query_cfg_function",
+          "query_ci_configuration",
+          "query_code_graph",
+          "query_codeql_neighborhood",
+          "query_cpg_slice",
+          "query_dataset_inventory",
+          "query_debug_symbols",
+          "query_engineering_signals",
+          "query_guard_dominators",
+          "query_precomputed",
+          "query_sanitizer_readiness",
+          "query_syntax",
+          "query_threat_boundaries",
+          "read_excerpt",
+          "resolve_evidence",
+          "search",
+          "trace"
+        ]
+      },
+      "club_team_lead": {
+        "lens": "generative",
+        "output_schema": "club-lead-reconciliation",
+        "outputs": [
+          "proposed",
+          "requests_evidence"
+        ],
+        "path": "pipeline/prompt-fragments/roles/club_team_lead.md",
+        "prohibited": [
+          "accept_claim",
+          "assign_severity",
+          "change_configuration",
+          "execute_code",
+          "override_score",
+          "read_target_guidance",
+          "refute_claim",
+          "request_unlisted_tool",
+          "set_claim_state",
+          "widen_scope"
+        ],
+        "responsibility": "Choose an available component area from the neutral board with an explicit selection reason, frame discrete outside-in and inside-out readings, reconcile sealed observations and bounded inbox clarifications, preserve disagreement with embedded Blue without averaging, and emit neutral in-scope propositions, bounded follow-up questions naming exact missing deciding evidence and supplier, or an explicit no-claim outcome.",
+        "tools": [
+          "coverage",
+          "find",
+          "list_codeql_databases",
+          "query_artifacts",
+          "query_build_security",
+          "query_call_paths",
+          "query_cfg_function",
+          "query_ci_configuration",
+          "query_code_graph",
+          "query_codeql_neighborhood",
+          "query_cpg_slice",
+          "query_dataset_inventory",
+          "query_debug_symbols",
+          "query_engineering_signals",
+          "query_guard_dominators",
+          "query_precomputed",
+          "query_sanitizer_readiness",
+          "query_syntax",
+          "query_threat_boundaries",
+          "read_excerpt",
+          "resolve_evidence",
+          "search",
+          "trace"
+        ]
+      },
       "completeness_reviewer": {
         "lens": "generative",
         "output_schema": "completeness-result",
@@ -623,7 +811,8 @@
     "runtime_skills": {
       "binary-evidence": {
         "jobs": [
-          "job_inference_security_review"
+          "job_inference_security_review",
+          "job_independent_review_club"
         ],
         "path": "pipeline/skills/binary-evidence/SKILL.md"
       },
@@ -643,7 +832,8 @@
       "effective-control-verification": {
         "jobs": [
           "job_inference_security_review",
-          "job_owasp_control_assessment"
+          "job_owasp_control_assessment",
+          "job_independent_review_club"
         ],
         "path": "pipeline/skills/effective-control-verification/SKILL.md"
       },
@@ -661,6 +851,12 @@
           "job_inference_security_review"
         ],
         "path": "pipeline/skills/generative-investigation/SKILL.md"
+      },
+      "independent-club-workflow": {
+        "jobs": [
+          "job_independent_review_club"
+        ],
+        "path": "pipeline/skills/independent-club-workflow/SKILL.md"
       },
       "native-dependency-resolution": {
         "jobs": [
@@ -775,6 +971,23 @@
         },
         "native_repository_resolution": {
           "path": "pipeline/guidance/tasks/dependency-intelligence/native_repository_resolution.md"
+        }
+      },
+      "independent-review-club": {
+        "embedded_blue_challenge": {
+          "path": "pipeline/guidance/tasks/independent-review-club/embedded_blue_challenge.md"
+        },
+        "inside_out_reading": {
+          "path": "pipeline/guidance/tasks/independent-review-club/inside_out_reading.md"
+        },
+        "outside_in_reading": {
+          "path": "pipeline/guidance/tasks/independent-review-club/outside_in_reading.md"
+        },
+        "reconcile_readings": {
+          "path": "pipeline/guidance/tasks/independent-review-club/reconcile_readings.md"
+        },
+        "select_and_frame_area": {
+          "path": "pipeline/guidance/tasks/independent-review-club/select_and_frame_area.md"
         }
       },
       "inference-security-review": {
@@ -956,6 +1169,18 @@
       "build_security_assessor": [
         "job_post_build_security_assessment"
       ],
+      "club_blue_challenger": [
+        "job_inference_security_review"
+      ],
+      "club_inside_out_reviewer": [
+        "job_inference_security_review"
+      ],
+      "club_outside_in_reviewer": [
+        "job_inference_security_review"
+      ],
+      "club_team_lead": [
+        "job_inference_security_review"
+      ],
       "completeness_reviewer": [],
       "component_classifier": [],
       "control_assessor": [
@@ -1006,6 +1231,7 @@
     },
     "runtime_skills": {
       "binary-evidence": [
+        "job_independent_review_club",
         "job_inference_security_review"
       ],
       "build-image-repair": [
@@ -1016,6 +1242,7 @@
         "job_owasp_control_assessment"
       ],
       "effective-control-verification": [
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_owasp_control_assessment"
       ],
@@ -1027,6 +1254,9 @@
       ],
       "generative-investigation": [
         "job_inference_security_review"
+      ],
+      "independent-club-workflow": [
+        "job_independent_review_club"
       ],
       "native-dependency-resolution": [
         "job_dependency_intelligence"
@@ -1124,6 +1354,7 @@
       "artifact_security_observations",
       "artifact_security_results",
       "attack_chains",
+      "autonomous_followup_ledger",
       "binary_evidence",
       "binary_evidence_summary",
       "binary_functions",
@@ -1160,6 +1391,10 @@
       "clangd_summary",
       "clangd_symbols",
       "clangd_tool_io",
+      "club_accounting_and_metrics",
+      "club_board_and_coverage",
+      "club_coordination_store",
+      "club_operator_timeline",
       "code_graph_checkpoints",
       "code_graph_facts",
       "code_graph_scorecard",
@@ -1195,6 +1430,7 @@
       "document_issue_ledger",
       "document_navigation",
       "dossier_publications",
+      "embedded_blue_challenges",
       "feed_sync_work",
       "final_report_publications",
       "final_report_sarif",
@@ -1213,6 +1449,7 @@
       "history_tool_io",
       "image_build_streams",
       "image_pin_verification",
+      "independent_club_verification",
       "infer_observations",
       "iteration_records",
       "jvm_build_actions",
@@ -1279,6 +1516,7 @@
       "sca_reachability",
       "scorecard_responses",
       "scores_and_findings",
+      "sealed_observations",
       "source_files",
       "static_tool_evidence",
       "static_tool_io",
@@ -1311,6 +1549,7 @@
       "tree_sitter_scope_results",
       "tree_sitter_tool_io",
       "unity_inventory",
+      "verifier_handoffs",
       "workspace_records"
     ],
     "fields_and_functions": [
@@ -1376,6 +1615,7 @@
       "job_final_publication_gate",
       "job_final_report_publication",
       "job_image_pin_verification",
+      "job_independent_review_club",
       "job_inference_security_review",
       "job_language_build",
       "job_model_connectivity",
@@ -1439,6 +1679,7 @@
       "application/json",
       "application/octet-stream",
       "application/sarif+json;version=2.1.0",
+      "application/vnd.sqlite3",
       "application/x-ndjson",
       "application/xml+tm7",
       "application_risk_matrix/1",
@@ -1605,6 +1846,10 @@
       "appsec-review/clang-static-analysis-handoff/1",
       "appsec-review/clang-static-output/1",
       "appsec-review/clangd-compile-unit/1",
+      "appsec-review/club-blue-challenge/1",
+      "appsec-review/club-lead-reconciliation/1",
+      "appsec-review/club-lead-selection/1",
+      "appsec-review/club-reviewer-observation/1",
       "appsec-review/code-graph-checkpoint/1",
       "appsec-review/code-graph-index/1",
       "appsec-review/code-graph-scope/1",
@@ -1853,6 +2098,21 @@
       "appsec-review/implementation-binding/1",
       "appsec-review/implementation-release/1",
       "appsec-review/import-graph/1",
+      "appsec-review/independent-club-accounting/1",
+      "appsec-review/independent-club-board/1",
+      "appsec-review/independent-club-challenge/1",
+      "appsec-review/independent-club-followup-ledger/1",
+      "appsec-review/independent-club-metrics/1",
+      "appsec-review/independent-club-observation/1",
+      "appsec-review/independent-club-published-refs/1",
+      "appsec-review/independent-club-reconciliation/1",
+      "appsec-review/independent-club-run-state/1",
+      "appsec-review/independent-club-semantic-settings/1",
+      "appsec-review/independent-club-timeline/1",
+      "appsec-review/independent-club-verification/1",
+      "appsec-review/independent-club-verifier-handoff/1",
+      "appsec-review/independent-review-club-handoff/1",
+      "appsec-review/independent-review-club/1",
       "appsec-review/index-manifest/1",
       "appsec-review/index-shard/1",
       "appsec-review/inference-review-accepted-scope/1",
@@ -2498,6 +2758,10 @@
       "clangd-compile-unit/1",
       "clangd-yaml-normalizer/4",
       "clangd-yaml-parser/1",
+      "club-blue-challenge/1",
+      "club-lead-reconciliation/1",
+      "club-lead-selection/1",
+      "club-reviewer-observation/1",
       "code-graph-checkpoint/1",
       "code-graph-index/1",
       "code-graph-scope/1",
@@ -2799,6 +3063,22 @@
       "implementation-binding/1",
       "implementation-release/1",
       "import-graph/1",
+      "independent-club-accounting/1",
+      "independent-club-board/1",
+      "independent-club-challenge/1",
+      "independent-club-followup-ledger/1",
+      "independent-club-metrics/1",
+      "independent-club-observation/1",
+      "independent-club-published-refs/1",
+      "independent-club-reconciliation/1",
+      "independent-club-run-state/1",
+      "independent-club-semantic-settings/1",
+      "independent-club-timeline/1",
+      "independent-club-verification/1",
+      "independent-club-verifier-bridge/1",
+      "independent-club-verifier-handoff/1",
+      "independent-review-club-handoff/1",
+      "independent-review-club/1",
       "index-manifest/1",
       "index-shard/1",
       "infer-cpp-adapter/4",
@@ -3412,6 +3692,7 @@
       "binary_hardening.blint_index",
       "binary_hardening.blint_normalize",
       "binary_hardening.blint_scan",
+      "board.assemble_board",
       "build.units",
       "build_discovery.catalog_build_targets",
       "build_discovery.discover_build_systems",
@@ -3481,6 +3762,7 @@
       "ci_observation_publication.jenkins_structural_index",
       "ci_observation_publication.other_discovery_index",
       "ci_observation_publication.teamcity_structural_index",
+      "club.run_teams",
       "collation.collate_facets",
       "collation.model_pass",
       "collection.coverage_gaps",
@@ -3661,6 +3943,7 @@
       "publication.publish_handoff",
       "publication.publish_index",
       "publication.publish_indexes",
+      "publication.publish_ledger_and_timeline",
       "publication.publish_packages",
       "publication.publish_sbom",
       "publication.publish_tag_cloud",
@@ -5234,6 +5517,7 @@
       "artifact_security_observations": "scanner_observations",
       "artifact_security_results": "scanner_observations",
       "attack_chains": "review_products",
+      "autonomous_followup_ledger": "review_products",
       "binary_evidence": "artifacts_and_binary",
       "binary_evidence_summary": "artifacts_and_binary",
       "binary_functions": "artifacts_and_binary",
@@ -5270,6 +5554,10 @@
       "clangd_summary": "symbols_and_calls",
       "clangd_symbols": "symbols_and_calls",
       "clangd_tool_io": "symbols_and_calls",
+      "club_accounting_and_metrics": "metrics",
+      "club_board_and_coverage": "review_products",
+      "club_coordination_store": "review_products",
+      "club_operator_timeline": "metrics",
       "code_graph_checkpoints": "dataflow",
       "code_graph_facts": "dataflow",
       "code_graph_scorecard": "dataflow",
@@ -5305,6 +5593,7 @@
       "document_issue_ledger": "review_products",
       "document_navigation": "documents_and_retrieval",
       "dossier_publications": "review_products",
+      "embedded_blue_challenges": "review_products",
       "feed_sync_work": "dependencies_and_advisories",
       "final_report_publications": "review_products",
       "final_report_sarif": "review_products",
@@ -5323,6 +5612,7 @@
       "history_tool_io": "history",
       "image_build_streams": "build_and_deployment",
       "image_pin_verification": "build_and_deployment",
+      "independent_club_verification": "review_products",
       "infer_observations": "scanner_observations",
       "iteration_records": "build_and_deployment",
       "jvm_build_actions": "build_and_deployment",
@@ -5389,6 +5679,7 @@
       "sca_reachability": "dependencies_and_advisories",
       "scorecard_responses": "dependencies_and_advisories",
       "scores_and_findings": "review_products",
+      "sealed_observations": "review_products",
       "source_files": "source_snapshot",
       "static_tool_evidence": "scanner_observations",
       "static_tool_io": "scanner_observations",
@@ -5421,6 +5712,7 @@
       "tree_sitter_scope_results": "syntax",
       "tree_sitter_tool_io": "syntax",
       "unity_inventory": "dependencies_and_advisories",
+      "verifier_handoffs": "review_products",
       "workspace_records": "build_and_deployment"
     },
     "schema": "appsec-review/intelligence-buckets/1",
@@ -5491,6 +5783,7 @@
     "job_final_publication_gate",
     "job_final_report_publication",
     "job_image_pin_verification",
+    "job_independent_review_club",
     "job_inference_security_review",
     "job_language_build",
     "job_model_connectivity",
@@ -21621,6 +21914,1698 @@
       },
       "workers": 1
     },
+    "job_independent_review_club": {
+      "contract": {
+        "always_execute": false,
+        "dispatch": "review_graph",
+        "inputs": [
+          {
+            "authority": "producer_evidence",
+            "availability": "required",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "reject",
+            "output_kind": "handoff",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "accepted_input_summary",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/review-data-indexing-inputs/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cross_domain_links",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "precomputed_products",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "derived_checkpoints",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/derived-shard/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "fts_image_validation",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/sqlite-fts-validation/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "dataset_audit_report",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/dataset-inventory/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "coverage_matrices",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/coverage-matrices/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "dataset_inventory",
+            "producer": "job_review_data_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "required",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "reject",
+            "output_kind": "handoff",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "target_artifact_inputs",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/target-artifact-intake/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "source_files",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "declaration_symbols",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "components",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "target_documents",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "build_units",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "catalog_documents",
+            "producer": "job_target_catalog",
+            "schema": "appsec-review/target-catalog/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "required",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "reject",
+            "output_kind": "handoff",
+            "producer": "job_target_analysis_plan",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "planning_feedback_cache",
+            "producer": "job_target_analysis_plan",
+            "schema": "appsec-review/target-analysis-proposal/3"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "analysis_plan",
+            "producer": "job_target_analysis_plan",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "analysis_plan_documents",
+            "producer": "job_target_analysis_plan",
+            "schema": "appsec-review/target-analysis-plan/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_ast",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/tree-sitter-normalizer/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_coverage",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/tree-sitter-ast/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_node_shards",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/tree-sitter-normalizer/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_cfg",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/tree-sitter-cfg/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_scope_results",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/tree-sitter-ast/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_acceptance",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/tree-sitter-ast/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_source_backing",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/generated-source-backing/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tree_sitter_tool_io",
+            "producer": "job_tree_sitter_ast",
+            "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_cpg_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpg_graph_coverage",
+            "producer": "job_cpg_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpg_scope_coverage",
+            "producer": "job_cpg_analysis",
+            "schema": "appsec-review/cpp-index-coverage/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpg_summary",
+            "producer": "job_cpg_analysis",
+            "schema": "appsec-review/cpg-analysis/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpg_binary",
+            "producer": "job_cpg_analysis",
+            "schema": "application/octet-stream"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_svf_alias_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "svf_alias_sets",
+            "producer": "job_svf_alias_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "svf_alias_scope_coverage",
+            "producer": "job_svf_alias_analysis",
+            "schema": "appsec-review/cpp-index-coverage/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "svf_alias_summary",
+            "producer": "job_svf_alias_analysis",
+            "schema": "appsec-review/svf-alias-analysis-handoff/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "svf_alias_raw",
+            "producer": "job_svf_alias_analysis",
+            "schema": "application/json"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_cpp_symbol_index",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clangd_symbols",
+            "producer": "job_cpp_symbol_index",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clangd_coverage",
+            "producer": "job_cpp_symbol_index",
+            "schema": "appsec-review/cpp-index-coverage/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clangd_summary",
+            "producer": "job_cpp_symbol_index",
+            "schema": "appsec-review/cpp-symbol-index/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clangd_tool_io",
+            "producer": "job_cpp_symbol_index",
+            "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "normalized_symbols",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "symbol_coverage",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/debug-symbol-coverage/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "target_decision",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/debug-symbol-decision/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "raw_artifact_refs",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/debug-symbol-inputs/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "reader_executions",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "debug_symbol_summary",
+            "producer": "job_debug_symbol_indexing",
+            "schema": "appsec-review/debug-symbol-indexing/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpp_build_graph",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "clang_ast",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "llvm_ir",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "binary_symbols",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpp_blocked_branches",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpp_plan_and_summary",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "appsec-review/cpp-compiled-analysis/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "cpp_case_material",
+            "producer": "job_cpp_compiled_analysis",
+            "schema": "application/octet-stream"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "code_graph_facts",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/graph-fact/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "code_graph_stages",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/code-graph-stage/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "code_graph_checkpoints",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/code-graph-checkpoint/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "code_graph_summary",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/code-graph-index/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "code_graph_scorecard",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/graph-quality-scorecard/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "alternate_cpg_index",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/alternate-cpg/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "alternate_cpg",
+            "producer": "job_code_graph_index",
+            "schema": "appsec-review/alternate-cpg/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_project_build",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "topology_refinement_inputs",
+            "producer": "job_project_build",
+            "schema": "appsec-review/build-topology-refinement/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "project_build_dispatch",
+            "producer": "job_project_build",
+            "schema": "appsec-review/project-build-dispatch/3"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "probe_workspaces",
+            "producer": "job_project_build",
+            "schema": "application/octet-stream"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "image_build_streams",
+            "producer": "job_project_build",
+            "schema": "text/plain"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_language_build",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "topology_refinement_inputs",
+            "producer": "job_language_build",
+            "schema": "appsec-review/build-topology-refinement/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "build_actions",
+            "producer": "job_language_build",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "jvm_build_actions",
+            "producer": "job_language_build",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "language_build_receipts",
+            "producer": "job_language_build",
+            "schema": "appsec-review/language-build-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "build_workspaces",
+            "producer": "job_language_build",
+            "schema": "application/octet-stream"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_artifact_indexing",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "artifact_catalog",
+            "producer": "job_artifact_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "archive_members",
+            "producer": "job_artifact_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "artifact_relationships",
+            "producer": "job_artifact_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "artifact_index_summary",
+            "producer": "job_artifact_indexing",
+            "schema": "appsec-review/artifact-indexing/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_binary_evidence_indexing",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "binary_functions",
+            "producer": "job_binary_evidence_indexing",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "binary_pseudo_c",
+            "producer": "job_binary_evidence_indexing",
+            "schema": "appsec-review/binary-source-backing/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "binary_evidence_summary",
+            "producer": "job_binary_evidence_indexing",
+            "schema": "appsec-review/binary-evidence-index/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_post_build_security_assessment",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "build_security",
+            "producer": "job_post_build_security_assessment",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "build_security_documents",
+            "producer": "job_post_build_security_assessment",
+            "schema": "appsec-review/post-build-security-assessment/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_ci_configuration_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "ci_findings",
+            "producer": "job_ci_configuration_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "ci_documents",
+            "producer": "job_ci_configuration_analysis",
+            "schema": "appsec-review/ci-configuration-analysis-handoff/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "ci_tool_io",
+            "producer": "job_ci_configuration_analysis",
+            "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_security_tagging",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tag_assignments",
+            "producer": "job_security_tagging",
+            "schema": "appsec-review/tag-assignment/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "tagging_documents",
+            "producer": "job_security_tagging",
+            "schema": "appsec-review/security-tagging-handoff/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_dfd",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/generated-dfd/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_threat_model",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/generated-threat-model/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_model_evidence",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/generated-model-evidence/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_model_views",
+            "producer": "job_threat_model_generation",
+            "schema": "text/markdown"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_tm7",
+            "producer": "job_threat_model_generation",
+            "schema": "application/xml+tm7"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_otm",
+            "producer": "job_threat_model_generation",
+            "schema": "otm/0.2.0"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "generated_sarif",
+            "producer": "job_threat_model_generation",
+            "schema": "application/sarif+json;version=2.1.0"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_documents",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/threat-model-generation/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "threat_model_observations",
+            "producer": "job_threat_model_generation",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_test_coverage",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "test_coverage",
+            "producer": "job_test_coverage",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "test_coverage_handoff",
+            "producer": "job_test_coverage",
+            "schema": "appsec-review/test-coverage-handoff/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_profile_data",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "profile_data",
+            "producer": "job_profile_data",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "profile_data_handoff",
+            "producer": "job_profile_data",
+            "schema": "appsec-review/profile-data-handoff/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_source_history_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "history_signals",
+            "producer": "job_source_history_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "history_documents",
+            "producer": "job_source_history_analysis",
+            "schema": "appsec-review/source-history-analysis/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "raw_git_history",
+            "producer": "job_source_history_analysis",
+            "schema": "application/octet-stream"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "history_tool_io",
+            "producer": "job_source_history_analysis",
+            "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_change_context_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "change_context",
+            "producer": "job_change_context_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "change_context_documents",
+            "producer": "job_change_context_analysis",
+            "schema": "appsec-review/change-context-analysis/1"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "operator_exports",
+            "producer": "job_change_context_analysis",
+            "schema": "application/json"
+          },
+          {
+            "authority": "routing_context",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "change_context_tool_io",
+            "producer": "job_change_context_analysis",
+            "schema": "appsec-review/container-execution/1"
+          },
+          {
+            "authority": "provisional",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_document_issue_analysis",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "provisional",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "document_navigation",
+            "producer": "job_document_issue_analysis",
+            "schema": "appsec-review/retrieval-index/2"
+          },
+          {
+            "authority": "provisional",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "document_issue_ledger",
+            "producer": "job_document_issue_analysis",
+            "schema": "appsec-review/document-issue-ledger/1"
+          },
+          {
+            "authority": "provisional",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "document_drift_issues",
+            "producer": "job_document_issue_analysis",
+            "schema": "appsec-review/document-drift-issue/1"
+          }
+        ],
+        "propagate_handoff": true,
+        "schedule_after": [],
+        "schema": "appsec-review/job-contract/1",
+        "sha256": "1b3ad707f69c72031625bc642a842fe3fcd7b25fb3f28bf30393676eb8488a7c",
+        "target_access": "accepted_evidence"
+      },
+      "dagster": {
+        "declared_after": [
+          "job_document_issue_analysis"
+        ],
+        "dispatch": "review_graph",
+        "enabled_after": [
+          "job_document_issue_analysis"
+        ],
+        "enabled_review_graph_member": true,
+        "review_graph_member": true
+      },
+      "datasets": [
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/followup-ledger.json"
+          ],
+          "authority": "producer_evidence",
+          "description": "Bounded depth-1 cross-scope follow-up resolutions and missing-evidence producer-gap/1 links.",
+          "disposition": "artifact_only",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "autonomous_followup_ledger",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "records autonomous depth-1 follow-up coverage and explicit missing-evidence gaps for gate certification",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-followup-ledger/1",
+          "sensitivity": "internal",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/accounting.json",
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/metrics.json",
+            "data/jobs/job_independent_review_club/attempts/*/steps/publication/**"
+          ],
+          "authority": "operational",
+          "description": "Cohort accounting, per-role call and retrieval metrics, and published handoff summary records.",
+          "disposition": "artifact_only",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "club_accounting_and_metrics",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "operational cohort accounting and latency/token telemetry consumed by scorecards and overview reports",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-accounting/1",
+          "sensitivity": "internal",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/steps/board/**",
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/board.json"
+          ],
+          "authority": "producer_evidence",
+          "description": "SAST-blind component dissection board, source availability, and claimed/closed area coverage.",
+          "disposition": "artifact_only",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "club_board_and_coverage",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "run-owned neutral component board consumed by downstream verification, smoke scoring, and operator CLI",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-board/1",
+          "sensitivity": "internal",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/coordination/**",
+            "data/jobs/job_independent_review_club/attempts/*/steps/club/**",
+            "data/jobs/job_independent_review_club/attempts/*/cells/**"
+          ],
+          "authority": "operational",
+          "description": "Attempt-local SQLite coordination board, turn-boundary mailboxes, and worker cell attempt receipts.",
+          "disposition": "protected",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "club_coordination_store",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "attempt-local operational coordination state and cell receipts; never salvaged or consumed across jobs",
+          "required": false,
+          "route_gap": null,
+          "schema": "application/vnd.sqlite3",
+          "sensitivity": "sensitive",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "club",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/timeline.json"
+          ],
+          "authority": "operational",
+          "description": "Sanitized read-only operator timeline of assignments, capability checks, returns, and citations.",
+          "disposition": "protected",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "club_operator_timeline",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "operator-only execution timeline; stripped of source bodies, secrets, paths, and raw search queries",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-timeline/1",
+          "sensitivity": "sensitive",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/blue-challenges.json"
+          ],
+          "authority": "provisional",
+          "description": "Advisory Embedded Blue challenge records and preserved Team Lead response positions.",
+          "disposition": "protected",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "embedded_blue_challenges",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "advisory challenge output carries no veto or confirmation authority and remains protected audit state",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-challenge/1",
+          "sensitivity": "sensitive",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/sealed-observations.json",
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/reconciliations.json"
+          ],
+          "authority": "provisional",
+          "description": "Cryptographically sealed pre-exchange outside-in and inside-out reviewer observations and lead reconciliations.",
+          "disposition": "protected",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "sealed_observations",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "model reviewer readings and team reconciliations are provisional audit artifacts, never target evidence",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-observation/1",
+          "sensitivity": "sensitive",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_independent_review_club/attempts/*/artifacts/verifier-handoffs.json"
+          ],
+          "authority": "provisional",
+          "description": "Neutral predicate propositions with blindness markers for downstream independent_verifier adjudication.",
+          "disposition": "protected",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "verifier_handoffs",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "propositions are unverified hypotheses; downstream verifier sees only stripped verifier_view() fields",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-verifier-handoff/1",
+          "sensitivity": "sensitive",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        }
+      ],
+      "description": null,
+      "enabled": true,
+      "guidance_gap": "T-147",
+      "model_configuration": {
+        "budgets": {
+          "max_depth": 4,
+          "max_input_tokens": 200000000,
+          "max_model_turns": 20000,
+          "max_output_tokens": 40000000,
+          "max_result_bytes": 65536,
+          "max_retrieval_queries": 80000,
+          "page_size": 25
+        },
+        "models": {
+          "default": {
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "max_queries": 40,
+            "max_turns": 6,
+            "model": "claude-haiku-5-5",
+            "provider": "claude-cli",
+            "reasoning": "high",
+            "thinking_min_output_tokens": 4096,
+            "timeout_seconds": 900
+          }
+        },
+        "teams": 2
+      },
+      "name": "independent_review_club",
+      "page": "docs/operations/job_independent_review_club.md",
+      "schedule": null,
+      "settings": {
+        "budgets": {
+          "max_depth": 4,
+          "max_input_tokens": 200000000,
+          "max_model_turns": 20000,
+          "max_output_tokens": 40000000,
+          "max_result_bytes": 65536,
+          "max_retrieval_queries": 80000,
+          "page_size": 25
+        },
+        "concurrency": {
+          "max_concurrent_inflight_calls": 4
+        },
+        "coordination": {
+          "max_areas_per_run": 64,
+          "max_autonomous_followups_per_team": 1,
+          "max_cross_team_questions_per_team": 2,
+          "max_followup_depth": 1,
+          "max_peer_exchanges_per_area": 1
+        },
+        "deadlines": {
+          "club_deadline_seconds": 1800,
+          "worker_assignment_timeout_seconds": 900
+        },
+        "enabled": true,
+        "models": {
+          "default": {
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "max_queries": 40,
+            "max_turns": 6,
+            "model": "claude-haiku-5-5",
+            "provider": "claude-cli",
+            "reasoning": "high",
+            "thinking_min_output_tokens": 4096,
+            "timeout_seconds": 900
+          }
+        },
+        "sast_blind": true,
+        "team_composition": {
+          "blue_per_team": 1,
+          "leads_per_team": 1,
+          "managers_per_club": 1,
+          "reviewers_per_team": 2
+        },
+        "teams": 2
+      },
+      "specialized_workers": {},
+      "steps": {
+        "board": {
+          "settings": {},
+          "tasks": {
+            "assemble_board": {
+              "dependencies": [],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.assemble_board",
+              "id": "board.assemble_board",
+              "internal_tools": [],
+              "line": 146,
+              "pool": "application",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            }
+          },
+          "workers": 1
+        },
+        "club": {
+          "settings": {},
+          "tasks": {
+            "run_teams": {
+              "dependencies": [
+                "board.assemble_board"
+              ],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.run_teams",
+              "id": "club.run_teams",
+              "internal_tools": [],
+              "line": 173,
+              "pool": "inference_teams",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            }
+          },
+          "workers": 1
+        },
+        "publication": {
+          "settings": {},
+          "tasks": {
+            "publish_handoff": {
+              "dependencies": [
+                "publication.publish_ledger_and_timeline"
+              ],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.publish_handoff",
+              "id": "publication.publish_handoff",
+              "internal_tools": [],
+              "line": 253,
+              "pool": "lifecycle",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            },
+            "publish_ledger_and_timeline": {
+              "dependencies": [
+                "club.run_teams"
+              ],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_independent_review_club.job.build_job.<locals>.publish_ledger_and_timeline",
+              "id": "publication.publish_ledger_and_timeline",
+              "internal_tools": [],
+              "line": 237,
+              "pool": "lifecycle",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_independent_review_club/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            }
+          },
+          "workers": 1
+        }
+      },
+      "strict_gaps": true,
+      "tests": {
+        "acceptance": [],
+        "integration": [],
+        "live": [],
+        "unit": [
+          "tests/test_job_selection.py",
+          "tests/orchestration/test_topology.py"
+        ]
+      },
+      "workers": 1
+    },
     "job_inference_security_review": {
       "contract": {
         "always_execute": false,
@@ -23205,6 +25190,56 @@
             "output_kind": "cbmc_summary",
             "producer": "job_cbmc_analysis",
             "schema": "appsec-review/cbmc-summary/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "handoff",
+            "producer": "job_independent_review_club",
+            "schema": "appsec-review/job-handoff/2"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "club_board_and_coverage",
+            "producer": "job_independent_review_club",
+            "schema": "appsec-review/independent-club-board/1"
+          },
+          {
+            "authority": "producer_evidence",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "autonomous_followup_ledger",
+            "producer": "job_independent_review_club",
+            "schema": "appsec-review/independent-club-followup-ledger/1"
+          },
+          {
+            "authority": "provisional",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "verifier_handoffs",
+            "producer": "job_independent_review_club",
+            "schema": "appsec-review/independent-club-verifier-handoff/1"
+          },
+          {
+            "authority": "operational",
+            "availability": "optional",
+            "channel": "handoff",
+            "coverage": "allow_partial",
+            "missing": "gap",
+            "output_kind": "club_accounting_and_metrics",
+            "producer": "job_independent_review_club",
+            "schema": "appsec-review/independent-club-accounting/1"
           }
         ],
         "propagate_handoff": true,
@@ -23212,16 +25247,16 @@
           "job_document_issue_analysis"
         ],
         "schema": "appsec-review/job-contract/1",
-        "sha256": "baaa5c65bb2d2d658dbd2bccff874844d754fc2cc437271cf9d3dad2680c44dd",
+        "sha256": "c02c3493b9ca37a76853fccd113da005c8399f9be206b3d3603ba00beadba97f",
         "target_access": "accepted_evidence"
       },
       "dagster": {
         "declared_after": [
-          "job_document_issue_analysis"
+          "job_independent_review_club"
         ],
         "dispatch": "review_graph",
         "enabled_after": [
-          "job_document_issue_analysis"
+          "job_independent_review_club"
         ],
         "enabled_review_graph_member": true,
         "review_graph_member": true
@@ -23353,6 +25388,31 @@
           "route_gap": null,
           "schema": "appsec-review/ledger-event/1",
           "sensitivity": "internal",
+          "shard_prefixes": [],
+          "shard_suffixes": [],
+          "step": "publication",
+          "store": "retrieval"
+        },
+        {
+          "artifacts": [
+            "data/jobs/job_inference_security_review/attempts/*/artifacts/independent-club-verification/**"
+          ],
+          "authority": "operational",
+          "description": "Blind independent_verifier and deterministic R5 adjudication records for SAST-blind Independent Review Club propositions.",
+          "disposition": "protected",
+          "family": "inference_review",
+          "indexes": [],
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "output_kind": "independent_club_verification",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "reason": "protected blind-verifier receipts and cohort adjudication outcomes; never worker inputs",
+          "required": false,
+          "route_gap": null,
+          "schema": "appsec-review/independent-club-verification/1",
+          "sensitivity": "sensitive",
           "shard_prefixes": [],
           "shard_suffixes": [],
           "step": "publication",
@@ -48044,10 +50104,10 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "04ce769fd0433f26e21ff3d0d5a36fb6fb3e68ae7bd65dfc5451b70582804327",
+    "appsec-review.toml": "ce9339014b52b3d386f3ceefb192059a4e6f4b209f298143f73fd53d716ffe62",
     "containers/catalog.toml": "373b8590149c15285b75d6f01368e2a99f0f6cc909689db30cfe6a96608abe4f",
-    "docs/intelligence-buckets.json": "c6f6c54511087ac9b4bc827cfbe1f9e2763ade033d11dbb93849e30e24a5ed5e",
-    "pipeline/guidance/registry.json": "d3e38294fbb8fc717ba7092c22f474a2b5d509e2aa0472827241a7dc6db79817",
+    "docs/intelligence-buckets.json": "688e5172ab3734a07946fe099464f98fb5805d7ad2309e3b3909f10e4b597a5b",
+    "pipeline/guidance/registry.json": "054aae1269514fe5b292a2b4b83d011798f960b5cf08b41a5b0154c58c72932e",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
     "src/appsec_review/acceptance/__init__.py": "df4d9f44a3263bd86f55dac08f2e25ad71b074411d78adc2e8dcf377178688ce",
@@ -48108,8 +50168,9 @@
     "src/appsec_review/config/host_pins.py": "d7f4a411be50fe0d4c197a0bed15f4a2474dc06fa682999aaf3f10fccbe061ee",
     "src/appsec_review/config/image_builder_service.py": "a2cbaa1f748c630ba1816afc31a29de62494f4036cab087f0a2c4c9aa6148d3a",
     "src/appsec_review/config/image_pin_verification.py": "ebc74bd6cef04001bef7237939e73f72f585fe34f1328f4caadae845616a240a",
+    "src/appsec_review/config/independent_club.py": "6da61696021f52207317dc16bd9adb0f7a4ff165b9bc913b3f3910facb7abde9",
     "src/appsec_review/config/inference_review.py": "ec42ba3fd6cdf0f1f20c9ee6db07d5c7cbd43c2f9a0c74aa118da1ef9837a72a",
-    "src/appsec_review/config/loader.py": "410d7157d46e5fe9300800bf71b71bade022470549a782b7c017d40302bed65a",
+    "src/appsec_review/config/loader.py": "59b7dfd83ddad49ed7644d0dcd831416c4afa53dd1e13ee94d22b71cd6e3527f",
     "src/appsec_review/config/native_dagster.py": "b1be8153fa77a1a565ceff7449adc5a2e01adc031ce356abaf50c0d26bbc3bb7",
     "src/appsec_review/config/native_engine.py": "b21229a3ffafb5e87e4f339b7b0e6dc3489ee6611bc06c348e310da09d189fab",
     "src/appsec_review/config/operational.py": "4e91d618d5bfafdac4867936e0a25ef4283e62bf12456394b1b8a85a57335dcc",
@@ -48185,15 +50246,15 @@
     "src/appsec_review/guidance/coverage.py": "7f1a00a615a78a0d17e93efe9a0b3273cbe4e74a47b7208397ee0949a13f7b92",
     "src/appsec_review/guidance/fragments.py": "bececbb73099c868e6fb0abc36cbcaffff32fa67b0437c007a4de30de79977a6",
     "src/appsec_review/guidance/routing.py": "13c150666701f082440e7b647d22e8a985132832bb4a18085ed3cdb88074c8a5",
-    "src/appsec_review/guidance/skills.py": "9d64c3f195d6e668e8bf621c0c00a607cce9f63d24329ee7caf282bd8da3a547",
-    "src/appsec_review/guidance/workers.py": "c4df39f7edd59aed758298ac8de041f0992ff6a26b8e57e69ddfb9897106973e",
+    "src/appsec_review/guidance/skills.py": "f83801233ec8ea245a238277fb39d7b0e987278e62b750284718e1bf96a59bea",
+    "src/appsec_review/guidance/workers.py": "3970396720c6ac8f03ade18fe974766023c5b827bed98790f7c0137d07b2254a",
     "src/appsec_review/identifiable_data.py": "e2cc7522b5792a0aab79c9441eb7f8756a3c1983ed6848acf0d71df05517eb8d",
     "src/appsec_review/indexing/behavior.py": "611a73de47415cf99b02b6e22ff98ca71aba0479990b5fd839e7dd6ca0a52dd6",
     "src/appsec_review/indexing/build_facts.py": "24f8656f8639ab07f8b697b41241d29c2ff0043238fde0eccbc70db0cba3c4b2",
     "src/appsec_review/indexing/derive.py": "c718dbf76160fb443f230efed03a5174011f3ea86e82d3ceaa6b77f1f94a5050",
     "src/appsec_review/indexing/document_interfaces.py": "401d68cdc04c4b8884c75dbc7f0d5ad1c90ddf0f8f8a95e6329dc63f98cd1d15",
     "src/appsec_review/indexing/fts_worker.py": "a818fe49bac184fce472bda729f43029a3301bb2e00f0d7e63afcb2f32068ce1",
-    "src/appsec_review/indexing/input_matrix.py": "c6af2b0755cc3a071a4625301768fd53b1ef6b636812c72eda95d0711919c475",
+    "src/appsec_review/indexing/input_matrix.py": "bc89188f5efecace9e9263a256542475e348b302f3aa53f888b2c2f2fdf4705b",
     "src/appsec_review/indexing/inventory.py": "69b0b84f8c8c619f7c0a27115a81c05d492eb45e64bb24bd0f518e108b95ab70",
     "src/appsec_review/indexing/links.py": "2db02db580df32f0ba2fc6589ce744e3d6d0b828506446bd6c6c4da73d51ab9b",
     "src/appsec_review/indexing/matrix.py": "f5230dc7cef5a6c264cabf7598abd2a5926e0d2326f632bbac9e0a95ea9dad8c",
@@ -48350,7 +50411,7 @@
     "src/appsec_review/jobs/job_evidence_collection/evidence.py": "873b677d4912209d196d2a2640851dd64700b731f1ad7a837e17fd3d51f91e8b",
     "src/appsec_review/jobs/job_evidence_collection/job.py": "a53c83911cb2a7c3c0cba16e0a8cdf7814556c1a42f6e56432876363a13b7bb2",
     "src/appsec_review/jobs/job_final_publication_gate/__init__.py": "3035b075ea271a307e980ae31411c127bbcf0db6fbe90ef570bb3ea347695f28",
-    "src/appsec_review/jobs/job_final_publication_gate/attachments.py": "67aa4fd04f0182862ea22ea6e54da36f22ed054e719b0bd290994f01e7a97de6",
+    "src/appsec_review/jobs/job_final_publication_gate/attachments.py": "755e7ea0f536c3712cab44e3eb16fdc4947c32b9fe1a8186d84000f459d681e2",
     "src/appsec_review/jobs/job_final_publication_gate/classify.py": "211b8c4232e5cff86567daec72e944710f803ea6e7e9fd0c44f6cd617dd6440a",
     "src/appsec_review/jobs/job_final_publication_gate/datasets.py": "e583359efd85414ceb7a44ae7bee9ef13fa3000a59dfdb838e5fda8099549cdf",
     "src/appsec_review/jobs/job_final_publication_gate/job.py": "1179814cd235e78557cfb27e4665a3f72bc1f514aca2ca2405f18614bb8edfb5",
@@ -48369,15 +50430,24 @@
     "src/appsec_review/jobs/job_image_pin_verification/datasets.py": "961604188bfbf94bf7993fa596dd6e8fcb52af76fb39fd78943d449f4d989fe8",
     "src/appsec_review/jobs/job_image_pin_verification/job.py": "7bada106c03b295540823736c94eed87fd6c1e2bce749defec0e8acb6e458ff4",
     "src/appsec_review/jobs/job_image_pin_verification/pins.py": "02abeca2610566826a12774ace67b0711da5977aea75c1d27cd20a4509c3e35f",
+    "src/appsec_review/jobs/job_independent_review_club/__init__.py": "d1cee80753cc57ad30adf3111d1d613b9a61468099c8ef662371fbae7f3674d6",
+    "src/appsec_review/jobs/job_independent_review_club/coordination.py": "ec2d240cd99e6aba6efc8b983b41fdcbc03cad0d03a538e5e497c4dad513a729",
+    "src/appsec_review/jobs/job_independent_review_club/datasets.py": "2d95616134378fc20c614f5024e33e64bf7329e01fccb31cd0b263dd2628fd74",
+    "src/appsec_review/jobs/job_independent_review_club/dissection_scope.py": "cea9a7458be09e76e4f4544b86b108656253ed2273bf11283e1ffd1f40e984f9",
+    "src/appsec_review/jobs/job_independent_review_club/job.py": "d93c974dd58b6421dd2585980337d4cfae31edb013686cd62fab9bdb0ec0418c",
+    "src/appsec_review/jobs/job_independent_review_club/manager.py": "f5842cff3dd7e97ed404182bc0b6d4f7ad6033cf2986129e261a2525421efa29",
+    "src/appsec_review/jobs/job_independent_review_club/publication.py": "ce9e5c5c4003d38003ef6523b59da42e14077d4ba6fcabe0c5df9ea3242163b9",
+    "src/appsec_review/jobs/job_independent_review_club/timeline.py": "382a319679e88113877eb6aadb35e406db5310551a3e05522300812924fdfecd",
     "src/appsec_review/jobs/job_inference_security_review/__init__.py": "056c3c7d7e437b22762e7fe9b79d47560bf191833d6833acd2d2c6c8bd70da5a",
     "src/appsec_review/jobs/job_inference_security_review/audit.py": "c2d62d41ffc3c261c1121a6a003177d81171d7bde57bdd149e75a109070498e5",
     "src/appsec_review/jobs/job_inference_security_review/bounded_comparison.py": "8436ab1678f2d24d0144d6ee748e2b78f29346595c17e0e3c0798207137c2a8c",
     "src/appsec_review/jobs/job_inference_security_review/bounded_publication.py": "d4baa4bbf49a9e2ae80159613cb4a9904119c89dfd9fef8702627301cff52924",
     "src/appsec_review/jobs/job_inference_security_review/chains.py": "f112e3a1c671618662bfbecd67bab79468e5044b565c9bf3ac84b80bcadcbde5",
-    "src/appsec_review/jobs/job_inference_security_review/datasets.py": "4eef6f70bb3707545d18f85ddce779230f475eac4d1783b804b9c16ea1f4a059",
+    "src/appsec_review/jobs/job_inference_security_review/datasets.py": "520e67d1499544ff3db47e81729bf1d6397bdbc8155631f0a213ff22bd483130",
     "src/appsec_review/jobs/job_inference_security_review/evidence_fulfillment.py": "c4e4b3639e63c6ecf27fc68a48b5854f5bdd463305eb8204c90e1d46114f748b",
     "src/appsec_review/jobs/job_inference_security_review/finding_paths.py": "27f549dde6985329f0357a74d898488162188a2cc2fcd54c09a3a69818cfa1aa",
-    "src/appsec_review/jobs/job_inference_security_review/job.py": "48e2b2620897d4487a258e6932ca09aeaec366daefda8e66b59d27e2ab7f072b",
+    "src/appsec_review/jobs/job_inference_security_review/independent_club_bridge.py": "9e8da4afb2d844aa28c306be8d989896baef733965ecbeb722f4433aebddbc8f",
+    "src/appsec_review/jobs/job_inference_security_review/job.py": "57e01a3f5fe82175103c3ea58be3ff004dec6488035940a9de93b9d9eaf09427",
     "src/appsec_review/jobs/job_inference_security_review/schemas.py": "a916008b133efb1b6c151ff991e0e742fc06189a2b281bd4e8705c33906cd34b",
     "src/appsec_review/jobs/job_inference_security_review/stages.py": "97998135ef7fdc615f185fc75008387b1537cf8f3e3f49fb3887e1377ebf037b",
     "src/appsec_review/jobs/job_inference_security_review/teams.py": "169f891cac3e89c40c9cd7ddf606d322b33c1329c7161db905156f4f95858df7",
@@ -48616,7 +50686,7 @@
     "src/appsec_review/observability/findings/__main__.py": "50fd328dfe5b5339a9958444940e9ce45b9764dbb7b130cc25f3a966ccb706a8",
     "src/appsec_review/observability/findings/actionability.py": "76aa904bba3e52b1c4820f787e53be5b9b2b53c1bcc2357417b1266943e6b772",
     "src/appsec_review/observability/findings/bounded_club.py": "cda234152420b9be5fa08922c2fa4f8ba0ddf7808bb6da3fa01c8c003cde6836",
-    "src/appsec_review/observability/findings/cli.py": "f13c0f93cf420d6f6b7c0497ee5c28342bcd7588e3e8c39f1ac55a067089caf1",
+    "src/appsec_review/observability/findings/cli.py": "487d2d6a4722302fefda9eff101a2a48c37a97636d9f995bc868b7245b266d87",
     "src/appsec_review/observability/findings/contracts.py": "56593c62f9185443eeb69076339cc8c29602051c47a080a866cebd4304fa5719",
     "src/appsec_review/observability/findings/corpus.py": "a1cd32c07e3b85ddd6e8b1ba977bf6cbd79e3d1526b690de65facb29b0efffbf",
     "src/appsec_review/observability/findings/coverage.py": "f890f7793205035e3b45ad8ef36737e1f7dc49d67b5ce10e9e644450e177baf0",
@@ -48631,6 +50701,7 @@
     "src/appsec_review/observability/findings/crash/records.py": "1284f34cbaeb0af084ca807f3d66420e7355d974a03b1a027a5cb932d5609ef2",
     "src/appsec_review/observability/findings/history.py": "4a4254a0b0d73c0e4d3536c1ec8971a0a3386c2bda4b5e109f9c2841edfe8aa3",
     "src/appsec_review/observability/findings/identity.py": "5737fcb764d235e0f4286ac39b2911350c7c7cdf487c918010787f840cf2f778",
+    "src/appsec_review/observability/findings/independent_club.py": "2bdc62ce631b8233016a24f0d187da531e4fe09b1f882d454eeb712e283ca2b6",
     "src/appsec_review/observability/findings/integrity.py": "45049af6c1bcad3bbc4c8b4567c63833cc5bf37aabb2897ab0fa8e4d3dca2cc8",
     "src/appsec_review/observability/findings/labels.py": "1e5c3e92acde52a2b540d65bc1e03097c736dbf316c5e8397ed44f4ab5153a25",
     "src/appsec_review/observability/findings/lead_adapter.py": "f9ad1571630696576701c6c27e454aa209eaac851e55acd269a5bbef46ae1e66",
@@ -48658,7 +50729,7 @@
     "src/appsec_review/observability/triage_reduction.py": "96c8e37271c23d1fd9d1a20eb62e334e3773054cc0da30b6a502060f952043e9",
     "src/appsec_review/orchestration/__init__.py": "a7666af60bf336a458f112e7b764732aa9909c46e5ade5a6dd935ed6606931c7",
     "src/appsec_review/orchestration/dagster/__init__.py": "19ef1d8b26cbd8d0432029dc031f8bd9fbe7e2cea3ea7493969634f2962d2d19",
-    "src/appsec_review/orchestration/dagster/adapter.py": "e770e678ed61d0b7234753df66b10baa73f0b817d9a5ce411ac6d5ad3304f662",
+    "src/appsec_review/orchestration/dagster/adapter.py": "44e0cb9584d9fabf18208a9e81393b80439d076764bc4ea91ba4c1c74f3faa1f",
     "src/appsec_review/orchestration/dagster/definitions.py": "d214c1c1a19cd2e907164d2a11e78a7f25dd165435e819458b9aeadbedf2ea0f",
     "src/appsec_review/orchestration/dagster/error_state.py": "b72103e9ae73ea4cf660dfbdd37eea7e1285ffe74647182a2723c6cb16b735b5",
     "src/appsec_review/orchestration/dagster/fail_fast.py": "65ccf006e95b10f0473db52c1ae3a7e38536593a25bb13699b45874db9bd1cf5",
@@ -48713,22 +50784,22 @@
     "src/appsec_review/reporting/live_report.py": "5e9a2ff36868aa4b50c7f084ae4736e32654926a8b19a43e76fe31e525695d76",
     "src/appsec_review/reporting/loader.py": "1f4666b67e93494e29b2fdd77615ba52c1a0a88c4720dc2914e2392cc2ff5340",
     "src/appsec_review/reporting/model.py": "88a8329e5372d8f519cfca2b7d82147f958a0121eae46b578f03831926daea35",
-    "src/appsec_review/reporting/model_comparison_report.py": "956e7236dda6850bb1d7b63a13219c5254320ea15be1e3777dc0dec8f5505991",
+    "src/appsec_review/reporting/model_comparison_report.py": "391c781cab64f5ab88586d387032a13ab0f50e3e79b17e7decb9eea0ae675626",
     "src/appsec_review/reporting/run_over_run_report.py": "a1f5db42a8af2ea9a61e7cca6510c7a5edc1e136abd700f975f565b5cc1bd35b",
     "src/appsec_review/reporting/sarif.py": "a18bce8b77fd132926ba4c0b19dcb63d7c3b784124937af0750196516269dabf",
     "src/appsec_review/reporting/sarif_contracts.py": "11dc15c92dad1d1e1720ef76e020e4f1ec6a8bf9da8e8083c078525bc229f60b",
     "src/appsec_review/reporting/sarif_export.py": "9a7caea3722e7e5dfe5569d030868819740651d44fb762f0c7f8196506b0701d",
     "src/appsec_review/reporting/smoke_benchmark.py": "7f4d8873e7d64a2f75e119ca4046fef011a4bb4957ae4cceedd1259d68b8d941",
     "src/appsec_review/reporting/smoke_effectiveness.py": "e4f2d2a7c42a21cadf1317d358001be67b9205b396ffec64797df7c86ce586b6",
-    "src/appsec_review/reporting/smoke_score.py": "fd9b0e307a98c7bf6d640547786ab52beefb166b16b0db4b4515c472111eedd2",
-    "src/appsec_review/reporting/smoke_scorecard.py": "e75d7c8e7ffd2a6a9c028805f93b3a7ec9e40308a3637f89272f9e8cac8c7cf3",
+    "src/appsec_review/reporting/smoke_score.py": "dcd2416cd1023287dde05d84141b018796d88c7299b593dff32d7e920adeb65c",
+    "src/appsec_review/reporting/smoke_scorecard.py": "369489b2ad2d70ca3dda5da877e79a777f2fb305953916ba788cd74dea78cfab",
     "src/appsec_review/reporting/sources.py": "cdac038c51dcf174b9ac18cabc618e18afc8c10b8529c81eda3508af5e85caa9",
     "src/appsec_review/reporting/technical_evidence.py": "088d243ed1bb41b96644a9bdb134f1d29402824491c78f2d5b6254d6607d1539",
     "src/appsec_review/reporting/telemetry/__init__.py": "798d86c76a1996ff5d762ac5b6f1df1faa699a3be18ad53a209d6934595aacce",
     "src/appsec_review/reporting/telemetry/format.py": "6eebe80223d8bae1776389483c2141da54cedb0e212ed7c497874b6caa6d0c1d",
     "src/appsec_review/reporting/telemetry/inputs.py": "1ac9b2acc5ce88c91c5d2470c61629f4b4dd0750ca94ae80b63a145618582ca5",
     "src/appsec_review/reporting/telemetry/jobs.py": "4e4d88fd93c1672c92d69e2c5b7e7f3f8b2ad8de7759ddc2c115abc9fb0eb495",
-    "src/appsec_review/reporting/telemetry/overview.py": "e8ed7fe2a3f2ee0af4decf36e6e013c6f2a875dccd1260fa2f472adc70a04af7",
+    "src/appsec_review/reporting/telemetry/overview.py": "f9f0846d5852b901f310be50a0d465a3d56b54059ead69a2e139d167316d4114",
     "src/appsec_review/reporting/telemetry_finalize.py": "b537d1475fda92d49c17f56102fa41e32634b28ccf43308fd6e5f380d4588a36",
     "src/appsec_review/reporting/telemetry_render.py": "55078d95fb4b30ab6223a49c6bdeddc4cf62c5b754e47df52101bcceb5487852",
     "src/appsec_review/reporting/text.py": "d0bcabbeb1287a411699b3fbb4d7fefaa9af824a6b82668b230ce124a6197b0f",
@@ -48765,8 +50836,8 @@
     "src/appsec_review/review/bounded_club.py": "464a54bf8f03c60e80b44dd262db2b1bbe8a55d274d12d905508d27ede4b7532",
     "src/appsec_review/review/bounded_club_settings.py": "4f693f6759ba6a06beb956ea06444c8aeb26ec9564d39ff332f241029693dcf4",
     "src/appsec_review/review/budget.py": "05dbce1ab760c97270d8609cf2645703e08c96d199f1108e86c34942ce3c735a",
-    "src/appsec_review/review/capability.py": "113e31fa3261042b855c7b148e2a7dd36f75bc07b04e7e3f34c1467c73ce0139",
-    "src/appsec_review/review/cell_retrieval.py": "e415afc9c99e4c8a532b8e61b3720d176c3f6a63901440754b92dd5ca4619db2",
+    "src/appsec_review/review/capability.py": "98764fcf3fc8773f75774d6520c568753c5e9409016e148dcd66fdb876e170db",
+    "src/appsec_review/review/cell_retrieval.py": "e388a6f132dad21aee4e255240b578fe8aa57976ca8dca72d2ca051ce8788798",
     "src/appsec_review/review/cells.py": "6fc58371f4263557da64f461484c0173e67ea1ed273e686b8c201352896e676f",
     "src/appsec_review/review/chain_composition/__init__.py": "b1d242861739f6b870dc863f344d4bd83e1c8304bc8e236a6bfadad47b854a2e",
     "src/appsec_review/review/chain_composition/contracts.py": "96bb31326b489cb45b734aaace292965ffbe5ab4bd73111103c5397ca805007d",
@@ -48794,6 +50865,7 @@
     "src/appsec_review/review/hunter_activity.py": "6fd7c1f28114541b42daf1ce46ba7b85dc028ce8461d2100451690814fe0f37b",
     "src/appsec_review/review/identity.py": "add52aa90754f0b74ccc4f1ee0c64f0eda0d9dae91fd81abeea64f35086c8166",
     "src/appsec_review/review/independence.py": "7c89ff78f464b1fa88a3a3bb5fff33b125ae8d6c15d29795b09bc3489289b14e",
+    "src/appsec_review/review/independent_club.py": "71a1450d79795c7ca5a7e50ada4107a2a8d4f639d043d8f0ba475ab853d0d01f",
     "src/appsec_review/review/judge.py": "c8dba974766ba6f5b23cd9d645eb0144e7ebf0afe60b898ea17b5a73cd955a5e",
     "src/appsec_review/review/labels.py": "623a792bfac7d2fd004ad8142e837a50f177b69cde00da7d374dc91edf059527",
     "src/appsec_review/review/lead_families.py": "506494a479e8ecef696576bb263b05c69f162af3ca49000add0f5e541135528e",
@@ -48802,7 +50874,7 @@
     "src/appsec_review/review/lead_triage_settings.py": "3d9620cb2eda8c37e64bae9e360d88af7ffb5bb7361ccd0170f2a248a5a8d39a",
     "src/appsec_review/review/ledger.py": "26673a322959e200b8636bd66a5c8371178c9f0ee2c52b5e85d9ce7c98b9dab6",
     "src/appsec_review/review/memory_context.py": "a7a3a606c94512decf9ca8c2950089effb33e43b1d83dfe44661ad2197af79fd",
-    "src/appsec_review/review/models.py": "32fa290f05925a425ec22013132844fd293bbb82e03a03562b3a4e29dc1790e9",
+    "src/appsec_review/review/models.py": "f674545bd2cea13b258926b762d26c85280dd3ac8d54b7473bf2ed5644c6a2bb",
     "src/appsec_review/review/native_continuity.py": "3a0bc103e78bb4d4ab75cb7f8c1a960b0c93acac8baeab8c98c61b767443f0b5",
     "src/appsec_review/review/neighborhood.py": "1cdcc2c1b00a3b812ab335a2d8c31a6f019e4bb8f40586fb4c289c6ae1363134",
     "src/appsec_review/review/numeric_reasoning.py": "281ec6decfe49574d48ce12b7372f748047b0f6fc6697ca3450e4a020e5d3190",
@@ -48874,7 +50946,7 @@
     "src/appsec_review/runtime/job.py": "7601c79ce704a02315c7f0f7281b0bfda133432bbab8f8d78cb15159d5b8702a",
     "src/appsec_review/runtime/launch.py": "6ca9a067ceb6d2da9987ca03c7fdff8044ef40b1e31dc38a329df54af44c3f58",
     "src/appsec_review/runtime/plan.py": "c78999d58efb92fda76b294dc6806ef0f5b819a53e32340b0090236782638116",
-    "src/appsec_review/runtime/registry.py": "d07a568db5d9f63525c30ee333665724740442d01ac7952f9bbea8f293914b15",
+    "src/appsec_review/runtime/registry.py": "0f515db160b96086e4025f004280af73a6692b8c7a9e393ec6d7d26c3dc15216",
     "src/appsec_review/runtime/release.py": "cccf1a40856ab013eda36d22a31c2cf4f2743a24ec12d848669100f281a73c97",
     "src/appsec_review/runtime/release_cli.py": "4bff24882aaf404579f1ec3dff029059e2552be245ff017b0f61590ea7887150",
     "src/appsec_review/runtime/repair.py": "b0d41e8b07307523fe04a0babd50c6d91b51487ce269a2f95970e77fc75c1d3c",
@@ -48941,7 +51013,7 @@
     "src/appsec_review/threat_model/view.py": "977fe251e2fe3199d94ab7e8b92592d1495432099f43001c34c82abd8c0fc4da",
     "src/appsec_review/tool_inputs.py": "922bb60a37a3571ff36643ed23dd164b9cdc4752390924dc19c30897ba03b038",
     "tests/acceptance_review_stages.py": "b64a3f293df78b2eae8a257cf4653c03bcf8b144f589312f96e4e070c90c0b51",
-    "tests/job-test-map.json": "d9c4e5f65734322d9da5acf75f796070bbaf0f574c1d6088122300799ea0c9cc"
+    "tests/job-test-map.json": "f07d31966186802f77176a1d4766d54b4ea23608766eb0f34d2ca946cb4067a3"
   },
   "tool_policy": {
     "disable_grype": true,

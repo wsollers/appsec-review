@@ -934,7 +934,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
 
     root = table(document, "", {"jobs"})
     jobs = table(root["jobs"], "jobs", {
-        *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS, JOB_ID})
+        *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
+        JOB_ID, "job_independent_review_club"})
     keys: list[str] = []
     for job_id in sorted(jobs):
         field = f"jobs.{job_id}"
@@ -970,6 +971,65 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             model_field = PROFILE_COMPLETION_MODEL_JOBS[job_id]
             settings = table(job["settings"], f"{field}.settings", {model_field})
             keys += typed(settings[model_field], f"{field}.settings.{model_field}", PROFILE_REVIEW_MODEL_KEYS)
+            continue
+        if job_id == "job_independent_review_club":
+            settings = table(
+                job["settings"],
+                f"{field}.settings",
+                {"enabled", "teams", "deadlines", "concurrency", "coordination", "models", "roles", "budgets"},
+            )
+            for scalar_key, scalar_type in (("enabled", bool), ("teams", int)):
+                if scalar_key in settings:
+                    keys += typed({scalar_key: settings[scalar_key]}, f"{field}.settings", {scalar_key: scalar_type})
+            if "deadlines" in settings:
+                keys += typed(
+                    settings["deadlines"],
+                    f"{field}.settings.deadlines",
+                    {"club_deadline_seconds": int, "worker_assignment_timeout_seconds": int},
+                )
+            if "concurrency" in settings:
+                keys += typed(
+                    settings["concurrency"],
+                    f"{field}.settings.concurrency",
+                    {"max_concurrent_inflight_calls": int},
+                )
+            if "coordination" in settings:
+                keys += typed(
+                    settings["coordination"],
+                    f"{field}.settings.coordination",
+                    {
+                        "max_areas_per_run": int,
+                        "max_peer_exchanges_per_area": int,
+                        "max_cross_team_questions_per_team": int,
+                        "max_autonomous_followups_per_team": int,
+                        "max_followup_depth": int,
+                    },
+                )
+            if "models" in settings:
+                models = table(settings["models"], f"{field}.settings.models")
+                for name in sorted(models):
+                    if not _NAME.fullmatch(str(name)):
+                        raise ValueError(f"configuration profile model profile name is invalid: {name}")
+                    keys += typed(models[name], f"{field}.settings.models.{name}", PROFILE_REVIEW_MODEL_KEYS)
+            if "roles" in settings:
+                roles = table(settings["roles"], f"{field}.settings.roles")
+                for name in sorted(roles):
+                    role = table(roles[name], f"{field}.settings.roles.{name}", {"model_profile"})
+                    keys += typed(role, f"{field}.settings.roles.{name}", {"model_profile": str})
+            if "budgets" in settings:
+                keys += typed(
+                    settings["budgets"],
+                    f"{field}.settings.budgets",
+                    {
+                        "max_model_turns": int,
+                        "max_input_tokens": int,
+                        "max_output_tokens": int,
+                        "max_retrieval_queries": int,
+                        "page_size": int,
+                        "max_depth": int,
+                        "max_result_bytes": int,
+                    },
+                )
             continue
         settings = table(job["settings"], f"{field}.settings", {"models", "roles", "budgets", "lanes", "teams", "rounds"})
         for section, key in (("teams", "review_teams"), ("rounds", "max_active_claims")):
@@ -1043,6 +1103,23 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
             model_field = PROFILE_COMPLETION_MODEL_JOBS[job_id]
             base_table(("jobs", job_id, "settings", model_field)).update(settings[model_field])
             continue
+        if job_id == "job_independent_review_club":
+            club_root = base_table(("jobs", job_id, "settings"))
+            for scalar_key in ("enabled", "teams"):
+                if scalar_key in settings:
+                    club_root[scalar_key] = settings[scalar_key]
+            for section in ("deadlines", "concurrency", "coordination", "budgets"):
+                if section in settings:
+                    base_table(("jobs", job_id, "settings", section)).update(settings[section])
+            for name, values in settings.get("models", {}).items():
+                models = base_table(("jobs", job_id, "settings", "models"))
+                models.setdefault(name, {}).update(values)
+            for name, values in settings.get("roles", {}).items():
+                roles = club_root.setdefault("roles", {})
+                if not isinstance(roles, dict):
+                    raise ValueError(f"jobs.{job_id}.settings.roles must be a table")
+                roles.setdefault(name, {}).update(values)
+            continue
         review = ("jobs", job_id, "settings")
         for section in ("lanes", "teams", "rounds"):
             if section in settings:
@@ -1079,19 +1156,27 @@ def overlay_capacity_keys(document: object) -> tuple[str, ...]:
     root = table(document, "", {"jobs", "orchestration", "review_policy"})
     keys: list[str] = []
     if "jobs" in root:
-        jobs = table(root["jobs"], "jobs", {JOB_ID})
-        job = table(jobs[JOB_ID], f"jobs.{JOB_ID}", {"settings"})
-        settings = table(job["settings"], f"jobs.{JOB_ID}.settings", {"teams", "result_cache"})
-        if "teams" in settings:
-            teams = table(settings["teams"], f"jobs.{JOB_ID}.settings.teams", {"review_teams"})
-            if type(teams["review_teams"]) is not int:
-                raise ValueError("configuration overlay review_teams must be an integer")
-            keys.append(f"jobs.{JOB_ID}.settings.teams.review_teams")
-        if "result_cache" in settings:
-            # Values are validated with the rest of the job settings after the overlay is applied.
-            cache = table(settings["result_cache"], f"jobs.{JOB_ID}.settings.result_cache",
-                          {"enabled", "roles", "endpoint", "ttl_seconds", "connect_timeout_seconds"})
-            keys.extend(f"jobs.{JOB_ID}.settings.result_cache.{name}" for name in sorted(cache))
+        jobs = table(root["jobs"], "jobs", {JOB_ID, "job_independent_review_club"})
+        if JOB_ID in jobs:
+            job = table(jobs[JOB_ID], f"jobs.{JOB_ID}", {"settings"})
+            settings = table(job["settings"], f"jobs.{JOB_ID}.settings", {"teams", "result_cache"})
+            if "teams" in settings:
+                teams = table(settings["teams"], f"jobs.{JOB_ID}.settings.teams", {"review_teams"})
+                if type(teams["review_teams"]) is not int:
+                    raise ValueError("configuration overlay review_teams must be an integer")
+                keys.append(f"jobs.{JOB_ID}.settings.teams.review_teams")
+            if "result_cache" in settings:
+                cache = table(settings["result_cache"], f"jobs.{JOB_ID}.settings.result_cache",
+                              {"enabled", "roles", "endpoint", "ttl_seconds", "connect_timeout_seconds"})
+                keys.extend(f"jobs.{JOB_ID}.settings.result_cache.{name}" for name in sorted(cache))
+        if "job_independent_review_club" in jobs:
+            cjob = table(jobs["job_independent_review_club"], "jobs.job_independent_review_club", {"settings"})
+            csettings = table(cjob["settings"], "jobs.job_independent_review_club.settings", {"concurrency"})
+            conc = table(csettings["concurrency"], "jobs.job_independent_review_club.settings.concurrency",
+                         {"max_concurrent_inflight_calls"})
+            if type(conc["max_concurrent_inflight_calls"]) is not int:
+                raise ValueError("configuration overlay max_concurrent_inflight_calls must be an integer")
+            keys.append("jobs.job_independent_review_club.settings.concurrency.max_concurrent_inflight_calls")
     if "orchestration" in root:
         orchestration = table(root["orchestration"], "orchestration", {"dagster"})
         dagster = table(orchestration["dagster"], "orchestration.dagster", {"pools"})
@@ -1126,20 +1211,30 @@ def _apply_overlay(document: dict[str, Any], overlay: Mapping[str, Any]) -> None
     from .inference_review import JOB_ID
 
     if "jobs" in overlay:
-        settings_overlay = overlay["jobs"][JOB_ID]["settings"]
-        job = document.get("jobs", {}).get(JOB_ID)
-        settings = job.get("settings") if isinstance(job, dict) else None
-        if "teams" in settings_overlay:
-            teams = settings.get("teams") if isinstance(settings, dict) else None
-            if not isinstance(teams, dict):
-                raise ValueError(f"configuration overlay sets review_teams but jobs.{JOB_ID}.settings.teams "
-                                 "is not configured")
-            teams["review_teams"] = settings_overlay["teams"]["review_teams"]
-        if "result_cache" in settings_overlay:
-            if not isinstance(settings, dict) or not isinstance(settings.setdefault("result_cache", {}), dict):
-                raise ValueError(f"configuration overlay sets result_cache but jobs.{JOB_ID}.settings "
-                                 "is not configured")
-            settings["result_cache"].update(settings_overlay["result_cache"])
+        if JOB_ID in overlay["jobs"]:
+            settings_overlay = overlay["jobs"][JOB_ID]["settings"]
+            job = document.get("jobs", {}).get(JOB_ID)
+            settings = job.get("settings") if isinstance(job, dict) else None
+            if "teams" in settings_overlay:
+                teams = settings.get("teams") if isinstance(settings, dict) else None
+                if not isinstance(teams, dict):
+                    raise ValueError(f"configuration overlay sets review_teams but jobs.{JOB_ID}.settings.teams "
+                                     "is not configured")
+                teams["review_teams"] = settings_overlay["teams"]["review_teams"]
+            if "result_cache" in settings_overlay:
+                if not isinstance(settings, dict) or not isinstance(settings.setdefault("result_cache", {}), dict):
+                    raise ValueError(f"configuration overlay sets result_cache but jobs.{JOB_ID}.settings "
+                                     "is not configured")
+                settings["result_cache"].update(settings_overlay["result_cache"])
+        if "job_independent_review_club" in overlay["jobs"]:
+            c_overlay = overlay["jobs"]["job_independent_review_club"]["settings"]
+            cjob = document.get("jobs", {}).get("job_independent_review_club")
+            csettings = cjob.get("settings") if isinstance(cjob, dict) else None
+            cconc = csettings.get("concurrency") if isinstance(csettings, dict) else None
+            if not isinstance(cconc, dict):
+                raise ValueError("configuration overlay sets max_concurrent_inflight_calls but "
+                                 "jobs.job_independent_review_club.settings.concurrency is not configured")
+            cconc["max_concurrent_inflight_calls"] = c_overlay["concurrency"]["max_concurrent_inflight_calls"]
     if "orchestration" in overlay:
         orchestration = document.setdefault("orchestration", {})
         dagster = orchestration.setdefault("dagster", {}) if isinstance(orchestration, dict) else None
@@ -1708,6 +1803,16 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_cbmc_analysis":
             from .cbmc import CbmcSettings
             typed_settings = CbmcSettings.from_mapping(settings)
+        elif job_id == "job_independent_review_club":
+            from .independent_club import (
+                parse_frozen_independent_club_settings,
+                parse_independent_club_settings,
+            )
+            typed_settings = (
+                parse_frozen_independent_club_settings(settings)
+                if _snapshot is not None
+                else parse_independent_club_settings(settings)
+            )
         elif job_id == "job_inference_security_review":
             from .inference_review import parse_frozen_inference_review_settings, parse_inference_review_settings
             typed_settings = (parse_frozen_inference_review_settings(settings)

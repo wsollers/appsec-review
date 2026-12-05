@@ -598,6 +598,12 @@
       "items": {
         "type": "string"
       }
+    },
+    "independent_review_club": {
+      "type": [
+        "object",
+        "null"
+      ]
     }
   },
   "$defs": {

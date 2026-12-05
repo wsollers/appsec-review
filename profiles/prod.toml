@@ -164,3 +164,17 @@ max_input_tokens = 600000000
 max_output_tokens = 60000000
 max_retrieval_queries = 200000
 timeout_seconds = 86400
+
+[jobs.job_independent_review_club.settings]
+teams = 2
+
+[jobs.job_independent_review_club.settings.models.default]
+provider = "claude-cli"
+model = "claude-fable-5-2"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 64000
+max_queries = 40
+max_turns = 8
+timeout_seconds = 900
+thinking_min_output_tokens = 4096

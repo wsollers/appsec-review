@@ -133,6 +133,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("sanitized_fts_streams", ("job_review_data_indexing",), "current", (), ("search", "find", "read_excerpt")),
     ("dynamic_traces", ("planned:future_dynamic_producer",), "planned", ("review_package",), ()),
     ("protected_runtime_material", ("runtime",), "protected", (), ("query_datasets", "coverage")),
+    ("independent_review_club_propositions", ("job_independent_review_club",), "artifact_only", (), ("coverage",)),
+    ("independent_review_club_audit", ("job_independent_review_club",), "protected", (), ("coverage",)),
     ("review_decisions", ("job_inference_security_review",), "extend", ("review_package",), ("coverage",)),
     ("attack_chains", ("job_inference_security_review",), "artifact_only", (), ("coverage",)),
     ("remediation_plans", ("job_remediation_planning",), "artifact_only", (), ("coverage",)),

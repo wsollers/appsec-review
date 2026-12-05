@@ -86,7 +86,6 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Glasswing quality experiments](glasswing-experiments.md) | testing and operations | current |
 | [Evaluating review guidance](guidance-evaluation.md) | review inference and guidance | current |
 | [Image-pin verification and host bindings](image-pin-verification.md) | images and deployment | current |
-| [Independent Review Club operations](independent-review-club.md) | review inference and guidance | current |
 | [Inference security review operations](inference-security-review.md) | review inference and guidance | current |
 | [Job-focused test selection](job-test-selection.md) | testing and operations | current |
 | [Job-local operational tuning](job-tuning.md) | runtime interchange | current |
@@ -113,6 +112,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [final_publication_gate](job_final_publication_gate.md) | reporting and metrics | current |
 | [final_report_publication](job_final_report_publication.md) | reporting and metrics | current |
 | [image_pin_verification](job_image_pin_verification.md) | images and deployment | current |
+| [independent_review_club](job_independent_review_club.md) | runtime interchange | current |
 | [inference_security_review](job_inference_security_review.md) | review inference and guidance | current |
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |

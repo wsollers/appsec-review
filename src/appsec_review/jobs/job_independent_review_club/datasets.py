@@ -121,7 +121,6 @@ DATASETS: tuple[DatasetDeclaration, ...] = (
 
 from appsec_review.jobs.job_artifact_indexing.datasets import DATASETS as ARTIFACT_INDEXING_DATASETS
 from appsec_review.jobs.job_binary_evidence_indexing.datasets import DATASETS as BINARY_EVIDENCE_DATASETS
-from appsec_review.jobs.job_build_iteration.datasets import DATASETS as BUILD_ITERATION_DATASETS
 from appsec_review.jobs.job_change_context_analysis.datasets import DATASETS as CHANGE_CONTEXT_DATASETS
 from appsec_review.jobs.job_ci_configuration_analysis.datasets import DATASETS as CI_CONFIG_DATASETS
 from appsec_review.jobs.job_code_graph_index.datasets import DATASETS as CODE_GRAPH_DATASETS
@@ -248,13 +247,6 @@ _INPUTS: tuple[InputRequirement, ...] = (
         availability=Availability.OPTIONAL,
         missing=MissingPolicy.GAP,
         authority=EvidenceAuthority.PRODUCER_EVIDENCE,
-    ),
-    *accepted_inputs(
-        "job_build_iteration",
-        BUILD_ITERATION_DATASETS,
-        availability=Availability.OPTIONAL,
-        missing=MissingPolicy.GAP,
-        authority=EvidenceAuthority.OPERATIONAL,
     ),
     *accepted_inputs(
         "job_artifact_indexing",

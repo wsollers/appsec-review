@@ -141,8 +141,10 @@ _JOB_STEP_POOLS: Mapping[str, Mapping[str, str]] = {
     # Deterministic and light; named here so its ``validation`` step is not routed to the OWASP pool.
     "job_threat_model_generation": {"publication": "lifecycle"},
     "job_threat_model_report": {"acceptance": "lifecycle"},
+    "job_independent_review_club": {"club": "inference_teams", "publication": "lifecycle"},
 }
 _JOB_DEFAULT_POOLS: Mapping[str, str] = {"job_inference_security_review": "application",
+                                         "job_independent_review_club": "application",
                                          "job_code_graph_index": "index",
                                          "job_remediation_planning": "application",
                                          "job_remediation_validation": "application",

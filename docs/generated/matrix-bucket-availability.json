@@ -72,6 +72,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -201,6 +205,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -315,6 +323,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -410,6 +422,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -505,6 +521,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -593,6 +613,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -618,6 +642,8 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_accounting_and_metrics",
+          "club_operator_timeline",
           "model_connectivity",
           "model_preflight",
           "native_inference_metrics",
@@ -656,6 +682,7 @@
         "state": "declared",
         "values": [
           "job_dependency_intelligence",
+          "job_independent_review_club",
           "job_model_connectivity",
           "job_profile_data",
           "job_review_intake",
@@ -677,6 +704,10 @@
         ],
         "state": "partial",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -686,7 +717,8 @@
         "state": "declared",
         "values": [
           "artifact_only",
-          "indexed"
+          "indexed",
+          "protected"
         ]
       }
     },
@@ -699,12 +731,16 @@
         "values": [
           "accepted_scope",
           "attack_chains",
+          "autonomous_followup_ledger",
           "bounded_club_records",
           "bounded_club_report",
           "claim_ledger",
+          "club_board_and_coverage",
+          "club_coordination_store",
           "detailed_finding_reports",
           "document_issue_ledger",
           "dossier_publications",
+          "embedded_blue_challenges",
           "final_report_publications",
           "final_report_sarif",
           "final_report_sarif_accounting",
@@ -715,6 +751,7 @@
           "generated_sarif",
           "generated_threat_model",
           "generated_tm7",
+          "independent_club_verification",
           "lead_triage",
           "openvex_dependency_accounting",
           "openvex_dependency_documents",
@@ -745,10 +782,12 @@
           "review_packages",
           "review_verification_coverage",
           "scores_and_findings",
+          "sealed_observations",
           "tag_assignments",
           "tagging_documents",
           "threat_model_documents",
-          "threat_model_reports"
+          "threat_model_reports",
+          "verifier_handoffs"
         ]
       },
       "definition": "Review routing context, hypotheses, decisions, findings, developer artifacts and reports retain their original assurance and evidence-authority distinctions.",
@@ -788,6 +827,7 @@
           "job_dossier_publication",
           "job_final_publication_gate",
           "job_final_report_publication",
+          "job_independent_review_club",
           "job_inference_security_review",
           "job_openvex_export",
           "job_owasp_control_assessment",
@@ -826,6 +866,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -955,6 +999,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -1042,6 +1090,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -1139,6 +1191,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -1225,6 +1281,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -1293,6 +1353,10 @@
         "state": "declared",
         "values": [
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "poc_designer",
           "poc_verifier"
         ]
@@ -1347,6 +1411,10 @@
         "state": "declared",
         "values": [
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "poc_designer",
           "poc_verifier"
         ]
@@ -1398,6 +1466,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1453,6 +1525,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter",
           "independent_verifier",
           "poc_designer",
@@ -1507,6 +1583,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1563,6 +1643,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -1618,6 +1702,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1668,6 +1756,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1718,6 +1810,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1768,6 +1864,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1818,6 +1918,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1868,6 +1972,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1928,6 +2036,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -1979,6 +2091,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -2035,6 +2151,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -2089,6 +2209,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2139,6 +2263,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2185,6 +2313,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2241,6 +2373,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -2295,6 +2431,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2350,6 +2490,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -2404,6 +2548,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2454,6 +2602,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2506,6 +2658,10 @@
         "state": "declared",
         "values": [
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "poc_designer",
           "red_team_analyst"
         ]
@@ -2557,6 +2713,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2607,6 +2767,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2657,6 +2821,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2707,6 +2875,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2757,6 +2929,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2807,6 +2983,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2857,6 +3037,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -2913,6 +3097,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -2967,6 +3155,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3017,6 +3209,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3072,6 +3268,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -3126,6 +3326,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3181,6 +3385,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter",
           "independent_verifier",
           "red_team_analyst"
@@ -3233,6 +3441,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3290,6 +3502,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter",
           "independent_verifier",
           "red_team_analyst"
@@ -3342,6 +3558,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3392,6 +3612,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3442,6 +3666,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3502,6 +3730,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3552,6 +3784,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3607,6 +3843,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -3662,6 +3902,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -3713,6 +3957,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3763,6 +4011,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3814,6 +4066,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -3869,6 +4125,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -3923,6 +4183,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -3979,6 +4243,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -4033,6 +4301,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4083,6 +4355,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4186,6 +4462,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4236,6 +4516,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4286,6 +4570,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4336,6 +4624,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4386,6 +4678,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4436,6 +4732,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4486,6 +4786,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4536,6 +4840,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4586,6 +4894,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4636,6 +4948,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4686,6 +5002,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4736,6 +5056,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4782,6 +5106,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4832,6 +5160,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4884,6 +5216,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter"
         ]
       },
@@ -4934,6 +5270,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -4984,6 +5324,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5039,6 +5383,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -5093,6 +5441,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5144,6 +5496,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5194,6 +5550,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5244,6 +5604,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5296,6 +5660,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter",
           "red_team_analyst"
         ]
@@ -5353,6 +5721,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -5460,6 +5832,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5510,6 +5886,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5560,6 +5940,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5610,6 +5994,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5667,6 +6055,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -5721,6 +6113,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5771,6 +6167,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5821,6 +6221,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5871,6 +6275,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -5880,6 +6288,114 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "metrics",
+      "dataset": "club_accounting_and_metrics",
+      "description": "Cohort accounting, per-role call and retrieval metrics, and published handoff summary records.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-accounting/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "metrics",
+      "dataset": "club_operator_timeline",
+      "description": "Sanitized read-only operator timeline of assignments, capability checks, returns, and citations.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-timeline/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -5917,6 +6433,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6018,6 +6538,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6068,6 +6592,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6169,6 +6697,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6219,6 +6751,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6269,6 +6805,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6319,6 +6859,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6369,6 +6913,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6419,6 +6967,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6469,6 +7021,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6519,6 +7075,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6526,6 +7086,330 @@
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_final_report_publication.datasets",
       "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "autonomous_followup_ledger",
+      "description": "Bounded depth-1 cross-scope follow-up resolutions and missing-evidence producer-gap/1 links.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-followup-ledger/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "club_board_and_coverage",
+      "description": "SAST-blind component dissection board, source availability, and claimed/closed area coverage.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-board/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "review_products",
+      "dataset": "club_coordination_store",
+      "description": "Attempt-local SQLite coordination board, turn-boundary mailboxes, and worker cell attempt receipts.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "application/vnd.sqlite3",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "provisional",
+      "bucket": "review_products",
+      "dataset": "embedded_blue_challenges",
+      "description": "Advisory Embedded Blue challenge records and preserved Team Lead response positions.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-challenge/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "provisional",
+      "bucket": "review_products",
+      "dataset": "sealed_observations",
+      "description": "Cryptographically sealed pre-exchange outside-in and inside-out reviewer observations and lead reconciliations.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-observation/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "provisional",
+      "bucket": "review_products",
+      "dataset": "verifier_handoffs",
+      "description": "Neutral predicate propositions with blindness markers for downstream independent_verifier adjudication.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_independent_review_club",
+      "producer_languages": {
+        "basis": "job_independent_review_club: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-verifier-handoff/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_independent_review_club.datasets",
+      "stage": "protected",
       "store": "retrieval",
       "target_access": "accepted_evidence"
     },
@@ -6569,6 +7453,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6619,6 +7507,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6669,6 +7561,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6719,6 +7615,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6769,6 +7669,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6776,6 +7680,60 @@
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_inference_security_review.datasets",
       "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "review_products",
+      "dataset": "independent_club_verification",
+      "description": "Blind independent_verifier and deterministic R5 adjudication records for SAST-blind Independent Review Club propositions.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_inference_security_review",
+      "producer_languages": {
+        "basis": "job_inference_security_review: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/independent-club-verification/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_inference_security_review.datasets",
+      "stage": "protected",
       "store": "retrieval",
       "target_access": "accepted_evidence"
     },
@@ -6819,6 +7777,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6869,6 +7831,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6919,6 +7885,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -6969,6 +7939,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7019,6 +7993,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7069,6 +8047,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7119,6 +8101,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7169,6 +8155,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7219,6 +8209,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7269,6 +8263,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7319,6 +8317,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7369,6 +8371,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7419,6 +8425,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7469,6 +8479,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7519,6 +8533,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7569,6 +8587,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7619,6 +8641,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7669,6 +8695,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7776,6 +8806,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7826,6 +8860,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7876,6 +8914,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7926,6 +8968,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -7976,6 +9022,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8026,6 +9076,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8076,6 +9130,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8126,6 +9184,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8176,6 +9238,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8226,6 +9292,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8282,6 +9352,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -8342,6 +9416,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -8396,6 +9474,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8446,6 +9528,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8496,6 +9582,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8546,6 +9636,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8596,6 +9690,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8646,6 +9744,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8696,6 +9798,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8746,6 +9852,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8796,6 +9906,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8846,6 +9960,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8896,6 +10014,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8946,6 +10068,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -8999,6 +10125,10 @@
         "state": "declared",
         "values": [
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "poc_designer",
           "poc_verifier"
         ]
@@ -9050,6 +10180,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9101,6 +10235,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -9152,6 +10290,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9202,6 +10344,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9257,6 +10403,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -9311,6 +10461,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9361,6 +10515,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9413,6 +10571,10 @@
         "state": "declared",
         "values": [
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "red_team_analyst"
         ]
       },
@@ -9466,6 +10628,10 @@
         "state": "declared",
         "values": [
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "red_team_analyst"
         ]
       },
@@ -9516,6 +10682,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9572,6 +10742,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -9626,6 +10800,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9677,6 +10855,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -9728,6 +10910,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9851,6 +11037,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9911,6 +11101,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -9971,6 +11165,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10027,6 +11225,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10081,6 +11283,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10131,6 +11337,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10181,6 +11391,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10237,6 +11451,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10298,6 +11516,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10352,6 +11574,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10398,6 +11624,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10444,6 +11674,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10490,6 +11724,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10536,6 +11774,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10586,6 +11828,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10641,6 +11887,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10701,6 +11951,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10761,6 +12015,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10820,6 +12078,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -10875,6 +12137,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -10926,6 +12192,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -10982,6 +12252,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -11036,6 +12310,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11086,6 +12364,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11139,6 +12421,10 @@
         "values": [
           "adjudication_judge",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter",
           "independent_verifier",
           "red_team_analyst"
@@ -11191,6 +12477,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11241,6 +12531,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11341,6 +12635,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11397,6 +12695,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -11456,6 +12758,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -11510,6 +12816,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11560,6 +12870,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11617,6 +12931,10 @@
           "adjudication_judge",
           "attack_chain_analyst",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "independent_verifier",
@@ -11671,6 +12989,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11722,6 +13044,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter"
         ]
@@ -11773,6 +13099,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11823,6 +13153,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -11873,6 +13207,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13174,6 +14512,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13274,6 +14616,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13374,6 +14720,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13474,6 +14824,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13574,6 +14928,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13674,6 +15032,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13774,6 +15136,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13874,6 +15240,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -13974,6 +15344,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14072,6 +15446,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14170,6 +15548,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14270,6 +15652,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14370,6 +15756,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14470,6 +15860,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14568,6 +15962,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14666,6 +16064,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14766,6 +16168,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14864,6 +16270,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -14945,6 +16355,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15026,6 +16440,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15107,6 +16525,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15188,6 +16610,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15269,6 +16695,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15350,6 +16780,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15431,6 +16865,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15512,6 +16950,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15749,6 +17191,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15830,6 +17276,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -15911,6 +17361,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16148,6 +17602,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16229,6 +17687,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16311,6 +17773,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16393,6 +17859,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16475,6 +17945,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16557,6 +18031,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16639,6 +18117,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16721,6 +18203,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16803,6 +18289,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16885,6 +18375,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -16967,6 +18461,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17049,6 +18547,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17131,6 +18633,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17213,6 +18719,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17295,6 +18805,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17377,6 +18891,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17459,6 +18977,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -17541,6 +19063,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20071,6 +21597,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20088,6 +21618,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20096,6 +21628,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20147,6 +21680,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20164,6 +21701,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20172,6 +21711,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20223,6 +21763,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20240,6 +21784,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20248,6 +21794,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20299,6 +21846,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20316,6 +21867,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20324,6 +21877,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20375,6 +21929,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20392,6 +21950,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20400,6 +21960,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20451,6 +22012,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20468,6 +22033,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20476,6 +22043,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20527,6 +22095,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20544,6 +22116,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20552,6 +22126,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20603,6 +22178,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20620,6 +22199,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20628,6 +22209,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20679,6 +22261,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20696,6 +22282,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20704,6 +22292,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20755,6 +22344,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20772,6 +22365,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20780,6 +22375,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20831,6 +22427,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20848,6 +22448,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20856,6 +22458,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20907,6 +22510,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -20924,6 +22531,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -20932,6 +22541,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -20983,6 +22593,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -21000,6 +22614,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -21008,6 +22624,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -21059,6 +22676,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -21076,6 +22697,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -21084,6 +22707,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -21135,6 +22759,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -21152,6 +22780,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -21160,6 +22790,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -21211,6 +22842,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -21228,6 +22863,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -21236,6 +22873,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -21287,6 +22925,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -21304,6 +22946,8 @@
       "unbound_datasets": [
         "job_dependency_intelligence/native_inference_metrics",
         "job_dependency_intelligence/native_sbom_metrics",
+        "job_independent_review_club/club_accounting_and_metrics",
+        "job_independent_review_club/club_operator_timeline",
         "job_profile_data/profile_data",
         "job_profile_data/profile_data_handoff",
         "job_review_intake/model_preflight",
@@ -21312,6 +22956,7 @@
       ],
       "unbound_producers": [
         "job_dependency_intelligence",
+        "job_independent_review_club",
         "job_profile_data",
         "job_review_intake",
         "job_test_coverage"
@@ -21380,11 +23025,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -21433,6 +23085,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -21509,11 +23162,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -21562,6 +23222,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -21638,11 +23299,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -21691,6 +23359,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -21767,11 +23436,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -21820,6 +23496,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -21896,11 +23573,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -21949,6 +23633,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22025,11 +23710,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22078,6 +23770,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22154,11 +23847,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22207,6 +23907,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22283,11 +23984,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22336,6 +24044,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22412,11 +24121,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22465,6 +24181,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22541,11 +24258,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22594,6 +24318,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22670,11 +24395,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22723,6 +24455,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22799,11 +24532,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22852,6 +24592,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -22928,11 +24669,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -22981,6 +24729,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -23057,11 +24806,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -23110,6 +24866,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -23186,11 +24943,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -23239,6 +25003,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -23315,11 +25080,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -23368,6 +25140,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -23444,11 +25217,18 @@
         "job_final_report_publication/final_report_publications",
         "job_final_report_publication/final_report_sarif",
         "job_final_report_publication/final_report_sarif_accounting",
+        "job_independent_review_club/autonomous_followup_ledger",
+        "job_independent_review_club/club_board_and_coverage",
+        "job_independent_review_club/club_coordination_store",
+        "job_independent_review_club/embedded_blue_challenges",
+        "job_independent_review_club/sealed_observations",
+        "job_independent_review_club/verifier_handoffs",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
         "job_inference_security_review/bounded_club_records",
         "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
+        "job_inference_security_review/independent_club_verification",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
         "job_inference_security_review/review_audit_metadata",
@@ -23497,6 +25277,7 @@
         "job_dossier_publication",
         "job_final_publication_gate",
         "job_final_report_publication",
+        "job_independent_review_club",
         "job_inference_security_review",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -23563,6 +25344,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -23667,6 +25452,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -23771,6 +25560,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -23875,6 +25668,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -23979,6 +25776,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24083,6 +25884,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24187,6 +25992,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24291,6 +26100,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24395,6 +26208,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24679,6 +26496,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24783,6 +26604,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -24887,6 +26712,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -25171,6 +27000,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer",
           "hypothesis_hunter",
           "red_team_analyst"
@@ -25271,6 +27104,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25345,6 +27182,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25419,6 +27260,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25493,6 +27338,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25567,6 +27416,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25641,6 +27494,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25715,6 +27572,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25789,6 +27650,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25863,6 +27728,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -25937,6 +27806,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26011,6 +27884,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26085,6 +27962,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26159,6 +28040,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26233,6 +28118,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26307,6 +28196,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26381,6 +28274,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },
@@ -26455,6 +28352,10 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "completeness_reviewer"
         ]
       },

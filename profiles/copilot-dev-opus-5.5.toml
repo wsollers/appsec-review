@@ -151,3 +151,17 @@ max_output_tokens = 256000
 max_queries = 0
 max_turns = 2
 timeout_seconds = 900
+
+[jobs.job_independent_review_club.settings]
+teams = 4
+
+[jobs.job_independent_review_club.settings.models.default]
+provider = "copilot-sdk"
+model = "claude-opus-5.5"
+reasoning = "high"
+max_input_tokens = 800000
+max_output_tokens = 256000
+max_queries = 40
+max_turns = 8
+timeout_seconds = 900
+thinking_min_output_tokens = 4096

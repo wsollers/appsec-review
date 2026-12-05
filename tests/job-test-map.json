@@ -443,6 +443,15 @@
       "acceptance": [],
       "live": []
     },
+    "job_independent_review_club": {
+      "unit": [
+        "tests/test_job_selection.py",
+        "tests/orchestration/test_topology.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_inference_security_review": {
       "unit": [
         "tests/test_bounded_club_settings.py",

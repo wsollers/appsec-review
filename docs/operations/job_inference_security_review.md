@@ -234,6 +234,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_cbmc_analysis` | `cbmc_results` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_coverage` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
 | `job_cbmc_analysis` | `cbmc_summary` | `appsec-review/cbmc-summary/1` | handoff | optional | gap |
+| `job_independent_review_club` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
+| `job_independent_review_club` | `club_board_and_coverage` | `appsec-review/independent-club-board/1` | handoff | optional | gap |
+| `job_independent_review_club` | `autonomous_followup_ledger` | `appsec-review/independent-club-followup-ledger/1` | handoff | optional | gap |
+| `job_independent_review_club` | `verifier_handoffs` | `appsec-review/independent-club-verifier-handoff/1` | handoff | optional | gap |
+| `job_independent_review_club` | `club_accounting_and_metrics` | `appsec-review/independent-club-accounting/1` | handoff | optional | gap |
 
 ### Published dataset declarations
 
@@ -244,6 +249,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `bounded_club_records` | `publication` | `application/json` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `bounded_club_report` | `publication` | `appsec-review/bounded-club-report/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `claim_ledger` | `publication` | `appsec-review/ledger-event/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `independent_club_verification` | `publication` | `appsec-review/independent-club-verification/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lead_triage` | `triage` | `application/json` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `review_audit_continuations` | `publication` | `application/x-ndjson` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `review_audit_metadata` | `publication` | `appsec-review/review-audit-publication/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -704,7 +710,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_document_issue_analysis`.
+Declared predecessors: `job_independent_review_club`.
 
 ### Declared dataflow
 
@@ -1501,6 +1507,31 @@ flowchart LR
   input_schema157["appsec-review/cbmc-summary/1"]
   producer157 --> input157 --> job
   input157 -. schema .-> input_schema157
+  producer158["job_independent_review_club"]
+  input158["handoff"]
+  input_schema158["appsec-review/job-handoff/2"]
+  producer158 --> input158 --> job
+  input158 -. schema .-> input_schema158
+  producer159["job_independent_review_club"]
+  input159["club_board_and_coverage"]
+  input_schema159["appsec-review/independent-club-board/1"]
+  producer159 --> input159 --> job
+  input159 -. schema .-> input_schema159
+  producer160["job_independent_review_club"]
+  input160["autonomous_followup_ledger"]
+  input_schema160["appsec-review/independent-club-followup-ledger/1"]
+  producer160 --> input160 --> job
+  input160 -. schema .-> input_schema160
+  producer161["job_independent_review_club"]
+  input161["verifier_handoffs"]
+  input_schema161["appsec-review/independent-club-verifier-handoff/1"]
+  producer161 --> input161 --> job
+  input161 -. schema .-> input_schema161
+  producer162["job_independent_review_club"]
+  input162["club_accounting_and_metrics"]
+  input_schema162["appsec-review/independent-club-accounting/1"]
+  producer162 --> input162 --> job
+  input162 -. schema .-> input_schema162
   output0["accepted_scope"]
   output_schema0["appsec-review/inference-review-accepted-scope/1"]
   job --> output0
@@ -1521,46 +1552,50 @@ flowchart LR
   output_schema4["appsec-review/ledger-event/1"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["lead_triage"]
-  output_schema5["application/json"]
+  output5["independent_club_verification"]
+  output_schema5["appsec-review/independent-club-verification/1"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["review_audit_continuations"]
-  output_schema6["application/x-ndjson"]
+  output6["lead_triage"]
+  output_schema6["application/json"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["review_audit_metadata"]
-  output_schema7["appsec-review/review-audit-publication/1"]
+  output7["review_audit_continuations"]
+  output_schema7["application/x-ndjson"]
   job --> output7
   output7 -. schema .-> output_schema7
-  output8["review_cells"]
-  output_schema8["appsec-review/cell-attempt-receipt/1"]
+  output8["review_audit_metadata"]
+  output_schema8["appsec-review/review-audit-publication/1"]
   job --> output8
   output8 -. schema .-> output_schema8
-  output9["review_decision_audit"]
-  output_schema9["appsec-review/review-audit-manifest/1"]
+  output9["review_cells"]
+  output_schema9["appsec-review/cell-attempt-receipt/1"]
   job --> output9
   output9 -. schema .-> output_schema9
-  output10["review_decision_bases"]
-  output_schema10["appsec-review/decision-basis/1"]
+  output10["review_decision_audit"]
+  output_schema10["appsec-review/review-audit-manifest/1"]
   job --> output10
   output10 -. schema .-> output_schema10
-  output11["review_decisions"]
-  output_schema11["appsec-review/review-decision/1"]
+  output11["review_decision_bases"]
+  output_schema11["appsec-review/decision-basis/1"]
   job --> output11
   output11 -. schema .-> output_schema11
-  output12["review_packages"]
-  output_schema12["appsec-review/review-package/7"]
+  output12["review_decisions"]
+  output_schema12["appsec-review/review-decision/1"]
   job --> output12
   output12 -. schema .-> output_schema12
-  output13["review_verification_coverage"]
-  output_schema13["appsec-review/verification-coverage/1"]
+  output13["review_packages"]
+  output_schema13["appsec-review/review-package/7"]
   job --> output13
   output13 -. schema .-> output_schema13
-  output14["scores_and_findings"]
-  output_schema14["appsec-review/finding-package/2"]
+  output14["review_verification_coverage"]
+  output_schema14["appsec-review/verification-coverage/1"]
   job --> output14
   output14 -. schema .-> output_schema14
+  output15["scores_and_findings"]
+  output_schema15["appsec-review/finding-package/2"]
+  job --> output15
+  output15 -. schema .-> output_schema15
 ```
 
 <!-- generated:end -->
