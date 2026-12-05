@@ -11,6 +11,7 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from typing import Any, Mapping, Sequence
 
+from appsec_review.graph.bounds import BOUNDS_RULE
 from appsec_review.threat_model.assemble import Assembly, SOURCE_ROOT, bounded_evidence
 from appsec_review.threat_model.contract import (
     AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
@@ -49,6 +50,13 @@ def _evidence_path(ev: EvidenceRef) -> str | None:
     if ev.kind != "index_entity" or not ev.locator:
         return None
     return ev.locator.split(":", 1)[0]
+
+
+def _context_only_source(path: str) -> bool:
+    parts = path.replace("\\", "/").casefold().split("/")
+    stem = parts[-1].rsplit(".", 1)[0]
+    return (not {"test", "tests", "fixtures", "examples", "docs", "__tests__"}.isdisjoint(parts[:-1])
+            or stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")))
 
 
 _GENERIC_ROOT_DIRS = frozenset({
@@ -123,11 +131,14 @@ def bind_boundary_controls(
             if not isinstance(hint_path, str) or not hint_path:
                 hint_path = next((_evidence_path(ev) for ev in fact.evidence if _evidence_path(ev)), None)
 
+            scope = "run"
             if isinstance(target_id, str) and target_id.strip():
+                scope = "subject"
                 t_norm = target_id.strip()
                 if t_norm != flow.id and t_norm not in endpoint_ids and t_norm.lower() not in endpoint_names:
                     continue
             elif isinstance(hint_path, str) and hint_path.strip():
+                scope = "file" if hint_path in module_paths else "directory"
                 is_sink_specific = bool(attrs.get("sink_class"))
                 if is_sink_specific and direct_flow_paths:
                     if hint_path not in direct_flow_paths:
@@ -141,9 +152,11 @@ def bind_boundary_controls(
                     if not path_hit:
                         continue
             elif isinstance(comp_id, str) and comp_id.strip():
+                scope = "component"
                 if comp_id not in endpoint_comps and comp_id.lower() not in endpoint_names:
                     continue
             elif isinstance(unit_id, str) and unit_id.strip():
+                scope = "build unit"
                 if unit_id not in endpoint_units:
                     continue
 
@@ -151,7 +164,8 @@ def bind_boundary_controls(
             label = attrs.get("control_id") or attrs.get("mitigation_kind") or fact.name
             observations[str(label), ev.ref] = {
                 "control_id": str(label), "kind": attrs.get("mitigation_kind"), "state": "context_only",
-                "source": attrs.get("source"), "summary": str(attrs.get("summary") or fact.name)[:160],
+                "source": attrs.get("source"), "scope": scope,
+                "summary": f"{scope.capitalize()} context: {attrs.get('summary') or fact.name}"[:160],
                 "locator": ev.locator, "evidence": asdict(ev),
             }
         selected = sorted(observations)[:min(_MAX_BOUNDARY_CONTROLS_PER_FLOW, ref_limit)]
@@ -163,6 +177,66 @@ def bind_boundary_controls(
     if not changed:
         return assembly
     return replace(assembly, flows=tuple(updated_flows))
+
+
+def _assess_controls(
+    reference: Reference, template_id: str, subjects: tuple[str, ...], obligations: tuple[str, ...],
+    evidence: tuple[EvidenceRef, ...], scoped: Mapping[str, Sequence[Fact]], *,
+    assess_operation: bool, examined: bool, ref_limit: int,
+) -> tuple[Mitigation, tuple[ControlAssessment, ...]]:
+    proofs = []
+    if assess_operation:
+        for anchor in evidence:
+            for fact in scoped.get(anchor.ref, ()):
+                proofs.append((anchor, fact))
+    proofs.sort(key=lambda pair: (pair[0].ref, pair[1].evidence[0].ref))
+    used: dict[str, EvidenceRef] = {}
+    assessments = []
+    supplier = reference.supplier_role_for(template_id)
+    missing = f"For {', '.join(subjects)}: {' '.join(obligations)}"
+    for expected in reference.expected_controls_for(template_id):
+        decision = ControlAssessment(expected, ControlAssessmentState.CANNOT_VERIFY, None, (), missing, supplier)
+        for anchor, fact in proofs:
+            attrs = fact.attributes
+            if attrs.get("control_id") != expected.requirement_id:
+                continue
+            if (attrs.get("mitigation_kind") == "reviewed_function_permission"
+                    and expected.failure_mode in {"FM-AUTHZ-ABSENT", "FM-AUTHZ-DECISION"}
+                    and anchor.rule == "owasp.recognized_route" and anchor.locator
+                    and anchor.publication.job == "job_owasp_control_assessment"
+                    and any(ev.rule == "owasp.reviewed_permission" and ev.basis is Basis.VERIFIED_SEMANTIC
+                            and ev.entity_id == anchor.entity_id and ev.publication == anchor.publication
+                            and ev.locator == anchor.locator.removesuffix(":subject") + ":final_outcome"
+                            for ev in fact.evidence)):
+                rest = "Verify permission policy on the remaining operations and entry paths."
+            elif (attrs.get("mitigation_kind") == BOUNDS_RULE and anchor.entity_kind == "dataflow_path"
+                  and anchor.publication.job == "job_code_graph_index" and anchor.basis is Basis.VERIFIED_SEMANTIC
+                  and any(ev.entity_kind == "guard_fact" and ev.rule == BOUNDS_RULE
+                          and ev.basis is Basis.VERIFIED_SEMANTIC and ev.publication.job == anchor.publication.job
+                          for ev in fact.evidence)
+                  and attrs.get("failure_mode") == expected.failure_mode == "FM-BUFFER-WRITE"):
+                rest = "Verify lower bounds, other uses of lengths and indices, and the remaining paths."
+            else:
+                continue
+            citations = {ev.ref: ev for ev in (*fact.evidence, anchor)}
+            if len(used.keys() | citations.keys()) > ref_limit:
+                decision = replace(decision, missing_fact=(
+                    f"Publish the complete operation and supporting citation set for {expected.requirement_id}; "
+                    f"the configured {ref_limit}-reference limit cannot retain it."
+                ), supplier_role="Review operator")
+                continue
+            used.update(citations)
+            decision = ControlAssessment(expected, ControlAssessmentState.PARTIALLY_SUPPORTED, attrs["summary"],
+                                         tuple(sorted(citations)), rest, supplier)
+            break
+        assessments.append(decision)
+    if not assessments:
+        assessments.append(ControlAssessment(None, ControlAssessmentState.CANNOT_VERIFY, None, (), missing,
+                                             supplier, reference.control_selections[template_id].unmapped_reason))
+    mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, tuple(used[k] for k in sorted(used))) if used
+                  else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE if examined
+                                  else MitigationState.NOT_EXAMINED))
+    return mitigation, tuple(assessments)
 
 
 def _compute_priority(
@@ -287,9 +361,13 @@ def enumerate_threats(
     scoped: dict[str, list[Fact]] = defaultdict(list)
     for fact in mitigation_facts:
         anchor = fact.attributes.get("operation_ref")
-        if (fact.kind is FactKind.MITIGATION_HINT and fact.basis is Basis.VERIFIED_SEMANTIC
-                and isinstance(anchor, str) and len(flow_membership.get(anchor, ())) == 1):
-            scoped[anchor].append(fact)
+        if (fact.kind is not FactKind.MITIGATION_HINT or fact.basis is not Basis.VERIFIED_SEMANTIC
+                or not isinstance(anchor, str) or len(flow_membership.get(anchor, ())) != 1):
+            continue
+        paths = {str(fact.attributes.get("path") or ""), *(_evidence_path(ev) or "" for ev in fact.evidence)}
+        if any(_context_only_source(path) for path in paths):
+            continue
+        scoped[anchor].append(fact)
 
     def make_threat(
         *,
@@ -307,45 +385,13 @@ def enumerate_threats(
         interactions: frozenset[Interaction],
     ) -> Threat:
         crosswalk = {key: list(values) for key, values in reference.crosswalk_for(template_id).items()}
-        proofs = []
-        if (flow_obj and flow_obj.attributes.get("ownership") != SOURCE_ROOT
-                and not any(elements_by_id[eid].attributes.get("test_only") for eid in element_ids)):
-            for anchor in evidence:
-                for fact in scoped.get(anchor.ref, ()):
-                    proofs.append((anchor, fact))
-        proofs.sort(key=lambda pair: (pair[0].ref, pair[1].evidence[0].ref))
-        used: dict[str, EvidenceRef] = {}
-        assessments = []
-        supplier = reference.supplier_role_for(template_id)
-        missing = f"For {', '.join(flow_ids or element_ids)}: {' '.join(obligations)}"
-        for expected in reference.expected_controls_for(template_id):
-            decision = ControlAssessment(expected, ControlAssessmentState.CANNOT_VERIFY, None, (), missing, supplier)
-            for anchor, fact in proofs:
-                attrs = fact.attributes
-                if attrs.get("control_id") != expected.requirement_id:
-                    continue
-                if (attrs.get("mitigation_kind") == "reviewed_function_permission"
-                        and expected.failure_mode in {"FM-AUTHZ-ABSENT", "FM-AUTHZ-DECISION"}):
-                    rest = "Verify object-level ownership and every other applicable operation or entry path."
-                elif (attrs.get("mitigation_kind") == "guard-bounds-destination/1"
-                      and attrs.get("failure_mode") == expected.failure_mode == "FM-BUFFER-WRITE"):
-                    rest = "Verify lower bounds, other uses of lengths and indices, and the remaining paths."
-                else:
-                    continue
-                citations = {ev.ref: ev for ev in (*fact.evidence, anchor)}
-                if len(used.keys() | citations.keys()) > limits.max_mitigation_refs_per_threat:
-                    continue  # A path and its proof are indivisible, even at the citation cap.
-                used.update(citations)
-                decision = ControlAssessment(expected, ControlAssessmentState.PARTIALLY_SUPPORTED, attrs["summary"],
-                                             tuple(sorted(citations)), rest, supplier)
-                break
-            assessments.append(decision)
-        if not assessments:
-            assessments.append(ControlAssessment(None, ControlAssessmentState.CANNOT_VERIFY, None, (), missing,
-                                                 supplier, reference.control_selections[template_id].unmapped_reason))
-        mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, tuple(used[k] for k in sorted(used))) if used
-                      else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE if mitigation_facts
-                                      else MitigationState.NOT_EXAMINED))
+        assess_operation = (flow_obj is not None and flow_obj.attributes.get("ownership") != SOURCE_ROOT
+                            and not any(elements_by_id[eid].attributes.get("test_only") for eid in element_ids))
+        mitigation, assessments = _assess_controls(
+            reference, template_id, flow_ids or element_ids, obligations, evidence, scoped,
+            assess_operation=assess_operation, examined=bool(mitigation_facts),
+            ref_limit=limits.max_mitigation_refs_per_threat,
+        )
 
         matched_assets = sorted(
             {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}.values(),
@@ -439,7 +485,7 @@ def enumerate_threats(
             priority=priority,
             precondition=precondition,
             impact_summary=impact_summary,
-            control_assessments=tuple(assessments),
+            control_assessments=assessments,
         )
 
     threats: dict[str, Threat] = {}

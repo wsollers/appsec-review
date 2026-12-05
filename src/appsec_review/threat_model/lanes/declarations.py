@@ -1186,8 +1186,8 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
             "Reviewed function-level permission", Basis.VERIFIED_SEMANTIC, proof, {
                 **attrs, "source": "owasp_workbench", "control_id": "V8.2.1", "operation_ref": site.ref,
                 "mitigation_kind": "reviewed_function_permission",
-                "summary": f"Independent source assessments support explicit function permission at {path} "
-                           f"(route subject {subject_id}); not object ownership or all entry paths.",
+                "summary": f"Independent source assessments support explicit function permission for route subject "
+                           f"{subject_id}; not object ownership or all entry paths.",
             }))
 
 

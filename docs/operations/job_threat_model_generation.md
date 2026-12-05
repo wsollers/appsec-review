@@ -443,6 +443,9 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    the established fact and its citations. A directory match, component verdict or dependency
    advisory belongs only to boundary context. Do not infer a missing authorization check from
    missing evidence, or promote a partial answer into a finding.
+3. For an accepted indexed run, use the [operator and Python lookup](retrieval-mcp.md)
+   `query_dfd_controls` with an exact flow or threat ID. Request `view=boundary_context`
+   separately for a flow; a missing or historical projection is not evidence of absence.
 
 ### `validation`
 

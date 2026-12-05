@@ -844,7 +844,7 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
                     "source": "code_analysis", "mitigation_kind": BOUNDS_RULE,
                     "control_id": "V1.4.1", "failure_mode": "FM-BUFFER-WRITE",
                     "operation_ref": candidate.reference.ref, "path": candidate.path,
-                    "summary": f"At {candidate.path}:{candidate.start_line}, the dominating check establishes {bound}.",
+                    "summary": f"On the cited received-data path, the dominating check establishes {bound}.",
                 }))
             break
     if len(mitigation_facts) > limits.max_declaration_records:

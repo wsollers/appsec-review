@@ -544,7 +544,7 @@ def test_upgraded_markdown_renders_roles_assumptions_assets_pieces_and_stride_ca
         "Full account compromise",
         "gap_identified",
     ]
-    assert "ASVS-V4.1" in catalog[1][7] and "rbac-guard" in catalog[1][7]
+    assert "ASVS-V4.1" in catalog[1][7] and "rbac-guard" not in catalog[1][7]  # obligation, not evidence
     assert "CWE-306" in catalog[1][8] and "V4.1" in catalog[1][8]
 
 

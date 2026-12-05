@@ -244,7 +244,9 @@ def test_only_an_admitted_path_and_its_bounding_guard_establish_partial_support(
     assert all(a.state is ControlAssessmentState.CANNOT_VERIFY and not a.established for a in changed.control_assessments)
     capped, _ = enumerate_threats(bound, reference(), replace(LIMITS, max_mitigation_refs_per_threat=1),
                                   mitigation_facts=hints)
-    assert not next(t for t in capped if t.id == length.id).mitigation.evidence
+    capped_length = next(t for t in capped if t.id == length.id)
+    assert not capped_length.mitigation.evidence
+    assert capped_length.control_assessments[0].supplier_role == "Review operator"
 
 
 def test_unmapped_control_requires_evidence_without_inventing_a_requirement() -> None:
