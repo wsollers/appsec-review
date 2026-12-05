@@ -16,6 +16,10 @@ The [assignment table](../architecture/owasp-control-workbench.md#control-area-p
 documents the seven control-area personas and the assessor/reviewer runtime skills. Inspect the
 run's pinned guidance bundles to see the exact assignments used.
 
+To interpret an issue using ASVS, use the [job's blue-team reference lookup](job_owasp_control_assessment.md#blue-team-reference-lookup).
+The release can associate several CWEs with one control through different failure modes. Its
+CAPEC/ATT&CK paths are catalog context, not evidence collected by the job.
+
 ## Prerequisites and placement
 
 In Dagster's `wave1_review`, the enabled job waits for accepted component/source/evidence/build

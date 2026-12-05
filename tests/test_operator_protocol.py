@@ -8,6 +8,7 @@ from appsec_review.mcp import stdio
 from appsec_review.mcp.operator import OperatorMcpAdapter
 from appsec_review.mcp.operator_schema import OPERATOR_TOOLS
 from appsec_review.mcp.schema import TOOLS
+from appsec_review.owasp_workbench.crosswalk import lookup_crosswalk
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
 
 
@@ -89,6 +90,37 @@ def test_invalid_json_does_not_disclose_input_or_reuse_id(payload):
 def test_invalid_params_do_not_reach_adapter(method, params):
     adapter = Adapter()
     assert stdio.dispatch(adapter, request(method, params))["error"]["code"] == -32602
+    assert not adapter.calls
+
+
+@pytest.mark.parametrize("direction,identifier,page", [
+    ("forward", "V8.2.1", {}), ("reverse", "CWE-862", {"offset": 1, "limit": 1}),
+    ("reverse", "T1078.001", {"offset": 100000, "limit": 25}),
+])
+def test_crosswalk_returns_reference_page_without_run_or_accepted_index(tmp_path, direction, identifier, page):
+    adapter = OperatorMcpAdapter(tmp_path, "2026-11-06-0001", manifest_sha256="0" * 64)
+    arguments = {"direction": direction, "identifier": identifier, **page}
+    response = stdio.dispatch(adapter, request("tools/call", {"name": "lookup_control_crosswalk",
+                                                               "arguments": arguments}))["result"]
+    assert response["isError"] is False
+    assert response["structuredContent"] == lookup_crosswalk(identifier, direction=direction, **page)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("change", [
+    {"direction": "both"}, {"identifier": "CWE-862"}, {"direction": "reverse"},
+    {"direction": "reverse", "identifier": "T1078.01"}, {"identifier": "V8.2.1\n"},
+    {"identifier": "V1.1." + "1" * 124}, {"identifier": "V8.*"}, {"limit": 0}, {"limit": 26},
+    {"limit": True}, {"offset": -1}, {"offset": 100001}, {"offset": 1.5}, {"observation": "scanner"},
+], ids=["direction", "reverse-id-forward", "forward-id-reverse", "technique", "newline", "length",
+        "wildcard", "empty-page", "large-page", "boolean", "negative-offset", "large-offset",
+        "fractional-offset", "extra-field"])
+def test_invalid_crosswalk_lookup_rejected_before_dispatch(change):
+    adapter = Adapter()
+    arguments = {"direction": "forward", "identifier": "V8.2.1", **change}
+    response = stdio.dispatch(adapter, request("tools/call", {"name": "lookup_control_crosswalk",
+                                                              "arguments": arguments}))
+    assert response["error"]["code"] == -32602
     assert not adapter.calls
 
 

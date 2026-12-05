@@ -1,0 +1,240 @@
+mode_id	label	cwe	controls
+FM-AUTHZ-ABSENT	Authorization check missing	CWE-862	V2.3.5 V8.2.1 V8.2.2 V8.2.3 V8.4.1 V10.3.2 V10.7.1
+FM-AUTHZ-DECISION	Authorization decision uses wrong permissions	CWE-863	V8.2.1 V8.2.2 V8.2.3 V8.2.4 V8.3.2 V8.4.1 V10.3.2
+FM-AUTHZ-DEPUTY	Service substitutes its own privileges	CWE-441	V8.3.3
+FM-AUTHZ-CLIENT	Enforcement left to the client	CWE-602	V2.2.2 V7.2.1 V8.3.1
+FM-ADMIN-IP-IDENTITY	Source IP substitutes for administrator identity	CWE-291	V8.4.2
+FM-AUDIT-EVENT	Audit event missing	CWE-778	V16.3.1 V16.3.2 V16.3.3 V16.3.4
+FM-AUDIT-CONTEXT	Event lacks investigative context	CWE-223	V16.2.1
+FM-AUDIT-TIME-ZONE	Local timestamp lacks a zone reference	CWE-223	V16.2.2
+FM-AUDIT-INJECTION	Input changes log record structure	CWE-117	V16.4.1
+FM-AUDIT-TAMPERING	Log permissions allow unauthorized changes	CWE-732	V16.4.2
+FM-AUDIT-DISCLOSURE	Sensitive value written to a log	CWE-532	V14.2.4 V16.2.5 V16.3.2
+FM-DOUBLE-DECODE	Input decoded twice	CWE-174	V1.1.1
+FM-OUTPUT-CONTEXT	Escaping uses the wrong output context	CWE-116	V1.1.2 V1.2.1 V1.2.2 V1.2.3 V1.2.10 V5.4.2
+FM-BROWSER-MARKUP	Data rendered as active markup	CWE-79	V1.2.1 V1.2.3 V1.3.1 V1.3.4 V3.2.2
+FM-QUERY-STRUCTURE	Input changes the data query	CWE-943	V1.2.4
+FM-SQL-STRUCTURE	Input changes SQL structure	CWE-89	V1.2.4
+FM-SHELL-STRUCTURE	Input changes an OS command	CWE-78	V1.2.5 V1.2.8
+FM-LDAP-STRUCTURE	Input changes a directory query	CWE-90	V1.2.6
+FM-XPATH-STRUCTURE	Input changes an XPath expression	CWE-643	V1.2.7
+FM-CSV-FORMULA	Field interpreted as a spreadsheet formula	CWE-1236	V1.2.10
+FM-DYNAMIC-EVAL	Input evaluated as code	CWE-95	V1.3.2
+FM-REQUEST-DESTINATION	Server fetches an unapproved destination	CWE-918	V1.3.6 V13.2.4 V13.2.5 V15.3.2 V17.1.1
+FM-TEMPLATE-EXPRESSION	Input evaluated as template instructions	CWE-1336	V1.3.7
+FM-FORMAT-CONTROL	Input controls a format string	CWE-134	V1.3.10
+FM-REGEX-COST	Pattern matching consumes excessive time	CWE-1333	V1.3.12
+FM-BUFFER-WRITE	Write exceeds allocated buffer	CWE-787	V1.4.1 V17.3.2
+FM-INTEGER-WRAP	Arithmetic exceeds integer range	CWE-190	V1.4.2 V17.3.2
+FM-RESOURCE-LEAK	Resource outlives its use	CWE-772	V1.4.3
+FM-DANGLING-USE	Released storage used again	CWE-416	V1.4.3
+FM-XML-ENTITY	Parser resolves external entities	CWE-611	V1.5.1
+FM-DESERIALIZE-TYPE	Input selects unsafe object types	CWE-502	V1.5.2
+FM-PARSER-CONFLICT	Parsers disagree on input meaning	CWE-436	V1.5.3
+FM-INVALID-INPUT	Invalid input accepted	CWE-20	V1.3.3 V2.2.1 V3.5.5 V10.4.7 V17.3.2
+FM-INCONSISTENT-INPUT	Conflicting related values accepted	CWE-1288	V2.2.3
+FM-WORKFLOW-ORDER	Required workflow step skipped	CWE-841	V2.3.1 V2.3.5
+FM-RESOURCE-RACE	Concurrent operations race on shared state	CWE-362	V2.3.4 V15.4.1 V17.2.6
+FM-RESOURCE-LIMIT	Resource allocation lacks a limit	CWE-770	V2.4.1 V4.3.1 V5.2.1 V5.2.4 V5.2.6 V13.2.6 V15.2.2 V17.1.2 V17.3.1
+FM-COOKIE-TRANSPORT	Sensitive cookie sent without transport protection	CWE-614	V3.3.1
+FM-COOKIE-CROSS-SITE	Cookie permits unintended cross-site use	CWE-1275	V3.3.2
+FM-COOKIE-SCRIPT	Script can read a sensitive cookie	CWE-1004	V3.3.4
+FM-CORS-ORIGIN	Untrusted origin admitted by CORS	CWE-942	V3.4.2
+FM-REFERRER-LEAK	Referrer discloses sensitive information	CWE-201	V3.4.5
+FM-FRAMING	Document allows unintended framing	CWE-1021	V3.4.6
+FM-FORGED-REQUEST	Request accepted without user intent	CWE-352	V3.5.1 V3.5.2 V3.5.3 V7.6.2 V10.2.1 V10.6.2
+FM-MESSAGE-ORIGIN	Untrusted message origin accepted	CWE-346	V3.5.5 V4.4.2
+FM-REDIRECT-DESTINATION	Redirect accepts an untrusted destination	CWE-601	V3.7.2 V10.4.1
+FM-FORWARDED-IDENTITY	Client can supply trusted proxy metadata	CWE-807	V4.1.3 V15.3.4
+FM-HTTP-BOUNDARY	Components disagree on message boundaries	CWE-444	V4.2.1 V4.2.2 V4.2.3
+FM-HTTP-HEADER	Line breaks change header structure	CWE-113	V4.2.4
+FM-CLEARTEXT-CHANNEL	Sensitive traffic exposed in transit	CWE-319	V4.4.1 V12.2.1 V12.3.1 V12.3.3 V16.4.3
+FM-UPLOAD-TYPE	Dangerous file type accepted	CWE-434	V5.2.2 V5.3.1
+FM-ARCHIVE-EXPANSION	Archive expands beyond safe limits	CWE-409	V5.2.3
+FM-ARCHIVE-LINK	Extraction follows an untrusted link	CWE-59	V5.2.5
+FM-PATH-ESCAPE	File path escapes its allowed directory	CWE-22	V5.3.2 V5.3.3
+FM-WEAK-PASSWORD	Guessable password accepted	CWE-521	V6.2.1 V6.2.4 V6.2.11 V6.2.12
+FM-UNVERIFIED-CHANGE	Password changed without verifying the requester	CWE-620	V6.2.3
+FM-VISIBLE-PASSWORD	Password displayed during entry	CWE-549	V6.2.6
+FM-PARTIAL-PASSWORD	Only part of the password is checked	CWE-187	V6.2.8
+FM-LOGIN-THROTTLE	Repeated authentication attempts unrestricted	CWE-307	V6.3.1 V6.6.3 V6.6.4
+FM-SINGLE-FACTOR	Required second factor omitted	CWE-308	V6.3.3 V6.5.7
+FM-ALTERNATE-LOGIN	Alternate login path bypasses verification	CWE-288	V6.3.4
+FM-ACCOUNT-ENUMERATION	Login response reveals account existence	CWE-203	V6.3.8
+FM-PREDICTABLE-SECRET	Secret generated predictably	CWE-330	V6.4.1 V6.5.3 V7.2.3 V10.1.2 V11.5.1 V11.5.2
+FM-SMALL-SECRET-SPACE	Authentication code has too little entropy	CWE-331	V6.5.4
+FM-WEAK-RECOVERY	Password recovery accepts weak identity proof	CWE-640	V6.4.2 V6.4.3
+FM-FACTOR-RECOVERY-PROOF	Factor recovery skips identity proof	CWE-304	V6.4.4
+FM-AUTH-REPLAY	Authentication proof accepted on replay	CWE-294	V6.5.1 V6.6.2 V6.7.2 V6.8.3 V10.3.5 V10.4.2 V10.4.5 V10.4.14 V10.4.16 V10.5.1 V12.3.5
+FM-UNTRUSTED-TIME	Client chooses verification time	CWE-807	V6.5.8
+FM-IDENTITY-SPOOF	Verifier accepts another issuer's identity	CWE-290	V6.8.1 V10.5.3
+FM-UNVERIFIED-SIGNATURE	Invalid signature accepted	CWE-347	V6.8.2 V9.1.1
+FM-SESSION-FIXATION	Session ID survives authentication	CWE-384	V7.2.4
+FM-SESSION-LIFETIME	Session usable past its allowed lifetime	CWE-613	V7.3.1 V7.3.2 V7.6.1
+FM-SESSION-REVOCATION	Terminated session remains usable	CWE-613	V7.4.1 V7.4.2
+FM-REAUTH-MISSING	Renewed identity check omitted	CWE-304	V7.5.1 V7.5.3
+FM-TOKEN-ALGORITHM	Token verifier accepts an unsafe algorithm	CWE-327	V9.1.2
+FM-TOKEN-KEY	Token supplies its own verification key	CWE-345	V9.1.3
+FM-EXCESS-SCOPE	Principal receives unnecessary privileges	CWE-266	V10.4.11 V13.3.2
+FM-CLIENT-NOAUTH	Client credential not verified	CWE-306	V10.4.10
+FM-CRYPTO-STRENGTH	Key strength below required level	CWE-326	V11.2.3
+FM-TIMING-LEAK	Secret-dependent timing observable	CWE-208	V11.2.4
+FM-UNSAFE-CIPHER	Unsafe cipher or mode selected	CWE-327	V11.3.1 V11.3.2 V11.6.1 V11.6.2 V12.1.2 V17.2.2
+FM-CIPHERTEXT-INTEGRITY	Ciphertext changes go undetected	CWE-353	V11.3.3
+FM-NONCE-REUSE	Encryption nonce repeated with one key	CWE-323	V11.3.4
+FM-WEAK-HASH	Collision-prone hash selected	CWE-328	V11.4.1 V11.4.3
+FM-CHEAP-PASSWORD-HASH	Password hash too cheap to compute	CWE-916	V11.4.2
+FM-UNTRUSTED-CERT	Untrusted peer certificate accepted	CWE-295	V12.1.3 V12.2.2 V12.3.2 V12.3.4 V17.2.8
+FM-REVOKED-CERT	Revoked certificate accepted	CWE-299	V12.1.4
+FM-DEFAULT-CREDENTIAL	Service accepts a default credential	CWE-1392	V13.2.3
+FM-EXPOSED-FILE	Internal artifact served to clients	CWE-538	V13.4.1 V13.4.7
+FM-DEBUG-EXPOSURE	Debug functionality available in production	CWE-489	V13.4.2
+FM-DIRECTORY-LISTING	Server exposes a directory index	CWE-548	V13.4.3
+FM-VERSION-LEAK	Backend version exposed	CWE-497	V13.4.6
+FM-URL-SECRET	Sensitive value placed in query string	CWE-598	V14.2.1
+FM-RESPONSE-EXCESS	Response includes unnecessary sensitive fields	CWE-201	V14.2.6 V15.3.1
+FM-BROWSER-CACHE	Sensitive response retained in browser cache	CWE-525	V14.3.2
+FM-UNTRUSTED-DEPENDENCY	Dependency loaded from an unintended source	CWE-829	V15.2.4
+FM-MASS-ASSIGN	Unexpected object fields writable	CWE-915	V15.3.3
+FM-TYPE-COERCION	Implicit conversion changes comparison result	CWE-697	V15.3.5
+FM-PROTOTYPE-WRITE	Input changes object prototype	CWE-1321	V15.3.6
+FM-STALE-CHECK	Resource changes between check and use	CWE-367	V15.4.2
+FM-LOCK-DEADLOCK	Conflicting locks prevent progress	CWE-833	V15.4.3
+FM-ERROR-DISCLOSURE	Error response includes private details	CWE-209	V16.5.1
+FM-FAIL-OPEN	Failure allows a restricted operation	CWE-636	V11.2.5 V16.5.2 V16.5.3
+FM-UNCAUGHT-ERROR	Exception escapes final handler	CWE-248	V16.5.4
+FM-AUDIT-DESTINATION	Logs delivered to the wrong service	CWE-941	V16.2.3
+FM-DOC-INPUT	Input rules or limits undocumented	CWE-1059	V2.1.1 V2.1.2 V2.1.3 V5.1.1
+FM-DOC-BROWSER	Browser security assumptions undocumented	CWE-1059	V3.1.1
+FM-DOC-AUTH	Authentication design undocumented	CWE-1059	V6.1.1 V6.1.2 V6.1.3 V8.1.4
+FM-DOC-SESSION	Session policy or federation boundaries undocumented	CWE-1059	V7.1.1 V7.1.2 V7.1.3
+FM-DOC-AUTHZ	Access policy undocumented	CWE-1059	V8.1.1 V8.1.2 V8.1.3 V8.1.4
+FM-DOC-CRYPTO	Key policy or cryptographic inventory incomplete	CWE-1059	V11.1.1 V11.1.2 V11.1.4
+FM-DOC-OPERATIONS	Service dependencies or resource limits undocumented	CWE-1059	V13.1.1 V13.1.2 V13.1.3 V15.1.3
+FM-DOC-DATA	Sensitivity or handling policy undocumented	CWE-1059	V13.1.4 V14.1.1 V14.1.2
+FM-DOC-DEPENDENCY	Dependency inventory or update policy incomplete	CWE-1059	V15.1.1 V15.1.2 V15.1.4
+FM-DOC-RISK	Risky functionality undocumented	CWE-1059	V15.1.5
+FM-DOC-AUDIT	Logging inventory incomplete	CWE-1059	V16.1.1
+FM-NORMALIZE-LATE	Validation precedes canonicalization	CWE-180	V1.1.1
+FM-COMMAND-ARGUMENT	Untrusted value becomes a command argument	CWE-88	V1.2.5
+FM-REGEX-METACHAR	Literal input treated as pattern syntax	CWE-155	V1.2.9
+FM-TEX-DIRECTIVE	Untrusted markup supplies processor commands	CWE-77	V1.2.8
+FM-EXPRESSION	Untrusted input becomes an evaluator expression	CWE-917	V1.3.2 V1.3.5
+FM-NAMING-LOOKUP	Input selects an unintended naming resource	CWE-99	V1.3.8
+FM-CACHE-COMMAND	Input changes a cache protocol command	CWE-77	V1.3.9
+FM-MAIL-COMMAND	Input changes a mail protocol command	CWE-77	V1.3.11
+FM-MAIL-LINE	Input creates an additional mail protocol line	CWE-93	V1.3.11
+FM-SIGNED-RANGE	Numeric sign conversion defeats a range check	CWE-195	V1.4.2
+FM-RATE-LIMIT	Interactions exceed the intended frequency	CWE-799	V2.4.1 V2.4.2 V6.6.4 V17.2.5 V17.2.7 V17.3.1
+FM-QUANTITY-LIMIT	Quantity accepted above a business limit	CWE-1284	V2.3.2
+FM-PARTIAL-TRANSACTION	Exception leaves a partially committed operation	CWE-460	V2.3.3 V16.5.3
+FM-RENDER-TYPE	Browser interprets data as an unintended content type	CWE-430	V3.2.1 V3.4.4
+FM-DOM-NAME	DOM name resolves to an unintended object	CWE-706	V3.2.3
+FM-COOKIE-BOUNDARY	Host-only cookie exposed to other applications	CWE-668	V3.3.3 V3.5.4
+FM-HTTPS-FALLBACK	Browser permits cleartext access to a protected origin	CWE-319	V3.4.1 V3.7.4
+FM-SCRIPT-ORIGIN	Content policy permits untrusted script sources	CWE-830	V3.4.3
+FM-CSP-REPORT	Policy violation has no reporting destination	CWE-778	V3.4.7
+FM-OPENER-ACCESS	Untrusted window retains opener access	CWE-1022	V3.4.8
+FM-SAME-ORIGIN-ISOLATION	Distinct applications share an origin boundary	CWE-653	V3.5.4
+FM-CROSS-SITE-SCRIPT-DATA	Script response discloses protected data cross-site	CWE-201	V3.5.6 V3.5.7
+FM-CROSS-ORIGIN-EMBED	Protected resource served to an unintended origin	CWE-346	V3.5.8
+FM-ASSET-INTEGRITY	Downloaded client code lacks an integrity check	CWE-494	V3.6.1
+FM-UNMAINTAINED-LIBRARY	Unsupported third-party code remains active	CWE-1104	V3.7.1
+FM-WRONG-MEDIA-TYPE	Response declares a type inconsistent with its body	CWE-436	V4.1.1 V3.4.4
+FM-CLEARTEXT-REDIRECT	Sensitive request sent before HTTPS redirect	CWE-319	V4.1.2
+FM-DANGEROUS-METHOD	Unneeded sensitive method remains exposed	CWE-749	V4.1.4 V13.4.4 V15.2.3
+FM-MESSAGE-SIGNATURE	Receiver accepts unsigned messages requiring authenticity	CWE-347	V4.1.5 V6.8.2
+FM-MESSAGE-INTEGRITY	Receiver accepts altered messages	CWE-924	V4.1.5 V16.4.3 V17.2.3
+FM-API-SCHEMA-DISCLOSURE	Introspection exposes a private API schema	CWE-497	V4.3.2
+FM-WS-ORIGIN-ABSENT	WebSocket handshake omits origin check	CWE-1385	V4.4.2
+FM-UNBOUND-WS	Socket handshake does not authenticate the session	CWE-287	V4.4.3 V4.4.4
+FM-DOWNLOAD-FILENAME	Client chooses an unvalidated download filename	CWE-73	V5.4.1
+FM-ACCOUNT-TIMING	Login timing distinguishes existing users	CWE-208	V6.3.8
+FM-PASSWORD-CASE	Password comparison ignores case	CWE-178	V6.2.8
+FM-PASSWORD-MAX-LENGTH	Password length cap excludes strong passphrases	CWE-521	V6.2.9
+FM-AUTH-NOTIFICATION	Security-relevant account change or login not reported	CWE-223	V6.3.5 V6.3.7
+FM-ADMIN-KNOWS-PASSWORD	Reset discloses the new secret to an administrator	CWE-522	V6.4.6
+FM-LOOKUP-PLAIN	Lookup credential stored in recoverable form	CWE-522	V6.5.2
+FM-LOOKUP-SALT	Short lookup secret hashed without a salt	CWE-759	V6.5.2
+FM-EXPIRED-PROOF	Time-limited credential accepted after expiration	CWE-672	V6.4.1 V6.5.5 V9.2.1 V10.4.3 V10.4.8
+FM-REVOKED-PROOF	Withdrawn authentication credential remains usable	CWE-672	V6.5.6 V10.4.9
+FM-PHONE-OWNERSHIP	OTP delivery number lacks ownership verification	CWE-283	V6.6.1
+FM-TRUST-ANCHOR-WRITE	Unauthorized user can replace trusted verification material	CWE-732	V6.7.1
+FM-INSUFFICIENT-ASSURANCE	Verifier accepts authentication below required strength	CWE-1390	V6.8.4 V10.3.4 V10.4.16
+FM-SESSION-STATIC	Static credential reused as a session identifier	CWE-340	V7.2.2
+FM-SESSION-NO-TERMINATION	User or administrator cannot terminate an active session	CWE-613	V7.4.3 V7.4.5 V7.5.2
+FM-OBJECT-KEY	Caller can select another owner's record by key	CWE-639	V8.2.2 V8.4.1
+FM-FIELD-GRANULARITY	Record-level policy cannot restrict individual fields	CWE-1220	V8.2.3
+FM-ADMIN-ONE-SIGNAL	Administrative access depends on a single contextual signal	CWE-654	V8.4.2
+FM-TOKEN-PREMATURE	Token accepted before its validity window	CWE-666	V9.2.1
+FM-TOKEN-PURPOSE	Token for a different purpose accepted	CWE-351	V9.2.2 V10.5.5
+FM-TOKEN-AUDIENCE	Verifier omits recipient from token acceptance checks	CWE-1023	V9.2.3 V10.3.1 V10.5.4
+FM-TOKEN-NO-AUDIENCE	Token permits use by services outside the intended grant	CWE-863	V9.2.4
+FM-TOKEN-DISCLOSURE	Token sent to an unnecessary recipient	CWE-201	V10.1.1
+FM-OAUTH-SESSION-MIX	Response accepted in the wrong initiating session	CWE-488	V10.1.2
+FM-OAUTH-ISSUER-MIX	Response accepted from the wrong issuer	CWE-346	V10.2.2 V10.5.3
+FM-OAUTH-SCOPES-REQUEST	Client requests privileges beyond its intended role	CWE-269	V10.2.3
+FM-IDENTITY-COLLISION	Reassigned or nonunique claim selects another account	CWE-694	V6.8.1 V10.3.3 V10.5.2
+FM-OAUTH-GRANT	Unneeded grant enabled for client	CWE-266	V10.4.4
+FM-OAUTH-CODE-BINDING	Authorization code accepted without proof of client binding	CWE-345	V10.4.6
+FM-OAUTH-RESPONSE-MODE	Client can select a forbidden response mode	CWE-863	V10.4.12
+FM-OAUTH-AUTHZ-PARAM	Client authorization details can be changed in transit	CWE-472	V10.4.15
+FM-CONSENT-DISPLAY	Consent prompt misrepresents requested access	CWE-451	V10.4.7 V10.7.2
+FM-CONSENT-REVOCATION	Delegated permission cannot be withdrawn	CWE-269	V10.7.3
+FM-CRYPTO-IMPLEMENTATION	Unvetted primitive implementation used	CWE-1240	V11.2.1
+FM-KEY-DERIVATION	Weak derivation scheme used for password-based keys	CWE-327	V11.4.4
+FM-PLAINTEXT-MEMORY	Sensitive value retained unencrypted in memory	CWE-316	V11.7.1 V11.7.2
+FM-WEAK-NEGOTIATION	Weaker transport algorithm negotiated against policy	CWE-757	V12.1.1 V12.1.2
+FM-TLS-METADATA	Handshake exposes sensitive endpoint metadata	CWE-319	V12.1.5
+FM-CERT-HOST	Certificate accepted for the wrong host	CWE-297	V12.3.2
+FM-CERT-EXPIRED	Peer certificate accepted past its expiration	CWE-298	V12.3.2
+FM-SERVICE-NOAUTH	Service peer not authenticated	CWE-306	V12.3.5 V13.2.1
+FM-BACKEND-PRIVILEGE	Backend service runs with unnecessary privileges	CWE-250	V13.2.1 V13.2.2
+FM-HARDCODED-SECRET	Service credential embedded in code	CWE-798	V13.3.1
+FM-SECRET-IN-BINARY	Build artifact retains an unprotected secret	CWE-318	V13.3.1
+FM-KEY-EXPOSURE	Private key material exposed outside its trust boundary	CWE-200	V13.3.3 V17.2.1
+FM-EXPIRED-KEY	Cryptographic key used past its permitted lifetime	CWE-324	V13.3.4 V17.2.1
+FM-REPO-EXPOSURE	Deployment serves version-control metadata	CWE-527	V13.4.1
+FM-MONITOR-EXPOSURE	Internal diagnostics accessible to outsiders	CWE-497	V13.4.5
+FM-CACHE-SENSITIVE	Shared cache retains protected response data	CWE-524	V14.2.2 V14.2.5
+FM-THIRD-PARTY-DISCLOSURE	Protected data sent to an untrusted third party	CWE-201	V14.2.3
+FM-STORAGE-CLEARTEXT	Data requiring encryption stored in plaintext	CWE-312	V14.2.4
+FM-RETENTION	Obsolete sensitive data not removed	CWE-459	V14.2.7 V14.3.1
+FM-FILE-METADATA	Private metadata retained on a shared file	CWE-212	V14.2.8
+FM-CLIENT-STORAGE	Protected data persisted in insecure client storage	CWE-922	V14.3.3
+FM-SENSITIVE-COOKIE	Cookie retains sensitive plaintext	CWE-315	V14.3.3
+FM-VULNERABLE-DEPENDENCY	Dependency with known defects retained past update deadline	CWE-1395	V15.2.1
+FM-TEST-CODE-EXPOSURE	Production exposes development diagnostics	CWE-489	V15.2.3
+FM-COMPONENT-ISOLATION	Risky component shares a privileged trust boundary	CWE-653	V15.2.5
+FM-HTTP-PARAM-DUPLICATE	Extra request parameter overrides intended value	CWE-235	V15.3.7
+FM-THREAD-STARVATION	Concurrent work exhausts the available thread pool	CWE-410	V15.4.4
+FM-AUDIT-READ	Private audit records readable by unauthorized users	CWE-200	V16.4.2
+FM-MEDIA-AUTHENTICITY	Unauthenticated media packets accepted	CWE-345	V17.2.3
+FM-MALFORMED-PACKET	Invalid message structure interrupts service	CWE-228	V17.2.4 V17.3.2
+FM-WEAK-PRNG	Weak random generator used for security secrets	CWE-338	V6.5.3 V7.2.3 V11.5.1
+FM-ARGUMENT-EXPRESSION	Generated script incorporates executable input	CWE-94	V1.2.3 V1.3.5
+FM-HQL-STRUCTURE	HQL query text incorporates untrusted syntax	CWE-564	V1.2.4
+FM-XML-EXPANSION	XML parser allows uncontrolled nested entity expansion	CWE-776	V1.5.1
+FM-VALIDATION-RANGE	Declared input quantity exceeds its permitted range	CWE-1284	V2.2.1 V5.2.1
+FM-ORIGIN-PREFLIGHT	Simple cross-site requests bypass assumed preflight	CWE-346	V3.5.2
+FM-ORIGIN-SCRIPT	Cross-site script response lacks an origin restriction	CWE-346	V3.5.6 V3.5.7
+FM-CONTENT-LENGTH	Declared HTTP length disagrees with actual body size	CWE-130	V4.2.2
+FM-COST-AMPLIFICATION	Cheap client query imposes disproportionate server work	CWE-405	V4.3.1
+FM-ARCHIVE-TRAVERSAL	Archive link target escapes extraction root	CWE-22	V5.2.5
+FM-UPLOAD-EXECUTION	Server assigns an executable handler to uploaded content	CWE-430	V5.3.1
+FM-CRED-RESET-REPLAY	Initial login code remains valid after first use	CWE-294	V6.4.1
+FM-OTP-REUSE	One-time code remains valid after redemption	CWE-837	V6.5.1 V10.4.2
+FM-LOOKUP-WEAK-SALT	Short lookup secret uses a predictable salt	CWE-760	V6.5.2
+FM-SESSION-COLLISION	Session reference reused across concurrent users	CWE-488	V7.2.3
+FM-PREVIOUS-SESSION	Old authenticated session survives token rotation	CWE-613	V7.2.4
+FM-TENANT-BOUNDARY	Privileged data shared across tenant isolation boundary	CWE-653	V8.4.1
+FM-UNSIGNED-TOKEN	Token accepted without authenticating its contents	CWE-345	V9.1.1
+FM-OAUTH-REDIRECT-MATCH	Redirect check compares only part of registered URI	CWE-187	V10.4.1
+FM-OAUTH-CLAIM-SOURCE	Authorization decision trusts client-controlled data	CWE-807	V10.4.15
+FM-WEAK-MAC-CHECK	Modified ciphertext accepted despite an integrity tag	CWE-354	V11.3.3
+FM-CBC-IV-PREDICTABLE	Predictable initialization vector used with CBC	CWE-329	V11.3.4
+FM-WEAK-KEX	Key exchange accepts an unverified peer identity	CWE-322	V12.3.5
+FM-SUPPLY-CHAIN-SOURCE	Resolver searches an untrusted package repository	CWE-426	V15.2.4
+FM-ERROR-IGNORED	Detected resource failure ignored	CWE-390	V16.5.2
+FM-AUDIT-MASKING	Protected fields not removed before writing the event	CWE-212	V16.2.5
+FM-AUDIT-CHANNEL	Log forwarding does not verify the receiving service	CWE-923	V16.4.3

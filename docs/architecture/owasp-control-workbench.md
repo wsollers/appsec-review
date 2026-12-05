@@ -70,6 +70,76 @@ MASVS 2 removed upstream L1/L2 levels. The local `L1`/`L2` aliases both select a
 they are not upstream profiles. ASVS uses its actual level selection. **Full catalog inventory
 does not imply full assessment coverage.**
 
+## Control-to-failure-mode reference
+
+The operator's [`lookup_control_crosswalk`](../operations/retrieval-mcp.md) reads a
+[versioned reference release](../../data/reference/owasp/crosswalk/asvs-5.0.0-r2/release.toml).
+It is **not** an assessment job. One requirement can have several distinct failure modes and
+CWEs; one mode can recur across requirements. There is no primary CWE. For example:
+
+| ASVS 5.0.0 | Failure mode | Weakness |
+|---|---|---|
+| V8.2.1 | `FM-AUTHZ-ABSENT`: no authorization check | CWE-862 |
+| V8.2.1 | `FM-AUTHZ-DECISION`: check uses the wrong permissions | CWE-863 |
+| V8.2.2 | `FM-OBJECT-KEY`: a caller-controlled key selects another owner's record | CWE-639 |
+| V16.3.2 | `FM-AUDIT-EVENT`: an audit event is absent | CWE-778 |
+| V16.3.2 | `FM-AUDIT-DISCLOSURE`: the event records protected data | CWE-532 |
+| V16.4.1 | `FM-AUDIT-INJECTION`: input changes the record structure | CWE-117 |
+| V16.4.2 | `FM-AUDIT-TAMPERING`: permissions allow existing logs to be changed | CWE-732 |
+| V16.4.2 | `FM-AUDIT-READ`: private logs are readable by unauthorized users | CWE-200 |
+
+Both `can_fail_as` and `classified_as` are project-authored, not OWASP endorsements.
+`related_attack_pattern` cites the CWE XML relationship, the corresponding CAPEC STIX
+external reference, or both. `references_technique` requires a CAPEC `ATTACK` external
+reference to an active Enterprise ATT&CK attack-pattern. For example, CWE-117 names
+CAPEC-268 and CAPEC-268 references T1070. Neither V16.4.1 nor CWE-117 thereby maps
+directly to T1070. CWE-778 has no supported onward edge here. These are associations
+between catalog records, not evidence that any attack or control failure applies to a target.
+
+Forward and reverse pages use the same paths in their original direction. Each result
+includes the shortest control/mode/weakness path **or** one of its supported extensions;
+short paths come first. `records` resolves each endpoint against `catalog_pins`. An edge's
+`source_refs` name the record, field, and (for a list) value in that source. In `modes.tsv`,
+the record key is `mode_id` and `controls` is a space-separated list of exact native IDs.
+
+For example, one `results` entry from a lookup of either `V16.3.2` or `CWE-778` is:
+
+```json
+{"failure_mode_label":"Audit event missing","edges":[
+  {"from":"V16.3.2","type":"can_fail_as","to":"FM-AUDIT-EVENT","basis":"project_judgment",
+   "source_refs":["FM-AUDIT-EVENT.controls[V16.3.2]"]},
+  {"from":"FM-AUDIT-EVENT","type":"classified_as","to":"CWE-778","basis":"project_judgment",
+   "source_refs":["FM-AUDIT-EVENT.cwe"]}
+]}
+```
+
+Release `asvs-5.0.0-r2` reviews all 345 requirements: **326 mapped**, including **77 with
+multiple distinct CWEs**, and **19 reviewed with no supported mapping**. There are 417 distinct
+control/CWE pairs through 239 named modes. Documentation gaps map to CWE-1059 when the
+requirement is about technical documentation, not to a presumed implementation defect.
+The release manifest groups the 19 omissions by reason; for example, a missing malware scan
+does not prove that a file contains malware. All four dispositions remain supported:
+`mapped`, `reviewed_no_supported_mapping`, `not_yet_reviewed`, and `required_catalog_unavailable`.
+The last two have zero requirements in this revision. A missing release asset returns a
+catalog gap; a hash mismatch is an integrity error. Revision 1 remains unchanged.
+
+**Release maintenance.** Keep published directories immutable; make a new revision for
+judgment changes or repins and select it with `crosswalk.RELEASE`, retaining mode IDs if their meaning stays the same. Maintain
+`modes.tsv` and the explicit residual IDs in `release.toml`. Use the complete ASVS acquisition
+and an existing MITRE sync snapshot matching all three source pins. No network refresh, job
+or review run is part of preparation. From an editable checkout:
+
+```sh
+python scripts/prepare-control-crosswalk.py --mitre-snapshot /path/to/mitre/snapshots/sha256-...
+```
+
+The command reproduces `mitre.json` from the exact raw source bytes, checks inventory and
+reverse-index agreement, and fails on drift. When preparing a **new** revision, use
+`--write-projection`, record its two printed digests in the new manifest, then run the
+read-only command above. The projection retains IDs, STIX locators and cited relationships,
+not catalog prose. References to absent or retired endpoints are omitted rather than replaced;
+the lookup needs only the shipped release and ASVS catalog, never the MITRE feed cache.
+
 ## Proof obligations and actual supported scope
 
 `owasp-proof-obligations/3` implements reviewed static subject procedures for two source languages.

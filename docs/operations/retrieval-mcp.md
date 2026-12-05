@@ -147,7 +147,7 @@ Retrieval queries and manifest verification close their read-only SQLite connect
 deterministically, including failure paths. SQLite transaction context managers alone
 do not close connections; query-owned connections use an explicit closing scope.
 
-Page sizes are 1-100. Operator cursors are authenticated with a session-private key, expire after
+Run-scoped page sizes are 1-100. Operator cursors are authenticated with a session-private key, expire after
 five minutes, and bind the application run, manifest, tool and exact supplied filters/page size.
 They cannot move between clients. A log or directory changed since a page was read invalidates its
 cursor: restart pagination explicitly. No follow loop runs. A torn final log record is withheld
@@ -212,6 +212,31 @@ protected command data, raw scanner artifacts, stdout/stderr, credentials, and s
 The tool cannot read or download artifact bytes, extract archives, accept a filesystem path,
 execute a target, or run caller-supplied SQL, regular expressions, globs, or shell commands.
 Missing scanner or shard coverage is reported as a gap.
+
+`lookup_control_crosswalk` reads the pinned ASVS reference release, not the selected run.
+It needs no scanner observation, target data, or accepted index. For example, these `tools/call`
+parameters look up one ASVS control and then page controls associated with a CWE:
+
+```json
+{"name":"lookup_control_crosswalk","arguments":{"direction":"forward","identifier":"V8.2.1"}}
+```
+
+```json
+{"name":"lookup_control_crosswalk","arguments":{"direction":"reverse","identifier":"CWE-862","limit":5}}
+```
+
+Reverse lookup also accepts an exact failure-mode (`FM-...`), CAPEC (`CAPEC-n`), or ATT&CK
+technique/sub-technique (`Tdddd` or `Tdddd.ddd`) ID. Use the returned `next_offset` as `offset`
+for the next page of the same lookup. `offset` defaults to 0 (maximum 100000); `limit` defaults
+to 10 (range 1-25). The release pin, mappings, dispositions, and catalog gaps describe reference
+coverage only. Neither a match nor an empty page establishes a target finding or mitigation
+verdict. The tool is not available to review cells.
+
+For an issue already classified to a CWE, start with `reverse` on that CWE. Read the
+`failure_mode_label` and individual edges, not just the terminal technique ID. If you follow
+up with a `forward` query on the control, its other CWEs are alternative failure modes,
+not additional weaknesses established for this issue. Follow `next_offset` to exhaust both
+queries; no result is designated the primary CWE. See the [release coverage and examples](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
 
 `query_owasp_workbench` is pinned to the MCP session's run and reads only that run's accepted OWASP
 shard manifest. It scopes by shard `family` (`standards`, `component-classification`,
