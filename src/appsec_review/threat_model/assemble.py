@@ -339,7 +339,7 @@ class _Thing:
     kind: FactKind
     key: bytes
     identity: Any
-    name: st
+    name: str
     facts: tuple[Fact, ...]
     units: frozenset[str]
     paths: frozenset[str]
@@ -364,7 +364,7 @@ class _Site:
 class _NamedPeer:
     """A declared or observed data store or external entity from ``DATA_STORE`` / ``EXTERNAL_ENTITY`` facts."""
     element: Element
-    subtype: st
+    subtype: str
     build_unit_id: str | None
     path: str | None
 
