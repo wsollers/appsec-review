@@ -19,7 +19,7 @@ from .standards import load_catalog
 
 
 ROOT = Path(__file__).resolve().parents[3]
-RELEASE = "asvs-5.0.0-r1"
+RELEASE = "asvs-5.0.0-r2"
 DIRECTORY = Path("data/reference/owasp/crosswalk") / RELEASE
 FORWARD_ID_PATTERN = r"V[1-9][0-9]*\.[1-9][0-9]*\.[1-9][0-9]*"
 REVERSE_ID_PATTERN = r"(?:FM-[A-Z0-9]+(?:-[A-Z0-9]+)*|(?:CWE|CAPEC)-[1-9][0-9]*|T[0-9]{4}(?:\.[0-9]{3})?)"

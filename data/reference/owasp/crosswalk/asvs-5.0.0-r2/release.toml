@@ -1,0 +1,50 @@
+release = "asvs-5.0.0-r2"
+schema = "appsec-review/control-crosswalk/1"
+modes_sha256 = "f24151b0f14e38d40614670baead1ec8176526ab8c742a240966334e27932274"
+projection_sha256 = "6e5cdd5093bbd67a2af228a666460fba43d86b6a83d780605e39d5b084808bb8"
+
+[asvs]
+catalog_path = "data/reference/owasp/catalogs/asvs-5.0.0.json"
+catalog_sha256 = "f4d237a894ad86ac3849b5e9ae8faadb9d922e5b219d9822b065d13584c21742"
+version = "5.0.0"
+repository = "https://github.com/OWASP/ASVS"
+ref = "v5.0.0_release"
+commit = "5cf9b032440be53ce345ab3c130fda46ba1ce7a2"
+license = "CC-BY-SA-4.0"
+
+[catalogs.cwe]
+version = "4.20"
+url = "https://cwe.mitre.org/data/xml/cwec_v4.20.xml.zip"
+sha256 = "3976f599e5e5200219a3108bb896d06e2a88fbb293369e1883cb423a5e9d7d50"
+
+[catalogs.capec]
+version = "3.9"
+url = "https://raw.githubusercontent.com/mitre/cti/ATT%26CK-v19.2/capec/2.1/stix-capec.json"
+sha256 = "ee6244f48259c1963d0507535e1843d67ba08fe58b4dfe351c1b74f9e376fa69"
+
+[catalogs.enterprise_attack]
+version = "19.2"
+url = "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/v19.2/enterprise-attack/enterprise-attack-19.2.json"
+sha256 = "dc1639caa5501d720e280cf1cbd8fbe009884a0c9b3e6e9ed9d0c25166c3d8f4"
+
+# Enumerate every remaining ID. Do not assign new catalog records a default.
+[dispositions]
+reviewed_no_supported_mapping = [
+  # Peer size limits and log-format compatibility are not injection or missing logging.
+  "V3.3.5", "V4.2.5", "V16.2.4",
+  # Warning, feature support and UI accessibility do not by themselves establish bypass.
+  "V3.7.3", "V3.7.5", "V7.4.4",
+  # Not scanning a download is not the same as distributing a known malicious file.
+  "V5.4.3",
+  # Password-change availability, composition, paste support and rotation schedule,
+  # presence of a default account (not necessarily a default secret), use of email,
+  # and renewal reminders: no more specific weakness asserted for this release.
+  "V6.2.2", "V6.2.5", "V6.2.7", "V6.2.10", "V6.3.2", "V6.3.6", "V6.4.5",
+  # Protocol profile or mechanism choice alone does not establish a broken exchange.
+  "V10.4.13", "V10.6.1",
+  # Discovery, agility, and composition order are not identical to a broken primitive.
+  "V11.1.3", "V11.2.2", "V11.3.5",
+]
+not_yet_reviewed = []
+# If a catalog needed for a control's judgment is absent, use { "<control>" = "<catalog>" }.
+required_catalog_unavailable = {}

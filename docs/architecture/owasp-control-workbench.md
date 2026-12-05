@@ -73,16 +73,20 @@ does not imply full assessment coverage.**
 ## Control-to-failure-mode reference
 
 The operator's [`lookup_control_crosswalk`](../operations/retrieval-mcp.md) reads a
-[versioned reference release](../../data/reference/owasp/crosswalk/asvs-5.0.0-r1/release.toml).
-It is **not** an assessment job. For example, these are five different project judgments:
+[versioned reference release](../../data/reference/owasp/crosswalk/asvs-5.0.0-r2/release.toml).
+It is **not** an assessment job. One requirement can have several distinct failure modes and
+CWEs; one mode can recur across requirements. There is no primary CWE. For example:
 
 | ASVS 5.0.0 | Failure mode | Weakness |
 |---|---|---|
 | V8.2.1 | `FM-AUTHZ-ABSENT`: no authorization check | CWE-862 |
 | V8.2.1 | `FM-AUTHZ-DECISION`: check uses the wrong permissions | CWE-863 |
+| V8.2.2 | `FM-OBJECT-KEY`: a caller-controlled key selects another owner's record | CWE-639 |
 | V16.3.2 | `FM-AUDIT-EVENT`: an audit event is absent | CWE-778 |
+| V16.3.2 | `FM-AUDIT-DISCLOSURE`: the event records protected data | CWE-532 |
 | V16.4.1 | `FM-AUDIT-INJECTION`: input changes the record structure | CWE-117 |
 | V16.4.2 | `FM-AUDIT-TAMPERING`: permissions allow existing logs to be changed | CWE-732 |
+| V16.4.2 | `FM-AUDIT-READ`: private logs are readable by unauthorized users | CWE-200 |
 
 Both `can_fail_as` and `classified_as` are project-authored, not OWASP endorsements.
 `related_attack_pattern` cites the CWE XML relationship, the corresponding CAPEC STIX
@@ -109,15 +113,15 @@ For example, one `results` entry from a lookup of either `V16.3.2` or `CWE-778` 
 ]}
 ```
 
-Release `asvs-5.0.0-r1` accounts for 345 IDs: 180 `mapped`, 33 `reviewed_no_supported_mapping`,
-132 `not_yet_reviewed`, and 0 `required_catalog_unavailable`. Of the 33, 31 are documentation
-or inventory obligations: lack of documentation alone does not establish a specific technical
-failure. The other two concern peer request-size compatibility and log processor interoperability;
-neither justifies an injection or missing-event label. Pending IDs have **not** received a judgment.
-An unavailable disposition names
-the missing catalog; a missing installed release asset also returns an explicit catalog gap,
-while a hash mismatch is an integrity error, not an empty result. A reverse lookup with no
-published path says nothing about unreviewed requirements.
+Release `asvs-5.0.0-r2` reviews all 345 requirements: **326 mapped**, including **77 with
+multiple distinct CWEs**, and **19 reviewed with no supported mapping**. There are 417 distinct
+control/CWE pairs through 239 named modes. Documentation gaps map to CWE-1059 when the
+requirement is about technical documentation, not to a presumed implementation defect.
+The release manifest groups the 19 omissions by reason; for example, a missing malware scan
+does not prove that a file contains malware. All four dispositions remain supported:
+`mapped`, `reviewed_no_supported_mapping`, `not_yet_reviewed`, and `required_catalog_unavailable`.
+The last two have zero requirements in this revision. A missing release asset returns a
+catalog gap; a hash mismatch is an integrity error. Revision 1 remains unchanged.
 
 **Release maintenance.** Keep published directories immutable; make a new revision for
 judgment changes or repins and select it with `crosswalk.RELEASE`, retaining mode IDs if their meaning stays the same. Maintain

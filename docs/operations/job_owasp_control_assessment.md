@@ -23,6 +23,17 @@ Its `analysis/alternate-cpg` shard is readable only through the admitted produce
 verified bytes. This permission does not establish a satisfied control, complete graph coverage
 or a model citation; unavailable evidence remains a named gap.
 
+### Blue-team reference lookup
+
+The assessment job does **not** produce or consume the [control/failure-mode crosswalk](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
+An operator can look up a requirement or an issue's CWE without a scanner observation using
+[`lookup_control_crosswalk`](retrieval-mcp.md). Read all relevant modes: for V16.3.2, omitting
+an audit event (CWE-778) differs from logging sensitive data in that event (CWE-532).
+Follow only the cited CWE–CAPEC and CAPEC–ATT&CK edges. They identify scenarios to investigate;
+whether one applies depends on the issue's prerequisite conditions and accepted target evidence.
+A reference path is neither a job result nor a mitigation verdict. Review cells gain no tool
+permission, and a missing mapping does not change the job's coverage or assessment status.
+
 <!-- generated:begin job=job_owasp_control_assessment -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract

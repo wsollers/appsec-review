@@ -232,6 +232,12 @@ to 10 (range 1-25). The release pin, mappings, dispositions, and catalog gaps de
 coverage only. Neither a match nor an empty page establishes a target finding or mitigation
 verdict. The tool is not available to review cells.
 
+For an issue already classified to a CWE, start with `reverse` on that CWE. Read the
+`failure_mode_label` and individual edges, not just the terminal technique ID. If you follow
+up with a `forward` query on the control, its other CWEs are alternative failure modes,
+not additional weaknesses established for this issue. Follow `next_offset` to exhaust both
+queries; no result is designated the primary CWE. See the [release coverage and examples](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
+
 `query_owasp_workbench` is pinned to the MCP session's run and reads only that run's accepted OWASP
 shard manifest. It scopes by shard `family` (`standards`, `component-classification`,
 `applicability`, `validation-work`, `control-result`, `finding-package`), standard/version/profile,
