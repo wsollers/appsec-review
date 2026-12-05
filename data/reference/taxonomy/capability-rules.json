@@ -631,8 +631,25 @@
        "emit": ["target:network-service"]}
     ]
   },
-  "pii_environment_keys": ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"],
-  "pii_output_classes": ["file_write", "log_output", "network_output"],
+  "identifiable_data": {
+    "schema": "appsec-review/identifiable-data-catalog/1",
+    "output_classes": ["file_write", "log_output", "network_output"],
+    "categories": [
+      {"id": "photo", "kind": "potential_upload", "selectors": {"upload_field": ["photo", "profilePhoto", "profile_photo"], "media_type": ["image/jpeg", "image/png", "image/heic", "image/webp"]}},
+      {"id": "document", "kind": "potential_upload", "selectors": {"upload_field": ["document", "uploaded_document", "identityDocument"], "media_type": ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]}},
+      {"id": "archive", "kind": "potential_upload", "selectors": {"upload_field": ["archive"], "media_type": ["application/zip", "application/x-tar"]}},
+      {"id": "archive-member", "kind": "potential_upload", "selectors": {"upload_field": ["archive_member", "archiveMember", "archive_entry"]}},
+      {"id": "exif-gps", "kind": "personal_field", "selectors": {"field": ["GPSLatitude", "GPSLongitude", "exif_gps_latitude", "exif_gps_longitude"]}},
+      {"id": "device-id", "kind": "personal_field", "selectors": {"field": ["BodySerialNumber", "CameraSerialNumber", "deviceIdentifier", "device_id"]}},
+      {"id": "gps-coordinate", "kind": "personal_field", "selectors": {"field": ["latitude", "longitude", "gps_latitude", "gps_longitude"]}},
+      {"id": "account-id", "kind": "personal_field", "selectors": {"field": ["customerId", "customer_id", "personalAccountId", "personal_account_id"]}},
+      {"id": "email", "kind": "personal_field", "selectors": {"field": ["email", "email_address", "emailAddress"], "format": ["email", "idn-email"], "environment_key": ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"]}},
+      {"id": "phone", "kind": "personal_field", "selectors": {"field": ["phone", "phone_number", "phoneNumber"], "format": ["phone", "tel"]}},
+      {"id": "postal-address", "kind": "personal_field", "selectors": {"field": ["postal_address", "postalAddress", "home_address", "billingAddress"]}},
+      {"id": "payment-account", "kind": "personal_field", "selectors": {"field": ["personal_bank_account", "customerIban", "paymentCardNumber", "cardholder_name"]}},
+      {"id": "personal-transaction", "kind": "personal_field", "selectors": {"field": ["customer_transaction_id", "customerTransactionAmount", "personal_transaction_history"]}}
+    ]
+  },
   "coverage_gaps": {
     "observations": "gap:no-sast",
     "evidence": "gap:no-sast",

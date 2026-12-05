@@ -3055,9 +3055,9 @@ max_assignments = 500000
 
 [jobs.job_security_tagging.settings.taxonomy]
 vocabulary_path = "data/reference/taxonomy/vocabulary.json"
-vocabulary_sha256 = "8c5ae5baaf5af4b4ee380630098417de5685c6198f91ca6fc759b5e69b634798"
+vocabulary_sha256 = "037457eed799e2da09481cae5c2f6e36ea64a1bc9d9961390055b77a07162f64"
 capability_rules_path = "data/reference/taxonomy/capability-rules.json"
-capability_rules_sha256 = "60d92907ee15df6931f17ff12e622405fe664c39a5ac044e85a28bf2256dace1"
+capability_rules_sha256 = "b2ddb6c44a2739902913fb782f49896717486c2424caf5e1ca9699c572301579"
 crosswalk_path = "data/reference/taxonomy/crosswalk.json"
 crosswalk_sha256 = "714688499831def69533d98d798845fdee5a07899cc1c500a18d1e111c952879"
 

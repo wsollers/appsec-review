@@ -95,6 +95,7 @@
       "family": "code_facts", "status": "active", "catalog": "local",
       "bases": ["declared", "invoked"], "rollup": "self",
       "behavior_leaves": ["data:pii-flow"],
+      "parameterized": ["personal-field", "personal-flow", "potential-upload", "upload-flow"],
       "terms": [
         "data:credential", "data:key-material", "data:session-token", "data:pii", "data:financial",
         "data:health", "data:pii-flow"

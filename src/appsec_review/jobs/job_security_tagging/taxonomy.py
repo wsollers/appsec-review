@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 from appsec_review.storage import canonical_json, file_sha256
+from .privacy_catalog import CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, parse_privacy_catalog
 
 
 VOCABULARY_SCHEMA = "appsec-review/tag-vocabulary/1"
@@ -251,8 +252,7 @@ class CapabilityRules:
     coverage_gaps: Mapping[str, str]
     graph_rules: tuple[Mapping[str, Any], ...] = ()
     collation: CollationRules | None = None
-    pii_environment_keys: frozenset[str] = frozenset()
-    pii_output_classes: frozenset[str] = frozenset()
+    privacy: PrivacyCatalog | None = None
     operation_rules: tuple[OperationRule, ...] = ()
 
 
@@ -365,17 +365,19 @@ def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary:
             vocabulary.validate_tag(tag, "reported")
     collation = (_parse_collation_rules(document["collation"], vocabulary, seen)
                  if "collation" in document else None)
-    keys, outputs = document.get("pii_environment_keys", []), document.get("pii_output_classes", [])
-    _require(isinstance(keys, list) and all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z_0-9]+", key)
-                                            for key in keys), "invalid PII environment key")
-    _require(isinstance(outputs, list) and all(value in ("network_output", "file_write", "log_output")
-                                               for value in outputs), "invalid PII output class")
-    if keys or outputs:
+    privacy = None
+    if "identifiable_data" in document:
+        try:
+            privacy = parse_privacy_catalog(document["identifiable_data"])
+        except ValueError as exc:
+            raise TaxonomyError(str(exc)) from exc
         vocabulary.validate_tag("data:pii", "invoked")
         vocabulary.validate_tag("data:pii-flow", "invoked")
+        for category in set(privacy.selectors.values()):
+            vocabulary.validate_tag(category.tag(), "declared")
+            vocabulary.validate_tag(category.tag(flow=True), "invoked")
     return CapabilityRules(sha256, languages, path_rules, package_rules, observation_rules, gaps, graph_rules,
-                           collation, pii_environment_keys=frozenset(keys), pii_output_classes=frozenset(outputs),
-                           operation_rules=operations)
+                           collation, privacy=privacy, operation_rules=operations)
 
 
 def _known_tag(vocabulary: Vocabulary, tag: str, where: str) -> None:
@@ -490,7 +492,7 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
     _require(isinstance(subject.get("logical_id"), str) and bool(subject["logical_id"]),
              "subject logical identity is required")
     evidence_values = [dict(item) for item in evidence]
-    if tag in namespace.behavior_leaves:
+    if tag in namespace.behavior_leaves or tag.startswith(CATEGORY_PREFIXES):
         primary = evidence_values[0] if evidence_values else {}
         detail = primary.get("behavior")
         _require(isinstance(detail, Mapping) and set(detail) == {
@@ -502,7 +504,7 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
                  f"invalid behavior evidence provenance: {tag}")
         _require(primary.get("ref") and isinstance(primary.get("location"), Mapping),
                  f"behavior requires a resolving location: {tag}")
-        if tag == "data:pii-flow":
+        if tag == "data:pii-flow" or tag.startswith(FLOW_PREFIXES):
             _require(subject["kind"] == "dataflow_path" and primary["ref"] == subject["logical_id"]
                      and basis == "invoked", "PII movement requires a specific supported flow")
         else:
