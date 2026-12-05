@@ -15,6 +15,9 @@ import re
 from typing import Any
 
 from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.identifiable_data import (
+    CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, category_operation, parse_privacy_catalog,
+)
 
 
 VOCABULARY_SCHEMA = "appsec-review/tag-vocabulary/1"
@@ -23,7 +26,7 @@ ASSIGNMENT_SCHEMA = "appsec-review/tag-assignment/1"
 BASES = ("derived", "declared", "invoked", "reported", "confirmed")
 BASIS_RANK = {basis: rank for rank, basis in enumerate(BASES)}
 FLOW_ROLES = ("source", "sink", "sanitizer", "guard", "none")
-SUBJECT_KINDS = ("source_file", "source_span", "symbol", "component", "project", "package",
+SUBJECT_KINDS = ("source_file", "source_span", "symbol", "dataflow_path", "component", "project", "package",
                  "tool_observation", "build_artifact")
 _NAMESPACE = re.compile(r"^[a-z][a-z0-9-]*$")
 _SEGMENT = re.compile(r"^[a-z0-9][a-z0-9.\-]*$")
@@ -100,6 +103,7 @@ class Namespace:
     proposed_terms: frozenset[str] = frozenset()
     catalog_fixture: bool = False
     rollup_gap: str | None = None
+    behavior_leaves: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +147,10 @@ class Vocabulary:
 
     def rollup(self, tag: str) -> str:
         name, segments = split_tag(tag)
-        method = self.namespace(tag).rollup
+        namespace = self.namespace(tag)
+        if tag in namespace.behavior_leaves:
+            return tag
+        method = namespace.rollup
         if method == "domain" and len(segments) > 1:
             return f"{name}:{segments[0]}"
         if method == "chapter":
@@ -192,7 +199,7 @@ def parse_vocabulary(document: Mapping[str, Any], sha256: str) -> Vocabulary:
         pattern = re.compile(value["pattern"]) if isinstance(value.get("pattern"), str) else None
         if value["status"] == "active":
             _require(bool(terms) or pattern is not None, f"active namespace has no vocabulary: {name}")
-        for key in ("confirmed_only", "proposed_terms"):
+        for key in ("confirmed_only", "proposed_terms", "behavior_leaves"):
             _require(set(value.get(key, ())) <= terms, f"{name}.{key} names an unknown term")
         namespaces[name] = Namespace(
             name=name, family=value["family"], status=value["status"], bases=bases,
@@ -202,6 +209,7 @@ def parse_vocabulary(document: Mapping[str, Any], sha256: str) -> Vocabulary:
             confirmed_only=frozenset(value.get("confirmed_only", ())),
             proposed_terms=frozenset(value.get("proposed_terms", ())),
             catalog_fixture=bool(value.get("catalog_fixture")), rollup_gap=value.get("rollup_gap"),
+            behavior_leaves=frozenset(value.get("behavior_leaves", ())),
         )
     _require(any(item.flow_role for item in namespaces.values()), "no namespace accepts flow roles")
     return Vocabulary(sha256=sha256, version=str(document.get("version", "")), namespaces=namespaces)
@@ -224,6 +232,19 @@ class CollationRules:
 
 
 @dataclass(frozen=True, slots=True)
+class OperationRule:
+    id: str
+    tag: str
+    operation: str
+    language: str
+    sink_class: str | None
+    catalog_rules: frozenset[str]
+    names: frozenset[str]
+    declared_in: frozenset[str]
+    written_calls: bool
+
+
+@dataclass(frozen=True, slots=True)
 class CapabilityRules:
     sha256: str
     languages: Mapping[str, str]
@@ -233,9 +254,46 @@ class CapabilityRules:
     coverage_gaps: Mapping[str, str]
     graph_rules: tuple[Mapping[str, Any], ...] = ()
     collation: CollationRules | None = None
+    privacy: PrivacyCatalog | None = None
+    operation_rules: tuple[OperationRule, ...] = ()
 
 
 _EXTRACTORS = {"sarif-rule-cwe-tags", "cert-rule-id", "advisory-severity", "package-capability"}
+
+
+def _operation_rule(rule: Mapping[str, Any], vocabulary: Vocabulary) -> OperationRule:
+    from appsec_review.graph.catalog import LANGUAGE_ALIASES
+
+    label = rule["id"]
+    operation = rule.get("operation")
+    tags = {"allocate": "func:memory:allocate", "release": "func:memory:release",
+            **dict.fromkeys(("acquire", "unlock", "wait", "signal"), "func:thread:synchronize")}
+    _require(isinstance(operation, str) and operation in tags and rule.get("emit") == [tags[operation]],
+             f"operation must emit its own behavior leaf: {label}")
+    language = rule.get("language")
+    _require(isinstance(language, str) and language in LANGUAGE_ALIASES.values(),
+             f"operation language must be canonical: {label}")
+    common = {"id", "emit", "operation", "language"}
+    if "sink_class" in rule:
+        _require(set(rule) <= common | {"sink_class", "catalog_rules"} and operation == "allocate"
+                 and rule["sink_class"] == "allocation_size", f"invalid allocation site rule: {label}")
+    else:
+        _require(set(rule) <= common | {"names", "declared_in", "written_calls"}
+                 and {"names", "declared_in"} <= set(rule), f"operation requires callees and owners: {label}")
+    exact = {}
+    for key in ("names", "declared_in", "catalog_rules"):
+        values = rule.get(key, [])
+        _require(isinstance(values, list) and (key not in rule or bool(values))
+                 and all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_:./-]+", item) for item in values)
+                 and len(set(values)) == len(values), f"operation requires exact {key}: {label}")
+        exact[key] = frozenset(values)
+    written = rule.get("written_calls", False)
+    _require(isinstance(written, bool) and (not written or language in {"cpp", "rust"}),
+             f"unsupported written-call grammar: {label}")
+    if written:
+        vocabulary.validate_tag(tags[operation], "declared")
+    return OperationRule(label, tags[operation], operation, language, rule.get("sink_class"),
+                         exact["catalog_rules"], exact["names"], exact["declared_in"], written)
 
 
 def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary: Vocabulary) -> CapabilityRules:
@@ -264,6 +322,7 @@ def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary:
     package_rules = rules("package_rules", "declared")
     observation_rules = rules("observation_rules", "reported")
     graph_rules = rules("graph_rules", "invoked")
+    operations = tuple(_operation_rule(rule, vocabulary) for rule in rules("operation_rules", "invoked"))
     from appsec_review.graph.contract import SinkClass, SourceClass
     for rule in graph_rules:
         _require(set(rule) <= {"id", "family", "classes", "languages", "emit", "rationale"},
@@ -308,8 +367,19 @@ def parse_capability_rules(document: Mapping[str, Any], sha256: str, vocabulary:
             vocabulary.validate_tag(tag, "reported")
     collation = (_parse_collation_rules(document["collation"], vocabulary, seen)
                  if "collation" in document else None)
+    privacy = None
+    if "identifiable_data" in document:
+        try:
+            privacy = parse_privacy_catalog(document["identifiable_data"])
+        except ValueError as exc:
+            raise TaxonomyError(str(exc)) from exc
+        vocabulary.validate_tag("data:pii", "invoked")
+        vocabulary.validate_tag("data:pii-flow", "invoked")
+        for category in set(privacy.selectors.values()):
+            vocabulary.validate_tag(category.tag(), "declared")
+            vocabulary.validate_tag(category.tag(flow=True), "invoked")
     return CapabilityRules(sha256, languages, path_rules, package_rules, observation_rules, gaps, graph_rules,
-                           collation)
+                           collation, privacy=privacy, operation_rules=operations)
 
 
 def _known_tag(vocabulary: Vocabulary, tag: str, where: str) -> None:
@@ -424,6 +494,33 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
     _require(isinstance(subject.get("logical_id"), str) and bool(subject["logical_id"]),
              "subject logical identity is required")
     evidence_values = [dict(item) for item in evidence]
+    if tag in namespace.behavior_leaves or tag.startswith(CATEGORY_PREFIXES):
+        primary = evidence_values[0] if evidence_values else {}
+        detail = primary.get("behavior")
+        _require(isinstance(detail, Mapping) and set(detail) == {
+            "operation", "evidence_origin", "selection_origin", "function_id"},
+            f"behavior requires qualified primary evidence: {tag}")
+        _require(isinstance(detail["operation"], str) and bool(detail["operation"])
+                 and all(detail[key] in ("scanner_independent", "scanner_derived", "unknown")
+                         for key in ("evidence_origin", "selection_origin")),
+                 f"invalid behavior evidence provenance: {tag}")
+        _require(primary.get("ref") and isinstance(primary.get("location"), Mapping),
+                 f"behavior requires a resolving location: {tag}")
+        if required_operation := category_operation(tag, basis):
+            _require(detail["operation"] == required_operation,
+                     "identifiable-data operation does not match its category and evidence basis")
+        if tag == "data:pii-flow" or tag.startswith(FLOW_PREFIXES):
+            _require(subject["kind"] == "dataflow_path" and primary["ref"] == subject["logical_id"]
+                     and basis == "invoked", "PII movement requires a specific supported flow")
+            if tag.startswith(FLOW_PREFIXES):
+                bindings = ({"servlet-part-bytes"} if tag.startswith("data:upload-flow:")
+                            else {"same-expression", "immediate-local-copy"})
+                _require(primary.get("value_binding") in bindings
+                         and len(evidence_values) >= 3,
+                         "category transit requires a supported value binding and both endpoint citations")
+        else:
+            _require(subject["kind"] in {"source_span", "symbol"} and basis in {"declared", "invoked"},
+                     f"behavior requires a written or resolved operation: {tag}")
     derived_values = sorted(set(derived_from))
     if basis == "derived":
         _require(bool(crosswalk_rule) and bool(derived_values),

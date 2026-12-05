@@ -33,6 +33,7 @@ from appsec_review.retrieval.model import (
 )
 from appsec_review.retrieval.precomputed import FACT_SCHEMA, QUERY_SETS
 from appsec_review.storage import RunStore, file_sha256
+from appsec_review.identifiable_data import privacy_tag
 
 if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, so it is loaded lazily
     from appsec_review.graph.contract import GraphSettings
@@ -1223,6 +1224,16 @@ class RetrievalCore:
             return found[offset:offset + limit], gaps, len(found) > offset + limit, offset
         return self._execute("find", parameters, operation)
 
+    @staticmethod
+    def _privacy_metadata_only(row: Mapping[str, Any]) -> bool:
+        payload = row.get("payload") or {}
+        if row.get("index") == "tags":
+            return (payload.get("privacy_metadata_only") is True or privacy_tag(row.get("name"))
+                    or privacy_tag(payload.get("tag")))
+        result = payload.get("result")
+        return (row.get("index") == "precomputed" and payload.get("query_set") == "threat_boundaries"
+                and isinstance(result, Mapping) and privacy_tag(result.get("tag")))
+
     def read_excerpt(self, *, identity: str, context_lines: int = 2) -> dict[str, Any]:
         LogicalIdentity.parse(identity)
         if not 0 <= context_lines <= 20:
@@ -1237,6 +1248,8 @@ class RetrievalCore:
             matches = found["results"]
             if not matches:
                 return [], ["source identity was not found in accepted indexes"], False, 0
+            if any(self._privacy_metadata_only(item) for item in matches):
+                return [], ["identifiable-data routing records expose metadata, not source text"], False, 0
             match = matches[0]
             location = match.get("location")
             if location is None:
@@ -1277,6 +1290,8 @@ class RetrievalCore:
         matches = found["results"]
         if not matches:
             return None, "source identity was not found in accepted indexes"
+        if any(self._privacy_metadata_only(item) for item in matches):
+            return None, "identifiable-data routing records expose metadata, not source text"
         location = matches[0].get("location")
         if location is None:
             return None, "entity has no resolving source location"
@@ -2316,6 +2331,8 @@ class RetrievalCore:
                         clauses.append("COALESCE(l.path, json_extract(e.payload_json, '$.subject_path')) = ?")
                         values.append(path)
                     if tool_name == "query_threat_boundaries":
+                        # Other routing facts share this product, not this boundary-specific tool.
+                        clauses.append("json_type(e.payload_json, '$.result.boundary_id') = 'text'")
                         for key in ("boundary_id", "trust_level"):
                             if parameters.get(key) is not None:
                                 clauses.append(f"json_extract(e.payload_json, '$.result.{key}') = ?")

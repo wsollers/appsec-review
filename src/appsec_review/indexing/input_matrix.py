@@ -108,7 +108,7 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("threat_model_reports", ("job_threat_model_report",), "artifact_only", (), ("coverage",)),
     ("owasp_controls", ("job_owasp_control_assessment",), "current", ("control_evidence", "review_package"),
      ("query_owasp_workbench", "query_precomputed")),
-    ("security_tags", ("job_security_tagging",), "current", ("scanner_correlation", "hotspot_context"),
+    ("security_tags", ("job_security_tagging",), "current", ("scanner_correlation", "hotspot_context", "threat_boundaries"),
      ("core", "query_precomputed")),
     ("nvd_feed", ("job_third_party_data_sync",), "global_unpinned", ("reference_intelligence", "dependency_advisories"),
      ("query_precomputed",)),

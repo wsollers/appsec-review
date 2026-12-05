@@ -81,8 +81,8 @@ strings.
 }
 ```
 
-`subject` reuses the retrieval logical identities: source files and spans, symbols, components,
-packages, build artifacts, and tool observations.
+`subject` reuses the retrieval logical identities: source files and spans, symbols, dataflow paths,
+components, packages, build artifacts, and tool observations.
 
 | Basis | Meaning | Valid namespaces |
 | --- | --- | --- |
@@ -635,6 +635,86 @@ Rules for crosswalk assembly and evaluation:
 - **Determinism.** The same assignments, vocabulary hash, and crosswalk hash always produce the
   same derived set.
 
+## Behavior leaves: what the code does
+
+These are leaves in the pinned vocabulary, not new component roles. Each assignment retains its
+own subject, basis, rule, primary evidence identity and exact source location. The existing broad
+unmanaged-memory and concurrency tags keep their meanings. The rules distinguish accepted
+C/C++ or Rust written-call candidates from graph evidence. Graph call rules require a
+uniquely resolved external declaration with a pinned callee name and declaring owner; an
+unresolved dispatch or a matching method name on an unrelated type is not enough.
+
+| Tag | Minimum evidence and subject | What does **not** follow |
+| --- | --- | --- |
+| `func:memory:allocate` | A supported allocation operation at its source site. A written call candidate is `declared`; an eligible allocation-size graph site is `invoked`. | A memory access or a pointer declaration does not demonstrate allocation. Allocation does not establish ownership. |
+| `func:memory:release` | A separately evidenced, supported memory-release call at its source site. | Allocation elsewhere is not evidence that the object is released (or leaked). |
+| `func:thread:synchronize` | One supported acquisition, unlock, wait or signal operation at its own site. The citation names the operation; wait and signal need not occur as a pair. | A thread declaration is not synchronization. A synchronization call does not establish thread safety. |
+| `data:pii` | Broad classification; includes the original, resolved C/C++ `getenv`/`secure_getenv` reads of the Git author/committer email keys. | A field name in arbitrary text, a dynamic key or a generic environment read does not classify a value. |
+| `data:pii-flow` | Broad static path to a supported output. For the original environment classifications the legacy tag still describes a modeled dependence, not necessarily preservation of the original value. | A same-file match, a DFD label or a truncated path does not establish transit. Use a **category-specific** flow for a value-preserving claim. |
+
+Observation and selection are separate: a parser may observe an operation independently while
+its input was limited to a scanner-selected neighborhood. An unknown selection is not evidence
+of independence. Missing compilation, source mappings or eligible paths limit coverage; they
+are not negative observations.
+
+### Identifiable uploads and personal fields
+
+The editable catalog is `identifiable_data` in
+[`data/reference/taxonomy/capability-rules.json`](../../data/reference/taxonomy/capability-rules.json).
+Its schema is `appsec-review/identifiable-data-catalog/1`. `capability_rules_sha256` in
+`[jobs.job_security_tagging.settings.taxonomy]` pins the whole file, including categories,
+selectors and eligible `output_classes`. The separate vocabulary pin owns the tag grammar.
+A new ID or spelling for a supported selector needs only a catalog edit and an updated pin.
+Malformed entries, duplicate IDs, conflicting selectors and unknown selector kinds are refused.
+
+| Evidence | Searchable leaf | What the row counts |
+| --- | --- | --- |
+| Potential upload content | `data:potential-upload:photo` (also `document`, `archive`, `archive-member`) | A supported declared upload shape, or a bound upload read. Check `basis`: neither inspects the file. ZIP media establishes an archive, not its members; JPEG does not establish a face, GPS or EXIF. |
+| Declared personal category | `data:personal-field:email`, basis `declared` | A supported field/format in the input schema, not a runtime read. |
+| Observed read | `data:personal-field:email`, basis `invoked` | An accepted typed return/accessor at a resolved site. This is a static read, not a captured personal value. |
+| Supported output path | `data:personal-flow:email` or `data:upload-flow:photo` | A complete same-scope path from the classified return to the exact output operand with a supported value binding. For an upload this says the *potential* content is carried, not that it identifies anyone. |
+
+Personal categories include identifying EXIF GPS and device serials, explicit coordinates,
+personal account/customer identifiers, email, phone, postal address, payment accounts and
+personal transaction information. Exact selectors matter: `GPSLatitude` and `BodySerialNumber`
+are classified; arbitrary EXIF tags, a job `id`, a price and an opaque binary blob are not.
+These are potentially identifying **classes**, not a determination of an individual's identity.
+
+For example, add `"contactEmail"` to the existing email category's `selectors.field`. To
+create a category without changing Python, append a record such as
+`{"id":"loyalty-account","kind":"personal_field","selectors":{"field":["customerLoyaltyId"]}}`.
+Selectors are case-sensitive: `field`, `object_field`, `format`, `environment_key` select personal fields;
+`upload_field` and `media_type` select potential content. Pin the resulting bytes (`sha256sum
+data/reference/taxonomy/capability-rules.json`) before using the changed configuration.
+Never enter an actual email, coordinate, account number, payload or fingerprint as a selector.
+
+**Working sources.** The declaration reader binds an accepted OpenAPI 3.0/3.1 JSON or YAML
+operation to exact tokens under `requestBody.content`. It supports inline `properties` and
+array `items`; an upload selector requires `type: string, format: binary`. `object_field`
+matches a named object such as `billingAddress`. Boolean preferences, read-only fields,
+responses, examples and defaults do not establish categories. Swagger 2, `$ref` resolution,
+schema composition and unsupported or conflicting selectors cannot supply a positive row.
+Graph reads support literal C/C++ environment selectors and Java `javax`/`jakarta` servlet
+`getParameter` (personal fields) and `getPart` (potential uploads). A unique, externally
+resolved declaration is required; a same-named application method or a dynamic key is not a
+match. A call-only match can support a read but needs its own modeled return at the exact
+site in the same graph scope before it can support a path.
+
+Category transit is deliberately narrower than taint reachability. Both endpoints must resolve;
+a recorded sanitizer, truncated steps, unavailable sanitizer evidence, a changed scope or wrong
+operand does not qualify. For personal fields the supported value bindings are the identical
+expression and a plain local C/C++ `char *` or Java `String` copy passed straight to the next
+output call. An upload requires the exact classified servlet `Part`'s
+`.getInputStream().readAllBytes()` as a modeled file or network output operand; the handle,
+filename, size or a log call does not qualify. The shipped Java graph catalog currently models
+log output, not those file/network output classes: expect a servlet upload read, **not** proof
+of byte transit, without eligible output evidence. The classifier does not extract EXIF or
+open archives. Transformations and other bindings remain unknown.
+The cloud counts distinct sites/paths by `privacy_state_counts` (`potential_content`,
+`declared_category`, `observed_read`, `category_transit`); don't add broad and category leaves as
+independent observations. Neither values, example text, uploaded bytes nor hashes of values are
+published by the classifier. File, rule, shard and snapshot digests identify evidence, not people.
+
 ## Rollup and rendering
 
 The assignment vocabulary is open within each pinned catalog. The display vocabulary is bounded by
@@ -642,7 +722,7 @@ a deterministic rollup:
 
 | Namespace | Rollup |
 | --- | --- |
-| `func` | Domain (12 nodes). Drill down to the leaf. |
+| `func` | Domain, except pinned `behavior_leaves`, which remain independently searchable and visible. |
 | `infra` | Domain (6 nodes), filterable by `platform`. Drill down to the leaf. |
 | `vuln` | Severity, with `vuln:kev` shown separately. |
 | `k8s-pss`, `slsa1`, `cicd-top10`, `k8s-top10-2022`, `scorecard` | Already coarse; shown as is. |
@@ -655,8 +735,14 @@ a deterministic rollup:
 
 Rendering rules:
 
-- **Size** is the number of distinct subjects at the chosen grain (default: components), not raw
-  hit counts. One file with 500 SQL calls must not dominate. Use a log scale.
+- **Size** is `display_count`; `size_basis` names its unit for each node. A behavior uses
+  distinct exact sites (snapshot, path, digest and byte span) or distinct graph paths. For other
+  tags, use actual component breadth when several components are represented and subject count
+  otherwise. `component_count` retains historical ownership buckets; `owned_component_count`
+  counts only actual component identities. Repeated evidence for one site does not increase its
+  size. `candidate_only_site_count` excludes sites also observed as invoked. `function_count`
+  counts only linked function identities. Scanner observations and gap subjects have separate
+  counters; `site_provenance` groups may overlap and must not be added as distinct sites.
 - **Colour** is the namespace family: code facts, controls, weaknesses, threats, gaps. Do not merge
   nodes across namespaces.
 - **Fill** is the strongest basis present:
@@ -712,11 +798,11 @@ carry:
 | Area | Implemented | Not yet implemented (reported as named gaps) |
 | --- | --- | --- |
 | Vocabulary | Namespace registry, grammar, ID normalizers, namespace/basis table, `proposed` rejection | Pinned NIST, SSDF, MISRA, PSS, SLSA, CI/CD and Kubernetes Top 10, Scorecard, and KEV catalogs |
-| Code facts | `lang` from source inventory; file/package capabilities (`declared`); CI capabilities (`reported`); bounded exact graph entry/sink capabilities (`invoked`), including native memory and neutral remote/file/CLI/environment/IPC inputs | Standalone AST-only capability detection; unsupported graph classes; sensitivity and privilege facts; published `component` role tags |
+| Code facts | `lang` from source inventory; file/package capabilities (`declared`); CI capabilities (`reported`); bounded graph capabilities and the behavior leaves above | Unsupported calls and classes; sensitivity outside the pinned sources; privilege facts; published `component` role tags |
 | Weaknesses | `cwe` from CodeQL SARIF rule tags, Gitleaks (`cwe:798`), and CI rules; `cert-*` from CERT rule IDs; `vuln:severity:*` and `cwe:1395` from advisory matches; `gap:crosswalk-unmapped` for unmapped findings | Semgrep, Checkov, and Trivy declared CWEs (the evidence normalizer does not retain them yet) |
 | Crosswalk | Curated one-hop rules with `same_subject`, `component`, `ci_job`, and `project` scopes; conflict and proposed-namespace rejection at assembly | `upstream` CWE→CAPEC→ATT&CK rules from a run-pinned MITRE feed; `taint_path`, `iac_resource`, `k8s_object`, and `container_stage` scopes |
 | Gaps | Per-shard coverage gaps, absent required indexes, `gap:catalog-fixture` for fixture-only control catalogs | Infrastructure gaps (`unrendered`, `deployed-state`, `offline`) |
-| Rendering | `tag-cloud.json` rollup sized by distinct subjects and components, fill by strongest basis, red/blue lens membership | CWE-1003, CAPEC category, and ATT&CK tactic rollups (need the pinned feeds) |
+| Rendering | `tag-cloud.json` with site, function, path, subject and component counts, fill by strongest basis, red/blue lens membership | CWE-1003, CAPEC category, and ATT&CK tactic rollups (need the pinned feeds) |
 
 Gap tags carry basis `reported`: a producer or the tagging job reported the missing coverage.
 Curated crosswalk rules carry `reviewer: pending-human-review` until a reviewer signs them off.

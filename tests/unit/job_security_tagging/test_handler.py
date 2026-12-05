@@ -25,7 +25,8 @@ def test_real_source_handler_publishes_declared_and_graph_facts(tmp_path, monkey
     unit = unit_context(tmp_path, "collection.source_facts", {"taxonomy.load_taxonomy": loaded})
     result = handler(unit.unit_id)(unit)
     artifact = job._read(unit, result["artifact"])
-    assert result["terminal_status"] == "SUCCEEDED" and not result["gaps"]
+    assert result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert result["gaps"] == ["privacy-declaration:openapi_operations_unavailable"]
     assert result["item_count"] == 2
     assert {(record["tag"], record["basis"]) for record in artifact["assignments"]} == {
         ("lang:python", "declared"), ("func:data:sql-query", "invoked")}

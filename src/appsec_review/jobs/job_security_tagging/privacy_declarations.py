@@ -1,0 +1,292 @@
+"""Closed privacy categories from inline request schemas of accepted OpenAPI operations."""
+
+from __future__ import annotations
+
+from array import array
+from bisect import bisect_left
+from collections.abc import Iterator, Mapping
+import hashlib
+from itertools import accumulate, groupby
+import json
+from pathlib import Path, PurePosixPath
+import re
+from typing import Any
+
+from yaml.nodes import MappingNode, Node, ScalarNode
+
+from appsec_review.indexing import document_interfaces as spec
+from appsec_review.identifiable_data import Category, PrivacyCatalog
+from appsec_review.retrieval import EntityKind, LogicalIdentity
+from appsec_review.retrieval.source_resolution import MAX_SOURCE_BYTES, read_source_bytes
+
+from .behavior import behavior_evidence
+from .producers import AcceptedIndexes, Row, Scope
+from .taxonomy import CapabilityRules, Vocabulary, assignment, merge_assignments
+
+
+_UNIT = "retrieval_indexes.build_target_documents"
+_OPERATIONS = """e.kind = 'document_record'
+    AND l.ambiguous = 0
+    AND json_extract(e.payload_json, '$.record_type') = 'target_document'
+    AND json_extract(e.payload_json, '$.document_kind') = 'openapi'
+    AND json_extract(e.payload_json, '$.subtype') = 'operation'
+    AND json_extract(e.payload_json, '$.authority') = 'declared'"""
+_METHODS = {"GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"}
+_MEDIA = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/(?:[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*|\*)|\*/\*)")
+_STRING = "tag:yaml.org,2002:str"
+_PARSE_BUDGET = {"max_depth": 64, "max_nodes": 200_000}
+_PREFIX = "privacy-declaration:"
+
+
+class _Gap(ValueError):
+    """Only constant codes from this module may be reported."""
+
+
+def _members(node: Node | None) -> dict[str, tuple[ScalarNode, Node]]:
+    if not isinstance(node, MappingNode) or node.tag != "tag:yaml.org,2002:map":
+        raise _Gap("unsupported_shape")
+    members = spec._mapping(node)
+    if any(key.tag != _STRING for key, _ in members.values()):
+        raise _Gap("unsupported_shape")
+    if "$ref" in members:
+        raise _Gap("unsupported_reference")
+    return members
+
+
+def _text(node: Node | None) -> str | None:
+    return node.value if isinstance(node, ScalarNode) and node.tag == _STRING else None
+
+
+def _value(members: Mapping[str, tuple[ScalarNode, Node]], key: str) -> Node | None:
+    pair = members.get(key)
+    return pair[1] if pair else None
+
+
+class _Document:
+    def __init__(self, raw: bytes, suffix: str):
+        text = raw.decode("utf-8-sig")
+        self.bom = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
+        # Composition supplies exact token marks, including for compact JSON. Don't
+        # reinterpret malformed JSON as YAML or accept YAML-specific line separators.
+        if suffix == ".json":
+            spec.json_document(text, **_PARSE_BUDGET)
+        if any(char in text for char in "\x85\u2028\u2029"):
+            raise _Gap("unsupported_line_break")
+        root = _members(spec._compose(text, **_PARSE_BUDGET))
+        if not re.fullmatch(r"3\.[01]\.[0-9]+", _text(_value(root, "openapi")) or ""):
+            raise _Gap("unsupported_version")
+        self.paths = _members(_value(root, "paths"))
+        self.lines = [0, *(m.end() for m in re.finditer(rb"\r\n|\r|\n", raw)), len(raw)]
+        # Translate character marks without rescanning a long, minified line per field.
+        self.bytes = (range(len(text) + 1) if text.isascii() else
+                      array("I", accumulate((len(c.encode("utf-8")) for c in text), initial=0)))
+        self.wide = array("I", (i for i, c in enumerate(text) if ord(c) > 0xffff))
+
+    def location(self, token: ScalarNode, parent: Mapping[str, Any]) -> dict[str, Any]:
+        start, end = token.start_mark, token.end_mark
+        if start.line != end.line or start.index >= end.index:
+            raise _Gap("unsupported_token_span")
+
+        def point(mark):
+            utf16 = mark.column + bisect_left(self.wide, mark.index) - bisect_left(
+                self.wide, mark.index - mark.column)
+            return self.bom + self.bytes[mark.index], 1 + utf16 + int(bool(self.bom) and mark.line == 0)
+
+        first, column = point(start)
+        last, end_column = point(end)
+        if not parent["start_byte"] <= first < last <= parent["end_byte"]:
+            raise _Gap("unresolved_operation")
+        return {**{k: parent[k] for k in ("target_snapshot", "path", "file_sha256")},
+                "start_byte": first, "end_byte": last, "start_line": start.line + 1, "end_line": end.line + 1,
+                "start_column": column, "end_column": end_column, "mapping_method": "openapi-declaration-exact",
+                "confidence": 1.0, "producer_location": {}}
+
+    def content(self, row: Row) -> dict[str, tuple[ScalarNode, Node]]:
+        fields, loc = row.payload["fields"], row.location
+        route, method = fields["route"], fields["method"]
+        if (fields.get("protocol") != "http" or not isinstance(route, str) or not route.startswith("/")
+                or method not in _METHODS or route not in self.paths):
+            raise _Gap("unresolved_operation")
+        path = _members(self.paths[route][1])
+        if method.lower() not in path or sum(k.lower() == method.lower() for k in path) != 1:
+            raise _Gap("unresolved_operation")
+        key, operation = path[method.lower()]
+        members = _members(operation)
+        first, last = ((key.start_mark.line + 1, operation.end_mark.line + 1) if operation.flow_style else
+                       spec._span(key, operation))
+        # Rebind the producer's native operation ID: the retrieval projection may
+        # truncate route text, and distinct compact operations can share every line.
+        identity = [loc["target_snapshot"], loc["path"], loc["file_sha256"], "openapi", "operation",
+                    first, last, f"{method} {route}"]
+        has_body = "requestBody" in members
+        if (fields.get("request_body") is not has_body
+                or row.native_id != hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+                or (first, last) != (loc["start_line"], loc["end_line"])
+                or (self.lines[first - 1], self.lines[last]) != (loc["start_byte"], loc["end_byte"])):
+            raise _Gap("unresolved_operation")
+        if not has_body:
+            return {}
+        body = _members(_value(members, "requestBody"))
+        return _members(_value(body, "content"))
+
+
+def _matches(schema: Node | None, catalog: PrivacyCatalog, gaps: set[str], *,
+             field: ScalarNode | None = None, media: ScalarNode | None = None
+             ) -> Iterator[tuple[Category, ScalarNode]]:
+    try:
+        members = _members(schema)
+        if {"oneOf", "allOf", "anyOf", "not", "if", "then", "else", "$dynamicRef"} & members.keys():
+            raise _Gap("unsupported_schema")
+        read_only = _value(members, "readOnly")
+        if read_only is not None:
+            if not isinstance(read_only, ScalarNode) or read_only.tag != "tag:yaml.org,2002:bool":
+                raise _Gap("unsupported_schema")
+            if read_only.value.lower() not in {"false", "no", "off"}:
+                return
+        kind, fmt = _text(_value(members, "type")), _value(members, "format")
+        if kind == "object":
+            object_category = catalog.match("object_field", _text(field))
+            if field is not None and object_category is not None:
+                yield object_category, field
+            if ("patternProperties" in members or "unevaluatedProperties" in members
+                    or isinstance(_value(members, "additionalProperties"), MappingNode)):
+                gaps.add("unsupported_schema")
+            properties = _value(members, "properties")
+            if properties is not None:
+                for key, child in _members(properties).values():
+                    yield from _matches(child, catalog, gaps, field=key)
+        elif kind == "array":
+            if "prefixItems" in members or "contains" in members:
+                raise _Gap("unsupported_schema")
+            yield from _matches(_value(members, "items"), catalog, gaps, field=field)
+        elif kind == "boolean":
+            return  # A notification preference is not an email address or phone number.
+        elif kind in {"string", "number", "integer"}:
+            binary = kind == "string" and _text(fmt) == "binary"
+            candidates = (("upload_field", field), ("media_type", media)) if binary else (
+                ("field", field), ("format", fmt if kind == "string" else None))
+            matches = {}
+            for selector, token in candidates:
+                category = catalog.match(selector, _text(token))
+                if category is not None:
+                    matches.setdefault(category, token)
+            if len(matches) > 1:
+                raise _Gap("conflicting_selectors")
+            yield from matches.items()
+        else:
+            raise _Gap("unsupported_schema")
+    except _Gap as exc:
+        gaps.add(exc.args[0])
+
+
+def _load(indexes: AcceptedIndexes, path: str, digest: str, byte_limit: int) -> _Document:
+    suffix = PurePosixPath(path).suffix.lower()
+    if suffix not in {".json", ".yml", ".yaml"}:
+        raise _Gap("unsupported_format")
+    try:
+        raw = read_source_bytes(indexes.run_root, Path(indexes.manifest["target_root"]),
+                                target_snapshot=indexes.target_snapshot, path=path, sha256=digest,
+                                limit=min(byte_limit, MAX_SOURCE_BYTES))
+    except (ValueError, OSError) as exc:
+        code = "source_bound" if exc.args == ("source exceeds excerpt verification bound",) else "source_unavailable"
+        raise _Gap(code) from None
+    try:
+        return _Document(raw, suffix)
+    except _Gap:
+        raise
+    except spec.DocumentParseError as exc:
+        code = "parser_bound" if exc.args == ("specification parsing bound reached",) else "unsupported_document"
+        raise _Gap(code) from None
+    except (ValueError, RecursionError):
+        raise _Gap("unsupported_document") from None
+
+
+def _declarations(doc: _Document, row: Row, shard: Mapping[str, Any], catalog: PrivacyCatalog,
+                  scope: Scope, gaps: set[str]) -> Iterator[tuple[Category, dict, dict]]:
+    try:
+        content = doc.content(row)
+    except _Gap as exc:
+        gaps.add(exc.args[0])
+        return
+    except (KeyError, IndexError, TypeError):
+        gaps.add("unresolved_operation")
+        return
+    for media, obj in content.values():
+        if not _MEDIA.fullmatch(media.value):
+            gaps.add("unsupported_media")
+            continue
+        try:
+            schema = _value(_members(obj), "schema")
+            for category, token in _matches(schema, catalog, gaps, media=media):
+                loc = doc.location(token, row.location)
+                path, digest = loc["path"], loc["file_sha256"]
+                site = LogicalIdentity.derive(EntityKind.SOURCE_SPAN, scope.target_snapshot, {
+                    "path": path, "sha256": digest, "start_byte": loc["start_byte"], "end_byte": loc["end_byte"]})
+                behavior = "possible-upload" if category.kind == "potential_upload" else "declared-field"
+                citation = {"ref": row.identity, "index": "documents", "index_sha256": shard["sha256"],
+                            "shard_id": shard.get("shard_id", "default"), "path": path,
+                            "file_sha256": digest, "location": loc,
+                            "span": {"start_line": loc["start_line"], "end_line": loc["end_line"]},
+                            "behavior": behavior_evidence(behavior, evidence_origin="scanner_independent",
+                                                          selection_origin="scanner_independent")}
+                for subject in scope.subjects("source_span", site.value, path, native_address=site.value):
+                    yield category, subject, citation
+        except _Gap as exc:
+            gaps.add(exc.args[0])
+
+
+def collect_privacy_declarations(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
+                                 rules: CapabilityRules, limit: int, *, max_source_bytes: int
+                                 ) -> tuple[list[dict[str, Any]], list[str]]:
+    """Classify declaration tokens only; never samples, actual content, reads or flows."""
+    if rules.privacy is None:
+        return [], [_PREFIX + "catalog_unavailable"]
+    if scope.target_snapshot != indexes.target_snapshot:
+        return [], [_PREFIX + "snapshot_mismatch"]
+    if min(limit, max_source_bytes) <= 0:
+        return [], [_PREFIX + "collection_bound"]
+    records, gaps = [], set()
+    found = False
+    for shard in indexes.shards("documents"):
+        producer = shard.get("producer", {})
+        if producer.get("job") != "job_target_catalog" or producer.get("unit") != _UNIT:
+            continue
+        # Permission, custody and digest failures must propagate, not become an accepted coverage gap.
+        rows, truncated = indexes._rows(shard, _OPERATIONS, (), limit)
+        found |= bool(rows)
+        if shard.get("gaps"):
+            gaps.add("catalog_reports_gaps")
+        if truncated:
+            gaps.add("operation_bound")
+        pending = []
+        for row in rows:
+            loc = row.location or {}
+            if (loc.get("target_snapshot") != scope.target_snapshot or loc.get("confidence") != 1.0
+                    or loc.get("mapping_method") != "source-line-exact" or loc.get("ambiguous")
+                    or not isinstance(loc.get("path"), str) or not isinstance(loc.get("file_sha256"), str)
+                    or not re.fullmatch("[0-9a-f]{64}", loc["file_sha256"])
+                    or not isinstance(row.native_id, str) or not re.fullmatch("[0-9a-f]{64}", row.native_id)
+                    or LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, scope.target_snapshot,
+                                              {"record_id": row.native_id}).value != row.identity):
+                gaps.add("unresolved_operation")
+                continue
+            pending.append(((loc["path"], loc["file_sha256"]), row))
+        pending.sort(key=lambda item: item[0])
+        for (path, digest), group in groupby(pending, key=lambda item: item[0]):
+            try:
+                doc = _load(indexes, path, digest, max_source_bytes)
+            except _Gap as exc:
+                gaps.add(exc.args[0])
+                continue
+            for _, row in group:
+                for category, subject, citation in _declarations(doc, row, shard, rules.privacy, scope, gaps):
+                    if len(records) >= limit:
+                        gaps.add("assignment_bound")
+                        return merge_assignments(records), sorted(_PREFIX + code for code in gaps)
+                    records.append(assignment(vocabulary=vocabulary, tag=category.tag(), basis="declared",
+                                              subject=subject, evidence=[citation], producer={
+                                                  "name": "openapi-schema", "rule_id": category.id,
+                                                  "version": rules.sha256}))
+    if not found:
+        gaps.add("openapi_operations_unavailable")
+    return merge_assignments(records), sorted(_PREFIX + code for code in gaps)

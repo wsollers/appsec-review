@@ -900,13 +900,32 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 
 1. In `collection.source_facts`, collect catalog language/path facts and eligible graph entry/sink
    facts. For invoked tags, verify graph schema, admissibility, mapped class, exact source span
-   and component ownership; reject or qualify nonresolving facts with named reasons.
+   and component ownership; reject or qualify nonresolving facts with named reasons. The
+   [behavior leaves](../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
+   keep written call candidates separate from resolved operations and classify PII movement
+   only on a connected output path.
 2. In `collection.observation_facts`, map only configured producer/rule combinations and bounded
    observations. Preserve reported weakness/severity basis; do not turn a scanner assertion into
    independent confirmation.
 3. In `collection.coverage_gaps`, turn noncomplete upstream coverage and missing required index
    families into reported gap tags. Merge duplicate assignment identities and enforce the
    assignment ceiling; overflow fails rather than silently dropping tags.
+
+For an upload/PII review, start with the catalog under `identifiable_data` in
+`data/reference/taxonomy/capability-rules.json`. Edit the category `id`, `kind` and exact
+`selectors`, then update the configured `capability_rules_sha256` pin. The
+[catalog fields and extension example](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields)
+cover photo, document and archive/member content, identifying EXIF/GPS, account/contact and
+financial categories. Preserve the Git email `environment_key` rules when adding selectors.
+An accepted schema may yield `data:potential-upload:photo` or a declared
+`data:personal-field:email` without compilation. Declarations come from inline OpenAPI 3.0/3.1
+JSON/YAML request schemas, not responses or examples. For example, a resolved
+`request.getParameter("customerId")` can yield `data:personal-field:account-id`;
+`getPart("profilePhoto")` can yield `data:potential-upload:photo`, not a face/GPS claim.
+Only a bound accessor is an observed read;
+only a complete value-preserving output path yields `data:personal-flow:email`. Missing
+inputs, unsupported bindings and caps limit coverage. No upload, field sample or value hash
+is an input to a search term or an output of the classifier.
 
 ### `collation`
 
@@ -943,10 +962,16 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 1. In `publication.publish_index`, write immutable family shards with assignment, subject and
    derivation relationships. Bind taxonomy, topology, input manifest and content fingerprints;
    verify the combined manifest.
-2. In `publication.publish_tag_cloud`, roll up distinct subjects/components and strongest
-   assignment basis, not raw hit count. Retain the vocabulary's namespace rollup gaps.
+2. In `publication.publish_tag_cloud`, read `size_basis` alongside `display_count`. Site and
+   flow counts distinguish behaviors within a single component; scanner, gap and component
+   counts are separate. Retain the vocabulary's namespace rollup gaps.
 3. In `publication.publish_handoff`, join standing and collector/rollup gaps, gap tags, counts,
    ownership policy and artifact references. Publish routing facts, never security findings.
+
+When comparing runs, check `tag-cloud.json` → `identifiable_data_catalog.capability_rules_sha256`
+before interpreting a change in counts. Adding a selector can produce more classified sites
+without a target code change. The cloud counts classified sites and paths, not people, uploaded
+files, or runtime transfers.
 
 ## Dataflow
 

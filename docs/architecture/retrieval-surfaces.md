@@ -63,6 +63,45 @@ accepted index shards (read-only, hash-verified)
   and `pipeline/prompt-fragments`, and is hash-pinned in the run. See
   [`review-protocol-v2.md`](review-protocol-v2.md).
 
+### Reading the behavior cloud
+
+The operator can page **assignment rows**, for example with `search` and
+`{"indexes":["tags"],"kinds":["tag_assignment"],"query":"func:memory:release","limit":10}`.
+`find` on a returned identity supplies the bounded tag payload (subject, basis, rule and
+evidence references) and its primary top-level `location`. Generic retrieval suppresses nested
+`path` keys and protected fields: follow a citation's identity for its own location rather than
+expecting the original producer JSON. The `tag-cloud.json` rollup is an attempt artifact, not
+a file the operator can open over MCP. Neither a search miss nor an integrity error is a zero
+count. In particular, a mismatched pinned feed blocks accepted retrieval; the tag feature does
+not bypass verification.
+
+After review-data indexing, an operator can use `find` with `indexes:["precomputed"]` and
+`name:"behavior func:memory:release"` for the count summary, or `name:"func:memory:release"`
+for primary observations. A `search` for the subsystem's name returns its `modeled_subsystem`
+row. Page `query_precomputed` with `query_set:"threat_boundaries"` and that row's `identity`
+as `subject` for its modeled modules and inherited behaviors. Follow an inherited row's
+`observation_identity` with `find` for the direct site. Use that identity as the precomputed
+query subject to retrieve supporting citations and any modeled flow references. The dedicated
+`query_threat_boundaries` tool still returns only boundary records, not all rows in that set.
+
+For an identifiable-data search, use e.g.
+`{"indexes":["precomputed"],"name":"behavior data:potential-upload:photo","limit":5}` with `find`.
+Check `privacy_state_counts`, not just node size; search separately for `data:upload-flow:photo`
+or `data:personal-flow:email` to locate supported paths. A result carries its category, basis,
+rule and citation coordinates, not document examples, metadata values, upload content or value
+hashes. `read_excerpt` on a privacy assignment/projection returns a metadata-only gap instead
+of adjacent source text. Normal, independently authorized source evidence access is unchanged;
+these labels do not certify that a target repository itself contains no personal information.
+
+A review cell may request an indexed row **in-process** only through tools, indexes and
+subjects permitted by its frozen capability or admitted read view, within page and byte
+limits. In the shipped role registry only `hypothesis_hunter` lists generic `query_precomputed`;
+this does not grant every hunter every row. The external *scoped* MCP adapter is different
+again: its `find` requires a granted identity and its precomputed query requires a granted
+query set and subject.
+A model receiving a tag label in a package has not necessarily received its source
+evidence. The full operator catalog and the raw rollup artifact are not available to the model.
+
 ## Reading older documents
 
 In design documents written before this page, "MCP endpoint", "MCP tool" and "models query through

@@ -91,12 +91,36 @@ reused; a new copy of the same evidence is unnecessary.
 | CI workflows, steps, permissions, secrets usage and canonical findings | CI configuration analysis | `observations` and `evidence` CI shards; `query_ci_configuration` | connect workflow trust edges to build/deployment artifacts and source revisions |
 | Commits, diffs, blame, reviews, deployments, ownership, SII, change context | history and change-context jobs | `history`, `priority`; `query_change_context` | index bounded review-unit links, exact fixes and ownership; leave raw diffs protected when large |
 | OWASP applicability, controls, validators, dispositions | OWASP workbench | accepted workbench shards; `query_owasp_workbench` | cross-link controls to accepted findings, tests and source evidence without duplicating the workbench |
-| Security tags and review-priority scores | tagging and prioritization | `tags`, `priority`; `query_hotspots` | link tag rationale and ranked items to exact supporting identities and coverage gaps |
+| Security tags and review-priority scores | tagging and prioritization | `tags`, `priority`; `query_hotspots`; behavior observations and DFD membership in `precomputed/threat_boundaries` | preserve distinct direct, modeled and inherited records when following a tag to its source |
 | NVD, OSV, MITRE, CISA KEV, FIRST EPSS, CVE tool database and other reference feeds | third-party sync | verified global feed snapshots with hash-pinned `index/*.sqlite` lookups (`nvd`, `osv`, `mitre`, `kev`, `epss`), outside the run manifest | pin feed snapshot per run with per-feed freshness bounds; join advisory/weakness facets to observed target packages/findings as reference context, never as target evidence |
 | API contracts, deployment topology, tests, docs, dynamic traces | bounded OpenAPI, test and doc records indexed; exact route and boundary context derived; other formats planned or partly scanner-observed | `documents`, `precomputed/document_context`, and scattered source/scanner observations | distinguish declared, intent, computed, and observed evidence; derive route and boundary context without claiming enforcement |
 | Run logs, raw tool outputs, exact environment and optional model recordings | runtime and tool jobs | retained sensitive payloads are protected; operator credentials are not gathered for retrieval | only sanitized status, hashes, durations, producer and coverage enter retrieval; never index secrets or raw conversations |
 
 ### Input-source and retrieval matrix
+
+The downstream `threat_boundaries` product joins accepted behavior assignments to the accepted
+DFD, never the other way around. A process lists its modeled modules from `source_modules`;
+an inherited behavior points back to the member module and its direct observation. A process
+can have no observed behavior, and an operation outside the DFD remains a searchable site.
+An exact shared publication and entity citation links a modeled flow; the same file or
+component does not. For a PII path, the classified source alone cannot attach the behavior to
+a DFD flow. Summaries count primary sites and linked function, component and path identities,
+not supporting citations or inherited rows. Input and publication bounds surface as coverage
+gaps; membership and summaries are routing context, not independent evidence. See the
+[operator and review-cell query examples](retrieval-surfaces.md#reading-the-behavior-cloud).
+
+Identifiable-data terms use this same product and bounds. A `behavior_term` for
+`data:personal-field:email` separates distinct declaration subjects from observed-read subjects
+in `privacy_state_counts`. `data:potential-upload:photo` is potential content, not inferred
+EXIF. `data:personal-flow:*` and `data:upload-flow:*` must have a graph path identity;
+their supporting source and output are not extra hits. A member module may inherit these
+routing labels, but a non-flow privacy declaration/read is never joined as category transit
+to a DFD flow. The existing broad `data:pii-flow` remains separately addressable.
+
+For example, an OpenAPI declaration for an email and a servlet read of an email can both be
+members of the same subsystem. They count as a declaration and a read, not two transfers.
+Neither the shared category nor subsystem membership identifies the same value. Only a
+`data:personal-flow:email` observation links a supported value-preserving path to its output.
 
 This design-family overview includes implemented and planned inputs, not an exhaustive current
 dataset declaration list. The [generated inventory](../generated/inventory.json) and

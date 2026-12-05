@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 from pathlib import Path, PurePosixPath
+import re
 import sqlite3
 from typing import Any
 
@@ -26,10 +27,13 @@ from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.model import LOCATION_SCHEMA
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
 
+from .behavior import SelectionCards
+from .privacy_accessors import ReadSite, _classified_pii_read, read_assignments, servlet_call
 from .taxonomy import (
     CapabilityRules, TaxonomyError, Vocabulary, assignment, merge_assignments, normalize_cert, normalize_cwe, segment,
 )
@@ -86,28 +90,38 @@ class AcceptedIndexes:
     def rows(self, identity: Mapping[str, Any], kinds: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
         """Return at most ``limit`` entities of ``kinds`` in identity order, and whether the bound was hit."""
         placeholders = ",".join("?" for _ in kinds)
+        return self._rows(identity, f"e.kind IN ({placeholders})", kinds, limit)
+
+    def written_calls(self, identity: Mapping[str, Any], names: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
+        """Bound the matching syntax calls, not every identifier or every node in the syntax tree."""
+        placeholders = ",".join("?" for _ in names)
+        return self._rows(identity, "e.kind = 'ast_node' AND "
+                          "json_extract(e.payload_json, '$.syntax.category') = 'call_expression' AND "
+                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit)
+
+    def _rows(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
+              limit: int) -> tuple[list[Row], bool]:
         with self._open(identity) as database:
-            values = database.execute(
+            hits = database.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path, l.file_sha256, "
                 "l.start_byte, l.end_byte, l.start_line, l.end_line, l.start_column, l.end_column, "
                 "l.target_snapshot, l.mapping_method, l.confidence "
                 ", l.ambiguous, l.producer_location_json "
                 f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                f"WHERE e.kind IN ({placeholders}) ORDER BY e.identity LIMIT ?",
-                (*kinds, limit + 1)).fetchall()
+                f"WHERE {predicate} ORDER BY e.identity LIMIT ?", (*values, limit + 1)).fetchall()
         rows = []
-        for value in values[:limit]:
+        for value in hits[:limit]:
             location = None
             if value["path"] is not None:
                 location = {key: value[key] for key in (
                     "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
                     "start_column", "end_column", "target_snapshot", "mapping_method", "confidence")}
-                if identity["name"] == "graph":
+                if identity["name"] in {"graph", "analysis"}:
                     location["ambiguous"] = bool(value["ambiguous"])
                     location["producer_location"] = json.loads(value["producer_location_json"])
             rows.append(Row(value["identity"], value["kind"], value["native_id"], value["name"],
                             json.loads(value["payload_json"]), location))
-        return rows, len(values) > limit
+        return rows, len(hits) > limit
 
     def source_bytes(self, location: Mapping[str, Any]) -> bytes:
         """Resolve only this accepted location, through the existing bounded custody verifier."""
@@ -275,11 +289,7 @@ class InexactLocation(ValueError):
         self.method = method
 
 
-def _graph_location(row: Row, snapshot: str) -> SourceLocation:
-    """Recheck the graph contract and identity, never trusting a published eligibility flag alone."""
-    validate_payload(row.payload)
-    if row.kind != row.payload["family"] or row.kind not in {"entry_point", "sink_site"}:
-        raise ValueError("family differs from the accepted entity kind")
+def _exact_location(row: Row, snapshot: str) -> SourceLocation:
     if not isinstance(row.location, Mapping):
         raise ValueError("source location is missing")
     location = SourceLocation(**row.location)
@@ -292,17 +302,35 @@ def _graph_location(row: Row, snapshot: str) -> SourceLocation:
         raise ValueError("source location is ambiguous")
     if location.confidence != 1.0 or location.end_byte <= location.start_byte:
         raise InexactLocation(str(location.mapping_method))
+    return location
+
+
+def _graph_location(row: Row, snapshot: str) -> SourceLocation:
+    """Recheck the graph contract and identity, never trusting a published eligibility flag alone."""
+    validate_payload(row.payload)
+    if row.kind != row.payload["family"] or row.kind not in {"entry_point", "sink_site", "call_site"}:
+        raise ValueError("family differs from the accepted entity kind")
+    location = _exact_location(row, snapshot)
+    if (location.schema != LOCATION_SCHEMA
+            or not all(v is None or isinstance(v, str) for v in row.payload["producer"].values())
+            or any(not all(isinstance(v, str) for v in pin.values()) for pin in row.payload["upstream"])):
+        raise ValueError("graph provenance is malformed")
     result = row.payload["result"]
     scope = row.payload["scope"]
     if (not isinstance(scope["scope_id"], str) or not isinstance(scope["language"], str)
             or not scope["language"] or any(scope[key] is not None
             and (not isinstance(scope[key], str) or not scope[key]) for key in ("component_id", "build_unit_id"))):
         raise ValueError("graph scope identities are malformed")
-    field = "source_class" if row.kind == "entry_point" else "sink_class"
-    if not isinstance(result.get(field), str) or not result[field]:
-        raise ValueError("operation class is missing")
     native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
-              "start_byte": location.start_byte, "end_byte": location.end_byte, field: result[field]}
+              "start_byte": location.start_byte, "end_byte": location.end_byte}
+    if row.kind == "call_site":
+        native.update(caller_symbol=result["caller"]["symbol"], callee_name=result["callee"]["display"])
+        LogicalIdentity(EntityKind.SYMBOL, native["caller_symbol"])
+    else:
+        field = "source_class" if row.kind == "entry_point" else "sink_class"
+        if not isinstance(result.get(field), str) or not result[field]:
+            raise ValueError("operation class is missing")
+        native[field] = result[field]
     if row.kind == "sink_site":
         argument = result.get("argument_index")
         if type(argument) is not int or argument < -1:
@@ -320,15 +348,33 @@ def _resolving_span(location: SourceLocation, source: SourceFile) -> bool:
     return (start, end) == (location.start_byte, location.end_byte)
 
 
+def _graph_gap_note(note: str) -> str:
+    # Normalizer gaps can quote a target-owned name or a whole source expression.
+    if "truncated" in note or "bound reached" in note:
+        return "producer reported truncated coverage"
+    return "producer reported incomplete coverage"
+
+
+def _site_subjects(scope: Scope, location: SourceLocation) -> list[dict[str, Any]]:
+    site = LogicalIdentity.derive(EntityKind.SOURCE_SPAN, scope.target_snapshot, {
+        "path": location.path, "sha256": location.file_sha256,
+        "start_byte": location.start_byte, "end_byte": location.end_byte})
+    return scope.subjects("source_span", site.value, location.path,
+                          native_address=f"graph-site:{location.path}:{location.start_byte}:{location.end_byte}")
+
+
 def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                         rules: CapabilityRules, limit: int, *,
-                        enable_swift: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
+                        enable_swift: bool = False,
+                        selection_cards: SelectionCards | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Observed operations only: no vulnerability, control-satisfaction or deployment inference.
 
     The existing per-shard entity bound also bounds graph reads. Source verification holds only
     one bounded file at a time; immutable graph references retain their original producer/scope.
     """
     records: list[dict[str, Any]] = []
+    reads: list[ReadSite] = []
+    unsupported_selector = False
     gaps: list[str] = []
     shards = indexes.shards("graph")
     if not shards:
@@ -337,9 +383,17 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
     contents: dict[str, bytes] = {}
     conflicts: set[str] = set()
     for identity in shards:
-        gaps.extend(f"graph-capability:producer_coverage: {identity.get('shard_id', 'default')}: {note}"
+        gaps.extend(f"graph-capability:producer_coverage: {identity.get('shard_id', 'default')}: {_graph_gap_note(note)}"
                     for note in identity.get("gaps", ()))
-        rows, truncated = indexes.rows(identity, ("entry_point", "sink_site"), limit)
+        producer = identity.get("producer", {})
+        if producer.get("family") == "call_site":
+            if (not rules.privacy or producer.get("job") != "job_code_graph_index"
+                    or ("language" in producer and LANGUAGE_ALIASES.get(
+                        str(producer["language"]).strip().lower()) != "java")):
+                continue
+            rows, truncated = indexes.rows(identity, ("call_site",), limit)
+        else:
+            rows, truncated = indexes.rows(identity, ("entry_point", "sink_site"), limit)
         if truncated:
             gaps.append(f"graph-capability:entity_bound: {identity.get('shard_id', 'default')}: {limit}")
         for row in rows:
@@ -348,6 +402,10 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             previous = contents.setdefault(row.identity, content)
             if previous != content:
                 conflicts.add(row.identity)
+            if row.kind == "call_site":
+                result = row.payload.get("result") if isinstance(row.payload, Mapping) else None
+                if not isinstance(result, Mapping) or not servlet_call(result):
+                    continue
             pending.append((row, identity))
     if not pending:
         gaps.append("graph-capability:missing_site_facts: accepted graph contains no entry_point or sink_site facts")
@@ -359,7 +417,9 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             str((item[0].location or {}).get("path", "")), item[0].identity,
             str(item[1].get("shard_id", "default")))):
         def gap(reason: str, detail: str) -> None:
-            gaps.append(f"graph-capability:{reason}: {row.identity}: {detail}")
+            ref = (row.identity if isinstance(row.identity, str) and
+                   re.fullmatch(r"asr:[a-z_]+:[0-9a-f]{64}", row.identity) else "invalid-ref")
+            gaps.append(f"graph-capability:{reason}: {ref}: {detail}")
 
         if row.identity in conflicts:
             gap("conflicting_fact", "accepted shards disagree on the same logical fact")
@@ -368,14 +428,19 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             location = _graph_location(row, scope.target_snapshot)
         except InexactLocation as exc:
             # One aggregated gap per shard, family and mapping method, distinct from a real snapshot mismatch.
-            inexact[(str(identity.get("shard_id", "default")), row.kind, exc.method)] += 1
+            method = exc.method if exc.method in {
+                "analyzer-diagnostic-point", "codeql-line-only", "codeql-macro-expansion-site", "codeql-name-scan",
+            } else "inexact mapping"
+            inexact[(str(identity.get("shard_id", "default")), row.kind, method)] += 1
             continue
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            gap("malformed_fact", str(exc))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            detail = ("source location belongs to another snapshot" if isinstance(row.location, Mapping)
+                      and row.location.get("target_snapshot") != scope.target_snapshot else "invalid graph site")
+            gap("malformed_fact", detail)
             continue
         eligibility = row.payload["admissibility"]
         for note in row.payload["gaps"]:
-            gap("producer_fact_gap", note)
+            gap("producer_fact_gap", _graph_gap_note(note))
         if eligibility["direct_eligible"] is not True:
             gap("ineligible_fact", ",".join(eligibility["ineligibility_reasons"]))
             continue
@@ -384,27 +449,27 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             gap("unsupported_language", SWIFT_KNOWN_GAP)
             continue
         field = "source_class" if row.kind == "entry_point" else "sink_class"
-        klass = row.payload["result"][field]
+        klass = row.payload["result"].get(field)
         language = LANGUAGE_ALIASES.get(row.payload["scope"]["language"].strip().lower())
         matched = [rule for rule in rules.graph_rules
                    if rule["family"] == row.kind and klass in rule["classes"]
                    and ("languages" not in rule or language is not None and language in {
                        LANGUAGE_ALIASES.get(name.strip().lower()) for name in rule["languages"]})]
-        if not matched:
-            gap("unmapped_class", f"{row.kind}/{klass}: no semantics-preserving vocabulary mapping")
+        if not matched and row.kind != "call_site":
+            gap("unmapped_class", f"{row.kind}: no semantics-preserving vocabulary mapping")
             continue
         try:
             native = source_native(location.producer_location)
-        except ValueError as exc:
-            gap("source_unresolved", str(exc))
+        except ValueError:
+            gap("source_unresolved", "invalid source provenance")
             continue
         key = canonical_json({"path": location.path, "sha256": location.file_sha256, "native": native})
         if key != cached_key:
             cached_key, cached_source, cached_error = key, None, None
             try:
                 cached_source = SourceFile(location.file_sha256, indexes.source_bytes(row.location))
-            except (OSError, ValueError, TypeError, KeyError) as exc:
-                cached_error = str(exc)
+            except (OSError, ValueError, TypeError, KeyError):
+                cached_error = "source bytes could not be verified"
         if cached_error is not None:
             gap("source_unresolved", cached_error)
             continue
@@ -418,15 +483,42 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             continue
         if ownership.status in {"ambiguous", "unowned"}:
             gap("component_ownership", ownership.status)
-        site = LogicalIdentity.derive(EntityKind.SOURCE_SPAN, scope.target_snapshot, {
-            "path": location.path, "sha256": location.file_sha256,
-            "start_byte": location.start_byte, "end_byte": location.end_byte})
-        subjects = scope.subjects("source_span", site.value, location.path,
-                                  native_address=f"graph-site:{location.path}:{location.start_byte}:{location.end_byte}")
+        subjects = _site_subjects(scope, location)
+        producer = identity.get("producer", {})
+        src_location = {**row.location, "producer_location": native}
+        if location.mapping_method not in ("codeql-location-exact", "codeql-exact", "tree-sitter-call-expression"):
+            src_location["mapping_method"] = "verified-graph-span"
         evidence = {**_evidence(row, identity), "graph_family": row.kind,
+                    "location": src_location,
                     "graph_producer": dict(row.payload["producer"]), "graph_scope": dict(row.payload["scope"]),
                     "graph_upstream": list(row.payload["upstream"]),
-                    "index_producer": dict(identity.get("producer", {}))}
+                    "index_producer": {k: producer[k] for k in (
+                        "job", "unit", "language", "scope_id", "build_unit_id", "rule", "catalog_release",
+                        "family", "kind", "attempt_id") if k in producer and (
+                            producer[k] is None or isinstance(producer[k], str))}}
+        if rules.privacy and klass in rules.privacy.output_classes and row.kind == "sink_site":
+            operand = row.payload["result"].get("operand")
+            if isinstance(operand, Mapping) and operand.get("exact") is True:
+                loc = operand.get("location")
+                if (isinstance(loc, Mapping) and all(loc.get(k) == src_location[k] for k in (
+                        "target_snapshot", "path", "file_sha256"))
+                        and type(loc.get("start_byte")) is int and type(loc.get("end_byte")) is int
+                        and location.start_byte <= loc["start_byte"] < loc["end_byte"] <= location.end_byte):
+                    evidence["output_class"] = klass
+                    evidence["output_operand"] = {k: loc.get(k) for k in (
+                        "target_snapshot", "path", "file_sha256", "start_byte", "end_byte")}
+        graph_scope = row.payload["scope"]
+        if (rules.privacy and producer.get("job") == "job_code_graph_index"
+                and producer.get("scope_id") == graph_scope["scope_id"]
+                and producer.get("family", row.kind) == row.kind
+                and all(producer.get(k, graph_scope[k]) == graph_scope[k] for k in ("language", "build_unit_id"))):
+            read = _classified_pii_read(row.kind, row.payload, cached_source.data, location, rules.privacy)
+            if read:
+                reads.append(ReadSite(read, {**evidence, "index_producer": {k: producer[k] for k in (
+                    "job", "scope_id", "family") if k in producer}}, subjects, producer.get("attempt_id")))
+            elif row.kind == "call_site" or row.payload["result"].get("catalog_rule") in (
+                    "cpp.source.api.getenv", "cpp.source.api.secure_getenv"):
+                unsupported_selector = True
         for rule in matched:
             for tag in rule["emit"]:
                 records.extend(assignment(
@@ -439,6 +531,9 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
     for (shard_id, family, method), count in sorted(inexact.items()):
         gaps.append(f"graph-capability:inexact_location: {shard_id}: {count} {family} fact(s) carry an inexact "
                     f"source location ({method}); the sites are not tagged")
+    records.extend(read_assignments(reads, vocabulary, rules.sha256, selection_cards or {}))
+    if unsupported_selector:
+        gaps.append("privacy-read:unsupported_selector: dynamic, unsupported or unmapped accessor selector")
     return merge_assignments(records), sorted(set(gaps))
 
 

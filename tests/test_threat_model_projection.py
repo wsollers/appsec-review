@@ -73,7 +73,8 @@ def test_canonical_handler_documents_survive_index_publication_and_retrieval(tmp
     product = ProductContext(attempt.run_root, SNAPSHOT, shards, {}, {}, {}, 100, rule.version, threat_model=state)
     with input_read_scope(context):
         derived = rule.build(product, selected)
-    by_id = {row.payload["result"]["boundary_id"]: row for row in derived.entities}
+    by_id = {row.payload["result"]["boundary_id"]: row for row in derived.entities
+             if row.payload["fact_type"] == "threat_boundary"}
     assert set(by_id) == {boundary["id"] for boundary in dfd["boundaries"]}
     assert model["threats"] and model["entry_points"]
     schema = json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text())
@@ -135,7 +136,8 @@ def test_source_ownership_requires_digest_and_citations_require_admitted_shards(
     product = ProductContext(attempt.run_root, SNAPSHOT, shards, {}, {}, {}, 100, rule.version, threat_model=state)
     with input_read_scope(context):
         derived = rule.build(product, rule.select(shards))
-    assert all(row.payload["result"]["source_paths"] for row in derived.entities)
+    assert all(row.payload["result"]["source_paths"] for row in derived.entities
+               if row.payload["fact_type"] == "threat_boundary")
     assert not {s.identity.value for s in wrong_sources} & {r.target_id for r in derived.relations}
     assert not any(r.target_id.startswith("asr:ast_node:") for r in derived.relations)
     assert any("citation_unavailable:" in gap for gap in derived.gaps)
@@ -156,7 +158,7 @@ def test_schema_valid_threat_membership_is_retained_in_every_declared_boundary(t
                              threat_model={"status": "accepted", "dfd": dfd, "threat_model": model})
     derived = rule.build(context, ())
     for boundary_id in boundary_ids:
-        row, = [r.payload["result"] for r in derived.entities if r.payload["result"]["boundary_id"] == boundary_id]
+        row, = [r.payload["result"] for r in derived.entities if r.payload["result"].get("boundary_id") == boundary_id]
         assert threat["id"] in {t["threat_id"] for t in row["threats"]}
 
 
