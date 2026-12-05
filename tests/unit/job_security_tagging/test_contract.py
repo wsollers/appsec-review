@@ -109,7 +109,7 @@ def test_unit_executor_drives_all_twelve_units_and_reuses_existing_shards(tmp_pa
     assert "cwe:89" in by_tag and "capec:66" in by_tag
     assert "surface:boundary:ci-trust" in by_tag
     assert "role:auth" in by_tag and "target:library" in by_tag
-    assert "gap:no-sast:tool-semgrep" in by_tag and "gap:catalog-fixture" in by_tag
+    assert "gap:no-sast:tool-semgrep" in by_tag and "gap:catalog-fixture" not in by_tag
 
     scope_doc = json.loads((run_root / outputs["scope.resolve_inputs"]["artifact"]["path"]).read_text(encoding="utf-8"))
     assert scope_doc["schema"] == job_module.SCOPE_SCHEMA
@@ -127,13 +127,19 @@ def test_unit_executor_drives_all_twelve_units_and_reuses_existing_shards(tmp_pa
     hits = core.search(query="cwe", indexes=("tags",), kinds=("tag_assignment",), limit=100)
     assert any(hit["name"] == "cwe:89" for hit in hits["results"])
 
-    # Second attempt hits attest_existing() for already-materialized identical shards.
+    # Same attempt hits attest_existing() for already-materialized identical shards;
+    # a distinct attempt produces identical shard fingerprints and content digests.
+    replay = built.execute(_job_context(config, run_root, target, attempt_id="attempt_0001"))
+    assert replay["outputs"]["publication.publish_index"]["shards"] == outputs["publication.publish_index"]["shards"]
     ctx2 = _job_context(config, run_root, target, attempt_id="attempt_0002")
     second = built.execute(ctx2)
-    assert (
-        second["outputs"]["publication.publish_index"]["shards"]
-        == outputs["publication.publish_index"]["shards"]
-    )
+    assert [
+        (s["shard_id"], s["fingerprint"], s["sha256"])
+        for s in second["outputs"]["publication.publish_index"]["shards"]
+    ] == [
+        (s["shard_id"], s["fingerprint"], s["sha256"])
+        for s in outputs["publication.publish_index"]["shards"]
+    ]
 
 
 def test_settings_config_and_custody_validators_fail_closed(tmp_path: Path) -> None:
@@ -502,3 +508,95 @@ def test_collation_and_model_pass_edge_branches(tmp_path: Path) -> None:
                 bad_prop, component_id="component:api", vocabulary=vocabulary,
                 excerpt_keys={("api/test_app.py", 1)}, assignment_ids=set(),
             )
+
+
+def test_observation_crosswalk_vendored_dispositions_and_catalog_fixture_flags() -> None:
+    from appsec_review.jobs.job_security_tagging.producers import collect_observation_facts
+    from appsec_review.jobs.job_security_tagging.taxonomy import parse_vocabulary
+    from appsec_review.review.dispositions import SourceDispositions
+
+    vocabulary, rules, _ = taxonomy()
+    for ns in ("asvs5", "masvs2", "top10-2025", "api-top10-2023"):
+        assert vocabulary.namespaces[ns].catalog_fixture is False
+
+    # Verify a namespace explicitly marked catalog_fixture=True still triggers the fixture-gap guard.
+    vocab_doc = json.loads((ROOT / "data/reference/taxonomy/vocabulary.json").read_text(encoding="utf-8"))
+    vocab_doc["namespaces"]["asvs5"]["catalog_fixture"] = True
+    fixture_vocab = parse_vocabulary(vocab_doc, "0" * 64)
+    assert fixture_vocab.namespaces["asvs5"].catalog_fixture is True
+
+    dispositions = SourceDispositions(vendored=("**/third_party/**",), test=("**/tests/**",))
+    sc = replace(scope(), dispositions=dispositions)
+    assert sc.subjects("source_file", "sf:vendored", "third_party/zlib/inflate.c")[0]["component_ownership"] == "unowned"
+
+    first_party_src = Row(
+        LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": "src/main.cpp"}).value,
+        "source_file", "src/main.cpp", "main.cpp", {"language": "C++"},
+        {"path": "src/main.cpp", "file_sha256": "1" * 64, "start_line": 1, "end_line": 10},
+    )
+    vendored_src = Row(
+        LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": "third_party/zlib/inflate.c"}).value,
+        "source_file", "third_party/zlib/inflate.c", "inflate.c", {"language": "C"},
+        {"path": "third_party/zlib/inflate.c", "file_sha256": "2" * 64, "start_line": 1, "end_line": 10},
+    )
+    manifest_src = Row(
+        LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": "requirements.txt"}).value,
+        "source_file", "requirements.txt", "requirements.txt", {"language": None},
+        {"path": "requirements.txt", "file_sha256": "3" * 64, "start_line": 1, "end_line": 5},
+    )
+    src_records, src_gaps = collect_source_facts(
+        CannedIndexes(groups=[(shard("source", "default"), [first_party_src, vendored_src, manifest_src])]),
+        sc, vocabulary, rules, 100,
+    )
+    assert not src_gaps
+    assert {rec["tag"] for rec in src_records} == {"lang:cpp", "infra:supply:dependency-manifest"}
+    assert all(
+        rec["subject"].get("path") != "third_party/zlib/inflate.c"
+        for rec in src_records
+    )
+
+    loc_main = {"path": "src/main.cpp", "file_sha256": "1" * 64, "start_line": 4, "end_line": 4}
+    loc_vendored = {"path": "third_party/zlib/inflate.c", "file_sha256": "2" * 64, "start_line": 8, "end_line": 8}
+    obs_rows_sast = [
+        Row("obs:opengrep:cwe", "tool_observation", "og:1", "cpp.lang.security.buf",
+            {"tool_id": "tool-opengrep", "category": "source_sast",
+             "native_rule_id": "cpp.lang.security.buf", "rule_mapping": {"cwe": "CWE-120"}},
+            loc_main),
+        Row("obs:opengrep:cert", "tool_observation", "og:2", "appsec-review.sei-cert.cpp.err34-c.atoi",
+            {"tool_id": "tool-opengrep", "category": "source_sast",
+             "native_rule_id": "appsec-review.sei-cert.cpp.err34-c.atoi", "rule_mapping": {}},
+            loc_main),
+        Row("obs:opengrep:signal", "tool_observation", "og:3", "appsec-review.review-signal.cpp.raw-recv",
+            {"tool_id": "tool-opengrep", "category": "source_sast",
+             "native_rule_id": "appsec-review.review-signal.cpp.raw-recv", "rule_mapping": {}},
+            loc_main),
+        Row("obs:cppcheck:cwe", "tool_observation", "cc:1", "nullPointer",
+            {"tool_id": "tool-cppcheck", "category": "source_sast",
+             "native_rule_id": "nullPointer", "cwe_family": "476"},
+            loc_main),
+        Row("obs:cppcheck:diag", "tool_observation", "cc:2", "missingIncludeSystem",
+            {"tool_id": "tool-cppcheck", "category": "tool_diagnostic",
+             "native_rule_id": "missingIncludeSystem"},
+            loc_main),
+        Row("obs:vendored", "tool_observation", "fl:1", "buffer:strcpy",
+            {"tool_id": "tool-flawfinder", "category": "source_sast",
+             "native_rule_id": "buffer:strcpy"},
+            loc_vendored),
+    ]
+    obs_rows_dep = [
+        Row("obs:dep:1", "tool_observation", "adv:1", "CVE-2023-45853",
+            {"producer": "native-advisory-lookup", "cve_id": "CVE-2023-45853",
+             "cwe_ids": ["CWE-787"], "severity": "CRITICAL", "package_name": "zlib"},
+            {"path": "third_party/vcpkg.json", "file_sha256": "3" * 64, "start_line": 1, "end_line": 5}),
+    ]
+    obs_indexes = CannedIndexes(groups=[
+        ({"name": "observations", "shard_id": "sast", "sha256": "a" * 64,
+          "producer": {"job": "job_evidence_collection", "producer": "tool-opengrep"}}, obs_rows_sast),
+        ({"name": "observations", "shard_id": "dep", "sha256": "b" * 64,
+          "producer": {"job": "job_dependency_intelligence", "producer": "native-advisory-lookup"}}, obs_rows_dep),
+    ])
+    obs_records, obs_gaps = collect_observation_facts(obs_indexes, sc, vocabulary, rules, 100)
+    assert not obs_gaps
+    obs_tags = {rec["tag"] for rec in obs_records}
+    assert {"cwe:120", "cert-c:err34-c", "cwe:476", "cwe:1395", "cwe:787", "vuln:severity:critical"} <= obs_tags
+    assert "gap:crosswalk-unmapped" not in obs_tags

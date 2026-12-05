@@ -258,7 +258,7 @@ class CapabilityRules:
     operation_rules: tuple[OperationRule, ...] = ()
 
 
-_EXTRACTORS = {"sarif-rule-cwe-tags", "cert-rule-id", "advisory-severity", "package-capability"}
+_EXTRACTORS = {"sarif-rule-cwe-tags", "cert-rule-id", "advisory-severity", "advisory-metadata", "package-capability"}
 
 
 def _operation_rule(rule: Mapping[str, Any], vocabulary: Vocabulary) -> OperationRule:

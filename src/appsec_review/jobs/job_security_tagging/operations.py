@@ -11,6 +11,7 @@ from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 from appsec_review.retrieval.syntax_contract import SCHEMA as SYNTAX_SCHEMA
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.seeding.ledger import MAX_SOURCES_PER_SEED
 from appsec_review.storage import canonical_json
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_path
@@ -174,10 +175,12 @@ def _syntax_span(location: SourceLocation, source: SourceFile, syntax: Mapping[s
 def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                            rules: CapabilityRules, limit: int, *,
                            enable_swift: bool = False,
-                           selection_cards: SelectionCards | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+                           selection_cards: SelectionCards | None = None,
+                           dispositions: SourceDispositions | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Independent operations only. No acquisition success, release pairing, ownership or thread-safety claim."""
     if not rules.operation_rules:
         return [], []
+    active_dispositions = scope.dispositions if dispositions is None else dispositions
     records: list[dict[str, Any]] = []
     gaps: set[str] = set()
     cards = graph_selection_cards(indexes, limit) if selection_cards is None else selection_cards
@@ -214,6 +217,8 @@ def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: V
                         continue
                     location = (_syntax_location(row, shard, scope.target_snapshot) if index == "analysis"
                                 else _graph_location(row, scope.target_snapshot))
+                    if active_dispositions.classify(location.path) != FIRST_PARTY:
+                        continue
                     if index == "graph" and row.payload["admissibility"]["direct_eligible"] is not True:
                         raise ValueError("graph site is not direct eligible")
                     if index == "graph" and producer["scope_id"] != row.payload["scope"]["scope_id"]:

@@ -1,4 +1,4 @@
-"""Closed privacy categories from inline request schemas of accepted OpenAPI operations."""
+"""Closed privacy categories from request schemas of accepted OpenAPI operations."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
-from yaml.nodes import MappingNode, Node, ScalarNode
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from appsec_review.indexing import document_interfaces as spec
 from appsec_review.identifiable_data import Category, PrivacyCatalog
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.retrieval.source_resolution import MAX_SOURCE_BYTES, read_source_bytes
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 
 from .behavior import behavior_evidence
 from .producers import AcceptedIndexes, Row, Scope
@@ -35,6 +36,7 @@ _METHODS = {"GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"}
 _MEDIA = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/(?:[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*|\*)|\*/\*)")
 _STRING = "tag:yaml.org,2002:str"
 _PARSE_BUDGET = {"max_depth": 64, "max_nodes": 200_000}
+_MAX_REF_DEPTH = 16
 _PREFIX = "privacy-declaration:"
 
 
@@ -42,12 +44,17 @@ class _Gap(ValueError):
     """Only constant codes from this module may be reported."""
 
 
-def _members(node: Node | None) -> dict[str, tuple[ScalarNode, Node]]:
+def _raw_members(node: Node | None) -> dict[str, tuple[ScalarNode, Node]]:
     if not isinstance(node, MappingNode) or node.tag != "tag:yaml.org,2002:map":
         raise _Gap("unsupported_shape")
     members = spec._mapping(node)
     if any(key.tag != _STRING for key, _ in members.values()):
         raise _Gap("unsupported_shape")
+    return members
+
+
+def _members(node: Node | None) -> dict[str, tuple[ScalarNode, Node]]:
+    members = _raw_members(node)
     if "$ref" in members:
         raise _Gap("unsupported_reference")
     return members
@@ -72,7 +79,8 @@ class _Document:
             spec.json_document(text, **_PARSE_BUDGET)
         if any(char in text for char in "\x85\u2028\u2029"):
             raise _Gap("unsupported_line_break")
-        root = _members(spec._compose(text, **_PARSE_BUDGET))
+        self.root_node = spec._compose(text, **_PARSE_BUDGET)
+        root = _members(self.root_node)
         if not re.fullmatch(r"3\.[01]\.[0-9]+", _text(_value(root, "openapi")) or ""):
             raise _Gap("unsupported_version")
         self.paths = _members(_value(root, "paths"))
@@ -81,8 +89,50 @@ class _Document:
         self.bytes = (range(len(text) + 1) if text.isascii() else
                       array("I", accumulate((len(c.encode("utf-8")) for c in text), initial=0)))
         self.wide = array("I", (i for i, c in enumerate(text) if ord(c) > 0xffff))
+        components_pair = root.get("components")
+        if components_pair is not None:
+            comp_key, comp_node = components_pair
+            self.components_span: tuple[int, int] | None = (
+                self.bom + self.bytes[comp_key.start_mark.index],
+                self.bom + self.bytes[comp_node.end_mark.index],
+            )
+        else:
+            self.components_span = None
 
-    def location(self, token: ScalarNode, parent: Mapping[str, Any]) -> dict[str, Any]:
+    def resolve(self, node: Node | None,
+                seen: frozenset[str] = frozenset()) -> tuple[dict[str, tuple[ScalarNode, Node]], frozenset[str]]:
+        current = node
+        visited = seen
+        while True:
+            members = _raw_members(current)
+            if "$ref" not in members:
+                return members, visited
+            ref = _text(_value(members, "$ref"))
+            if (ref is None or not ref.startswith("#/components/")
+                    or ref in visited or len(visited) >= _MAX_REF_DEPTH):
+                raise _Gap("unsupported_reference")
+            parts = [segment.replace("~1", "/").replace("~0", "~") for segment in ref[2:].split("/")]
+            if len(parts) < 3 or any(not part for part in parts):
+                raise _Gap("unsupported_reference")
+            target: Node | None = self.root_node
+            for part in parts:
+                if isinstance(target, MappingNode) and target.tag == "tag:yaml.org,2002:map":
+                    target_members = _raw_members(target)
+                    pair = target_members.get(part)
+                    if pair is None:
+                        raise _Gap("unsupported_reference")
+                    target = pair[1]
+                elif isinstance(target, SequenceNode) and target.tag == "tag:yaml.org,2002:seq" and part.isdigit():
+                    index = int(part)
+                    if not 0 <= index < len(target.value):
+                        raise _Gap("unsupported_reference")
+                    target = target.value[index]
+                else:
+                    raise _Gap("unsupported_reference")
+            visited = visited | {ref}
+            current = target
+
+    def location(self, token: ScalarNode, parent: Mapping[str, Any], *, via_ref: bool = False) -> dict[str, Any]:
         start, end = token.start_mark, token.end_mark
         if start.line != end.line or start.index >= end.index:
             raise _Gap("unsupported_token_span")
@@ -94,14 +144,21 @@ class _Document:
 
         first, column = point(start)
         last, end_column = point(end)
-        if not parent["start_byte"] <= first < last <= parent["end_byte"]:
+        in_operation = parent["start_byte"] <= first < last <= parent["end_byte"]
+        in_components = (
+            via_ref
+            and self.components_span is not None
+            and self.components_span[0] <= first < last <= self.components_span[1]
+            and 0 <= first < last <= self.lines[-1]
+        )
+        if not (in_operation or in_components):
             raise _Gap("unresolved_operation")
         return {**{k: parent[k] for k in ("target_snapshot", "path", "file_sha256")},
                 "start_byte": first, "end_byte": last, "start_line": start.line + 1, "end_line": end.line + 1,
                 "start_column": column, "end_column": end_column, "mapping_method": "openapi-declaration-exact",
                 "confidence": 1.0, "producer_location": {}}
 
-    def content(self, row: Row) -> dict[str, tuple[ScalarNode, Node]]:
+    def content(self, row: Row) -> tuple[dict[str, tuple[ScalarNode, Node]], frozenset[str]]:
         fields, loc = row.payload["fields"], row.location
         route, method = fields["route"], fields["method"]
         if (fields.get("protocol") != "http" or not isinstance(route, str) or not route.startswith("/")
@@ -125,17 +182,34 @@ class _Document:
                 or (self.lines[first - 1], self.lines[last]) != (loc["start_byte"], loc["end_byte"])):
             raise _Gap("unresolved_operation")
         if not has_body:
-            return {}
-        body = _members(_value(members, "requestBody"))
-        return _members(_value(body, "content"))
+            return {}, frozenset()
+        body, body_refs = self.resolve(_value(members, "requestBody"))
+        return self.resolve(_value(body, "content"), body_refs)
 
 
-def _matches(schema: Node | None, catalog: PrivacyCatalog, gaps: set[str], *,
-             field: ScalarNode | None = None, media: ScalarNode | None = None
-             ) -> Iterator[tuple[Category, ScalarNode]]:
+def _schema_kinds(node: Node | None) -> tuple[str, ...]:
+    if node is None:
+        return ()
+    scalar = _text(node)
+    if scalar is not None:
+        return (scalar,)
+    if isinstance(node, SequenceNode) and node.tag == "tag:yaml.org,2002:seq" and node.value:
+        items = [_text(item) for item in node.value]
+        if all(item is not None for item in items):
+            non_null = tuple(item for item in items if item is not None and item != "null")
+            return non_null or ("null",)
+    raise _Gap("unsupported_schema")
+
+
+def _matches(doc: _Document, schema: Node | None, catalog: PrivacyCatalog, gaps: set[str], *,
+             field: ScalarNode | None = None, media: ScalarNode | None = None,
+             seen: frozenset[str] = frozenset(), field_via_ref: bool = False,
+             media_via_ref: bool = False
+             ) -> Iterator[tuple[Category, ScalarNode, bool]]:
     try:
-        members = _members(schema)
-        if {"oneOf", "allOf", "anyOf", "not", "if", "then", "else", "$dynamicRef"} & members.keys():
+        members, resolved_seen = doc.resolve(schema, seen)
+        in_ref = bool(resolved_seen)
+        if {"not", "if", "then", "else", "$dynamicRef"} & members.keys():
             raise _Gap("unsupported_schema")
         read_only = _value(members, "readOnly")
         if read_only is not None:
@@ -143,38 +217,66 @@ def _matches(schema: Node | None, catalog: PrivacyCatalog, gaps: set[str], *,
                 raise _Gap("unsupported_schema")
             if read_only.value.lower() not in {"false", "no", "off"}:
                 return
-        kind, fmt = _text(_value(members, "type")), _value(members, "format")
-        if kind == "object":
-            object_category = catalog.match("object_field", _text(field))
-            if field is not None and object_category is not None:
-                yield object_category, field
-            if ("patternProperties" in members or "unevaluatedProperties" in members
-                    or isinstance(_value(members, "additionalProperties"), MappingNode)):
-                gaps.add("unsupported_schema")
-            properties = _value(members, "properties")
-            if properties is not None:
-                for key, child in _members(properties).values():
-                    yield from _matches(child, catalog, gaps, field=key)
-        elif kind == "array":
-            if "prefixItems" in members or "contains" in members:
+        compositions = [key for key in ("allOf", "oneOf", "anyOf") if key in members]
+        for comp_key in compositions:
+            seq = _value(members, comp_key)
+            if not isinstance(seq, SequenceNode) or seq.tag != "tag:yaml.org,2002:seq" or not seq.value:
                 raise _Gap("unsupported_schema")
-            yield from _matches(_value(members, "items"), catalog, gaps, field=field)
-        elif kind == "boolean":
-            return  # A notification preference is not an email address or phone number.
-        elif kind in {"string", "number", "integer"}:
-            binary = kind == "string" and _text(fmt) == "binary"
-            candidates = (("upload_field", field), ("media_type", media)) if binary else (
-                ("field", field), ("format", fmt if kind == "string" else None))
-            matches = {}
-            for selector, token in candidates:
-                category = catalog.match(selector, _text(token))
-                if category is not None:
-                    matches.setdefault(category, token)
-            if len(matches) > 1:
-                raise _Gap("conflicting_selectors")
-            yield from matches.items()
-        else:
+            for branch in seq.value:
+                yield from _matches(doc, branch, catalog, gaps, field=field, media=media,
+                                    seen=resolved_seen, field_via_ref=field_via_ref,
+                                    media_via_ref=media_via_ref)
+        if not members:
+            return
+        kinds, fmt = _schema_kinds(_value(members, "type")), _value(members, "format")
+        if not kinds and "properties" in members:
+            kinds = ("object",)
+        if not kinds:
+            if compositions:
+                return
             raise _Gap("unsupported_schema")
+        for kind in kinds:
+            if kind == "object":
+                object_category = catalog.match("object_field", _text(field))
+                if field is not None and object_category is not None:
+                    yield object_category, field, field_via_ref
+                if ("patternProperties" in members or "unevaluatedProperties" in members
+                        or isinstance(_value(members, "additionalProperties"), MappingNode)):
+                    gaps.add("unsupported_schema")
+                properties = _value(members, "properties")
+                if properties is not None:
+                    prop_members, prop_seen = doc.resolve(properties, resolved_seen)
+                    prop_in_ref = bool(prop_seen)
+                    for key, child in prop_members.values():
+                        yield from _matches(doc, child, catalog, gaps, field=key,
+                                            seen=prop_seen, field_via_ref=prop_in_ref,
+                                            media_via_ref=media_via_ref)
+            elif kind == "array":
+                if "prefixItems" in members or "contains" in members:
+                    raise _Gap("unsupported_schema")
+                yield from _matches(doc, _value(members, "items"), catalog, gaps, field=field,
+                                    seen=resolved_seen, field_via_ref=field_via_ref,
+                                    media_via_ref=media_via_ref)
+            elif kind in {"boolean", "null"}:
+                continue  # A notification preference or nullable branch is not personal data.
+            elif kind in {"string", "number", "integer"}:
+                binary = kind == "string" and _text(fmt) == "binary"
+                candidates = (
+                    (("upload_field", field, field_via_ref), ("media_type", media, media_via_ref))
+                    if binary else
+                    (("field", field, field_via_ref), ("format", fmt if kind == "string" else None, in_ref))
+                )
+                matches: dict[Category, tuple[ScalarNode, bool]] = {}
+                for selector, token, token_via_ref in candidates:
+                    category = catalog.match(selector, _text(token))
+                    if category is not None and token is not None:
+                        matches.setdefault(category, (token, token_via_ref))
+                if len(matches) > 1:
+                    raise _Gap("conflicting_selectors")
+                for category, (token, token_via_ref) in matches.items():
+                    yield category, token, token_via_ref
+            else:
+                raise _Gap("unsupported_schema")
     except _Gap as exc:
         gaps.add(exc.args[0])
 
@@ -204,21 +306,29 @@ def _load(indexes: AcceptedIndexes, path: str, digest: str, byte_limit: int) -> 
 def _declarations(doc: _Document, row: Row, shard: Mapping[str, Any], catalog: PrivacyCatalog,
                   scope: Scope, gaps: set[str]) -> Iterator[tuple[Category, dict, dict]]:
     try:
-        content = doc.content(row)
+        content, content_refs = doc.content(row)
     except _Gap as exc:
         gaps.add(exc.args[0])
         return
     except (KeyError, IndexError, TypeError):
         gaps.add("unresolved_operation")
         return
+    emitted_sites: set[tuple[str, int, int]] = set()
     for media, obj in content.values():
         if not _MEDIA.fullmatch(media.value):
             gaps.add("unsupported_media")
             continue
         try:
-            schema = _value(_members(obj), "schema")
-            for category, token in _matches(schema, catalog, gaps, media=media):
-                loc = doc.location(token, row.location)
+            obj_members, obj_refs = doc.resolve(obj, content_refs)
+            schema = _value(obj_members, "schema")
+            for category, token, via_ref in _matches(doc, schema, catalog, gaps,
+                                                     media=media, seen=obj_refs,
+                                                     media_via_ref=bool(content_refs)):
+                loc = doc.location(token, row.location, via_ref=via_ref)
+                dedup_key = (category.id, loc["start_byte"], loc["end_byte"])
+                if dedup_key in emitted_sites:
+                    continue
+                emitted_sites.add(dedup_key)
                 path, digest = loc["path"], loc["file_sha256"]
                 site = LogicalIdentity.derive(EntityKind.SOURCE_SPAN, scope.target_snapshot, {
                     "path": path, "sha256": digest, "start_byte": loc["start_byte"], "end_byte": loc["end_byte"]})
@@ -236,7 +346,8 @@ def _declarations(doc: _Document, row: Row, shard: Mapping[str, Any], catalog: P
 
 
 def collect_privacy_declarations(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
-                                 rules: CapabilityRules, limit: int, *, max_source_bytes: int
+                                 rules: CapabilityRules, limit: int, *, max_source_bytes: int,
+                                 dispositions: SourceDispositions | None = None
                                  ) -> tuple[list[dict[str, Any]], list[str]]:
     """Classify declaration tokens only; never samples, actual content, reads or flows."""
     if rules.privacy is None:
@@ -245,6 +356,7 @@ def collect_privacy_declarations(indexes: AcceptedIndexes, scope: Scope, vocabul
         return [], [_PREFIX + "snapshot_mismatch"]
     if min(limit, max_source_bytes) <= 0:
         return [], [_PREFIX + "collection_bound"]
+    active_dispositions = scope.dispositions if dispositions is None else dispositions
     records, gaps = [], set()
     found = False
     for shard in indexes.shards("documents"):
@@ -253,7 +365,6 @@ def collect_privacy_declarations(indexes: AcceptedIndexes, scope: Scope, vocabul
             continue
         # Permission, custody and digest failures must propagate, not become an accepted coverage gap.
         rows, truncated = indexes._rows(shard, _OPERATIONS, (), limit)
-        found |= bool(rows)
         if shard.get("gaps"):
             gaps.add("catalog_reports_gaps")
         if truncated:
@@ -261,6 +372,9 @@ def collect_privacy_declarations(indexes: AcceptedIndexes, scope: Scope, vocabul
         pending = []
         for row in rows:
             loc = row.location or {}
+            if isinstance(loc.get("path"), str) and active_dispositions.classify(loc["path"]) != FIRST_PARTY:
+                continue
+            found = True
             if (loc.get("target_snapshot") != scope.target_snapshot or loc.get("confidence") != 1.0
                     or loc.get("mapping_method") != "source-line-exact" or loc.get("ambiguous")
                     or not isinstance(loc.get("path"), str) or not isinstance(loc.get("file_sha256"), str)

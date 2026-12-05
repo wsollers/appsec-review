@@ -158,7 +158,9 @@ def _scope(unit: UnitContext) -> Scope:
     if value.get("component_topology_sha256") != component_topology_sha256(value["components"],
                                                                           value["ownership_rules"]):
         raise ValueError("security tagging component topology does not match its recorded identity")
-    return Scope(value["target_snapshot"], value["project"], tuple(value["components"]))
+    dispositions = _collation_settings(unit.job.config.settings).source_dispositions
+    return Scope(value["target_snapshot"], value["project"], tuple(value["components"]),
+                 dispositions=dispositions)
 
 
 def _assignment_set(unit: UnitContext, name: str, records: list[dict[str, Any]], gaps: list[str]) -> dict[str, Any]:

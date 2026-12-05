@@ -112,7 +112,8 @@ def unit_context(root, unit_id, outputs=None):
     run_root = root / "runs" / "2026-11-13-0001"
     job = SimpleNamespace(
         repository_root=ROOT, run_root=run_root, run_id=run_root.name, attempt_id="attempt:1",
-        attempt_root=run_root / "attempt", config=SimpleNamespace(settings=settings()),
+        attempt_root=run_root / "attempt",
+        config=SimpleNamespace(job_id="job_security_tagging", settings=settings()),
         tools=SimpleNamespace(enable_swift=False), source_fingerprint=SNAPSHOT)
     step, task = unit_id.split(".")
     return UnitContext(job, unit_id, step, task, job.attempt_root / step / task, outputs or {})

@@ -25,12 +25,13 @@
         "func:session:csrf-token",
         "func:authz:rbac", "func:authz:abac", "func:authz:object-ownership", "func:authz:policy-engine",
         "func:authz:tenant-scope",
-        "func:net:http-route", "func:net:http-client", "func:net:graphql", "func:net:grpc",
+        "func:net:http-route", "func:net:http-response", "func:net:http-header", "func:net:http-client",
+        "func:net:graphql", "func:net:grpc",
         "func:net:websocket", "func:net:tls-server", "func:net:tls-client", "func:net:redirect",
         "func:net:cors", "func:net:raw-socket", "func:net:dns",
         "func:crypto:symmetric", "func:crypto:asymmetric-sign", "func:crypto:asymmetric-encrypt",
         "func:crypto:hash", "func:crypto:password-hash", "func:crypto:mac", "func:crypto:rng",
-        "func:crypto:key-mgmt", "func:crypto:cert-validation",
+        "func:crypto:key-mgmt", "func:crypto:cert-validation", "func:crypto:primitive",
         "func:data:parse-json", "func:data:parse-xml", "func:data:parse-yaml",
         "func:data:deserialize-native", "func:data:sql-query", "func:data:orm", "func:data:nosql-query",
         "func:data:ldap-query", "func:data:template-render", "func:data:regex",
@@ -201,13 +202,13 @@
     },
     "asvs5": {
       "family": "controls", "status": "active", "catalog": "OWASP ASVS 5.0.0",
-      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.ASVS", "catalog_fixture": true,
+      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.ASVS", "catalog_fixture": false,
       "bases": ["derived"], "rollup": "chapter",
       "pattern": "^asvs5:v(?:[1-9]|1[0-7])(?:\\.[1-9][0-9]?)?$"
     },
     "masvs2": {
       "family": "controls", "status": "active", "catalog": "OWASP MASVS 2.1.0",
-      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.MASVS", "catalog_fixture": true,
+      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.MASVS", "catalog_fixture": false,
       "bases": ["derived"], "rollup": "self",
       "terms": [
         "masvs2:storage", "masvs2:crypto", "masvs2:auth", "masvs2:network", "masvs2:platform",
@@ -220,12 +221,12 @@
     "slsa1": {"family": "controls", "status": "proposed", "catalog": "SLSA v1.0 Build track", "bases": ["derived"], "rollup": "self"},
     "top10-2025": {
       "family": "routing", "status": "active", "catalog": "OWASP Top 10 2025",
-      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.OWASP_TOP_10", "catalog_fixture": true,
+      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.OWASP_TOP_10", "catalog_fixture": false,
       "bases": ["derived"], "rollup": "self", "pattern": "^top10-2025:a(?:0[1-9]|10)$"
     },
     "api-top10-2023": {
       "family": "routing", "status": "active", "catalog": "OWASP API Security Top 10 2023",
-      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.OWASP_API_TOP_10", "catalog_fixture": true,
+      "catalog_pin": "jobs.job_owasp_control_assessment.settings.standards.OWASP_API_TOP_10", "catalog_fixture": false,
       "bases": ["derived"], "rollup": "self", "pattern": "^api-top10-2023:api(?:[1-9]|10)$"
     },
     "cicd-top10": {"family": "routing", "status": "proposed", "catalog": "OWASP Top 10 CI/CD Security Risks", "bases": ["derived"], "rollup": "self"},
