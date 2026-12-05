@@ -63,6 +63,7 @@ BUILD_FAMILIES = ("native", "rust", "go", "java", "node", "dotnet", "python", "p
 REVIEW_DISPATCHED = frozenset({
     "hypothesis_hunter", "red_team_analyst", "blue_team_refuter", "independent_verifier",
     "adjudication_judge", "attack_chain_analyst", "lead_triager", "hunt_planner", "bounded_comparator",
+    "club_team_lead", "club_outside_in_reviewer", "club_inside_out_reviewer", "club_blue_challenger",
 })
 WORKBENCH_DISPATCHED = frozenset({"control_assessor", "independent_reviewer"})
 DETERMINISTIC_ROLES = frozenset({

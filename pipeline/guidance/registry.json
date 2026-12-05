@@ -455,9 +455,17 @@
       "output_schema": "bounded-comparison-answer",
       "outputs": [],
       "prohibited": [
-        "accept_claim", "assign_severity", "change_configuration", "execute_code", "propose_claim",
-        "read_target_guidance", "refute_claim", "request_unlisted_tool", "see_other_cell_output",
-        "set_claim_state", "widen_scope"
+        "accept_claim",
+        "assign_severity",
+        "change_configuration",
+        "execute_code",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "see_other_cell_output",
+        "set_claim_state",
+        "widen_scope"
       ],
       "tools": []
     },
@@ -497,6 +505,194 @@
     },
     "remediation_reviewer": {
       "responsibility": "Independently assess one inert correction and bounded static or compile-check evidence without declaring a runtime fix."
+    },
+    "club_team_lead": {
+      "responsibility": "Choose an available component area from the neutral board with an explicit selection reason, frame discrete outside-in and inside-out readings, reconcile sealed observations and bounded inbox clarifications, preserve disagreement with embedded Blue without averaging, and emit neutral in-scope propositions, bounded follow-up questions naming exact missing deciding evidence and supplier, or an explicit no-claim outcome.",
+      "path": "pipeline/prompt-fragments/roles/club_team_lead.md",
+      "lens": "generative",
+      "output_schema": "club-lead-reconciliation",
+      "outputs": [
+        "proposed",
+        "requests_evidence"
+      ],
+      "prohibited": [
+        "accept_claim",
+        "assign_severity",
+        "change_configuration",
+        "execute_code",
+        "override_score",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": [
+        "coverage",
+        "find",
+        "list_codeql_databases",
+        "query_artifacts",
+        "query_build_security",
+        "query_call_paths",
+        "query_cfg_function",
+        "query_ci_configuration",
+        "query_code_graph",
+        "query_codeql_neighborhood",
+        "query_cpg_slice",
+        "query_dataset_inventory",
+        "query_debug_symbols",
+        "query_engineering_signals",
+        "query_guard_dominators",
+        "query_precomputed",
+        "query_sanitizer_readiness",
+        "query_syntax",
+        "query_threat_boundaries",
+        "read_excerpt",
+        "resolve_evidence",
+        "search",
+        "trace"
+      ]
+    },
+    "club_outside_in_reviewer": {
+      "responsibility": "Start from user-visible and operator-visible promises?documentation, API and schema contracts, component ownership, lifecycle rules, DFD boundary expectations, and test intent?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state what available evidence cannot establish.",
+      "path": "pipeline/prompt-fragments/roles/club_outside_in_reviewer.md",
+      "lens": "generative",
+      "output_schema": "club-reviewer-observation",
+      "outputs": [
+        "requests_evidence"
+      ],
+      "prohibited": [
+        "accept_claim",
+        "assign_severity",
+        "change_configuration",
+        "execute_code",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "see_other_cell_output",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": [
+        "coverage",
+        "find",
+        "list_codeql_databases",
+        "query_artifacts",
+        "query_build_security",
+        "query_call_paths",
+        "query_cfg_function",
+        "query_ci_configuration",
+        "query_code_graph",
+        "query_codeql_neighborhood",
+        "query_cpg_slice",
+        "query_dataset_inventory",
+        "query_debug_symbols",
+        "query_engineering_signals",
+        "query_guard_dominators",
+        "query_precomputed",
+        "query_sanitizer_readiness",
+        "query_syntax",
+        "query_threat_boundaries",
+        "read_excerpt",
+        "resolve_evidence",
+        "search",
+        "trace"
+      ]
+    },
+    "club_inside_out_reviewer": {
+      "responsibility": "Start from accepted implementation, AST/CFG/CPG/SVF structure, code graph facts, symbols, debug symbols, LLVM IR, decompiled binary mappings, build and link receipts, configuration, and persistence?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state revision and build limits.",
+      "path": "pipeline/prompt-fragments/roles/club_inside_out_reviewer.md",
+      "lens": "generative",
+      "output_schema": "club-reviewer-observation",
+      "outputs": [
+        "requests_evidence"
+      ],
+      "prohibited": [
+        "accept_claim",
+        "assign_severity",
+        "change_configuration",
+        "execute_code",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "see_other_cell_output",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": [
+        "coverage",
+        "find",
+        "list_codeql_databases",
+        "query_artifacts",
+        "query_build_security",
+        "query_call_paths",
+        "query_cfg_function",
+        "query_ci_configuration",
+        "query_code_graph",
+        "query_codeql_neighborhood",
+        "query_cpg_slice",
+        "query_dataset_inventory",
+        "query_debug_symbols",
+        "query_engineering_signals",
+        "query_guard_dominators",
+        "query_precomputed",
+        "query_sanitizer_readiness",
+        "query_syntax",
+        "query_threat_boundaries",
+        "read_excerpt",
+        "resolve_evidence",
+        "search",
+        "trace"
+      ]
+    },
+    "club_blue_challenger": {
+      "responsibility": "Challenge each material team proposition on scope, alternative explanations, and counterevidence using admitted code-dissection and build or binary artifacts, returning contradicts, narrows, or unresolved with resolving citations, without exercising a veto or treating zero propositions as a refutation.",
+      "path": "pipeline/prompt-fragments/roles/club_blue_challenger.md",
+      "lens": "skeptical",
+      "output_schema": "club-blue-challenge",
+      "outputs": [
+        "contradicts",
+        "qualifies"
+      ],
+      "prohibited": [
+        "accept_claim",
+        "assign_severity",
+        "change_configuration",
+        "execute_code",
+        "propose_claim",
+        "read_target_guidance",
+        "request_unlisted_tool",
+        "see_other_cell_output",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": [
+        "coverage",
+        "find",
+        "list_codeql_databases",
+        "query_artifacts",
+        "query_build_security",
+        "query_call_paths",
+        "query_cfg_function",
+        "query_ci_configuration",
+        "query_code_graph",
+        "query_codeql_neighborhood",
+        "query_cpg_slice",
+        "query_dataset_inventory",
+        "query_debug_symbols",
+        "query_engineering_signals",
+        "query_guard_dominators",
+        "query_precomputed",
+        "query_sanitizer_readiness",
+        "query_syntax",
+        "query_threat_boundaries",
+        "read_excerpt",
+        "resolve_evidence",
+        "search",
+        "trace"
+      ]
     }
   },
   "personas": {
@@ -680,6 +876,23 @@
       "native_metadata_investigation": {
         "path": "pipeline/guidance/tasks/dependency-intelligence/native_metadata_investigation.md"
       }
+    },
+    "independent-review-club": {
+      "select_and_frame_area": {
+        "path": "pipeline/guidance/tasks/independent-review-club/select_and_frame_area.md"
+      },
+      "outside_in_reading": {
+        "path": "pipeline/guidance/tasks/independent-review-club/outside_in_reading.md"
+      },
+      "inside_out_reading": {
+        "path": "pipeline/guidance/tasks/independent-review-club/inside_out_reading.md"
+      },
+      "reconcile_readings": {
+        "path": "pipeline/guidance/tasks/independent-review-club/reconcile_readings.md"
+      },
+      "embedded_blue_challenge": {
+        "path": "pipeline/guidance/tasks/independent-review-club/embedded_blue_challenge.md"
+      }
     }
   },
   "persona_migrations": {
@@ -688,8 +901,19 @@
   },
   "review_procedure_selection": {
     "evidence-and-graph-querying": {
-      "roles": ["adjudication_judge", "blue_team_refuter", "independent_verifier"],
-      "any_dataset": ["alternate_cpg", "cfg", "code_graph", "codeql_databases", "codeql_observations", "syntax"]
+      "roles": [
+        "adjudication_judge",
+        "blue_team_refuter",
+        "independent_verifier"
+      ],
+      "any_dataset": [
+        "alternate_cpg",
+        "cfg",
+        "code_graph",
+        "codeql_databases",
+        "codeql_observations",
+        "syntax"
+      ]
     }
   },
   "runtime_skills": {
@@ -711,7 +935,8 @@
       "path": "pipeline/skills/effective-control-verification/SKILL.md",
       "jobs": [
         "job_inference_security_review",
-        "job_owasp_control_assessment"
+        "job_owasp_control_assessment",
+        "job_independent_review_club"
       ]
     },
     "predicate-verification": {
@@ -731,7 +956,8 @@
     "binary-evidence": {
       "path": "pipeline/skills/binary-evidence/SKILL.md",
       "jobs": [
-        "job_inference_security_review"
+        "job_inference_security_review",
+        "job_independent_review_club"
       ]
     },
     "build-image-repair": {
@@ -783,6 +1009,12 @@
         "job_poc_generation",
         "job_remediation_planning",
         "job_threat_model_generation"
+      ]
+    },
+    "independent-club-workflow": {
+      "path": "pipeline/skills/independent-club-workflow/SKILL.md",
+      "jobs": [
+        "job_independent_review_club"
       ]
     }
   },
