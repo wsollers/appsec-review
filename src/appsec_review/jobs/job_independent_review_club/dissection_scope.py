@@ -135,7 +135,7 @@ EXPECTED_DISSECTION_SOURCES: tuple[str, ...] = (
 )
 
 BOARD_UNIT_ID = "board.assemble_dissection_board"
-EVALUATOR_ROOTS: tuple[str, ...] = ("appsec-multi-vuln-guide",)
+EVALUATOR_ROOTS: tuple[str, ...] = ("appsec-multi-vuln-guide", "appsec-review-smoke-guide")
 TARGET_GUIDANCE_RE = re.compile(
     r"(?i)(^|/)(agents\.md|claude\.md|gemini\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
     r"copilot-instructions\.md)$|(^|/)\.cursor/rules/|(^|/)\.github/instructions/"
@@ -158,20 +158,69 @@ _SAST_TAG_PREFIXES = (
     "scanner:",
 )
 _SAST_PRODUCER_NAMES = frozenset({
-    "codeql",
-    "semgrep",
-    "clang-tidy",
-    "clang-static-analyzer",
+    "actionlint",
+    "bandit",
     "cbmc",
-    "infer",
-    "gitleaks",
-    "hadolint",
     "checkov",
+    "clang-static-analyzer",
+    "clang-tidy",
+    "codeql",
+    "cppcheck",
+    "flawfinder",
+    "gitleaks",
+    "grype",
+    "hadolint",
+    "infer",
+    "kics",
+    "osv-scanner",
+    "osv_scanner",
+    "semgrep",
+    "tfsec",
     "trivy",
     "zizmor",
-    "grype",
-    "osv_scanner",
 })
+_DEFAULT_DISSECTION_DISPOSITIONS = SourceDispositions(
+    vendored=(
+        "**/third_party/**",
+        "**/third-party/**",
+        "**/thirdparty/**",
+        "**/vendor/**",
+        "**/vendors/**",
+        "**/vendored/**",
+        "**/node_modules/**",
+        "**/bower_components/**",
+        "**/external/**",
+        "**/externals/**",
+        "**/extern/**",
+    ),
+    sdk=("**/sdk/**", "**/sdks/**"),
+    generated=(
+        "**/generated/**",
+        "**/gen/**",
+        "*.pb.go",
+        "*_pb2.py",
+        "*_pb2_grpc.py",
+        "*.pb.cc",
+        "*.pb.h",
+        "*.g.dart",
+        "*.designer.cs",
+        "*.min.js",
+        "*.min.css",
+    ),
+    test=(
+        "**/test/**",
+        "**/tests/**",
+        "**/spec/**",
+        "**/__tests__/**",
+        "**/testdata/**",
+        "test_*",
+        "*_test.*",
+        "*.test.*",
+        "*.spec.*",
+        "*Test.java",
+        "*Tests.cs",
+    ),
+)
 _FORBIDDEN_BOARD_TOOLS = frozenset({
     "query_codeql",
     "query_observations",
@@ -320,6 +369,112 @@ def _fallback_partition_key(rel_path: str) -> tuple[str, str, str]:
         return f"partition:{sub}", sub, sub
     top = parts[0]
     return f"partition:{top}", top, top
+
+
+def _sanitize_subarea_slug(raw_slug: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_./-]+", "-", raw_slug.strip("/")).strip("-")
+    return cleaned or "root"
+
+
+def is_dissection_admissible_shard(raw: Mapping[str, Any]) -> bool:
+    """Return True iff ``raw`` is a non-SAST, non-scanner shard in ``DISSECTION_INDEXES``."""
+    if not isinstance(raw, Mapping):
+        return False
+    name = str(raw.get("name") or "")
+    if (
+        name == "observations"
+        or name in SCANNER_BLIND_FORBIDDEN_INDEXES
+        or name not in INDEX_NAMES
+        or name not in DISSECTION_INDEXES
+    ):
+        return False
+    producer = raw.get("producer") if isinstance(raw.get("producer"), Mapping) else {}
+    producer_job = str(producer.get("job") or "")
+    if producer_job in SAST_PRODUCER_JOBS or not _JOB_ID_RE.fullmatch(producer_job):
+        return False
+
+    shard_id = str(raw.get("shard_id") or "default").strip()
+    shard_id_lower = shard_id.lower()
+    query_set = str(producer.get("query_set") or "").strip().lower()
+    producer_label = str(producer.get("producer") or producer.get("name") or "").strip().lower()
+    producer_kind = str(producer.get("kind") or "").strip().lower()
+    tool_id = str(producer.get("tool_id") or producer.get("tool") or "").strip().lower()
+    normalized_tool = tool_id.removeprefix("tool-")
+
+    if name == "precomputed" and (
+        query_set == "scanner_correlation" or shard_id_lower == "qs-scanner_correlation"
+    ):
+        return False
+    if (
+        shard_id_lower in {"ci_findings", "ci-exact-correlator", "ci_exact_correlator"}
+        or shard_id_lower.startswith(("ci_findings", "ci-exact-correlator", "ci_exact_correlator"))
+        or producer_label in {"ci-exact-correlator", "ci_exact_correlator"}
+        or producer_kind in {"ci_findings", "sast", "scanner_findings"}
+    ):
+        return False
+    if (
+        producer_label in _SAST_PRODUCER_NAMES
+        or producer_kind in _SAST_PRODUCER_NAMES
+        or normalized_tool in _SAST_PRODUCER_NAMES
+    ):
+        return False
+    if shard_id_lower.startswith(("ci_", "ci-")):
+        shard_tokens = frozenset(tok for tok in re.split(r"[^a-z0-9]+", shard_id_lower) if tok)
+        if bool(shard_tokens & _SAST_PRODUCER_NAMES) or any(
+            shard_id_lower.endswith(f"_{scanner}")
+            or shard_id_lower.endswith(f"-{scanner}")
+            or f"_{scanner}_" in shard_id_lower
+            or f"-{scanner}-" in shard_id_lower
+            for scanner in _SAST_PRODUCER_NAMES
+        ):
+            return False
+    return True
+
+
+def _resolve_source_dispositions(
+    resolved_run_root: Path,
+    explicit: SourceDispositions | None,
+) -> SourceDispositions:
+    """Resolve explicit dispositions, frozen run configuration dispositions, or T-165 defaults."""
+    if explicit is not None:
+        return explicit
+    cfg_manifest_path = resolved_run_root / "data" / "configuration" / "manifest.json"
+    if cfg_manifest_path.is_file():
+        try:
+            cfg_manifest = json.loads(cfg_manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise IntegrityError(f"run configuration manifest is unreadable: {cfg_manifest_path}") from exc
+        if isinstance(cfg_manifest, Mapping):
+            resolved_ref = cfg_manifest.get("resolved")
+            rel_path = resolved_ref.get("path") if isinstance(resolved_ref, Mapping) else None
+            expected_sha = (
+                (resolved_ref.get("sha256") if isinstance(resolved_ref, Mapping) else None)
+                or cfg_manifest.get("resolved_sha256")
+            )
+            if isinstance(rel_path, str) and rel_path.strip():
+                resolved_cfg_path = (cfg_manifest_path.parent / rel_path).resolve()
+                if resolved_run_root not in resolved_cfg_path.parents or not resolved_cfg_path.is_file():
+                    raise IntegrityError(f"resolved run configuration escapes run or is missing: {rel_path}")
+                if isinstance(expected_sha, str) and expected_sha.strip():
+                    if not hmac.compare_digest(file_sha256(resolved_cfg_path), expected_sha):
+                        raise IntegrityError("resolved run configuration sha256 mismatch")
+                try:
+                    resolved_doc = json.loads(resolved_cfg_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise IntegrityError(f"resolved run configuration is invalid JSON: {rel_path}") from exc
+                jobs_map = resolved_doc.get("jobs") if isinstance(resolved_doc, Mapping) else None
+                if isinstance(jobs_map, Mapping):
+                    for candidate_job in (JOB_ID, "job_inference_security_review"):
+                        job_entry = jobs_map.get(candidate_job)
+                        settings_entry = job_entry.get("settings") if isinstance(job_entry, Mapping) else None
+                        raw_disp = (
+                            settings_entry.get("source_dispositions")
+                            if isinstance(settings_entry, Mapping)
+                            else None
+                        )
+                        if isinstance(raw_disp, Mapping):
+                            return SourceDispositions.from_mapping(raw_disp)
+    return _DEFAULT_DISSECTION_DISPOSITIONS
 
 
 def _open_readonly_shard(run_root: Path, shard: Mapping[str, Any]) -> sqlite3.Connection:
@@ -632,16 +787,22 @@ def audit_board_sast_leakage(
     index_selection: IndexSelection | None = None,
     behavior_tag_cloud: Mapping[str, int] | None = None,
     available_sources: Sequence[str] = (),
+    admitted_shards: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[str, ...]:
     """Audit assembled board items and scope metadata for any SAST or ``tool_observation`` leakage."""
     leaks: set[str] = set()
 
     if index_selection is not None:
         for job, idx in index_selection.producer_indexes:
-            if idx in SCANNER_BLIND_FORBIDDEN_INDEXES:
+            if idx in SCANNER_BLIND_FORBIDDEN_INDEXES or idx not in DISSECTION_INDEXES:
                 leaks.add(f"index_selection.producer_indexes.{job}.{idx}")
             if job in SAST_PRODUCER_JOBS:
                 leaks.add(f"index_selection.producer_indexes.{job}")
+
+    for idx, shard in enumerate(admitted_shards):
+        if not is_dissection_admissible_shard(shard):
+            sid = shard.get("shard_id", "default") if isinstance(shard, Mapping) else idx
+            leaks.add(f"admitted_shards[{sid}]")
 
     for idx, src in enumerate(available_sources):
         if src in SCANNER_BLIND_FORBIDDEN_INDEXES or src in SAST_PRODUCER_JOBS:
@@ -699,9 +860,13 @@ def assemble_dissection_board(
         raise ValueError("max_areas must be a positive integer")
     resolved_run_root = Path(run_root).resolve()
     resolved_manifest_path = Path(manifest_path).resolve()
-    dispositions = source_dispositions or SourceDispositions()
+    dispositions = _resolve_source_dispositions(resolved_run_root, source_dispositions)
 
     manifest, verified_sha = load_verified_manifest(resolved_run_root, resolved_manifest_path, manifest_sha256)
+    target_root_raw = str(manifest.get("target_root") or "")
+    target_root_parts = {part.lower() for part in PurePosixPath(target_root_raw.replace("\\", "/")).parts}
+    if any(root in target_root_parts for root in EVALUATOR_ROOTS):
+        raise IntegrityError("accepted inputs name an evaluator root; Independent Review Club refuses access")
     run_id = str(manifest.get("run_id") or resolved_run_root.name)
     target_snapshot = str(manifest["target_snapshot"])
 
@@ -711,22 +876,15 @@ def assemble_dissection_board(
     gaps: list[dict[str, Any]] = []
 
     for raw in manifest.get("indexes", ()):
-        if not isinstance(raw, Mapping):
+        if not is_dissection_admissible_shard(raw):
             continue
-        name = str(raw.get("name") or "")
-        if name == "observations" or name in SCANNER_BLIND_FORBIDDEN_INDEXES or name not in INDEX_NAMES:
-            continue
-        producer = raw.get("producer") if isinstance(raw.get("producer"), Mapping) else {}
-        producer_job = str(producer.get("job") or "")
-        if producer_job in SAST_PRODUCER_JOBS:
-            continue
-        if not _JOB_ID_RE.fullmatch(producer_job):
-            continue
+        producer = raw["producer"]
+        producer_job = str(producer["job"])
         if pins is not None and producer_job not in pins and producer_job != JOB_ID:
             continue
+        name = str(raw["name"])
         selected_pairs.add((producer_job, name))
-        if name in DISSECTION_INDEXES:
-            admitted_shards.append(dict(raw))
+        admitted_shards.append(dict(raw))
 
     admitted_shards.sort(key=lambda s: (str(s.get("name") or ""), str(s.get("shard_id", "default")), str(s.get("sha256") or "")))
     custody_pairs = _detect_shard_custody_pairs(resolved_run_root, admitted_shards)
@@ -746,6 +904,8 @@ def assemble_dissection_board(
     areas: dict[str, _AreaAccumulator] = {}
     withheld: dict[str, ComponentBoardItem] = {}
     catalog_components: list[dict[str, Any]] = []
+    comp_meta_by_id: dict[str, dict[str, Any]] = {}
+    non_fp_comp_ids: set[str] = set()
 
     # 1. Discover cataloged components from ``components`` shards.
     for shard in shards_by_name.get("components", ()):
@@ -812,27 +972,51 @@ def assemble_dissection_board(
                 "manifest": manifest_rel,
                 "ecosystem": ecosystem,
             })
-            acc = areas.get(comp_id)
-            if acc is None:
-                acc = _AreaAccumulator(
-                    component_id=comp_id,
-                    name=comp_name,
-                    ownership=ownership,
-                    root=root_norm,
-                    manifest=manifest_rel,
-                    ecosystem=ecosystem,
-                )
-                areas[comp_id] = acc
-            acc.entity_ids.add(logical_id)
-            if manifest_rel and not _is_excluded_target_path(manifest_rel):
-                acc.source_paths.add(manifest_rel)
+            meta_entry = comp_meta_by_id.get(comp_id)
+            if meta_entry is None:
+                meta_entry = {
+                    "component_id": comp_id,
+                    "name": comp_name,
+                    "ownership": ownership,
+                    "root": root_norm,
+                    "manifest": manifest_rel,
+                    "ecosystem": ecosystem,
+                    "logical_ids": set(),
+                }
+                comp_meta_by_id[comp_id] = meta_entry
+            meta_entry["logical_ids"].add(logical_id)
+            if ownership != FIRST_PARTY:
+                non_fp_comp_ids.add(comp_id)
+
+            if root_norm != ".":
+                acc = areas.get(comp_id)
+                if acc is None:
+                    acc = _AreaAccumulator(
+                        component_id=comp_id,
+                        name=comp_name,
+                        ownership=ownership,
+                        root=root_norm,
+                        manifest=manifest_rel,
+                        ecosystem=ecosystem,
+                    )
+                    areas[comp_id] = acc
+                acc.entity_ids.add(logical_id)
+                if (
+                    manifest_rel
+                    and not _is_excluded_target_path(manifest_rel)
+                    and dispositions.classify(manifest_rel) == FIRST_PARTY
+                ):
+                    acc.source_paths.add(manifest_rel)
 
     catalog_components.sort(key=lambda item: (item["component_id"], item["logical_id"]))
 
-    # 2. Discover source files & fallback partitions for ungrouped first-party source files.
+    # 2. Discover source files & partition root-scoped or ungrouped first-party source files.
     file_id_by_path: dict[str, str] = {}
+    non_first_party_paths: set[str] = set()
     area_ids_by_path: dict[str, tuple[str, ...]] = {}
     file_dispositions_by_comp: dict[str, set[str]] = defaultdict(set)
+    root_owned_fp_by_comp: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    root_shared_peers: dict[str, set[tuple[str, str]]] = defaultdict(set)
 
     for shard in shards_by_name.get("source", ()):
         with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
@@ -884,32 +1068,64 @@ def assemble_dissection_board(
             disp = _file_disposition(norm_path, payload, dispositions)
             decision = resolve_ownership(norm_path, catalog_components)
 
-            if decision.status == "owned":
-                comp_ids = decision.component_ids
-                for cid in comp_ids:
-                    acc = areas[cid]
-                    acc.source_paths.add(norm_path)
-                    acc.entity_ids.add(logical_id)
+            if disp != FIRST_PARTY:
+                non_first_party_paths.add(norm_path)
+                for cid in decision.component_ids:
                     file_dispositions_by_comp[cid].add(disp)
-                area_ids_by_path[norm_path] = comp_ids
-            elif decision.status == "shared":
+                continue
+
+            if decision.status in {"owned", "shared"}:
                 comp_ids = decision.component_ids
-                for cid in comp_ids:
-                    acc = areas[cid]
-                    acc.source_paths.add(norm_path)
-                    acc.entity_ids.add(logical_id)
-                    file_dispositions_by_comp[cid].add(disp)
-                    for peer in comp_ids:
-                        if peer != cid:
-                            acc.shared_boundaries.add(f"shared-ownership:{peer}")
-                area_ids_by_path[norm_path] = comp_ids
+                all_root = bool(comp_ids) and all(
+                    comp_meta_by_id.get(cid, {}).get("root") == "." for cid in comp_ids
+                )
+                if all_root:
+                    for cid in comp_ids:
+                        root_owned_fp_by_comp[cid].append((norm_path, logical_id))
+                        file_dispositions_by_comp[cid].add(FIRST_PARTY)
+                        if decision.status == "shared":
+                            for peer in comp_ids:
+                                if peer != cid:
+                                    root_shared_peers[norm_path].add((cid, peer))
+                else:
+                    for cid in comp_ids:
+                        acc = areas[cid]
+                        acc.source_paths.add(norm_path)
+                        acc.entity_ids.add(logical_id)
+                        file_dispositions_by_comp[cid].add(FIRST_PARTY)
+                        if decision.status == "shared":
+                            for peer in comp_ids:
+                                if peer != cid:
+                                    acc.shared_boundaries.add(f"shared-ownership:{peer}")
+                    area_ids_by_path[norm_path] = comp_ids
+            elif (
+                decision.status == "ambiguous"
+                and decision.basis == "no-ecosystem-match"
+                and decision.candidates
+                and all(comp_meta_by_id.get(cid, {}).get("root") == "." for cid in decision.candidates)
+                and any(comp_meta_by_id.get(cid, {}).get("ecosystem") is not None for cid in decision.candidates)
+            ):
+                part_cid, part_name, part_root = _fallback_partition_key(norm_path)
+                acc = areas.get(part_cid)
+                if acc is None:
+                    acc = _AreaAccumulator(
+                        component_id=part_cid,
+                        name=part_name,
+                        ownership=FIRST_PARTY,
+                        root=part_root,
+                    )
+                    areas[part_cid] = acc
+                acc.source_paths.add(norm_path)
+                acc.entity_ids.add(logical_id)
+                file_dispositions_by_comp[part_cid].add(FIRST_PARTY)
+                area_ids_by_path[norm_path] = (part_cid,)
             elif decision.status == "ambiguous":
                 withheld[f"unknown:ambiguous:{norm_path}"] = _withheld_board_item(
                     f"ambiguous:{norm_path}", norm_path, "ambiguous",
                     SelectionProvenance.UNKNOWN_WITHHELD,
                     source_paths=(norm_path,),
                 )
-            elif disp == FIRST_PARTY:
+            else:
                 part_cid, part_name, part_root = _fallback_partition_key(norm_path)
                 acc = areas.get(part_cid)
                 if acc is None:
@@ -925,25 +1141,182 @@ def assemble_dissection_board(
                 file_dispositions_by_comp[part_cid].add(FIRST_PARTY)
                 area_ids_by_path[norm_path] = (part_cid,)
 
+    # Materialize root-scoped components: sub-partition across subsystem directories when multi-subsystem.
+    root_subareas_by_comp: dict[str, tuple[str, ...]] = {}
+    root_partition_depth_by_comp: dict[str, int] = {}
+    path_subareas: dict[str, list[str]] = defaultdict(list)
+
+    def _root_subkey_for_path(rel_path: str, depth_mode: int) -> tuple[str, str]:
+        parts = PurePosixPath(rel_path).parts
+        if len(parts) <= 1:
+            return "root", "."
+        if depth_mode == 2 and len(parts) >= 3:
+            sub = f"{parts[0]}/{parts[1]}"
+            return _sanitize_subarea_slug(sub), sub
+        top = parts[0]
+        return _sanitize_subarea_slug(top), top
+
+    for cid, meta_entry in sorted(comp_meta_by_id.items()):
+        if meta_entry["root"] != ".":
+            continue
+        owned_fp = list(root_owned_fp_by_comp.get(cid, ()))
+        manifest_rel = meta_entry["manifest"]
+        if (
+            manifest_rel
+            and not _is_excluded_target_path(manifest_rel)
+            and dispositions.classify(manifest_rel) == FIRST_PARTY
+            and all(p != manifest_rel for p, _ in owned_fp)
+        ):
+            m_fid = file_id_by_path.get(manifest_rel)
+            if m_fid is not None:
+                owned_fp.append((manifest_rel, m_fid))
+
+        comp_disps = file_dispositions_by_comp.get(cid, set())
+        effective_ownership = (
+            FIRST_PARTY
+            if FIRST_PARTY in comp_disps
+            else (sorted(comp_disps)[0] if comp_disps else meta_entry["ownership"])
+        )
+        if effective_ownership != FIRST_PARTY:
+            non_fp_comp_ids.add(cid)
+            continue
+
+        if not owned_fp:
+            if not file_id_by_path or manifest_rel is not None:
+                acc = _AreaAccumulator(
+                    component_id=cid,
+                    name=meta_entry["name"],
+                    ownership=FIRST_PARTY,
+                    root=".",
+                    manifest=manifest_rel,
+                    ecosystem=meta_entry["ecosystem"],
+                )
+                acc.entity_ids.update(meta_entry["logical_ids"])
+                if (
+                    manifest_rel
+                    and not _is_excluded_target_path(manifest_rel)
+                    and dispositions.classify(manifest_rel) == FIRST_PARTY
+                ):
+                    acc.source_paths.add(manifest_rel)
+                areas[cid] = acc
+            continue
+
+        top_dirs = {
+            PurePosixPath(p).parts[0]
+            for p, _ in owned_fp
+            if len(PurePosixPath(p).parts) >= 2
+        }
+        second_dirs = {
+            f"{PurePosixPath(p).parts[0]}/{PurePosixPath(p).parts[1]}"
+            for p, _ in owned_fp
+            if len(PurePosixPath(p).parts) >= 3
+        }
+        depth_mode = 1 if len(top_dirs) >= 2 else (2 if len(top_dirs) == 1 and len(second_dirs) >= 2 else 0)
+
+        if depth_mode == 0:
+            acc = _AreaAccumulator(
+                component_id=cid,
+                name=meta_entry["name"],
+                ownership=FIRST_PARTY,
+                root=".",
+                manifest=manifest_rel,
+                ecosystem=meta_entry["ecosystem"],
+            )
+            acc.entity_ids.update(meta_entry["logical_ids"])
+            for norm_p, fid in owned_fp:
+                acc.source_paths.add(norm_p)
+                acc.entity_ids.add(fid)
+                path_subareas[norm_p].append(cid)
+            areas[cid] = acc
+            continue
+
+        root_partition_depth_by_comp[cid] = depth_mode
+        created_sub_cids: list[str] = []
+        for norm_p, fid in owned_fp:
+            sub_slug, sub_root = _root_subkey_for_path(norm_p, depth_mode)
+            sub_cid = f"{cid}:{sub_slug}"
+            acc = areas.get(sub_cid)
+            if acc is None:
+                base_name = str(meta_entry["name"])
+                sub_name = f"{base_name}/{sub_slug}" if base_name and base_name != cid else sub_slug
+                acc = _AreaAccumulator(
+                    component_id=sub_cid,
+                    name=sub_name,
+                    ownership=FIRST_PARTY,
+                    root=sub_root,
+                    manifest=manifest_rel if sub_slug == "root" else None,
+                    ecosystem=meta_entry["ecosystem"],
+                )
+                areas[sub_cid] = acc
+                created_sub_cids.append(sub_cid)
+            acc.source_paths.add(norm_p)
+            acc.entity_ids.add(fid)
+            path_subareas[norm_p].append(sub_cid)
+
+        created_sorted = tuple(sorted(set(created_sub_cids)))
+        root_subareas_by_comp[cid] = created_sorted
+        anchor_sub_cid = f"{cid}:root" if f"{cid}:root" in areas else created_sorted[0]
+        areas[anchor_sub_cid].entity_ids.update(meta_entry["logical_ids"])
+
+    for norm_p, sub_list in path_subareas.items():
+        area_ids_by_path[norm_p] = tuple(dict.fromkeys(sub_list))
+    for norm_p, peer_pairs in root_shared_peers.items():
+        mapped = area_ids_by_path.get(norm_p, ())
+        if len(mapped) > 1:
+            for c_a in mapped:
+                for c_b in mapped:
+                    if c_a != c_b:
+                        areas[c_a].shared_boundaries.add(f"shared-ownership:{c_b}")
+        else:
+            for cid, peer in peer_pairs:
+                for c_a in root_subareas_by_comp.get(cid, (cid,)):
+                    if c_a in areas:
+                        areas[c_a].shared_boundaries.add(f"shared-ownership:{peer}")
+
     for cid, disps in file_dispositions_by_comp.items():
+        if cid not in areas:
+            continue
         if FIRST_PARTY in disps:
             areas[cid].ownership = FIRST_PARTY
         elif areas[cid].ownership == FIRST_PARTY and disps:
             areas[cid].ownership = sorted(disps)[0]
+            non_fp_comp_ids.add(cid)
 
     def _resolve_target_components(comp_hint: Any, path_hint: Any) -> tuple[str, ...]:
-        if isinstance(comp_hint, str) and comp_hint in areas:
-            return (comp_hint,)
         norm_p = _normalize_rel_path(path_hint)
-        if norm_p and not _is_excluded_target_path(norm_p):
+        if norm_p is not None:
+            if _is_excluded_target_path(norm_p):
+                return ()
+            if norm_p in non_first_party_paths or dispositions.classify(norm_p) != FIRST_PARTY:
+                return ()
             if norm_p in area_ids_by_path:
-                return area_ids_by_path[norm_p]
+                return tuple(c for c in area_ids_by_path[norm_p] if c in areas)
             own = resolve_ownership(norm_p, catalog_components)
             if own.component_ids:
-                return tuple(c for c in own.component_ids if c in areas)
+                resolved_cids: list[str] = []
+                for c in own.component_ids:
+                    if c in root_subareas_by_comp:
+                        sub_slug, _ = _root_subkey_for_path(norm_p, root_partition_depth_by_comp.get(c, 1))
+                        sub_cid = f"{c}:{sub_slug}"
+                        if sub_cid in areas:
+                            resolved_cids.append(sub_cid)
+                    elif c in areas and areas[c].ownership == FIRST_PARTY:
+                        resolved_cids.append(c)
+                if resolved_cids:
+                    return tuple(dict.fromkeys(resolved_cids))
             part_cid, _, _ = _fallback_partition_key(norm_p)
             if part_cid in areas:
                 return (part_cid,)
+            return ()
+
+        if isinstance(comp_hint, str):
+            if comp_hint in areas and areas[comp_hint].ownership == FIRST_PARTY:
+                return (comp_hint,)
+            if comp_hint in root_subareas_by_comp:
+                root_cid = f"{comp_hint}:root"
+                if root_cid in areas:
+                    return (root_cid,)
+                return root_subareas_by_comp[comp_hint][:1]
         return ()
 
     # 3. Inspect all admitted dissection shards for availability, entities, graph scopes, boundaries, and binary fallback.
@@ -1132,6 +1505,61 @@ def assemble_dissection_board(
                     sast_assignment_ids.add(assignment_id)
                     changed = True
 
+    # Pre-resolve per-assignment target subareas and non-first-party exclusions across ``derived_from`` edges.
+    assignment_targets: dict[str, set[str]] = defaultdict(set)
+    non_fp_assignment_ids: set[str] = set()
+    for _row_id, assignment_id, tpayload, loc_path in raw_tag_rows:
+        if assignment_id in sast_assignment_ids:
+            continue
+        subject = tpayload.get("subject") if isinstance(tpayload.get("subject"), Mapping) else {}
+        comp_hint = subject.get("component_id") or tpayload.get("component_id")
+        path_hint = subject.get("path") or tpayload.get("path") or loc_path
+        norm_p = _normalize_rel_path(path_hint)
+        if norm_p is not None:
+            if _is_excluded_target_path(norm_p) or norm_p in non_first_party_paths or dispositions.classify(norm_p) != FIRST_PARTY:
+                non_fp_assignment_ids.add(assignment_id)
+            else:
+                assignment_targets[assignment_id].update(_resolve_target_components(comp_hint, norm_p))
+        else:
+            ev_list = tpayload.get("evidence")
+            if isinstance(ev_list, (list, tuple)) and ev_list:
+                ev_fp_targets: set[str] = set()
+                saw_ev_path = False
+                for ev in ev_list:
+                    if not isinstance(ev, Mapping):
+                        continue
+                    ev_p = _normalize_rel_path(ev.get("path") or (ev.get("location") or {}).get("path"))
+                    if ev_p is not None:
+                        saw_ev_path = True
+                        if not _is_excluded_target_path(ev_p) and ev_p not in non_first_party_paths and dispositions.classify(ev_p) == FIRST_PARTY:
+                            ev_fp_targets.update(_resolve_target_components(comp_hint, ev_p))
+                if ev_fp_targets:
+                    assignment_targets[assignment_id].update(ev_fp_targets)
+                elif saw_ev_path:
+                    non_fp_assignment_ids.add(assignment_id)
+
+    prop_changed = True
+    while prop_changed:
+        prop_changed = False
+        for _row_id, assignment_id, tpayload, _loc_path in raw_tag_rows:
+            if assignment_id in sast_assignment_ids or assignment_id in non_fp_assignment_ids:
+                continue
+            derived = tpayload.get("derived_from")
+            if not isinstance(derived, (list, tuple)) or not derived:
+                continue
+            parent_ids = [str(p) for p in derived]
+            if not assignment_targets.get(assignment_id) and all(p in non_fp_assignment_ids for p in parent_ids):
+                non_fp_assignment_ids.add(assignment_id)
+                prop_changed = True
+                continue
+            if str(tpayload.get("crosswalk_rule") or "") == "collation:component-rollup":
+                continue
+            before_len = len(assignment_targets[assignment_id])
+            for pid in parent_ids:
+                assignment_targets[assignment_id].update(assignment_targets.get(pid, ()))
+            if len(assignment_targets[assignment_id]) > before_len:
+                prop_changed = True
+
     sast_nominated_unmatched: dict[str, str] = {}
     clean_tag_seen = False
 
@@ -1141,18 +1569,44 @@ def assemble_dissection_board(
         path_hint = subject.get("path") or tpayload.get("path") or loc_path
 
         if assignment_id in sast_assignment_ids:
-            if isinstance(comp_hint, str) and comp_hint.strip() and comp_hint not in areas:
+            if (
+                isinstance(comp_hint, str)
+                and comp_hint.strip()
+                and comp_hint not in areas
+                and comp_hint not in root_subareas_by_comp
+                and comp_hint not in non_fp_comp_ids
+            ):
                 if not _is_excluded_target_path(comp_hint):
                     sast_nominated_unmatched.setdefault(comp_hint, comp_hint)
             elif path_hint:
                 norm_p = _normalize_rel_path(path_hint)
-                if norm_p and not _is_excluded_target_path(norm_p) and not _resolve_target_components(None, norm_p):
+                if (
+                    norm_p
+                    and not _is_excluded_target_path(norm_p)
+                    and norm_p not in non_first_party_paths
+                    and dispositions.classify(norm_p) == FIRST_PARTY
+                    and not _resolve_target_components(None, norm_p)
+                ):
                     part_cid, part_name, _ = _fallback_partition_key(norm_p)
                     sast_nominated_unmatched.setdefault(part_cid, part_name)
             continue
 
+        if assignment_id in non_fp_assignment_ids:
+            continue
+
+        crosswalk_rule = str(tpayload.get("crosswalk_rule") or "")
+        if (
+            crosswalk_rule == "collation:component-rollup"
+            and isinstance(comp_hint, str)
+            and comp_hint in root_subareas_by_comp
+        ):
+            continue
+
         tag = str(tpayload.get("tag") or "").strip()
-        targets = _resolve_target_components(comp_hint, path_hint)
+        if assignment_targets.get(assignment_id):
+            targets = tuple(sorted(c for c in assignment_targets[assignment_id] if c in areas))
+        else:
+            targets = _resolve_target_components(comp_hint, path_hint)
 
         pii_ref = _extract_pii_metadata(row_id, tag, tpayload, file_id_by_path)
         if pii_ref is not None:
@@ -1168,7 +1622,7 @@ def assemble_dissection_board(
                 areas[cid].behavior_tags.add(tag)
 
     for sast_cid, sast_name in sorted(sast_nominated_unmatched.items()):
-        if sast_cid not in areas:
+        if sast_cid not in areas and sast_cid not in root_subareas_by_comp and sast_cid not in non_fp_comp_ids:
             withheld[f"sast:tag:{sast_cid}"] = _withheld_board_item(
                 sast_cid, sast_name, "unknown",
                 SelectionProvenance.SAST_TAINTED_WITHHELD,
@@ -1193,9 +1647,10 @@ def assemble_dissection_board(
 
     # 5. Materialize ComponentBoardItems in neutral structural/lexical order (zero SAST lead_hints!).
     assembled_items: list[ComponentBoardItem] = []
-    has_scoped_graph = any(acc.graph_scopes for acc in areas.values())
+    first_party_areas = {cid: acc for cid, acc in areas.items() if acc.ownership == FIRST_PARTY}
+    has_scoped_graph = any(acc.graph_scopes for acc in first_party_areas.values())
 
-    for cid, acc in areas.items():
+    for cid, acc in first_party_areas.items():
         behavior_tags = tuple(sorted(acc.behavior_tags))
         is_first_party = acc.ownership == FIRST_PARTY
         if is_first_party and not behavior_tags and acc.explicit_provenance is None:
@@ -1306,6 +1761,7 @@ def assemble_dissection_board(
         index_selection=index_selection,
         behavior_tag_cloud=behavior_cloud,
         available_sources=available_sources,
+        admitted_shards=admitted_shards,
     )
 
     return DissectionBoardScope(
@@ -1412,6 +1868,13 @@ def resolve_followup_anchor(scope: DissectionBoardScope, subject_anchor: str) ->
             for item in scope.board_items:
                 if norm_path in item.source_paths:
                     return item
+        prefix = f"{anchor}:"
+        for item in scope.board_items:
+            if item.component_id == f"{anchor}:root" or item.area_id == f"{anchor}:root":
+                return item
+        for item in scope.board_items:
+            if item.component_id.startswith(prefix) or item.area_id.startswith(prefix):
+                return item
     return None
 
 
@@ -1427,6 +1890,7 @@ __all__ = [
     "DissectionBoardScope",
     "assemble_dissection_board",
     "audit_board_sast_leakage",
+    "is_dissection_admissible_shard",
     "issue_area_capability",
     "resolve_followup_anchor",
 ]

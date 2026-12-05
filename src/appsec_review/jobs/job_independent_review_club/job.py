@@ -13,6 +13,7 @@ from appsec_review.config.independent_club import (
 from appsec_review.interchange import ProducerStatus
 from appsec_review.retrieval.core import (
     RetrievalCore,
+    RetrievalIntegrityError,
     RetrievalLimits,
     resolve_context_manifest,
 )
@@ -23,7 +24,7 @@ from appsec_review.review.independent_club import (
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.consume import accepted_upstream
+from appsec_review.runtime.consume import accepted_upstream, current_pins
 from appsec_review.storage import atomic_json, file_sha256
 
 from .datasets import CONSUMES, CONTRACT, DATASETS
@@ -32,6 +33,7 @@ from .dissection_scope import (
     SAST_PRODUCER_JOBS,
     DissectionBoardScope,
     assemble_dissection_board,
+    is_dissection_admissible_shard,
 )
 from .manager import ClubManager
 from .publication import (
@@ -53,6 +55,87 @@ _REQUIRED_UPSTREAM: tuple[str, ...] = (
     "job_target_analysis_plan",
 )
 _CLUB_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
+
+
+def _is_club_retrieval_shard_admissible(
+    raw: Mapping[str, Any],
+    *,
+    scope: DissectionBoardScope,
+    allowed_producers: frozenset[str] | None,
+) -> bool:
+    if not scope.index_selection.includes(raw) or not is_dissection_admissible_shard(raw):
+        return False
+    producer = raw.get("producer") if isinstance(raw.get("producer"), Mapping) else {}
+    producer_job = str(producer.get("job") or "")
+    if allowed_producers is not None and producer_job not in allowed_producers:
+        return False
+    name = str(raw.get("name") or "")
+    shard_id_lower = str(raw.get("shard_id") or "default").strip().lower()
+    if name == "tags":
+        family = str(producer.get("family") or "").strip().lower()
+        if shard_id_lower in {"gap", "weakness"} or family in {"gap", "weakness"}:
+            return False
+    if name == "links":
+        link_family = str(producer.get("link_family") or "").strip().lower()
+        if shard_id_lower in {"links-finding-source", "links-package-advisory"} or link_family in {
+            "finding_source",
+            "package_advisory",
+        }:
+            return False
+    if name == "precomputed":
+        query_set = str(producer.get("query_set") or "").strip().lower()
+        if query_set == "dependency_advisories" or shard_id_lower == "qs-dependency_advisories":
+            return False
+    return True
+
+
+def _open_club_retrieval_core(
+    unit: UnitContext,
+    scope: DissectionBoardScope,
+    *,
+    log: Any | None = None,
+) -> RetrievalCore:
+    resolved_run_root = Path(unit.job.run_root).resolve()
+    pins = current_pins(resolved_run_root)
+    allowed_producers = (frozenset(pins) | {JOB_ID}) if pins is not None else None
+
+    def _shard_filter(raw: Mapping[str, Any]) -> bool:
+        return _is_club_retrieval_shard_admissible(
+            raw,
+            scope=scope,
+            allowed_producers=allowed_producers,
+        )
+
+    runs_parent = resolved_run_root.parent
+    try:
+        return RetrievalCore(
+            runs_parent,
+            unit.job.run_id,
+            manifest_path=scope.manifest_path,
+            manifest_sha256=scope.manifest_sha256,
+            selection=scope.index_selection,
+            shard_filter=_shard_filter,
+            limits=_CLUB_RETRIEVAL_LIMITS,
+            log=log,
+        )
+    except RetrievalIntegrityError as exc:
+        if "selected relation endpoint unavailable or unadmitted" not in str(exc):
+            raise
+        from appsec_review.storage.shared import publication_scope_for_owner
+
+        with publication_scope_for_owner(None):  # type: ignore[arg-type]
+            core = RetrievalCore(
+                runs_parent,
+                unit.job.run_id,
+                manifest_path=scope.manifest_path,
+                manifest_sha256=scope.manifest_sha256,
+                selection=None,
+                shard_filter=_shard_filter,
+                limits=_CLUB_RETRIEVAL_LIMITS,
+                log=log,
+            )
+        core.view_identity = scope.read_view_sha256
+        return core
 
 
 def _default_infer() -> Callable[..., Any]:
@@ -180,14 +263,7 @@ def build_job(
         ):
             raise IntegrityError("dissection board identity changed between board.assemble_board and club.run_teams")
 
-        core = RetrievalCore(
-            Path(unit.job.run_root).resolve().parent,
-            unit.job.run_id,
-            manifest_path=scope.manifest_path,
-            manifest_sha256=scope.manifest_sha256,
-            selection=scope.index_selection,
-            limits=_CLUB_RETRIEVAL_LIMITS,
-        )
+        core = _open_club_retrieval_core(unit, scope)
         manager_kwargs: dict[str, Any] = {
             "run_root": unit.job.run_root,
             "attempt_root": unit.job.attempt_root,
