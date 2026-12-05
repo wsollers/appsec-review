@@ -1,0 +1,1432 @@
+"""Deterministic SAST-blind dissection board and cell capability builder for ``job_independent_review_club``.
+
+Every read goes through ``load_verified_manifest`` and read-only SQLite shards (``mode=ro&immutable=1``,
+``PRAGMA query_only=ON``). All ``observations`` shards and ``SAST_PRODUCER_JOBS`` are excluded from the
+``IndexSelection`` read view. Untagged first-party components remain on the board; missing dissection
+sources remove only that source from ``available_sources`` and emit ``producer-gap/1`` records without
+dropping any component. PII metadata stores only entity IDs, closed classification kinds, category slugs,
+and resolving source IDs -- never raw personal values or literal target text.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from contextlib import closing
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sqlite3
+from types import MappingProxyType
+from typing import Any
+
+from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
+from appsec_review.jobs.cataloging import manifest_ecosystem
+from appsec_review.jobs.component_ownership import resolve_ownership
+from appsec_review.retrieval.index import INDEX_NAMES, IndexSelection, load_verified_manifest
+from appsec_review.retrieval.source_resolution import source_native
+from appsec_review.review.capability import (
+    IN_PROCESS_TOOLS,
+    SCANNER_BLIND_FORBIDDEN_INDEXES,
+    SCANNER_BLIND_FORBIDDEN_TOOLS,
+    TOOL_OBSERVATION_PREFIX,
+    CellCapability,
+)
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.review.independent_club import (
+    BOARD_SCHEMA,
+    JOB_ID,
+    LOGICAL_ID_RE,
+    AreaState,
+    ComponentBoardItem,
+    PiiMetadataRef,
+    SelectionProvenance,
+    canonical_digest,
+)
+from appsec_review.review.models import IntegrityError, Role
+from appsec_review.runtime.consume import current_pins
+from appsec_review.runtime.inputs import observe_shard
+from appsec_review.storage import file_sha256
+
+SAST_PRODUCER_JOBS: frozenset[str] = frozenset({
+    "job_evidence_collection",
+    "job_codeql_analysis",
+    "job_clang_static_analysis",
+    "job_cbmc_analysis",
+    "job_artifact_security_analysis",
+})
+
+DISSECTION_TOOLS: tuple[str, ...] = (
+    "coverage",
+    "expand",
+    "find",
+    "list_codeql_databases",
+    "query_artifacts",
+    "query_build_security",
+    "query_call_paths",
+    "query_cfg_function",
+    "query_ci_configuration",
+    "query_code_graph",
+    "query_codeql_neighborhood",
+    "query_cpg_slice",
+    "query_dataset_inventory",
+    "query_debug_symbols",
+    "query_engineering_signals",
+    "query_guard_dominators",
+    "query_precomputed",
+    "query_sanitizer_readiness",
+    "query_syntax",
+    "query_threat_boundaries",
+    "read_excerpt",
+    "resolve_evidence",
+    "search",
+    "trace",
+)
+
+DISSECTION_INDEXES: tuple[str, ...] = (
+    "source",
+    "components",
+    "build",
+    "artifacts",
+    "build_security",
+    "compiled",
+    "analysis",
+    "evidence",
+    "history",
+    "tags",
+    "precomputed",
+    "inventory",
+    "links",
+    "documents",
+    "graph",
+    "debug_symbols",
+    "binary",
+)
+
+DISSECTION_ENTITY_PREFIXES: tuple[str, ...] = (
+    "asr:source_span:",
+    "asr:symbol:",
+    "asr:binary_function:",
+    "asr:artifact:",
+    "asr:compile_unit:",
+    "asr:ir_entity:",
+    "asr:build_action:",
+    "asr:component:",
+    "asr:document_chunk:",
+    "asr:cfg_function:",
+    "asr:cpg_slice:",
+    "asr:debug_symbol:",
+)
+
+EXPECTED_DISSECTION_SOURCES: tuple[str, ...] = (
+    "ast_syntax",
+    "code_graph",
+    "build_receipts",
+    "compiled_ir",
+    "debug_symbols",
+    "binary_decompilation",
+    "artifacts",
+    "test_coverage",
+    "dfd_flows",
+    "behavior_tags",
+    "history",
+)
+
+BOARD_UNIT_ID = "board.assemble_dissection_board"
+EVALUATOR_ROOTS: tuple[str, ...] = ("appsec-multi-vuln-guide",)
+TARGET_GUIDANCE_RE = re.compile(
+    r"(?i)(^|/)(agents\.md|claude\.md|gemini\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
+    r"copilot-instructions\.md)$|(^|/)\.cursor/rules/|(^|/)\.github/instructions/"
+)
+
+_JOB_ID_RE = re.compile(r"^job_[a-z0-9_]+$")
+_SCOPE_ID_RE = re.compile(r"^[!-~]{1,256}$")
+_SAFE_CATEGORY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+_SAFE_TAG_RE = re.compile(r"^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9.:_-]{0,127}$")
+_PII_KINDS = frozenset({"classified_field", "observed_read", "evidenced_movement"})
+_SAST_TAG_PREFIXES = (
+    "cwe:",
+    "cert-c:",
+    "cert-cpp:",
+    "vuln:",
+    "capec:",
+    "attack:",
+    "gap:",
+    "sast:",
+    "scanner:",
+)
+_SAST_PRODUCER_NAMES = frozenset({
+    "codeql",
+    "semgrep",
+    "clang-tidy",
+    "clang-static-analyzer",
+    "cbmc",
+    "infer",
+    "gitleaks",
+    "hadolint",
+    "checkov",
+    "trivy",
+    "zizmor",
+    "grype",
+    "osv_scanner",
+})
+_FORBIDDEN_BOARD_TOOLS = frozenset({
+    "query_codeql",
+    "query_observations",
+    "query_sca_reachability",
+    "query_hotspots",
+    "query_owasp_workbench",
+})
+
+if not set(DISSECTION_TOOLS) <= IN_PROCESS_TOOLS or set(DISSECTION_TOOLS) & _FORBIDDEN_BOARD_TOOLS:
+    raise RuntimeError("DISSECTION_TOOLS violates in-process or SAST-blind tool invariants")
+if not set(DISSECTION_INDEXES) <= set(INDEX_NAMES) or "observations" in DISSECTION_INDEXES:
+    raise RuntimeError("DISSECTION_INDEXES violates index catalog or SAST-blind invariants")
+
+
+@dataclass(frozen=True, slots=True)
+class DissectionBoardScope:
+    run_id: str
+    target_snapshot: str
+    manifest_path: Path
+    manifest_sha256: str
+    index_selection: IndexSelection
+    read_view_sha256: str
+    board_items: tuple[ComponentBoardItem, ...]
+    withheld_items: tuple[ComponentBoardItem, ...]
+    behavior_tag_cloud: Mapping[str, int]
+    available_sources: tuple[str, ...]
+    missing_sources_by_kind: Mapping[str, int]
+    producer_gaps: tuple[dict[str, Any], ...]
+    binary_evidence_present: bool
+    leaked_sast_fields: tuple[str, ...]
+
+    @property
+    def terminal_status(self) -> ProducerStatus:
+        return ProducerStatus.COMPLETED_WITH_GAPS if self.producer_gaps else ProducerStatus.SUCCEEDED
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": BOARD_SCHEMA,
+            "run_id": self.run_id,
+            "target_snapshot": self.target_snapshot,
+            "manifest_path": self.manifest_path.as_posix(),
+            "manifest_sha256": self.manifest_sha256,
+            "index_selection": {
+                "producer_indexes": [list(pair) for pair in self.index_selection.producer_indexes],
+                "custody_outputs": [list(pair) for pair in self.index_selection.custody_outputs],
+                "sha256": self.index_selection.sha256,
+            },
+            "read_view_sha256": self.read_view_sha256,
+            "board_items": [item.to_dict() for item in self.board_items],
+            "withheld_items": [item.to_dict() for item in self.withheld_items],
+            "behavior_tag_cloud": dict(sorted(self.behavior_tag_cloud.items())),
+            "available_sources": list(self.available_sources),
+            "missing_sources_by_kind": dict(sorted(self.missing_sources_by_kind.items())),
+            "producer_gaps": [dict(gap) for gap in self.producer_gaps],
+            "binary_evidence_present": self.binary_evidence_present,
+            "leaked_sast_fields": list(self.leaked_sast_fields),
+        }
+
+
+@dataclass(slots=True)
+class _AreaAccumulator:
+    component_id: str
+    name: str
+    ownership: str
+    root: str = "."
+    manifest: str | None = None
+    ecosystem: str | None = None
+    explicit_provenance: SelectionProvenance | None = None
+    behavior_tags: set[str] | None = None
+    shared_boundaries: set[str] | None = None
+    pii_metadata: dict[tuple[str, str, str, str | None], PiiMetadataRef] | None = None
+    entity_ids: set[str] | None = None
+    graph_scopes: set[str] | None = None
+    source_paths: set[str] | None = None
+    local_sources: set[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.behavior_tags is None:
+            self.behavior_tags = set()
+        if self.shared_boundaries is None:
+            self.shared_boundaries = set()
+        if self.pii_metadata is None:
+            self.pii_metadata = {}
+        if self.entity_ids is None:
+            self.entity_ids = set()
+        if self.graph_scopes is None:
+            self.graph_scopes = set()
+        if self.source_paths is None:
+            self.source_paths = set()
+        if self.local_sources is None:
+            self.local_sources = set()
+
+
+def _normalize_rel_path(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.replace("\\", "/").strip().strip("/")
+    if not cleaned or cleaned == ".":
+        return None
+    parts = PurePosixPath(cleaned).parts
+    if any(part in {"", ".", ".."} for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _normalize_root(value: Any) -> str:
+    if not isinstance(value, str):
+        return "."
+    cleaned = value.replace("\\", "/").strip().strip("/")
+    if not cleaned or cleaned == ".":
+        return "."
+    parts = PurePosixPath(cleaned).parts
+    if any(part in {"", ".."} for part in parts):
+        return "."
+    return "/".join(part for part in parts if part != ".") or "."
+
+
+def _is_excluded_target_path(path: str | None) -> bool:
+    if not path:
+        return False
+    normalized = path.replace("\\", "/").strip("/")
+    if not normalized or normalized == ".":
+        return False
+    if TARGET_GUIDANCE_RE.search(normalized):
+        return True
+    lowered_parts = {part.lower() for part in PurePosixPath(normalized).parts}
+    return any(root in lowered_parts for root in EVALUATOR_ROOTS)
+
+
+def _make_area_id(component_id: str) -> str:
+    candidate = f"area:{component_id}"
+    if len(candidate) <= 256 and _SCOPE_ID_RE.fullmatch(candidate):
+        return candidate
+    digest = hashlib.sha256(component_id.encode("utf-8")).hexdigest()[:16]
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.:/-]+", "-", component_id)[:180].strip("-") or "component"
+    return f"area:{safe_prefix}:{digest}"
+
+
+def _fallback_partition_key(rel_path: str) -> tuple[str, str, str]:
+    """Return ``(component_id, display_name, root)`` for an ungrouped first-party source path."""
+    parts = PurePosixPath(rel_path).parts
+    if len(parts) <= 1:
+        return "partition:root", "root", "."
+    if len(parts) >= 3:
+        sub = f"{parts[0]}/{parts[1]}"
+        return f"partition:{sub}", sub, sub
+    top = parts[0]
+    return f"partition:{top}", top, top
+
+
+def _open_readonly_shard(run_root: Path, shard: Mapping[str, Any]) -> sqlite3.Connection:
+    observe_shard(run_root, shard)
+    rel = str(shard.get("relative_path") or "")
+    resolved = (run_root / rel).resolve()
+    if run_root.resolve() not in resolved.parents or not resolved.is_file():
+        raise IntegrityError(f"admitted shard is unavailable: {shard.get('name')}/{shard.get('shard_id', 'default')}")
+    if not hmac.compare_digest(file_sha256(resolved), str(shard.get("sha256") or "")):
+        raise IntegrityError(f"admitted shard hash mismatch: {shard.get('name')}/{shard.get('shard_id', 'default')}")
+    uri = f"file:{resolved.as_posix()}?mode=ro&immutable=1"
+    conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA trusted_schema=OFF")
+    conn.execute("PRAGMA cell_size_check=ON")
+    conn.execute("PRAGMA query_only=ON")
+    return conn
+
+
+def _safe_logical_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if value.startswith(TOOL_OBSERVATION_PREFIX):
+        return None
+    return value if LOGICAL_ID_RE.fullmatch(value) else None
+
+
+def _payload_is_sast_only(payload: Mapping[str, Any]) -> bool:
+    if payload.get("selection_origin") == "scanner_derived" and payload.get("evidence_origin") == "scanner_derived":
+        return True
+    nominated = payload.get("nominated_by") or payload.get("selection_provenance")
+    if nominated in {"tool_observation", "sast", "sast_tainted_withheld", "scanner_derived"}:
+        return True
+    producer = payload.get("producer")
+    if isinstance(producer, str) and producer in SAST_PRODUCER_JOBS:
+        return True
+    if isinstance(producer, Mapping) and str(producer.get("job") or "") in SAST_PRODUCER_JOBS:
+        return True
+    refs = payload.get("evidence_refs") or payload.get("supporting_entities")
+    if isinstance(refs, (list, tuple)) and refs:
+        if all(isinstance(r, str) and r.startswith(TOOL_OBSERVATION_PREFIX) for r in refs):
+            return True
+    return False
+
+
+def _file_disposition(path: str, payload: Mapping[str, Any], dispositions: SourceDispositions) -> str:
+    configured = dispositions.classify(path)
+    if configured != FIRST_PARTY:
+        return configured
+    explicit = payload.get("disposition")
+    if isinstance(explicit, str) and explicit in {"first_party", "vendored", "sdk", "generated", "test"}:
+        return explicit
+    if payload.get("vendored") is True:
+        return "vendored"
+    if payload.get("sdk") is True:
+        return "sdk"
+    if payload.get("generated") is True:
+        return "generated"
+    if payload.get("test") is True:
+        return "test"
+    return FIRST_PARTY
+
+
+def _detect_shard_custody_pairs(run_root: Path, shards: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, str], ...]:
+    pairs: set[tuple[str, str]] = set()
+    for shard in shards:
+        name = str(shard.get("name") or "")
+        if name not in {"binary", "analysis"}:
+            continue
+        with closing(_open_readonly_shard(run_root, shard)) as db:
+            for (raw_loc,) in db.execute("SELECT producer_location_json FROM locations"):
+                if not isinstance(raw_loc, str):
+                    continue
+                try:
+                    native = source_native(json.loads(raw_loc))
+                except (ValueError, TypeError, KeyError):
+                    native = None
+                if native:
+                    if native.get("source_domain") == "binary":
+                        pairs.add(("job_binary_evidence_indexing", "binary_pseudo_c"))
+                    else:
+                        pairs.add(("job_tree_sitter_ast", "generated_source_backing"))
+    return tuple(sorted(pairs))
+
+
+def _classify_shard_dissection_families(
+    shard: Mapping[str, Any],
+    kind_counts: Mapping[str, int],
+    entity_total: int,
+) -> set[str]:
+    families: set[str] = set()
+    name = str(shard.get("name") or "")
+    shard_id = str(shard.get("shard_id", "default"))
+    producer = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+    job = str(producer.get("job") or "")
+    query_set = str(producer.get("query_set") or "")
+    non_obs_total = entity_total - int(kind_counts.get("tool_observation", 0))
+    if non_obs_total <= 0:
+        return families
+
+    if name == "analysis":
+        if job == "job_tree_sitter_ast" or shard_id.startswith("tree-sitter"):
+            if kind_counts.get("ast_node", 0) > 0 or not shard_id.startswith("tree-sitter-coverage"):
+                families.add("ast_syntax")
+        elif kind_counts.get("ast_node", 0) > 0 and job != "job_cpp_compiled_analysis":
+            families.add("ast_syntax")
+
+        if (
+            job in {"job_code_graph_index", "job_svf_alias_analysis", "job_cpp_symbol_index"}
+            or producer.get("kind") == "alternate_cpg"
+            or shard_id.startswith(("alternate-cpg", "svf-", "clangd-"))
+        ) and not shard_id.startswith(("svf-coverage-", "clangd-coverage-")):
+            families.add("code_graph")
+
+        if job == "job_cpp_compiled_analysis" or kind_counts.get("ir_entity", 0) > 0 or shard_id.endswith(("-ast", "-ir")):
+            families.add("compiled_ir")
+
+        if job in {"job_test_coverage", "job_profile_data"} or shard_id.startswith(("test-coverage", "profile-data")):
+            families.add("test_coverage")
+
+    elif name == "graph":
+        families.add("code_graph")
+    elif name in {"build", "build_security"}:
+        families.add("build_receipts")
+    elif name == "compiled":
+        families.add("compiled_ir")
+    elif name == "debug_symbols":
+        families.add("debug_symbols")
+    elif name == "binary":
+        if producer.get("binary_id") or any(
+            kind_counts.get(k, 0) > 0 for k in ("binary_function", "binary_call_site", "binary_import", "binary_string")
+        ):
+            families.add("binary_decompilation")
+    elif name == "artifacts":
+        families.add("artifacts")
+    elif name == "evidence":
+        if job in {"job_test_coverage", "job_profile_data"} or shard_id.startswith(("test-coverage", "profile-data")):
+            families.add("test_coverage")
+        if job == "job_threat_model_generation" or "threat" in shard_id or "dfd" in shard_id:
+            families.add("dfd_flows")
+    elif name == "precomputed":
+        if query_set == "threat_boundaries" or shard_id in {"qs-threat_boundaries", "qs-threat-boundaries"} or "threat_boundaries" in shard_id:
+            families.add("dfd_flows")
+        if query_set == "history_context" or "history_context" in shard_id:
+            families.add("history")
+    elif name == "documents":
+        if job == "job_threat_model_generation":
+            families.add("dfd_flows")
+    elif name == "history":
+        families.add("history")
+
+    return families
+
+
+def _is_direct_sast_tag_record(payload: Mapping[str, Any], tag: str) -> bool:
+    subject = payload.get("subject") if isinstance(payload.get("subject"), Mapping) else {}
+    if subject.get("kind") == "tool_observation":
+        return True
+    if str(subject.get("logical_id") or "").startswith(TOOL_OBSERVATION_PREFIX):
+        return True
+    lowered_tag = tag.lower()
+    if lowered_tag.startswith(_SAST_TAG_PREFIXES):
+        return True
+    family = str(payload.get("family") or "")
+    basis = str(payload.get("basis") or "")
+    producer_info = payload.get("producer") if isinstance(payload.get("producer"), Mapping) else {}
+    producer_name = str(producer_info.get("name") or "").lower()
+    producer_job = str(producer_info.get("job") or "")
+    if producer_job in SAST_PRODUCER_JOBS or producer_name in _SAST_PRODUCER_NAMES:
+        return True
+    if basis == "reported" and family in {"weakness", "threat", "gap"}:
+        return True
+    if _payload_is_sast_only(payload):
+        return True
+
+    evidence_list = payload.get("evidence")
+    if isinstance(evidence_list, (list, tuple)) and evidence_list:
+        non_sast_ev = 0
+        for ev in evidence_list:
+            if not isinstance(ev, Mapping):
+                continue
+            ref = str(ev.get("ref") or "")
+            idx = str(ev.get("index") or "")
+            idx_prod = str((ev.get("index_producer") or {}).get("job") or "") if isinstance(ev.get("index_producer"), Mapping) else ""
+            behavior = ev.get("behavior") if isinstance(ev.get("behavior"), Mapping) else {}
+            if (
+                ref.startswith(TOOL_OBSERVATION_PREFIX)
+                or idx in SCANNER_BLIND_FORBIDDEN_INDEXES
+                or idx_prod in SAST_PRODUCER_JOBS
+                or behavior.get("evidence_origin") == "scanner_derived"
+            ):
+                continue
+            non_sast_ev += 1
+        if non_sast_ev == 0:
+            return True
+    elif basis == "reported":
+        return True
+    return False
+
+
+def _extract_pii_metadata(
+    row_identity: str,
+    tag: str,
+    payload: Mapping[str, Any],
+    file_id_by_path: Mapping[str, str],
+) -> PiiMetadataRef | None:
+    subject = payload.get("subject") if isinstance(payload.get("subject"), Mapping) else {}
+    basis = str(payload.get("basis") or "")
+
+    classification_kind: str | None = None
+    category: str | None = None
+
+    explicit_kind = payload.get("classification_kind")
+    explicit_cat = payload.get("category")
+    if isinstance(explicit_kind, str) and explicit_kind in _PII_KINDS and isinstance(explicit_cat, str):
+        if _SAFE_CATEGORY_RE.fullmatch(explicit_cat):
+            classification_kind = explicit_kind
+            category = explicit_cat
+
+    if classification_kind is None:
+        if tag.startswith(("data:personal-flow:", "data:upload-flow:")):
+            cat_part = tag.split(":", 2)[2]
+            if _SAFE_CATEGORY_RE.fullmatch(cat_part):
+                classification_kind = "evidenced_movement"
+                category = cat_part
+        elif tag == "data:pii-flow":
+            classification_kind = "evidenced_movement"
+            category = "pii"
+        elif tag.startswith(("data:personal-field:", "data:potential-upload:")):
+            cat_part = tag.split(":", 2)[2]
+            if _SAFE_CATEGORY_RE.fullmatch(cat_part):
+                classification_kind = "observed_read" if basis == "invoked" else "classified_field"
+                category = cat_part
+        elif tag == "data:pii":
+            classification_kind = "observed_read" if basis == "invoked" else "classified_field"
+            category = "pii"
+
+    if classification_kind is None or category is None:
+        return None
+
+    entity_id = (
+        _safe_logical_id(payload.get("entity_id"))
+        or _safe_logical_id(subject.get("logical_id"))
+        or _safe_logical_id(row_identity)
+    )
+    if entity_id is None:
+        return None
+
+    resolving_source_id = _safe_logical_id(payload.get("resolving_source_id"))
+    if resolving_source_id is None:
+        evidence_list = payload.get("evidence")
+        if isinstance(evidence_list, (list, tuple)):
+            for ev in evidence_list:
+                if not isinstance(ev, Mapping):
+                    continue
+                if str(ev.get("index") or "") in SCANNER_BLIND_FORBIDDEN_INDEXES:
+                    continue
+                ev_ref = _safe_logical_id(ev.get("ref"))
+                if ev_ref is not None:
+                    resolving_source_id = ev_ref
+                    break
+                ev_path = _normalize_rel_path(ev.get("path") or (ev.get("location") or {}).get("path"))
+                if ev_path and ev_path in file_id_by_path:
+                    resolving_source_id = file_id_by_path[ev_path]
+                    break
+    if resolving_source_id is None:
+        subj_path = _normalize_rel_path(subject.get("path"))
+        if subj_path and subj_path in file_id_by_path:
+            resolving_source_id = file_id_by_path[subj_path]
+
+    return PiiMetadataRef(
+        entity_id=entity_id,
+        classification_kind=classification_kind,
+        category=category,
+        resolving_source_id=resolving_source_id,
+    )
+
+
+def _withheld_board_item(
+    component_id: str,
+    name: str,
+    ownership: str,
+    provenance: SelectionProvenance,
+    *,
+    source_paths: Sequence[str] = (),
+) -> ComponentBoardItem:
+    return ComponentBoardItem(
+        area_id=_make_area_id(component_id),
+        component_id=component_id,
+        name=name,
+        ownership=ownership,
+        untagged_first_party=False,
+        selection_provenance=provenance,
+        behavior_tags=(),
+        available_sources=(),
+        missing_sources=EXPECTED_DISSECTION_SOURCES,
+        shared_boundaries=(),
+        pii_metadata=(),
+        entity_ids=(),
+        graph_scopes=(),
+        source_paths=tuple(sorted(set(source_paths))),
+        state=AreaState.CLOSED,
+        claimed_by_team=None,
+    )
+
+
+def audit_board_sast_leakage(
+    board_items: Sequence[ComponentBoardItem],
+    *,
+    index_selection: IndexSelection | None = None,
+    behavior_tag_cloud: Mapping[str, int] | None = None,
+    available_sources: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Audit assembled board items and scope metadata for any SAST or ``tool_observation`` leakage."""
+    leaks: set[str] = set()
+
+    if index_selection is not None:
+        for job, idx in index_selection.producer_indexes:
+            if idx in SCANNER_BLIND_FORBIDDEN_INDEXES:
+                leaks.add(f"index_selection.producer_indexes.{job}.{idx}")
+            if job in SAST_PRODUCER_JOBS:
+                leaks.add(f"index_selection.producer_indexes.{job}")
+
+    for idx, src in enumerate(available_sources):
+        if src in SCANNER_BLIND_FORBIDDEN_INDEXES or src in SAST_PRODUCER_JOBS:
+            leaks.add(f"available_sources[{idx}]")
+
+    if behavior_tag_cloud is not None:
+        for key in behavior_tag_cloud:
+            skey = str(key)
+            if skey.startswith(TOOL_OBSERVATION_PREFIX) or skey.lower().startswith(_SAST_TAG_PREFIXES):
+                leaks.add(f"behavior_tag_cloud.{skey}")
+
+    def _walk(value: Any, path: str) -> None:
+        if isinstance(value, str):
+            lower = value.lower()
+            if TOOL_OBSERVATION_PREFIX in value:
+                leaks.add(path)
+            elif value == "observations" or value in SAST_PRODUCER_JOBS:
+                leaks.add(path)
+            elif ".behavior_tags[" in path and lower.startswith(_SAST_TAG_PREFIXES):
+                leaks.add(path)
+            return
+        if isinstance(value, Mapping):
+            for raw_k, child in value.items():
+                key = str(raw_k)
+                child_path = f"{path}.{key}" if path else key
+                if key in {"lead_hints", "lead_menu", "rule_predicates", "corroborating_findings"} and child:
+                    leaks.add(child_path)
+                if key == "selection_provenance" and child in {
+                    SelectionProvenance.SAST_TAINTED_WITHHELD.value,
+                    SelectionProvenance.UNKNOWN_WITHHELD.value,
+                }:
+                    leaks.add(child_path)
+                _walk(child, child_path)
+            return
+        if isinstance(value, (list, tuple)):
+            for i, child in enumerate(value):
+                _walk(child, f"{path}[{i}]")
+
+    for index, item in enumerate(board_items):
+        _walk(item.to_dict(), f"board_items[{index}]")
+
+    return tuple(sorted(leaks))
+
+
+def assemble_dissection_board(
+    run_root: Path,
+    *,
+    manifest_path: Path,
+    manifest_sha256: str,
+    max_areas: int = 64,
+    source_dispositions: SourceDispositions | None = None,
+) -> DissectionBoardScope:
+    """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board."""
+    if isinstance(max_areas, bool) or not isinstance(max_areas, int) or max_areas < 1:
+        raise ValueError("max_areas must be a positive integer")
+    resolved_run_root = Path(run_root).resolve()
+    resolved_manifest_path = Path(manifest_path).resolve()
+    dispositions = source_dispositions or SourceDispositions()
+
+    manifest, verified_sha = load_verified_manifest(resolved_run_root, resolved_manifest_path, manifest_sha256)
+    run_id = str(manifest.get("run_id") or resolved_run_root.name)
+    target_snapshot = str(manifest["target_snapshot"])
+
+    pins = current_pins(resolved_run_root)
+    admitted_shards: list[dict[str, Any]] = []
+    selected_pairs: set[tuple[str, str]] = set()
+    gaps: list[dict[str, Any]] = []
+
+    for raw in manifest.get("indexes", ()):
+        if not isinstance(raw, Mapping):
+            continue
+        name = str(raw.get("name") or "")
+        if name == "observations" or name in SCANNER_BLIND_FORBIDDEN_INDEXES or name not in INDEX_NAMES:
+            continue
+        producer = raw.get("producer") if isinstance(raw.get("producer"), Mapping) else {}
+        producer_job = str(producer.get("job") or "")
+        if producer_job in SAST_PRODUCER_JOBS:
+            continue
+        if not _JOB_ID_RE.fullmatch(producer_job):
+            continue
+        if pins is not None and producer_job not in pins and producer_job != JOB_ID:
+            continue
+        selected_pairs.add((producer_job, name))
+        if name in DISSECTION_INDEXES:
+            admitted_shards.append(dict(raw))
+
+    admitted_shards.sort(key=lambda s: (str(s.get("name") or ""), str(s.get("shard_id", "default")), str(s.get("sha256") or "")))
+    custody_pairs = _detect_shard_custody_pairs(resolved_run_root, admitted_shards)
+    if pins is not None:
+        custody_pairs = tuple((job, out) for job, out in custody_pairs if job in pins or job == JOB_ID)
+
+    index_selection = IndexSelection(
+        producer_indexes=tuple(sorted(selected_pairs)),
+        custody_outputs=custody_pairs,
+    )
+    read_view_sha256 = index_selection.view_identity(verified_sha)
+
+    shards_by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for shard in admitted_shards:
+        shards_by_name[str(shard["name"])].append(shard)
+
+    areas: dict[str, _AreaAccumulator] = {}
+    withheld: dict[str, ComponentBoardItem] = {}
+    catalog_components: list[dict[str, Any]] = []
+
+    # 1. Discover cataloged components from ``components`` shards.
+    for shard in shards_by_name.get("components", ()):
+        with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
+            rows = db.execute(
+                "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, "
+                "l.path, l.target_snapshot, l.file_sha256 "
+                "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                "WHERE e.kind = 'component' ORDER BY e.identity"
+            ).fetchall()
+        for row in rows:
+            raw_id = str(row["identity"] or "")
+            try:
+                payload = json.loads(row["payload_json"]) if row["payload_json"] else {}
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, Mapping):
+                payload = {}
+
+            comp_id_raw = payload.get("component_id") or row["native_id"] or row["name"]
+            comp_id = str(comp_id_raw).strip() if isinstance(comp_id_raw, str) and str(comp_id_raw).strip() else f"unknown:{raw_id[-12:] or 'row'}"
+            comp_name = str(payload.get("name") or row["name"] or comp_id)
+            root_norm = _normalize_root(payload.get("root"))
+            manifest_rel = _normalize_rel_path(payload.get("manifest"))
+
+            if _is_excluded_target_path(root_norm) or _is_excluded_target_path(manifest_rel):
+                continue
+
+            if raw_id.startswith(TOOL_OBSERVATION_PREFIX) or _payload_is_sast_only(payload):
+                withheld[f"sast:{comp_id}"] = _withheld_board_item(
+                    comp_id, comp_name, str(payload.get("ownership") or "unknown"),
+                    SelectionProvenance.SAST_TAINTED_WITHHELD,
+                )
+                continue
+
+            logical_id = _safe_logical_id(raw_id)
+            row_snap = row["target_snapshot"]
+            explicit_ownership = str(payload.get("ownership") or "").strip()
+            if (
+                logical_id is None
+                or not isinstance(payload.get("component_id"), str)
+                or not str(payload.get("component_id")).strip()
+                or (row_snap is not None and str(row_snap) != target_snapshot)
+                or explicit_ownership in {"unknown", "ambiguous", "unverified", "unowned"}
+            ):
+                withheld[f"unknown:{comp_id}"] = _withheld_board_item(
+                    comp_id, comp_name, explicit_ownership or "unknown",
+                    SelectionProvenance.UNKNOWN_WITHHELD,
+                )
+                continue
+
+            ecosystem = (
+                str(payload["ecosystem"])
+                if isinstance(payload.get("ecosystem"), str) and payload.get("ecosystem")
+                else manifest_ecosystem(manifest_rel)
+            )
+            comp_disposition = dispositions.classify(manifest_rel or (None if root_norm == "." else root_norm))
+            ownership = explicit_ownership if explicit_ownership else comp_disposition
+
+            catalog_components.append({
+                "component_id": comp_id,
+                "logical_id": logical_id,
+                "root": root_norm,
+                "manifest": manifest_rel,
+                "ecosystem": ecosystem,
+            })
+            acc = areas.get(comp_id)
+            if acc is None:
+                acc = _AreaAccumulator(
+                    component_id=comp_id,
+                    name=comp_name,
+                    ownership=ownership,
+                    root=root_norm,
+                    manifest=manifest_rel,
+                    ecosystem=ecosystem,
+                )
+                areas[comp_id] = acc
+            acc.entity_ids.add(logical_id)
+            if manifest_rel and not _is_excluded_target_path(manifest_rel):
+                acc.source_paths.add(manifest_rel)
+
+    catalog_components.sort(key=lambda item: (item["component_id"], item["logical_id"]))
+
+    # 2. Discover source files & fallback partitions for ungrouped first-party source files.
+    file_id_by_path: dict[str, str] = {}
+    area_ids_by_path: dict[str, tuple[str, ...]] = {}
+    file_dispositions_by_comp: dict[str, set[str]] = defaultdict(set)
+
+    for shard in shards_by_name.get("source", ()):
+        with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
+            rows = db.execute(
+                "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, "
+                "l.path, l.target_snapshot, l.file_sha256 "
+                "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                "WHERE e.kind = 'source_file' ORDER BY e.identity"
+            ).fetchall()
+        for row in rows:
+            raw_id = str(row["identity"] or "")
+            raw_path = row["path"] if row["path"] is not None else row["native_id"]
+            norm_path = _normalize_rel_path(raw_path)
+            if _is_excluded_target_path(norm_path):
+                continue
+            try:
+                payload = json.loads(row["payload_json"]) if row["payload_json"] else {}
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, Mapping):
+                payload = {}
+
+            if raw_id.startswith(TOOL_OBSERVATION_PREFIX) or _payload_is_sast_only(payload):
+                label = norm_path or raw_id[-12:] or "source"
+                withheld[f"sast:file:{label}"] = _withheld_board_item(
+                    f"withheld:{label}", label, "unknown",
+                    SelectionProvenance.SAST_TAINTED_WITHHELD,
+                    source_paths=(norm_path,) if norm_path else (),
+                )
+                continue
+
+            logical_id = _safe_logical_id(raw_id)
+            if (
+                logical_id is None
+                or norm_path is None
+                or row["path"] is None
+                or str(row["target_snapshot"] or "") != target_snapshot
+                or not str(row["file_sha256"] or "").strip()
+            ):
+                label = norm_path or str(row["name"] or raw_id[-12:] or "unverified")
+                withheld[f"unknown:file:{label}"] = _withheld_board_item(
+                    f"withheld:{label}", label, "unknown",
+                    SelectionProvenance.UNKNOWN_WITHHELD,
+                    source_paths=(norm_path,) if norm_path else (),
+                )
+                continue
+
+            file_id_by_path[norm_path] = logical_id
+            disp = _file_disposition(norm_path, payload, dispositions)
+            decision = resolve_ownership(norm_path, catalog_components)
+
+            if decision.status == "owned":
+                comp_ids = decision.component_ids
+                for cid in comp_ids:
+                    acc = areas[cid]
+                    acc.source_paths.add(norm_path)
+                    acc.entity_ids.add(logical_id)
+                    file_dispositions_by_comp[cid].add(disp)
+                area_ids_by_path[norm_path] = comp_ids
+            elif decision.status == "shared":
+                comp_ids = decision.component_ids
+                for cid in comp_ids:
+                    acc = areas[cid]
+                    acc.source_paths.add(norm_path)
+                    acc.entity_ids.add(logical_id)
+                    file_dispositions_by_comp[cid].add(disp)
+                    for peer in comp_ids:
+                        if peer != cid:
+                            acc.shared_boundaries.add(f"shared-ownership:{peer}")
+                area_ids_by_path[norm_path] = comp_ids
+            elif decision.status == "ambiguous":
+                withheld[f"unknown:ambiguous:{norm_path}"] = _withheld_board_item(
+                    f"ambiguous:{norm_path}", norm_path, "ambiguous",
+                    SelectionProvenance.UNKNOWN_WITHHELD,
+                    source_paths=(norm_path,),
+                )
+            elif disp == FIRST_PARTY:
+                part_cid, part_name, part_root = _fallback_partition_key(norm_path)
+                acc = areas.get(part_cid)
+                if acc is None:
+                    acc = _AreaAccumulator(
+                        component_id=part_cid,
+                        name=part_name,
+                        ownership=FIRST_PARTY,
+                        root=part_root,
+                    )
+                    areas[part_cid] = acc
+                acc.source_paths.add(norm_path)
+                acc.entity_ids.add(logical_id)
+                file_dispositions_by_comp[part_cid].add(FIRST_PARTY)
+                area_ids_by_path[norm_path] = (part_cid,)
+
+    for cid, disps in file_dispositions_by_comp.items():
+        if FIRST_PARTY in disps:
+            areas[cid].ownership = FIRST_PARTY
+        elif areas[cid].ownership == FIRST_PARTY and disps:
+            areas[cid].ownership = sorted(disps)[0]
+
+    def _resolve_target_components(comp_hint: Any, path_hint: Any) -> tuple[str, ...]:
+        if isinstance(comp_hint, str) and comp_hint in areas:
+            return (comp_hint,)
+        norm_p = _normalize_rel_path(path_hint)
+        if norm_p and not _is_excluded_target_path(norm_p):
+            if norm_p in area_ids_by_path:
+                return area_ids_by_path[norm_p]
+            own = resolve_ownership(norm_p, catalog_components)
+            if own.component_ids:
+                return tuple(c for c in own.component_ids if c in areas)
+            part_cid, _, _ = _fallback_partition_key(norm_p)
+            if part_cid in areas:
+                return (part_cid,)
+        return ()
+
+    # 3. Inspect all admitted dissection shards for availability, entities, graph scopes, boundaries, and binary fallback.
+    run_available_families: set[str] = set()
+
+    for shard in admitted_shards:
+        name = str(shard.get("name") or "")
+        shard_id = str(shard.get("shard_id", "default"))
+        producer = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+        query_set = str(producer.get("query_set") or "")
+
+        if name == "precomputed" and (query_set == "scanner_correlation" or shard_id == "qs-scanner_correlation"):
+            continue
+
+        with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
+            meta = dict(db.execute("SELECT key, value FROM metadata").fetchall())
+            try:
+                kind_counts = json.loads(meta.get("entity_kind_counts", "{}"))
+            except (TypeError, ValueError):
+                kind_counts = {}
+            if not isinstance(kind_counts, Mapping) or not kind_counts:
+                kind_counts = dict(
+                    db.execute("SELECT kind, count(*) FROM entities GROUP BY kind").fetchall()
+                )
+            entity_total = sum(int(v) for v in kind_counts.values())
+
+            shard_families = _classify_shard_dissection_families(shard, kind_counts, entity_total)
+            run_available_families.update(shard_families)
+
+            if name == "graph" and entity_total > 0:
+                g_rows = db.execute(
+                    "SELECT e.identity, e.kind, e.payload_json, l.path "
+                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 5000"
+                ).fetchall()
+                for grow in g_rows:
+                    gid = _safe_logical_id(grow["identity"])
+                    if gid is None:
+                        continue
+                    try:
+                        gpayload = json.loads(grow["payload_json"]) if grow["payload_json"] else {}
+                    except (TypeError, ValueError):
+                        gpayload = {}
+                    if not isinstance(gpayload, Mapping):
+                        continue
+                    scope_obj = gpayload.get("scope") if isinstance(gpayload.get("scope"), Mapping) else {}
+                    scope_id = scope_obj.get("scope_id") or gpayload.get("scope_id") or producer.get("scope_id")
+                    comp_hint = scope_obj.get("component_id") or gpayload.get("component_id") or producer.get("component_id")
+                    targets = _resolve_target_components(comp_hint, grow["path"])
+                    if not targets and len(areas) == 1:
+                        targets = tuple(areas.keys())
+                    for cid in targets:
+                        if isinstance(scope_id, str) and _SCOPE_ID_RE.fullmatch(scope_id):
+                            areas[cid].graph_scopes.add(scope_id)
+                        areas[cid].local_sources.add("code_graph")
+
+            elif name == "binary" and "binary_decompilation" in shard_families:
+                b_rows = db.execute(
+                    "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
+                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 1000"
+                ).fetchall()
+                binary_id = str(producer.get("binary_id") or shard_id)
+                for brow in b_rows:
+                    bid = _safe_logical_id(brow["identity"])
+                    if bid is None:
+                        continue
+                    try:
+                        bpayload = json.loads(brow["payload_json"]) if brow["payload_json"] else {}
+                    except (TypeError, ValueError):
+                        bpayload = {}
+                    comp_hint = bpayload.get("component_id") if isinstance(bpayload, Mapping) else None
+                    targets = _resolve_target_components(comp_hint, brow["path"])
+                    if not targets and not catalog_components and not file_id_by_path:
+                        bin_cid = f"binary:{binary_id}"
+                        acc = areas.get(bin_cid)
+                        if acc is None:
+                            acc = _AreaAccumulator(
+                                component_id=bin_cid,
+                                name=binary_id,
+                                ownership=FIRST_PARTY,
+                                explicit_provenance=SelectionProvenance.BLIND_INVENTORY,
+                            )
+                            areas[bin_cid] = acc
+                        targets = (bin_cid,)
+                    elif not targets and len(areas) == 1:
+                        targets = tuple(areas.keys())
+                    for cid in targets:
+                        if len(areas[cid].entity_ids) < 256:
+                            areas[cid].entity_ids.add(bid)
+                        areas[cid].local_sources.add("binary_decompilation")
+
+            elif name == "artifacts" and "artifacts" in shard_families:
+                a_rows = db.execute(
+                    "SELECT e.identity, e.kind, e.payload_json, l.path "
+                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 1000"
+                ).fetchall()
+                for arow in a_rows:
+                    aid = _safe_logical_id(arow["identity"])
+                    if aid is None:
+                        continue
+                    try:
+                        apayload = json.loads(arow["payload_json"]) if arow["payload_json"] else {}
+                    except (TypeError, ValueError):
+                        apayload = {}
+                    comp_hint = (
+                        apayload.get("component_id") or apayload.get("component")
+                        if isinstance(apayload, Mapping) else None
+                    )
+                    targets = _resolve_target_components(comp_hint, arow["path"])
+                    for cid in targets:
+                        if len(areas[cid].entity_ids) < 256:
+                            areas[cid].entity_ids.add(aid)
+                        areas[cid].local_sources.add("artifacts")
+
+            elif name == "precomputed" and "dfd_flows" in shard_families:
+                p_rows = db.execute(
+                    "SELECT e.identity, e.payload_json, l.path "
+                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 2000"
+                ).fetchall()
+                for prow in p_rows:
+                    if _safe_logical_id(prow["identity"]) is None:
+                        continue
+                    try:
+                        ppayload = json.loads(prow["payload_json"]) if prow["payload_json"] else {}
+                    except (TypeError, ValueError):
+                        ppayload = {}
+                    if not isinstance(ppayload, Mapping):
+                        continue
+                    res = ppayload.get("result") if isinstance(ppayload.get("result"), Mapping) else ppayload
+                    boundary_id = res.get("boundary_id")
+                    candidate_paths: list[Any] = [prow["path"], ppayload.get("subject_path")]
+                    if isinstance(res.get("source_paths"), (list, tuple)):
+                        candidate_paths.extend(res["source_paths"])
+                    touched_cids: set[str] = set()
+                    for cp in candidate_paths:
+                        touched_cids.update(_resolve_target_components(res.get("component_id"), cp))
+                    for cid in touched_cids:
+                        areas[cid].local_sources.add("dfd_flows")
+                        if isinstance(boundary_id, str) and boundary_id.strip() and len(boundary_id) <= 128:
+                            areas[cid].shared_boundaries.add(boundary_id.strip())
+                    if len(touched_cids) > 1:
+                        for cid in touched_cids:
+                            for peer in touched_cids:
+                                if peer != cid:
+                                    areas[cid].shared_boundaries.add(f"dfd:{peer}")
+
+    # 4. Read ``tags`` shards for SAST-blind behavior tags, tag cloud, PII metadata, and SAST-only nominations.
+    tag_cloud_counts: Counter[str] = Counter()
+    raw_tag_rows: list[tuple[str, str, dict[str, Any], str | None]] = []
+    sast_assignment_ids: set[str] = set()
+
+    for shard in shards_by_name.get("tags", ()):
+        with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
+            t_rows = db.execute(
+                "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path "
+                "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                "ORDER BY e.identity"
+            ).fetchall()
+        for trow in t_rows:
+            row_id = str(trow["identity"] or "")
+            try:
+                tpayload = json.loads(trow["payload_json"]) if trow["payload_json"] else {}
+            except (TypeError, ValueError):
+                tpayload = {}
+            if not isinstance(tpayload, Mapping):
+                continue
+            tag = str(tpayload.get("tag") or trow["name"] or "").strip()
+            assignment_id = str(tpayload.get("assignment_id") or trow["native_id"] or row_id)
+            if row_id.startswith(TOOL_OBSERVATION_PREFIX) or _is_direct_sast_tag_record(tpayload, tag):
+                sast_assignment_ids.add(assignment_id)
+            raw_tag_rows.append((row_id, assignment_id, dict(tpayload), trow["path"]))
+
+    # Propagate SAST taint across crosswalk ``derived_from`` edges.
+    changed = True
+    while changed:
+        changed = False
+        for _row_id, assignment_id, tpayload, _loc_path in raw_tag_rows:
+            if assignment_id in sast_assignment_ids:
+                continue
+            derived = tpayload.get("derived_from")
+            if isinstance(derived, (list, tuple)) and derived:
+                if all(str(parent) in sast_assignment_ids for parent in derived):
+                    sast_assignment_ids.add(assignment_id)
+                    changed = True
+
+    sast_nominated_unmatched: dict[str, str] = {}
+    clean_tag_seen = False
+
+    for row_id, assignment_id, tpayload, loc_path in raw_tag_rows:
+        subject = tpayload.get("subject") if isinstance(tpayload.get("subject"), Mapping) else {}
+        comp_hint = subject.get("component_id") or tpayload.get("component_id")
+        path_hint = subject.get("path") or tpayload.get("path") or loc_path
+
+        if assignment_id in sast_assignment_ids:
+            if isinstance(comp_hint, str) and comp_hint.strip() and comp_hint not in areas:
+                if not _is_excluded_target_path(comp_hint):
+                    sast_nominated_unmatched.setdefault(comp_hint, comp_hint)
+            elif path_hint:
+                norm_p = _normalize_rel_path(path_hint)
+                if norm_p and not _is_excluded_target_path(norm_p) and not _resolve_target_components(None, norm_p):
+                    part_cid, part_name, _ = _fallback_partition_key(norm_p)
+                    sast_nominated_unmatched.setdefault(part_cid, part_name)
+            continue
+
+        tag = str(tpayload.get("tag") or "").strip()
+        targets = _resolve_target_components(comp_hint, path_hint)
+
+        pii_ref = _extract_pii_metadata(row_id, tag, tpayload, file_id_by_path)
+        if pii_ref is not None:
+            clean_tag_seen = True
+            for cid in targets:
+                key = (pii_ref.entity_id, pii_ref.classification_kind, pii_ref.category, pii_ref.resolving_source_id)
+                areas[cid].pii_metadata[key] = pii_ref
+
+        if tag and _SAFE_TAG_RE.fullmatch(tag) and not tag.lower().startswith(_SAST_TAG_PREFIXES):
+            clean_tag_seen = True
+            tag_cloud_counts[tag] += 1
+            for cid in targets:
+                areas[cid].behavior_tags.add(tag)
+
+    for sast_cid, sast_name in sorted(sast_nominated_unmatched.items()):
+        if sast_cid not in areas:
+            withheld[f"sast:tag:{sast_cid}"] = _withheld_board_item(
+                sast_cid, sast_name, "unknown",
+                SelectionProvenance.SAST_TAINTED_WITHHELD,
+            )
+
+    if clean_tag_seen:
+        run_available_families.add("behavior_tags")
+
+    available_sources = tuple(src for src in EXPECTED_DISSECTION_SOURCES if src in run_available_families)
+    binary_evidence_present = "binary_decompilation" in run_available_families
+
+    # Emit producer-gap/1 records for every missing dissection source family without removing any component.
+    for expected_src in EXPECTED_DISSECTION_SOURCES:
+        if expected_src not in run_available_families:
+            gaps.append(producer_gap(
+                GapCode.INPUT_UNAVAILABLE,
+                f"dissection source {expected_src} is unavailable in the accepted non-SAST read view",
+                unit_id=BOARD_UNIT_ID,
+                scope_id=expected_src,
+                retryable=False,
+            ))
+
+    # 5. Materialize ComponentBoardItems in neutral structural/lexical order (zero SAST lead_hints!).
+    assembled_items: list[ComponentBoardItem] = []
+    has_scoped_graph = any(acc.graph_scopes for acc in areas.values())
+
+    for cid, acc in areas.items():
+        behavior_tags = tuple(sorted(acc.behavior_tags))
+        is_first_party = acc.ownership == FIRST_PARTY
+        if is_first_party and not behavior_tags and acc.explicit_provenance is None:
+            untagged_first_party = True
+            provenance = SelectionProvenance.UNTAGGED_FIRST_PARTY
+        elif acc.explicit_provenance is not None and not behavior_tags:
+            untagged_first_party = False
+            provenance = acc.explicit_provenance
+        elif behavior_tags:
+            untagged_first_party = False
+            provenance = SelectionProvenance.BEHAVIOR_TAG
+        elif acc.shared_boundaries:
+            untagged_first_party = False
+            provenance = SelectionProvenance.SHARED_BOUNDARY
+        else:
+            untagged_first_party = False
+            provenance = SelectionProvenance.BLIND_INVENTORY
+
+        item_available: list[str] = []
+        item_missing: list[str] = []
+        for src in EXPECTED_DISSECTION_SOURCES:
+            if src not in run_available_families:
+                item_missing.append(src)
+            elif src == "code_graph" and has_scoped_graph and not acc.graph_scopes and "code_graph" not in acc.local_sources:
+                item_missing.append(src)
+            else:
+                item_available.append(src)
+
+        pii_tuple = tuple(
+            acc.pii_metadata[key] for key in sorted(
+                acc.pii_metadata,
+                key=lambda k: (k[0], k[1], k[2], k[3] or ""),
+            )
+        )
+        clean_entities = tuple(sorted(
+            eid for eid in acc.entity_ids
+            if _safe_logical_id(eid) is not None
+        ))
+        clean_scopes = tuple(sorted(
+            gs for gs in acc.graph_scopes
+            if _SCOPE_ID_RE.fullmatch(gs) and not gs.startswith(TOOL_OBSERVATION_PREFIX)
+        ))
+        clean_paths = tuple(sorted(
+            p for p in acc.source_paths
+            if not _is_excluded_target_path(p)
+        ))
+        clean_boundaries = tuple(sorted(
+            b for b in acc.shared_boundaries
+            if not b.startswith(TOOL_OBSERVATION_PREFIX)
+        ))
+
+        assembled_items.append(ComponentBoardItem(
+            area_id=_make_area_id(cid),
+            component_id=cid,
+            name=acc.name,
+            ownership=acc.ownership,
+            untagged_first_party=untagged_first_party,
+            selection_provenance=provenance,
+            behavior_tags=behavior_tags,
+            available_sources=tuple(item_available),
+            missing_sources=tuple(item_missing),
+            shared_boundaries=clean_boundaries,
+            pii_metadata=pii_tuple,
+            entity_ids=clean_entities,
+            graph_scopes=clean_scopes,
+            source_paths=clean_paths,
+            state=AreaState.AVAILABLE,
+            claimed_by_team=None,
+        ))
+
+    assembled_items.sort(
+        key=lambda item: (
+            not (item.untagged_first_party or item.ownership == FIRST_PARTY),
+            item.component_id,
+            item.area_id,
+        )
+    )
+
+    if len(assembled_items) > max_areas:
+        omitted = len(assembled_items) - max_areas
+        assembled_items = assembled_items[:max_areas]
+        gaps.append(producer_gap(
+            GapCode.TRUNCATED,
+            f"dissection board capped at {max_areas} areas; {omitted} eligible area(s) omitted",
+            unit_id=BOARD_UNIT_ID,
+            scope_id="board_items",
+            retryable=False,
+        ))
+
+    board_items = tuple(assembled_items)
+    withheld_items = tuple(
+        sorted(withheld.values(), key=lambda item: (item.component_id, item.area_id))
+    )
+
+    missing_counts: dict[str, int] = {}
+    for src in EXPECTED_DISSECTION_SOURCES:
+        item_miss_count = sum(1 for item in board_items if src in item.missing_sources)
+        if src not in run_available_families:
+            missing_counts[src] = max(1, item_miss_count)
+        elif item_miss_count > 0:
+            missing_counts[src] = item_miss_count
+
+    behavior_cloud = MappingProxyType(dict(sorted(tag_cloud_counts.items())))
+    missing_by_kind = MappingProxyType(dict(sorted(missing_counts.items())))
+
+    leaked_sast_fields = audit_board_sast_leakage(
+        board_items,
+        index_selection=index_selection,
+        behavior_tag_cloud=behavior_cloud,
+        available_sources=available_sources,
+    )
+
+    return DissectionBoardScope(
+        run_id=run_id,
+        target_snapshot=target_snapshot,
+        manifest_path=resolved_manifest_path,
+        manifest_sha256=verified_sha,
+        index_selection=index_selection,
+        read_view_sha256=read_view_sha256,
+        board_items=board_items,
+        withheld_items=withheld_items,
+        behavior_tag_cloud=behavior_cloud,
+        available_sources=available_sources,
+        missing_sources_by_kind=missing_by_kind,
+        producer_gaps=tuple(gaps),
+        binary_evidence_present=binary_evidence_present,
+        leaked_sast_fields=leaked_sast_fields,
+    )
+
+
+def issue_area_capability(
+    scope: DissectionBoardScope,
+    area: ComponentBoardItem,
+    *,
+    role: Role,
+    round_num: int,
+    max_queries: int,
+    max_turns: int,
+    page_size: int,
+    max_depth: int,
+    max_result_bytes: int,
+    extra_entities: Sequence[str] = (),
+    extra_graph_scopes: Sequence[str] = (),
+    role_allowed_tools: Iterable[str] | None = None,
+    package_id: str | None = None,
+    package_sha256: str | None = None,
+) -> CellCapability:
+    """Issue a SAST-blind ``CellCapability`` pinned to ``scope.read_view_sha256`` for one board area."""
+    if role_allowed_tools is not None:
+        tools = tuple(sorted(
+            (set(role_allowed_tools) & set(DISSECTION_TOOLS)) - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
+        ))
+    else:
+        tools = DISSECTION_TOOLS
+
+    entities = tuple(sorted({
+        eid
+        for eid in (*area.entity_ids, *extra_entities)
+        if _safe_logical_id(eid) is not None
+    }))
+    graph_scopes = tuple(sorted({
+        gs
+        for gs in (*area.graph_scopes, *extra_graph_scopes)
+        if isinstance(gs, str) and _SCOPE_ID_RE.fullmatch(gs) and not gs.startswith(TOOL_OBSERVATION_PREFIX)
+    }))
+
+    resolved_package_id = package_id if package_id is not None else area.area_id
+    resolved_package_sha = package_sha256 if package_sha256 is not None else canonical_digest(area.to_dict())
+
+    return CellCapability.issue(
+        run_id=scope.run_id,
+        manifest_sha256=scope.manifest_sha256,
+        package_id=resolved_package_id,
+        package_sha256=resolved_package_sha,
+        role=Role(role),
+        round=round_num,
+        tools=tools,
+        indexes=DISSECTION_INDEXES,
+        entities=entities,
+        entity_prefixes=DISSECTION_ENTITY_PREFIXES,
+        graph_scopes=graph_scopes,
+        max_queries=max_queries,
+        max_turns=max_turns,
+        page_size=page_size,
+        max_depth=max_depth,
+        max_result_bytes=max_result_bytes,
+        read_view_sha256=scope.read_view_sha256,
+        scanner_blind=True,
+    )
+
+
+def resolve_followup_anchor(scope: DissectionBoardScope, subject_anchor: str) -> ComponentBoardItem | None:
+    """Deterministically resolve ``subject_anchor`` against ``scope.board_items`` for depth-1 follow-up."""
+    if not isinstance(subject_anchor, str):
+        return None
+    anchor = subject_anchor.strip()
+    if not anchor or anchor.startswith(TOOL_OBSERVATION_PREFIX):
+        return None
+    if _is_excluded_target_path(anchor):
+        return None
+
+    for item in scope.board_items:
+        if item.area_id == anchor:
+            return item
+    for item in scope.board_items:
+        if item.component_id == anchor:
+            return item
+    for item in scope.board_items:
+        if anchor in item.entity_ids:
+            return item
+    if not anchor.startswith("asr:"):
+        norm_path = _normalize_rel_path(anchor)
+        if norm_path is not None and not _is_excluded_target_path(norm_path):
+            for item in scope.board_items:
+                if norm_path in item.source_paths:
+                    return item
+    return None
+
+
+__all__ = [
+    "BOARD_UNIT_ID",
+    "DISSECTION_ENTITY_PREFIXES",
+    "DISSECTION_INDEXES",
+    "DISSECTION_TOOLS",
+    "EVALUATOR_ROOTS",
+    "EXPECTED_DISSECTION_SOURCES",
+    "SAST_PRODUCER_JOBS",
+    "TARGET_GUIDANCE_RE",
+    "DissectionBoardScope",
+    "assemble_dissection_board",
+    "audit_board_sast_leakage",
+    "issue_area_capability",
+    "resolve_followup_anchor",
+]

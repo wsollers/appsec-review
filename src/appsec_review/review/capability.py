@@ -435,8 +435,12 @@ class CellCapability:
             if (isinstance(parameters.get("indexes"), (list, tuple))
                     and set(parameters["indexes"]) & SCANNER_BLIND_FORBIDDEN_INDEXES):
                 return deny("index_not_granted", "observations index is forbidden in scanner-blind cells")
-            if TOOL_INDEXES.get(tool, frozenset()) & SCANNER_BLIND_FORBIDDEN_INDEXES:
-                return deny("index_not_granted", f"{tool} reads the observations index, which is forbidden in scanner-blind cells")
+            if tool in TOOL_INDEXES:
+                effective_tool_indexes = TOOL_INDEXES[tool] - SCANNER_BLIND_FORBIDDEN_INDEXES
+                if not effective_tool_indexes:
+                    return deny("index_not_granted", f"{tool} reads the observations index, which is forbidden in scanner-blind cells")
+                if not (effective_tool_indexes & set(self.indexes)):
+                    return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
         error = _schema_error(parameters, schema)
         if error:
             return deny("schema_violation", error)
@@ -488,13 +492,23 @@ class CellCapability:
         if tool in INDEX_PARAMETER_TOOLS:
             requested = parameters.get("indexes")
             if requested is None:
-                if not self.indexes:
+                granted_indexes = (
+                    [item for item in self.indexes if item not in SCANNER_BLIND_FORBIDDEN_INDEXES]
+                    if self.scanner_blind
+                    else list(self.indexes)
+                )
+                if not granted_indexes:
                     return deny("index_not_granted", "no index is granted to this cell")
-                normalized["indexes"] = list(self.indexes)
+                normalized["indexes"] = granted_indexes
             elif not requested or set(requested) - set(self.indexes):
                 return deny("index_not_granted", "requested index is not granted")
-        elif tool in TOOL_INDEXES and not TOOL_INDEXES[tool] <= set(self.indexes):
-            return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
+        elif tool in TOOL_INDEXES:
+            if self.scanner_blind:
+                effective_tool_indexes = TOOL_INDEXES[tool] - SCANNER_BLIND_FORBIDDEN_INDEXES
+                if not effective_tool_indexes or not (effective_tool_indexes & set(self.indexes)):
+                    return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
+            elif not TOOL_INDEXES[tool] <= set(self.indexes):
+                return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
         if tool == QUERY_DEBUG_SYMBOLS and parameters.get("mode") == "graph_links" and GRAPH_INDEX not in self.indexes:
             return deny("index_not_granted", "debug-symbol graph_links also requires the graph index")
         if "limit" in schema["properties"]:
@@ -579,4 +593,6 @@ def _value_error(value: Any, schema: Mapping[str, Any]) -> str | None:
 
 
 __all__ = ["AuthorityDenied", "Authorized", "CAPABILITY_SCHEMA", "CellCapability", "EXPAND_SCHEMA", "EXPAND_TOOL",
-           "GRAPH_ROW_KINDS", "IN_PROCESS_TOOLS", "LOCATOR_TOOLS", "TOOL_INDEXES", "TOOL_SCHEMAS"]
+           "GRAPH_ROW_KINDS", "IN_PROCESS_TOOLS", "LOCATOR_TOOLS", "SCANNER_BLIND_FORBIDDEN_INDEXES",
+           "SCANNER_BLIND_FORBIDDEN_TOOLS", "TOOL_INDEXES", "TOOL_OBSERVATION_PREFIX", "TOOL_SCHEMAS",
+           "normalize_request"]
