@@ -1330,3 +1330,139 @@ def test_compile_build_topology_indexes_nodes_by_exact_id_without_quadratic_scan
     assert graph == reverse_graph
     # validate_build_topology also reads node["build_unit_id"] linearly; quadratic scan would exceed >900 reads.
     assert reads <= 6 * len(units), f"expected linear O(U) node ID lookups, got {reads} for U={len(units)}"
+
+
+def test_disconnected_multi_root_cmake_trees_scope_targets_and_resolve_linux_conditionals(tmp_path: Path):
+    units = _units(tmp_path, {
+        "CMakeLists.txt": (
+            "cmake_minimum_required(VERSION 3.16)\n"
+            "project(studio_monorepo LANGUAGES C CXX)\n"
+            "add_library(smoke_cjson STATIC cjson.c)\n"
+            "add_library(intake STATIC intake.c)\n"
+            "target_link_libraries(intake PUBLIC smoke_cjson)\n"
+            "if(UNIX)\n"
+            "  add_library(smoke_lz4 STATIC lz4.c)\n"
+            "  add_executable(smoke_server srv.c)\n"
+            "  target_link_libraries(smoke_server PRIVATE smoke_lz4 smoke_cjson)\n"
+            "endif()\n"
+            "if(WIN32)\n"
+            "  target_link_libraries(intake PUBLIC ws2_32)\n"
+            "endif()\n"
+            "add_executable(camera-api camera.c)\n"
+            "target_link_libraries(camera-api PRIVATE intake pthread m dl)\n"
+            "add_executable(media-policy policy.c)\n"
+            "target_link_libraries(media-policy PRIVATE intake)\n"
+            "add_executable(studio-udp-server udp.c)\n"
+            "target_link_libraries(studio-udp-server PRIVATE smoke_cjson)\n"
+        ),
+        "cjson.c": "int cj(void) { return 1; }\n",
+        "intake.c": "int intake_fn(void) { return 1; }\n",
+        "lz4.c": "int lz(void) { return 1; }\n",
+        "srv.c": "int main(void) { return 0; }\n",
+        "camera.c": "int main(void) { return 0; }\n",
+        "policy.c": "int main(void) { return 0; }\n",
+        "udp.c": "int main(void) { return 0; }\n",
+        "app/CMakeLists.txt": (
+            "cmake_minimum_required(VERSION 3.22)\n"
+            "project(studio_app LANGUAGES C CXX)\n"
+            "find_package(PkgConfig REQUIRED)\n"
+            "pkg_check_modules(HTTP REQUIRED IMPORTED_TARGET libmicrohttpd)\n"
+            "pkg_check_modules(ZIP REQUIRED IMPORTED_TARGET libzip)\n"
+            "find_package(nlohmann_json REQUIRED)\n"
+            "find_package(OpenSSL REQUIRED)\n"
+            "add_library(intake intake.c)\n"
+            "target_link_libraries(intake PUBLIC PkgConfig::HTTP PkgConfig::ZIP nlohmann_json::nlohmann_json OpenSSL::SSL OpenSSL::Crypto)\n"
+            "add_executable(camera-api main.c)\n"
+            "target_link_libraries(camera-api PRIVATE intake PkgConfig::HTTP OpenSSL::SSL OpenSSL::Crypto)\n"
+            "include(CTest)\n"
+            "if(BUILD_TESTING)\n"
+            "  add_executable(media-policy test_main.c)\n"
+            "  target_link_libraries(media-policy PRIVATE intake)\n"
+            "endif()\n"
+        ),
+        "app/intake.c": "int intake_app(void) { return 2; }\n",
+        "app/main.c": "int main(void) { return 0; }\n",
+        "app/test_main.c": "int main(void) { return 0; }\n",
+        "gameserver/CMakeLists.txt": (
+            "cmake_minimum_required(VERSION 3.22)\n"
+            "project(studio_gameserver LANGUAGES C CXX)\n"
+            "find_package(nlohmann_json REQUIRED)\n"
+            "add_executable(studio-udp-server server.c)\n"
+            "target_link_libraries(studio-udp-server PRIVATE nlohmann_json::nlohmann_json)\n"
+            "include(CTest)\n"
+            "if(BUILD_TESTING)\n"
+            "  add_executable(udp-protocol proto_test.c)\n"
+            "  target_link_libraries(udp-protocol PRIVATE nlohmann_json::nlohmann_json)\n"
+            "endif()\n"
+            "if(MSVC)\n"
+            "  target_link_libraries(studio-udp-server PRIVATE ws2_32)\n"
+            "endif()\n"
+        ),
+        "gameserver/server.c": "int main(void) { return 0; }\n",
+        "gameserver/proto_test.c": "int main(void) { return 0; }\n",
+    })
+    by_root = {unit["root"]: unit for unit in units}
+    assert set(by_root) == {".", "app", "gameserver"}
+    by_root["app"]["recipe"]["system_packages"] = [
+        "pkg-config", "libmicrohttpd-dev", "libzip-dev", "nlohmann-json3-dev", "libssl-dev",
+    ]
+    by_root["gameserver"]["recipe"]["system_packages"] = ["nlohmann-json3-dev"]
+
+    graph = compile_build_topology(units, source_fingerprint="snapshot")
+    validate_build_topology(graph)
+    gap_codes = {gap["code"] for gap in graph["coverage_gaps"]}
+    assert gap_codes.isdisjoint({
+        "ambiguous_target", "ambiguous_producer", "unresolved_consumer", "unresolved_declaration",
+    })
+    assert graph["edges"] == []
+
+    refinement = _refinement(graph, units)
+    validate_refinement(graph, refinement)
+    readiness = ready_build_units(graph, {}, refinement=refinement)
+    assert set(readiness["ready"]) == {unit["build_unit_id"] for unit in units}
+    assert readiness["blocked"] == []
+    for unit in refinement["units"]:
+        assert unit["blockers"] == []
+
+    # Fail-closed check: omitting a required -dev package re-blocks the unit on external requirements.
+    missing_pkg_units = copy.deepcopy(units)
+    for unit in missing_pkg_units:
+        if unit["root"] == "app":
+            unit["recipe"]["system_packages"] = [
+                "pkg-config", "libmicrohttpd-dev", "nlohmann-json3-dev", "libssl-dev",
+            ]
+    missing_refinement = _refinement(graph, missing_pkg_units)
+    app_refined = next(
+        u for u in missing_refinement["units"] if u["build_unit_id"] == by_root["app"]["build_unit_id"]
+    )
+    assert "required_external_interface_unresolved:PkgConfig::ZIP" in app_refined["blockers"]
+    assert "active_coverage_gap:external_requirement" in app_refined["blockers"]
+
+
+def test_cmake_same_tree_ambiguity_and_unknown_conditionals_remain_fail_closed(tmp_path: Path):
+    ambiguous_units = _units(tmp_path / "same_tree", {
+        "CMakeLists.txt": (
+            "project(dup LANGUAGES C)\n"
+            "add_library(dup_target STATIC a.c)\n"
+            "add_subdirectory(sub)\n"
+        ),
+        "a.c": "int a(void) { return 1; }\n",
+        "sub/CMakeLists.txt": "add_library(dup_target STATIC b.c)\n",
+        "sub/b.c": "int b(void) { return 2; }\n",
+    })
+    ambiguous_graph = compile_build_topology(ambiguous_units, source_fingerprint="snapshot")
+    assert "ambiguous_target" in {gap["code"] for gap in ambiguous_graph["coverage_gaps"]}
+
+    unknown_if_units = _units(tmp_path / "unknown_if", {
+        "CMakeLists.txt": (
+            "project(dynamic LANGUAGES C)\n"
+            "if(ENABLE_UNBOUNDED_PLUGIN)\n"
+            "  add_executable(plugin_bin main.c)\n"
+            "endif()\n"
+        ),
+        "main.c": "int main(void) { return 0; }\n",
+    })
+    unknown_if_graph = compile_build_topology(unknown_if_units, source_fingerprint="snapshot")
+    assert "unresolved_declaration" in {gap["code"] for gap in unknown_if_graph["coverage_gaps"]}
+    unknown_refinement = _refinement(unknown_if_graph, unknown_if_units)
+    assert "active_coverage_gap:unresolved_declaration" in unknown_refinement["units"][0]["blockers"]
