@@ -79,7 +79,8 @@ DATASETS = (
             "STRIDE candidate observations for scanner correlation and lead intake; addressable control "
             "assessments and separate flow-only boundary context are routing records, not scanner observations.",
             indexes=("observations",), prefixes=("threat-model-",),
-            route="query_dfd_controls; query_observations; find/search index=observations; query_precomputed query_set=scanner_correlation",
+            route="query_dfd_controls (operator table); STRIDE candidates: query_observations, "
+                  "find/search index=observations, query_precomputed query_set=scanner_correlation",
             sensitivity="internal", authority=EvidenceAuthority.ROUTING_CONTEXT),
 )
 

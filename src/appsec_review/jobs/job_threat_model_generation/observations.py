@@ -11,7 +11,7 @@ from dataclasses import asdict
 import hashlib
 from pathlib import Path
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.provenance import common_metadata
@@ -34,6 +34,7 @@ from appsec_review.retrieval.core import (
     resolve_context_manifest,
 )
 from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.dfd_guidance import bind_guidance, guidance_available
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import file_sha256
 from appsec_review.threat_model.contract import JOB_ID, canonical
@@ -51,37 +52,34 @@ from appsec_review.threat_model.sarif import (
 SCANNER_ID = "threat-model-stride"
 SHARD_ID = dfd_controls.SHARD
 OBSERVATION_PAYLOAD_SCHEMA = "appsec-review/threat-model-observation/1"
-PARSER_IDENTITY = "threat-model-stride-parser/2"
+PARSER_IDENTITY = "threat-model-stride-parser/3"
 NORMALIZER_IDENTITY = "threat-model-stride-normalizer/1"
 MAPPING_IDENTITY = "threat-model-citation-span/1"
 
 
-def _index_controls(builder: IndexBuilder, snapshot: str, threats: Sequence[Mapping[str, Any]],
-                    flows: Sequence[Mapping[str, Any]]) -> None:
+def _control_rows(snapshot: str, threats: Sequence[Mapping[str, Any]], flows: Sequence[Mapping[str, Any]],
+                  reference_pins: Mapping[str, str]) -> Iterator[dfd_controls.ControlRow]:
     """Keep each question pageable, separate from scanner leads and from flow-only context."""
-    def add(subject: str, name: str, key: dict, payload: dict) -> None:
+    def record(subject: str, mode: str | None, key: dict, payload: dict) -> dfd_controls.ControlRow:
         row = {"schema": dfd_controls.SCHEMA, "authority": "routing_context", **payload}
-        identity = LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, snapshot, {
-            "schema": dfd_controls.SCHEMA, "subject": subject, "view": row["view"], **key,
-        })
-        # FTS narrows the SQL lookup to the exact subject's candidates (membership is rechecked).
-        text = " ".join((subject, *row.get("flow_ids", ())))
-        builder.add_entity(EntityRecord(identity, subject, name, text, row))
+        digest = hashlib.sha256(canonical({"schema": dfd_controls.SCHEMA, "snapshot": snapshot,
+                                           "subject": subject, "view": row["view"], **key})).hexdigest()
+        return dfd_controls.ControlRow(f"dfdc:{digest}", (subject, *row.get("flow_ids", ())), mode, row)
 
     for threat in threats:
         for assessment in threat.get("control_assessments", ()):
             expected = assessment["expected"]
-            # The closed failure-mode ID is the entity name: unlike free text, catalog identifiers
-            # such as FM-WEAK-PASSWORD must not be scrubbed into an unresolvable reference.
-            label = expected["failure_mode"] if expected is not None else "unmapped expectation"
-            add(threat["id"], label, {"expected": expected}, {
+            mode, guidance = bind_guidance(reference_pins, threat, assessment)
+            yield record(threat["id"], mode, {"expected": expected}, {
                 "view": "assessment", "threat_id": threat["id"], "flow_ids": threat.get("flow_ids", ()),
                 "expected": {k: expected[k] for k in ("release", "release_sha256", "requirement_id")}
                 if expected is not None else None,
                 "unmapped_reason": assessment.get("unmapped_reason"),
                 **{k: assessment[k] for k in ("state", "established", "evidence_refs", "missing_fact", "supplier_role")},
+                **guidance,
             })
     for flow in flows:
+        seen = set()
         for hint in flow.get("attributes", {}).get("boundary_controls", ()):
             evidence = hint.get("evidence") or ()
             citations = (evidence,) if isinstance(evidence, Mapping) else evidence
@@ -91,9 +89,12 @@ def _index_controls(builder: IndexBuilder, snapshot: str, threats: Sequence[Mapp
                                                  and re.fullmatch(r"ev:[0-9a-f]{16}", c["ref"])}),
                 **{k: hint[k] for k in ("control_id", "kind") if isinstance(hint.get(k), str)},
             }
-            add(flow["id"], "boundary context", context, {
+            result = record(flow["id"], None, context, {
                 "view": "boundary_context", "flow_id": flow["id"], "state": "context_only", **context,
             })
+            if result.record_id not in seen:
+                seen.add(result.record_id)
+                yield result
 
 
 def _resolve_component_id(
@@ -181,6 +182,7 @@ def publish_threat_model_observations(
         key=lambda item: str(item["id"]),
     )
     threats_digest = hashlib.sha256(canonical(threats)).hexdigest()
+    reference_pins = tm.get("origin", {}).get("reference_data", {})
     gap_messages = tuple(
         dict.fromkeys(
             str(g.get("detail") or g.get("reason") or g.get("code") or "").strip()
@@ -203,6 +205,8 @@ def publish_threat_model_observations(
             "scanner": SCANNER_ID,
             "shard": SHARD_ID,
             "schema": OBSERVATION_PAYLOAD_SCHEMA,
+            "dfd_controls_schema": dfd_controls.SCHEMA,
+            "public_guidance_available": guidance_available(reference_pins),
         },
         parser_identity=PARSER_IDENTITY,
         normalizer_identity=NORMALIZER_IDENTITY,
@@ -226,6 +230,7 @@ def publish_threat_model_observations(
         fingerprint=fingerprint,
         target_snapshot=target_snapshot,
         shard_id=SHARD_ID,
+        control_rows=_control_rows(target_snapshot, threats, dfd.get("flows", ()), reference_pins),
     )
 
     source_entities: set[str] = set()
@@ -240,8 +245,10 @@ def publish_threat_model_observations(
         priority = str(threat.get("priority") or "priority_3_standard")
         severity = PRIORITY_TO_SEVERITY.get(priority, "medium")
         cwes = extract_cwe_ids(threat.get("crosswalk"))
-        ctrl_summary = format_threat_control_summary(threat)
         mit = threat.get("mitigation")
+        # The SARIF renderer may describe individual assessments. Generic scanner rows must not.
+        ctrl_summary = format_threat_control_summary({"mitigation": mit,
+                                                     "related_controls": threat.get("related_controls", ())})
         mit_state = str(mit.get("state") if isinstance(mit, Mapping) else "unverified") or "unverified"
         component_id = _resolve_component_id(threat, dfd, tm)
 
@@ -350,7 +357,6 @@ def publish_threat_model_observations(
             ))
         indexed_count += 1
 
-    _index_controls(builder, target_snapshot, threats, dfd.get("flows", ()))
     coverage_status = "partial" if gap_messages else "complete"
     coverage_text = "; ".join(gap_messages[:10])[:16384] if gap_messages else None
     builder.add_coverage(SHARD_ID, coverage_status, coverage_text)
