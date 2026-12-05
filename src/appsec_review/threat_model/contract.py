@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 JOB_ID = "job_threat_model_generation"
 DFD_SCHEMA = "appsec-review/generated-dfd/1"
-THREAT_MODEL_SCHEMA = "appsec-review/generated-threat-model/1"
+THREAT_MODEL_SCHEMA = "appsec-review/generated-threat-model/2"
 EVIDENCE_SCHEMA = "appsec-review/generated-model-evidence/1"
 RESULT_SCHEMA = "appsec-review/threat-model-generation/1"
 INTERACTION_CATALOG_SCHEMA = "appsec-review/interaction-catalog/1"
@@ -105,6 +105,11 @@ class MitigationState(StrEnum):
     GAP_IDENTIFIED = "gap_identified"
     NOT_FOUND_IN_EVIDENCE = "not_found_in_evidence"
     NOT_EXAMINED = "not_examined"
+
+
+class ControlAssessmentState(StrEnum):
+    CANNOT_VERIFY = "cannot_verify"
+    PARTIALLY_SUPPORTED = "partially_supported"
 
 
 class ThreatPriority(StrEnum):
@@ -671,6 +676,43 @@ class Mitigation:
 
 
 @dataclass(frozen=True, slots=True)
+class ExpectedControl:
+    release: str
+    release_sha256: str
+    requirement_id: str
+    failure_mode: str
+
+    def __post_init__(self) -> None:
+        _text(self.release, "crosswalk release")
+        _require(bool(_SHA256.fullmatch(self.release_sha256)), "invalid control crosswalk release pin")
+        _require(bool(re.fullmatch(r"V[1-9]\d*\.[1-9]\d*\.[1-9]\d*", self.requirement_id)),
+                 "expected an exact ASVS requirement")
+        _require(bool(re.fullmatch(r"FM-[A-Z0-9]+(?:-[A-Z0-9]+)*", self.failure_mode)), "invalid failure mode")
+
+
+@dataclass(frozen=True, slots=True)
+class ControlAssessment:
+    expected: ExpectedControl
+    state: ControlAssessmentState
+    established: str | None
+    evidence_refs: tuple[str, ...]
+    missing_fact: str
+    supplier_role: str
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.expected, ExpectedControl) and isinstance(self.state, ControlAssessmentState),
+                 "invalid control assessment")
+        _ids(self.evidence_refs, "control assessment evidence")
+        supported = self.state is ControlAssessmentState.PARTIALLY_SUPPORTED
+        _require(supported == bool(self.evidence_refs) and supported == (self.established is not None),
+                 "partial support requires an established fact and its citations")
+        if supported:
+            _text(self.established, "established control fact")
+        _text(self.missing_fact, "missing control fact")
+        _text(self.supplier_role, "control evidence supplier")
+
+
+@dataclass(frozen=True, slots=True)
 class Threat:
     id: str
     state: ThreatState
@@ -693,6 +735,7 @@ class Threat:
     priority: ThreatPriority = ThreatPriority.PRIORITY_3_STANDARD
     precondition: str | None = None
     impact_summary: str | None = None
+    control_assessments: tuple[ControlAssessment, ...] = ()
 
     def __post_init__(self) -> None:
         _require(isinstance(self.state, ThreatState) and isinstance(self.stride, Stride)
