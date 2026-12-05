@@ -1,4 +1,4 @@
-"""Pure helpers of a cell's retrieval turns (review-protocol-v2.md section 5).
+"""Pure helpers and scanner-blind enforcement for a cell's retrieval turns (review-protocol-v2.md section 5).
 
 * :func:`adapt_graph_request` makes ``query_code_graph`` forgiving only where the application can decide
   deterministically: a ``depth`` or class filter that the mode ignores is dropped, and a subject of a kind the
@@ -8,6 +8,9 @@
 * :func:`corrected_shape` is the one-line answer to a denied request: a well-formed request for the same intent.
 * :func:`expand_plan` lists the typed requests ``expand`` runs for one identity. ``expand`` has no query logic of
   its own: every request goes through ``CellCapability.authorize`` and ``RetrievalCore`` like a model request.
+* :func:`filter_retrieval_rows`, :func:`sanitize_retrieval_response`, and :class:`ScannerBlindRetrievalCore`
+  guarantee fail-closed stripping of ``tool_observation`` rows, ``asr:tool_observation:`` identities, and
+  ``observations`` index rows across every retrieval result path when ``scanner_blind=True``.
 """
 from __future__ import annotations
 
@@ -20,20 +23,41 @@ from appsec_review.graph.contract import (
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.capability import (
     EXPAND_TOOL,
+    INDEX_PARAMETER_TOOLS,
     LOCATOR_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
     SCANNER_BLIND_FORBIDDEN_TOOLS,
+    TOOL_INDEXES,
     TOOL_OBSERVATION_PREFIX,
     TOOL_SCHEMAS,
+    AuthorityDenied,
     CellCapability,
     normalize_request,
 )
 
 EXPAND_DEPTH = 3
 
+_IDENTITY_ROW_KEYS = (
+    "id",
+    "entity_id",
+    "identity",
+    "logical_id",
+    "source_identity",
+    "ast_identity",
+    "source_id",
+    "target_id",
+    "subject",
+    "artifact_identity",
+    "observation",
+)
 
-def _is_blind(scanner_blind: bool, capability: CellCapability | None) -> bool:
-    return bool(scanner_blind or (capability is not None and capability.scanner_blind))
+
+def _is_blind(scanner_blind: bool, capability: CellCapability | None, core: Any = None) -> bool:
+    return bool(
+        scanner_blind
+        or (capability is not None and capability.scanner_blind)
+        or getattr(core, "scanner_blind", False)
+    )
 
 
 def is_scanner_observation_row(row: Mapping[str, Any]) -> bool:
@@ -42,10 +66,41 @@ def is_scanner_observation_row(row: Mapping[str, Any]) -> bool:
         return False
     if row.get("kind") == "tool_observation" or row.get("index") in SCANNER_BLIND_FORBIDDEN_INDEXES:
         return True
-    return any(
-        str(row.get(key) or "").startswith(TOOL_OBSERVATION_PREFIX)
-        for key in ("id", "entity_id", "identity", "source_id", "target_id")
-    )
+    index_identity = row.get("index_identity")
+    if isinstance(index_identity, Mapping) and index_identity.get("name") in SCANNER_BLIND_FORBIDDEN_INDEXES:
+        return True
+    artifact_ref = row.get("artifact_reference")
+    if isinstance(artifact_ref, Mapping) and artifact_ref.get("index") in SCANNER_BLIND_FORBIDDEN_INDEXES:
+        return True
+    if str(row.get("identity") or "").startswith("coverage:observations:"):
+        return True
+    if any(str(row.get(key) or "").startswith(TOOL_OBSERVATION_PREFIX) for key in _IDENTITY_ROW_KEYS):
+        return True
+    entity = row.get("entity")
+    if isinstance(entity, Mapping) and is_scanner_observation_row(entity):
+        return True
+    return False
+
+
+def _sanitize_blind_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    if is_scanner_observation_row(row):
+        return None
+    cleaned = dict(row)
+    if isinstance(cleaned.get("entity"), Mapping):
+        cleaned["entity"] = dict(cleaned["entity"])
+    if isinstance(cleaned.get("relationships"), (list, tuple)):
+        original_rels = cleaned["relationships"]
+        kept_rels = [
+            dict(rel) for rel in original_rels
+            if isinstance(rel, Mapping) and not is_scanner_observation_row(rel)
+        ]
+        if cleaned.get("entity") is None and original_rels and not kept_rels:
+            return None
+        cleaned["relationships"] = kept_rels
+    if isinstance(cleaned.get("hops"), (list, tuple)):
+        if any(isinstance(hop, Mapping) and is_scanner_observation_row(hop) for hop in cleaned["hops"]):
+            return None
+    return cleaned
 
 
 def filter_graph_rows(
@@ -60,12 +115,89 @@ def filter_graph_rows(
     for row in rows:
         if not isinstance(row, Mapping):
             continue
-        if blind and is_scanner_observation_row(row):
+        item = _sanitize_blind_row(row) if blind else dict(row)
+        if item is None:
             continue
-        if capability is not None and row.get("index") == GRAPH_INDEX and not capability.graph_row_in_scope(row):
+        if capability is not None and item.get("index") == GRAPH_INDEX and not capability.graph_row_in_scope(item):
             continue
-        kept.append(dict(row))
+        kept.append(item)
     return kept
+
+
+def filter_retrieval_rows(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    tool: str | None = None,
+    capability: CellCapability | None = None,
+    scanner_blind: bool = False,
+) -> list[dict[str, Any]]:
+    """Filter rows from any retrieval tool (``query_artifacts``, ``query_ci_configuration``, ``search``,
+    ``find``, ``trace``, ``expand``, ``resolve_evidence``, etc.) fail-closed when ``scanner_blind=True``."""
+    blind = _is_blind(scanner_blind, capability)
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        item = _sanitize_blind_row(row) if blind else dict(row)
+        if item is None:
+            continue
+        if capability is not None:
+            row_index = item.get("index")
+            if row_index is not None and row_index not in capability.indexes:
+                continue
+            if row_index == GRAPH_INDEX and (capability.graph_scopes or capability.read_view_sha256 is None):
+                if not capability.graph_row_in_scope(item):
+                    continue
+            if (tool == "resolve_evidence" or "relationships" in item) and isinstance(item.get("relationships"), list):
+                item["relationships"] = [
+                    rel for rel in item["relationships"]
+                    if rel.get("index") is None or rel.get("index") in capability.indexes
+                ]
+        kept.append(item)
+    return kept
+
+
+def _is_observation_gap(gap_text: str) -> bool:
+    return (
+        gap_text.startswith("observations/")
+        or gap_text == "observations index is unavailable"
+        or gap_text == "artifact scanner observation indexes are unavailable"
+        or TOOL_OBSERVATION_PREFIX in gap_text
+    )
+
+
+def sanitize_retrieval_response(
+    tool: str,
+    response: Mapping[str, Any],
+    *,
+    capability: CellCapability | None = None,
+    scanner_blind: bool = False,
+) -> dict[str, Any]:
+    """Sanitize a ``RetrievalCore`` tool response fail-closed under ``scanner_blind=True``."""
+    blind = _is_blind(scanner_blind, capability)
+    if not blind:
+        return dict(response)
+    cleaned = dict(response)
+    raw_results = response.get("results")
+    if isinstance(raw_results, (list, tuple)):
+        filtered = filter_retrieval_rows(
+            (row for row in raw_results if isinstance(row, Mapping)),
+            tool=tool,
+            capability=capability,
+            scanner_blind=True,
+        )
+        cleaned["results"] = filtered
+        if len(filtered) != len(raw_results):
+            if isinstance(cleaned.get("pagination"), Mapping):
+                cleaned["pagination"] = {**cleaned["pagination"], "next_cursor": None}
+            if "next_cursor" in cleaned:
+                cleaned["next_cursor"] = None
+    raw_gaps = response.get("coverage_gaps")
+    if isinstance(raw_gaps, (list, tuple)):
+        cleaned["coverage_gaps"] = [
+            str(gap) for gap in raw_gaps if not _is_observation_gap(str(gap))
+        ]
+    return cleaned
 
 
 def _result(entity: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -137,6 +269,190 @@ def expand_plan(
     return plan
 
 
+def execute_expand(
+    core: Any,
+    ref: str,
+    *,
+    max_depth: int,
+    capability: CellCapability | None = None,
+    scanner_blind: bool = False,
+    seen: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Execute ``expand`` for ``ref`` and sanitize all returned rows when ``scanner_blind=True``."""
+    blind = _is_blind(scanner_blind, capability, core)
+    queue = expand_plan(ref, max_depth=max_depth, scanner_blind=blind, capability=capability)
+    if not queue:
+        return {"results": [], "coverage_gaps": [], "truncated": False, "pagination": {}}
+    planned = {params["identity"] for tool, params in queue if tool == "find"}
+    done: set[str] = set()
+    results: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    truncated = False
+    manifest: Mapping[str, Any] = {}
+    while queue:
+        tool, params = queue.pop(0)
+        if capability is not None:
+            decision = capability.authorize({"tool": tool, "parameters": params}, queries_used=0, granted=seen)
+            if isinstance(decision, AuthorityDenied):
+                continue
+            if decision.filter_sha256 in done:
+                continue
+            done.add(decision.filter_sha256)
+            call_tool, call_params = decision.tool, dict(decision.parameters)
+        else:
+            key = f"{tool}:{sorted(params.items())!r}"
+            if key in done:
+                continue
+            done.add(key)
+            call_tool, call_params = tool, dict(params)
+        raw_resp = getattr(core, call_tool)(**call_params)
+        resp = sanitize_retrieval_response(call_tool, raw_resp, capability=capability, scanner_blind=blind)
+        manifest = resp.get("index_manifest") or manifest
+        gaps.extend(str(item) for item in resp.get("coverage_gaps", ()) or ())
+        truncated = truncated or bool(resp.get("truncated"))
+        rows = [dict(row) for row in resp.get("results", ()) or () if isinstance(row, Mapping)]
+        results.extend(rows)
+        if call_tool == "find" and call_params.get("identity") == ref:
+            for row in rows[:1]:
+                for item in related_identities(row, scanner_blind=blind, capability=capability):
+                    if item not in planned:
+                        planned.add(item)
+                        queue.append(("find", {"identity": item}))
+    unique: dict[str, dict[str, Any]] = {}
+    for row in results:
+        unique.setdefault(str(row.get("identity", id(row))), row)
+    combined = {
+        "results": list(unique.values()),
+        "coverage_gaps": list(dict.fromkeys(gaps))[:20],
+        "truncated": truncated,
+        "index_manifest": manifest,
+        "pagination": {},
+    }
+    return sanitize_retrieval_response(EXPAND_TOOL, combined, capability=capability, scanner_blind=blind)
+
+
+class ScannerBlindRetrievalCore:
+    """Fail-closed ``RetrievalCore`` wrapper that strips ``observations`` and ``tool_observation`` rows
+    from every retrieval method (``query_artifacts``, ``query_ci_configuration``, ``search``, ``find``,
+    ``trace``, ``expand``, ``resolve_evidence``, etc.)."""
+
+    scanner_blind: bool = True
+
+    def __init__(self, core: Any, *, capability: CellCapability | None = None) -> None:
+        self._core = core
+        self._capability = capability
+
+    @property
+    def indexes(self) -> Any:
+        raw = getattr(self._core, "indexes", None)
+        if isinstance(raw, Mapping):
+            return {k: v for k, v in raw.items() if k not in SCANNER_BLIND_FORBIDDEN_INDEXES}
+        return raw
+
+    def _default_indexes(self) -> list[str]:
+        if self._capability is not None:
+            return [idx for idx in self._capability.indexes if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES]
+        raw = getattr(self._core, "indexes", None)
+        if isinstance(raw, Mapping):
+            return sorted(k for k in raw if k not in SCANNER_BLIND_FORBIDDEN_INDEXES)
+        return []
+
+    def expand(self, *, ref: str, max_depth: int | None = None, seen: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
+        depth = max_depth if max_depth is not None else (
+            self._capability.max_depth if self._capability is not None else EXPAND_DEPTH
+        )
+        return execute_expand(
+            self._core,
+            ref,
+            max_depth=depth,
+            capability=self._capability,
+            scanner_blind=True,
+            seen=seen,
+        )
+
+    def dataset_inventory(self, indexes: Iterable[str] | None = None) -> dict[str, Any]:
+        allowed = [
+            idx for idx in (self._default_indexes() if indexes is None else indexes)
+            if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+        ]
+        raw = self._core.dataset_inventory(allowed)
+        if isinstance(raw, Mapping):
+            return {k: v for k, v in raw.items() if k not in SCANNER_BLIND_FORBIDDEN_INDEXES}
+        return raw
+
+    def resolve_identities(self, identities: Iterable[str], *, indexes: Iterable[str] | None = None) -> dict[str, Any]:
+        clean_ids = [eid for eid in identities if not str(eid).startswith(TOOL_OBSERVATION_PREFIX)]
+        allowed = [
+            idx for idx in (self._default_indexes() if indexes is None else indexes)
+            if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+        ]
+        resolved = self._core.resolve_identities(clean_ids, indexes=allowed) if clean_ids else {}
+        out: dict[str, Any] = {}
+        for eid in identities:
+            if str(eid).startswith(TOOL_OBSERVATION_PREFIX) or eid not in resolved:
+                out[eid] = {"results": [], "indexes": []}
+            else:
+                entry = sanitize_retrieval_response("find", resolved[eid], capability=self._capability, scanner_blind=True)
+                if isinstance(entry.get("indexes"), list):
+                    entry["indexes"] = [
+                        shard for shard in entry["indexes"]
+                        if isinstance(shard, Mapping) and shard.get("name") not in SCANNER_BLIND_FORBIDDEN_INDEXES
+                    ]
+                out[eid] = entry
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        if name in SCANNER_BLIND_FORBIDDEN_TOOLS:
+            def _forbidden(*_args: Any, **_kwargs: Any) -> Any:
+                raise PermissionError(f"{name} is forbidden in scanner-blind cells")
+            return _forbidden
+        if name in TOOL_INDEXES and not (TOOL_INDEXES[name] - SCANNER_BLIND_FORBIDDEN_INDEXES):
+            def _forbidden_idx(*_args: Any, **_kwargs: Any) -> Any:
+                raise PermissionError(f"{name} reads only forbidden scanner indexes")
+            return _forbidden_idx
+        target = getattr(self._core, name)
+        if name not in TOOL_SCHEMAS or not callable(target):
+            return target
+
+        def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            call_kwargs = dict(kwargs)
+            if any(
+                isinstance(val, str) and val.startswith(TOOL_OBSERVATION_PREFIX)
+                for val in call_kwargs.values()
+            ):
+                raise PermissionError("tool_observation identities are forbidden in scanner-blind cells")
+            if call_kwargs.get("kind") == "tool_observation" or (
+                isinstance(call_kwargs.get("kinds"), (list, tuple)) and "tool_observation" in call_kwargs["kinds"]
+            ):
+                raise PermissionError("tool_observation kind is forbidden in scanner-blind cells")
+            if name in INDEX_PARAMETER_TOOLS:
+                req_indexes = call_kwargs.get("indexes")
+                if req_indexes is None:
+                    call_kwargs["indexes"] = self._default_indexes()
+                elif set(req_indexes) & SCANNER_BLIND_FORBIDDEN_INDEXES:
+                    raise PermissionError("observations index is forbidden in scanner-blind cells")
+            response = target(*args, **call_kwargs)
+            if isinstance(response, Mapping):
+                return sanitize_retrieval_response(name, response, capability=self._capability, scanner_blind=True)
+            return response
+
+        return _wrapped
+
+
+def bind_cell_core(
+    core: Any,
+    *,
+    capability: CellCapability | None = None,
+    scanner_blind: bool = False,
+) -> Any:
+    """Return a fail-closed :class:`ScannerBlindRetrievalCore` when ``scanner_blind=True``, else ``core``."""
+    if not _is_blind(scanner_blind, capability, core):
+        return core
+    if isinstance(core, ScannerBlindRetrievalCore):
+        return ScannerBlindRetrievalCore(core._core, capability=capability or core._capability)
+    return ScannerBlindRetrievalCore(core, capability=capability)
+
+
 def corrected_shape(
     request: Any,
     code: str,
@@ -153,7 +469,11 @@ def corrected_shape(
         blind = _is_blind(scanner_blind, capability)
         granted_tools = granted
     if blind:
-        granted_tools = [item for item in granted_tools if item not in SCANNER_BLIND_FORBIDDEN_TOOLS]
+        granted_tools = [
+            item for item in granted_tools
+            if item not in SCANNER_BLIND_FORBIDDEN_TOOLS
+            and not (item in TOOL_INDEXES and not (TOOL_INDEXES[item] - SCANNER_BLIND_FORBIDDEN_INDEXES))
+        ]
     normalized = normalize_request(request)
     tool = normalized.get("tool") if isinstance(normalized, Mapping) else None
     parameters = normalized.get("parameters") if isinstance(normalized, Mapping) else None
@@ -206,7 +526,7 @@ def adapt_graph_request(
     capability: CellCapability | None = None,
 ) -> tuple[Any, list[str]]:
     """``(request, notes)``: the request with deterministic mode/subject repairs applied, and what changed."""
-    blind = _is_blind(scanner_blind, capability)
+    blind = _is_blind(scanner_blind, capability, core)
     normalized = normalize_request(request)
     if not isinstance(normalized, Mapping) or normalized.get("tool") != QUERY_CODE_GRAPH:
         return request, []
@@ -250,7 +570,7 @@ def _map_subject(
         return None
     try:
         found = core.find(identity=subject, limit=1)["results"]
-    except (ValueError, LookupError):
+    except (ValueError, LookupError, PermissionError):
         return None
     if not found:
         return None
@@ -272,7 +592,7 @@ def _map_subject(
         if location.get("path") and location.get("start_line"):
             try:
                 sinks = core.find(kind="sink_site", path=location["path"], limit=100)["results"]
-            except (ValueError, LookupError):
+            except (ValueError, LookupError, PermissionError):
                 sinks = []
             same = sorted({item["identity"] for item in sinks
                            if (item.get("location") or {}).get("start_line") == location["start_line"]})
@@ -289,10 +609,15 @@ def _map_subject(
 
 __all__ = [
     "EXPAND_DEPTH",
+    "ScannerBlindRetrievalCore",
     "adapt_graph_request",
+    "bind_cell_core",
     "corrected_shape",
+    "execute_expand",
     "expand_plan",
     "filter_graph_rows",
+    "filter_retrieval_rows",
     "is_scanner_observation_row",
     "related_identities",
+    "sanitize_retrieval_response",
 ]
