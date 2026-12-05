@@ -26,7 +26,7 @@ PANELS = (
         "Lane origin survives deduplication. A proposed claim is not a published finding.",
         (
             ("leads", "external_entity", "Scanner leads", "Eligible vs admitted"),
-            ("scope", "external_entity", "Scoped review", "Owner-approved units"),
+            ("scope", "external_entity", "Scoped review", "Assigned units"),
             ("cells", "process", "Review packages", "Granted evidence only"),
             ("policy", "process", "Verify and decide", "Blue, verifier, policy"),
             ("ledger", "data_store", "Claim ledger", "Origins and outcomes"),
