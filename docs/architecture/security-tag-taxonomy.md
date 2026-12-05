@@ -683,16 +683,34 @@ These are potentially identifying **classes**, not a determination of an individ
 For example, add `"contactEmail"` to the existing email category's `selectors.field`. To
 create a category without changing Python, append a record such as
 `{"id":"loyalty-account","kind":"personal_field","selectors":{"field":["customerLoyaltyId"]}}`.
-Selectors are case-sensitive: `field`, `format`, `environment_key` select personal fields;
+Selectors are case-sensitive: `field`, `object_field`, `format`, `environment_key` select personal fields;
 `upload_field` and `media_type` select potential content. Pin the resulting bytes (`sha256sum
 data/reference/taxonomy/capability-rules.json`) before using the changed configuration.
 Never enter an actual email, coordinate, account number, payload or fingerprint as a selector.
 
+**Working sources.** The declaration reader binds an accepted OpenAPI 3.0/3.1 JSON or YAML
+operation to exact tokens under `requestBody.content`. It supports inline `properties` and
+array `items`; an upload selector requires `type: string, format: binary`. `object_field`
+matches a named object such as `billingAddress`. Boolean preferences, read-only fields,
+responses, examples and defaults do not establish categories. Swagger 2, `$ref` resolution,
+schema composition and unsupported or conflicting selectors cannot supply a positive row.
+Graph reads support literal C/C++ environment selectors and Java `javax`/`jakarta` servlet
+`getParameter` (personal fields) and `getPart` (potential uploads). A unique, externally
+resolved declaration is required; a same-named application method or a dynamic key is not a
+match. A call-only match can support a read but needs its own modeled return at the exact
+site in the same graph scope before it can support a path.
+
 Category transit is deliberately narrower than taint reachability. Both endpoints must resolve;
 a recorded sanitizer, truncated steps, unavailable sanitizer evidence, a changed scope or wrong
-operand does not qualify. The supported value bindings are the identical expression and a plain
-local copy passed straight to the next output call. Transformations and other bindings remain
-unknown. The cloud counts distinct sites/paths by `privacy_state_counts` (`potential_content`,
+operand does not qualify. For personal fields the supported value bindings are the identical
+expression and a plain local C/C++ `char *` or Java `String` copy passed straight to the next
+output call. An upload requires the exact classified servlet `Part`'s
+`.getInputStream().readAllBytes()` as a modeled file or network output operand; the handle,
+filename, size or a log call does not qualify. The shipped Java graph catalog currently models
+log output, not those file/network output classes: expect a servlet upload read, **not** proof
+of byte transit, without eligible output evidence. The classifier does not extract EXIF or
+open archives. Transformations and other bindings remain unknown.
+The cloud counts distinct sites/paths by `privacy_state_counts` (`potential_content`,
 `declared_category`, `observed_read`, `category_transit`); don't add broad and category leaves as
 independent observations. Neither values, example text, uploaded bytes nor hashes of values are
 published by the classifier. File, rule, shard and snapshot digests identify evidence, not people.

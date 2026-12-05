@@ -62,6 +62,7 @@ class PrivacyCatalog:
 
 _SELECTORS = {
     "field": r"[A-Za-z][A-Za-z_0-9]{0,63}",
+    "object_field": r"[A-Za-z][A-Za-z_0-9]{0,63}",
     "format": r"[a-z][a-z0-9-]{0,63}",
     "upload_field": r"[A-Za-z][A-Za-z_0-9]{0,63}",
     "media_type": r"[a-z]+/[a-z0-9.+-]{1,72}",
@@ -91,7 +92,8 @@ def parse_privacy_catalog(value: object) -> PrivacyCatalog:
         seen.add(cat.id)
         for selector, entries in row["selectors"].items():
             if (selector not in _SELECTORS or not isinstance(entries, list) or not entries
-                    or (selector in {"field", "format", "environment_key"}) != (cat.kind == "personal_field")):
+                    or (selector in {"field", "object_field", "format", "environment_key"}) != (
+                        cat.kind == "personal_field")):
                 raise ValueError("unsupported identifiable-data selector or category kind")
             for entry in entries:
                 if (not isinstance(entry, str) or not re.fullmatch(_SELECTORS[selector], entry)

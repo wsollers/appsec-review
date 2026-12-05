@@ -10,17 +10,16 @@ from itertools import accumulate, groupby
 import json
 from pathlib import Path, PurePosixPath
 import re
-import sqlite3
 from typing import Any
 
 from yaml.nodes import MappingNode, Node, ScalarNode
 
 from appsec_review.indexing import document_interfaces as spec
+from appsec_review.identifiable_data import Category, PrivacyCatalog
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.retrieval.source_resolution import MAX_SOURCE_BYTES, read_source_bytes
 
 from .behavior import behavior_evidence
-from .privacy_catalog import Category, PrivacyCatalog
 from .producers import AcceptedIndexes, Row, Scope
 from .taxonomy import CapabilityRules, Vocabulary, assignment, merge_assignments
 
@@ -146,6 +145,9 @@ def _matches(schema: Node | None, catalog: PrivacyCatalog, gaps: set[str], *,
                 return
         kind, fmt = _text(_value(members, "type")), _value(members, "format")
         if kind == "object":
+            object_category = catalog.match("object_field", _text(field))
+            if field is not None and object_category is not None:
+                yield object_category, field
             if ("patternProperties" in members or "unevaluatedProperties" in members
                     or isinstance(_value(members, "additionalProperties"), MappingNode)):
                 gaps.add("unsupported_schema")
@@ -157,16 +159,20 @@ def _matches(schema: Node | None, catalog: PrivacyCatalog, gaps: set[str], *,
             if "prefixItems" in members or "contains" in members:
                 raise _Gap("unsupported_schema")
             yield from _matches(_value(members, "items"), catalog, gaps, field=field)
-        elif kind in {"string", "number", "integer", "boolean"}:
+        elif kind == "boolean":
+            return  # A notification preference is not an email address or phone number.
+        elif kind in {"string", "number", "integer"}:
             binary = kind == "string" and _text(fmt) == "binary"
             candidates = (("upload_field", field), ("media_type", media)) if binary else (
                 ("field", field), ("format", fmt if kind == "string" else None))
-            seen = set()
+            matches = {}
             for selector, token in candidates:
                 category = catalog.match(selector, _text(token))
-                if category is not None and category not in seen:
-                    seen.add(category)
-                    yield category, token
+                if category is not None:
+                    matches.setdefault(category, token)
+            if len(matches) > 1:
+                raise _Gap("conflicting_selectors")
+            yield from matches.items()
         else:
             raise _Gap("unsupported_schema")
     except _Gap as exc:
@@ -245,11 +251,8 @@ def collect_privacy_declarations(indexes: AcceptedIndexes, scope: Scope, vocabul
         producer = shard.get("producer", {})
         if producer.get("job") != "job_target_catalog" or producer.get("unit") != _UNIT:
             continue
-        try:
-            rows, truncated = indexes._rows(shard, _OPERATIONS, (), limit)
-        except (ValueError, OSError, sqlite3.Error):
-            gaps.add("documents_unavailable")
-            continue
+        # Permission, custody and digest failures must propagate, not become an accepted coverage gap.
+        rows, truncated = indexes._rows(shard, _OPERATIONS, (), limit)
         found |= bool(rows)
         if shard.get("gaps"):
             gaps.add("catalog_reports_gaps")

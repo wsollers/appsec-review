@@ -918,7 +918,11 @@ For an upload/PII review, start with the catalog under `identifiable_data` in
 cover photo, document and archive/member content, identifying EXIF/GPS, account/contact and
 financial categories. Preserve the Git email `environment_key` rules when adding selectors.
 An accepted schema may yield `data:potential-upload:photo` or a declared
-`data:personal-field:email` without compilation. Only a bound accessor is an observed read;
+`data:personal-field:email` without compilation. Declarations come from inline OpenAPI 3.0/3.1
+JSON/YAML request schemas, not responses or examples. For example, a resolved
+`request.getParameter("customerId")` can yield `data:personal-field:account-id`;
+`getPart("profilePhoto")` can yield `data:potential-upload:photo`, not a face/GPS claim.
+Only a bound accessor is an observed read;
 only a complete value-preserving output path yields `data:personal-flow:email`. Missing
 inputs, unsupported bindings and caps limit coverage. No upload, field sample or value hash
 is an input to a search term or an output of the classifier.

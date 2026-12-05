@@ -1269,9 +1269,10 @@ returns separate declared/read counts. Resolve the **bare** `data:personal-flow:
 and page `query_precomputed(query_set="threat_boundaries", subject=<observation identity>)`
 for the source and output citations. Only a shared pinned path/output citation links category
 transit to a DFD flow. A declaration or read is not transit, and archive/photo labels do not
-assert their contents. This job consumes the tagging job's
-[pinned catalog](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields);
-it does not reclassify values. Its privacy projections contain metadata and locations, not
+assert their contents. Category IDs and their allowed selectors come from `identifiable_data`
+in `data/reference/taxonomy/capability-rules.json`, pinned by `capability_rules_sha256`. Change
+the [catalog once in tagging](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields);
+this job does not reclassify values. Its privacy projections contain metadata and locations, not
 samples, uploaded bytes or value hashes. Missing DFD, graph, selector or input coverage
 remains a gap; operator and cell grants are unchanged.
 

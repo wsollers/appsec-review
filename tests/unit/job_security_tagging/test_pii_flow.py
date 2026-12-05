@@ -15,21 +15,21 @@ from .helpers import CannedIndexes, SNAPSHOT, fact, payload_change, scope, shard
 
 def graph(read=b'getenv("GIT_AUTHOR_EMAIL")'):
     src, dst = "a.c", "b.c"
-    sink_code = b"fputs(value, out)"
+    sink_code = b"fwrite(value, 1, n, out)"
     entry = fact("environment", family="entry_point", language="cpp", path=src, data=read)
     entry = payload_change(entry, result={
         **entry.payload["result"], "catalog_rule": "cpp.source.api.getenv",
         "api_or_parameter": {"api": "getenv", "node_kind": "return_value", "index": -1},
     })
     sink = fact("file_write", language="cpp", path=dst, data=sink_code)
-    operand = {**sink.location, "start_byte": 6, "end_byte": 11, "start_column": 7, "end_column": 12}
+    operand = {**sink.location, "start_byte": 7, "end_byte": 12, "start_column": 8, "end_column": 13}
     sink = payload_change(sink, result={**sink.payload["result"], "operand": {"exact": True, "location": operand}})
     steps = [{"n": 0, "role": "source", "location": entry.location, "display": "must-not-be-indexed"},
              {"n": 1, "role": "sink", "location": operand, "display": "must-not-be-indexed"}]
     identity = fact_identity("dataflow_path", SNAPSHOT, {
         "scope_id": "scope", "source_identity": entry.identity, "sink_identity": sink.identity,
         "step_locations_sha256": hashlib.sha256(canonical_json(
-            [[src, 1, 1, 1, len(read)], [dst, 1, 7, 1, 11]])).hexdigest(),
+            [[src, 1, 1, 1, len(read)], [dst, 1, 8, 1, 12]])).hexdigest(),
     }).value
     flow = replace(sink, kind="dataflow_path", identity=identity, native_id=identity)
     flow = payload_change(flow, family=flow.kind, result={
@@ -68,7 +68,7 @@ def local_copy(middle=b"; ", declaration=b"const char *"):
     entry, sink, flow, _ = graph()
     read = b'getenv("GIT_AUTHOR_EMAIL")'
     prefix = b"{ " + declaration + b"value = "
-    output = b"fputs(value, out)"
+    output = b"fwrite(value, 1, n, out)"
     data = prefix + read + middle + output
     path = "src/local.c"
     source = fact("environment", family="entry_point", language="cpp", path=path, data=data,
@@ -76,8 +76,8 @@ def local_copy(middle=b"; ", declaration=b"const char *"):
     source = payload_change(source, result=entry.payload["result"])
     offset = data.index(output)
     site = fact("file_write", language="cpp", path=path, data=data, start=offset, end=len(data))
-    operand = {**site.location, "start_byte": offset + 6, "end_byte": offset + 11,
-               "start_column": offset + 7, "end_column": offset + 12}
+    operand = {**site.location, "start_byte": offset + 7, "end_byte": offset + 12,
+               "start_column": offset + 8, "end_column": offset + 13}
     site = payload_change(site, result={**sink.payload["result"], "operand": {"exact": True, "location": operand}})
     result = deepcopy(flow.payload["result"])
     result["source"]["entry_point"], result["sink"]["sink_site"] = source.identity, site.identity
@@ -85,7 +85,7 @@ def local_copy(middle=b"; ", declaration=b"const char *"):
     path_id = fact_identity("dataflow_path", SNAPSHOT, {
         "scope_id": "scope", "source_identity": source.identity, "sink_identity": site.identity,
         "step_locations_sha256": hashlib.sha256(canonical_json([
-            [path, 1, len(prefix) + 1, 1, len(prefix) + len(read)], [path, 1, offset + 7, 1, offset + 11]
+            [path, 1, len(prefix) + 1, 1, len(prefix) + len(read)], [path, 1, offset + 8, 1, offset + 12]
         ])).hexdigest()}).value
     flow = payload_change(replace(flow, location=site.location, identity=path_id, native_id=path_id), result=result)
     return source, site, flow, {path: data}

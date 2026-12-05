@@ -130,6 +130,7 @@ def test_request_schema_is_not_a_route_response_example_reference_or_filename(tm
             "productPrice": {"type": "number", "examples": [sample]},
             "jobId": {"type": "integer", "default": sample},
             "profilePhoto": {"type": "string"},
+            "phoneNumber": {"type": "string", "format": "email"},
         }}},
         "example": {"schema": sample},
     }
@@ -140,7 +141,7 @@ def test_request_schema_is_not_a_route_response_example_reference_or_filename(tm
     records, gaps = collect(indexed(tmp_path, json.dumps(doc).encode(), filename="profilePhoto-openapi.json"))
     assert records == []
     assert {"privacy-declaration:unsupported_schema", "privacy-declaration:unsupported_reference",
-            "privacy-declaration:unsupported_media"} <= set(gaps)
+            "privacy-declaration:unsupported_media", "privacy-declaration:conflicting_selectors"} <= set(gaps)
     assert not any("fixture.invalid" in gap or "profilePhoto" in gap for gap in gaps)
 
 
@@ -151,6 +152,23 @@ def test_only_an_admitted_operation_even_on_shared_source_line(tmp_path):
     }}
     indexes = indexed(tmp_path, json.dumps(doc).encode(), max_records=1)
     assert collect(indexes) == ([], ["privacy-declaration:catalog_reports_gaps"])
+
+
+def test_object_fields_and_archive_members_are_distinct_from_their_contents(tmp_path):
+    properties = {
+        "billingAddress": {"type": "object", "properties": {"jobId": {"type": "integer"}}},
+        "customerTransactions": {"type": "array", "items": {"type": "object", "properties": {}}},
+        "archiveMembers": {"type": "array", "items": {"type": "string", "format": "binary"}},
+        "email": {"type": "boolean"}, "exif": {"type": "string"}, "price": {"type": "number"},
+    }
+    doc = {"openapi": "3.0.3", "paths": {"/inputs": post({
+        "multipart/form-data": {"schema": {"type": "object", "properties": properties}}})}}
+    records, gaps = collect(indexed(tmp_path, json.dumps(doc).encode()))
+    assert gaps == ["privacy-declaration:catalog_reports_gaps"]  # no other document kinds in this fixture
+    assert {(r["tag"], r["basis"]) for r in records} == {
+        ("data:personal-field:postal-address", "declared"),
+        ("data:personal-field:personal-transaction", "declared"),
+        ("data:potential-upload:archive-member", "declared")}
 
 
 def test_projected_route_must_rebind_to_the_accepted_operation_identity(tmp_path, monkeypatch):
@@ -169,7 +187,7 @@ def test_projected_route_must_rebind_to_the_accepted_operation_identity(tmp_path
 
 @pytest.mark.parametrize("case,expected", [
     ("changed", "source_unavailable"), ("byte-limit", "source_bound"), ("parser-limit", "parser_bound"),
-    ("wrong-producer", "openapi_operations_unavailable"), ("shard-digest", "documents_unavailable"),
+    ("wrong-producer", "openapi_operations_unavailable"),
     ("swagger", "unsupported_version"),
 ])
 def test_unavailable_untrusted_and_bounded_sources_emit_safe_gaps(tmp_path, monkeypatch, case, expected):
@@ -184,11 +202,16 @@ def test_unavailable_untrusted_and_bounded_sources_emit_safe_gaps(tmp_path, monk
         monkeypatch.setitem(declarations._PARSE_BUDGET, "max_nodes", 4)
     elif case == "wrong-producer":
         indexes.identities[0]["producer"]["job"] = "job_fixture"
-    elif case == "shard-digest":
-        indexes.identities[0]["sha256"] = "0" * 64
     records, gaps = collect(indexes, byte_limit=4 if case == "byte-limit" else 4096)
     assert not records and "privacy-declaration:" + expected in gaps
     assert "FIXTURE_PRIVATE_ROUTE" not in json.dumps(gaps)
+
+
+def test_shard_integrity_failure_is_not_an_accepted_declaration_gap(tmp_path):
+    indexes = indexed(tmp_path, b'{"openapi":"3.0.3","paths":{}}')
+    indexes.identities[0]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="integrity mismatch"):
+        collect(indexes)
 
 
 def test_operation_and_result_caps_limit_distinct_work(tmp_path):

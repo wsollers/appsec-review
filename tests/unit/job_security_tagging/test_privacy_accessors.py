@@ -1,4 +1,5 @@
 from dataclasses import replace
+import hashlib
 import json
 
 import pytest
@@ -6,6 +7,8 @@ import pytest
 from appsec_review.graph.contract import fact_identity
 from appsec_review.jobs.job_security_tagging.producers import collect_graph_facts
 from appsec_review.retrieval import EntityKind, LogicalIdentity
+from appsec_review.storage import canonical_json
+from appsec_review.jobs.job_security_tagging.pii import collect_pii_flows
 
 from .helpers import CannedIndexes, SNAPSHOT, fact, payload_change, scope, shard, taxonomy
 
@@ -148,3 +151,50 @@ def test_catalog_environment_return_preserves_broad_and_specific_tags(api, langu
     primary, = tags["data:personal-field:email"]["evidence"]
     assert primary["ref"] == entry.identity and primary["source_class"] == "environment"
     assert primary["behavior"]["function_id"] is None and primary["behavior"]["operation"] == "field-read"
+
+
+@pytest.mark.parametrize(("suffix", "sink_class", "carries_body"), [
+    (b".getInputStream().readAllBytes()", "network_output", True),
+    (b".getInputStream().readAllBytes()", "log_output", False),
+    (b".getSubmittedFileName()", "network_output", False),
+    (b".getSize()", "file_write", False), (b"", "file_write", False),
+])
+def test_only_exact_upload_body_operand_qualifies_on_an_admitted_output_path(suffix, sink_class, carries_body):
+    # Conditional graph consumer contract, not evidence that a shipped Java pack models this output.
+    read = b'req.getPart("profilePhoto")'
+    data = b"out.write(" + read + suffix + b")"
+    start = data.index(read)
+    call, entry = servlet(data, "getPart", "jakarta.servlet.http.HttpServletRequest",
+                          start=start, end=start + len(read))
+    sink = fact(sink_class, language="java", path="Example.java", data=data)
+    operand = {**entry.location, "end_byte": len(data) - 1, "end_column": len(data)}
+    sink = payload_change(sink, result={**sink.payload["result"], "operand": {"exact": True, "location": operand}})
+    steps = [{"n": 0, "role": "source", "location": entry.location},
+             {"n": 1, "role": "sink", "location": operand}]
+    path_id = fact_identity("dataflow_path", SNAPSHOT, {
+        "scope_id": "scope", "source_identity": entry.identity, "sink_identity": sink.identity,
+        "step_locations_sha256": hashlib.sha256(canonical_json([
+            ["Example.java", 1, start + 1, 1, end] for end in (start + len(read), len(data) - 1)
+        ])).hexdigest()}).value
+    flow = payload_change(replace(sink, kind="dataflow_path", identity=path_id, native_id=path_id),
+                          family="dataflow_path", result={"source": {"entry_point": entry.identity, "source_class": "remote"},
+                          "sink": {"sink_site": sink.identity, "sink_class": sink_class}, "steps": steps,
+                          "hop_count": 1, "sanitizers": [], "truncated_steps": False},
+                          upstream=[{"shard_id": "scope:path_sanitizers", "index": "codeql-graph-export",
+                                     "sha256": "d" * 64}])
+    groups = []
+    for row in (call, entry, sink, flow):
+        meta = shard(shard_id="graph-scope-" + row.kind)
+        meta["producer"]["family"] = row.kind
+        groups.append((meta, [row]))
+    indexes = CannedIndexes(groups=groups, data=data)
+    vocabulary, rules, _ = taxonomy()
+    sites, _ = collect_graph_facts(indexes, scope(), vocabulary, rules, 20)
+    paths, gaps = collect_pii_flows(indexes, scope(), vocabulary, rules, sites, 20)
+    assert {r["tag"] for r in sites if r["tag"].startswith("data:")} == {"data:potential-upload:photo"}
+    assert {r["tag"] for r in paths} == ({"data:upload-flow:photo"} if carries_body else set())
+    if carries_body:
+        assert not gaps and paths[0]["evidence"][0]["value_binding"] == "servlet-part-bytes"
+    else:
+        assert any("value_binding_unavailable" in gap for gap in gaps)
+    assert MARKER not in json.dumps([paths, gaps])

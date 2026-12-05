@@ -70,11 +70,25 @@ _PLAIN_LOCAL = {
 }
 _OUTPUT_CALL = re.compile(rb"(?:[A-Za-z_][A-Za-z0-9_]*(?:\.|::))*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*"
                           rb"(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?:\s*,\s*(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+))*\s*\)")
+_PART_BYTES = re.compile(rb"\s*\.\s*getInputStream\s*\(\s*\)\s*\.\s*readAllBytes\s*\(\s*\)")
 
 
-def _value_binding(resolve: Callable[[Mapping], SourceFile], row: Row, source: Mapping, sink: Mapping) -> str | None:
+def _value_binding(resolve: Callable[[Mapping], SourceFile], row: Row, source: Mapping, sink: Mapping,
+                   category: Category) -> str | None:
     """Taint can survive hashing/redaction. Only attest the operand itself or a plain local copy."""
     start, end = source["location"], sink["output_operand"]
+    if category.kind == "potential_upload":
+        # Servlet getPart returns a handle. Logging it, its size, or its filename does not carry the body.
+        if (source["behavior"]["operation"] != "upload-read" or source["source_class"] != "remote"
+                or LANGUAGE_ALIASES.get(row.payload["scope"]["language"].strip().lower()) != "java"
+                or sink["output_class"] not in {"file_write", "network_output"}
+                or _span(start)[:4] != _span(end)[:4] or start["end_byte"] >= end["end_byte"]):
+            return None
+        file = resolve(start)
+        if (_resolving_span(SourceLocation(**start), file) and _resolving_span(SourceLocation(**sink["location"]), file)
+                and _PART_BYTES.fullmatch(file.data, start["end_byte"], end["end_byte"])):
+            return "servlet-part-bytes"
+        return None
     if _span(start) == _span(end):
         return "same-expression"
     lang = LANGUAGE_ALIASES.get(row.payload["scope"]["language"].strip().lower())
@@ -110,6 +124,7 @@ def collect_pii_flows(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabu
     sources: dict[str, tuple[Category, Mapping[str, Any]]] = {}
     legacy: set[str] = set()
     conflicts: set[str] = set()
+    unbound_reads: set[str] = set()
     sinks: dict[str, Mapping[str, Any]] = {}
     for site in sites:
         ev = site["evidence"][0]
@@ -119,14 +134,18 @@ def collect_pii_flows(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabu
                 and (category := categories.get(site["tag"])) is not None):
             if sources.setdefault(ev["ref"], (category, ev))[0] != category:
                 conflicts.add(ev["ref"])
+        elif site["tag"] in categories and ev.get("graph_family") == "call_site":
+            unbound_reads.add(ev["ref"])
         elif site["tag"] == "data:pii" and site["producer"]["rule_id"] == "pii-environment-read":
             legacy.add(ev["ref"])
         elif ev.get("output_class") in rules.privacy.output_classes:
             sinks[ev["ref"]] = ev
-    if not sources:
-        return [], []
     records: list[dict[str, Any]] = []
     gaps: set[str] = set()
+    if unbound_reads:
+        gaps.add(f"pii-flow:unbound_read: {len(unbound_reads)} observed accessor(s) without a bound graph entry")
+    if not sources:
+        return [], sorted(gaps)
     if conflicts:
         gaps.add("pii-flow:ambiguous_category: conflicting classifications of the same entry point")
     connected: set[str] = set()
@@ -169,7 +188,7 @@ def collect_pii_flows(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabu
                 gaps.add("pii-flow:malformed_path: invalid path or endpoint metadata")
                 continue
             try:
-                binding = _value_binding(resolve, row, source, sink)
+                binding = _value_binding(resolve, row, source, sink, category)
             except (ValueError, KeyError, TypeError, OSError):
                 gaps.add("pii-flow:value_source_unavailable: unable to verify the source binding")
                 continue

@@ -374,6 +374,7 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
     """
     records: list[dict[str, Any]] = []
     reads: list[ReadSite] = []
+    unsupported_selector = False
     gaps: list[str] = []
     shards = indexes.shards("graph")
     if not shards:
@@ -510,10 +511,14 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
         if (rules.privacy and producer.get("job") == "job_code_graph_index"
                 and producer.get("scope_id") == graph_scope["scope_id"]
                 and producer.get("family", row.kind) == row.kind
-                and all(producer.get(k, graph_scope[k]) == graph_scope[k] for k in ("language", "build_unit_id"))
-                and (read := _classified_pii_read(row.kind, row.payload, cached_source.data, location, rules.privacy))):
-            reads.append(ReadSite(read, {**evidence, "index_producer": {k: producer[k] for k in (
-                "job", "scope_id", "family") if k in producer}}, subjects, producer.get("attempt_id")))
+                and all(producer.get(k, graph_scope[k]) == graph_scope[k] for k in ("language", "build_unit_id"))):
+            read = _classified_pii_read(row.kind, row.payload, cached_source.data, location, rules.privacy)
+            if read:
+                reads.append(ReadSite(read, {**evidence, "index_producer": {k: producer[k] for k in (
+                    "job", "scope_id", "family") if k in producer}}, subjects, producer.get("attempt_id")))
+            elif row.kind == "call_site" or row.payload["result"].get("catalog_rule") in (
+                    "cpp.source.api.getenv", "cpp.source.api.secure_getenv"):
+                unsupported_selector = True
         for rule in matched:
             for tag in rule["emit"]:
                 records.extend(assignment(
@@ -527,6 +532,8 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
         gaps.append(f"graph-capability:inexact_location: {shard_id}: {count} {family} fact(s) carry an inexact "
                     f"source location ({method}); the sites are not tagged")
     records.extend(read_assignments(reads, vocabulary, rules.sha256, selection_cards or {}))
+    if unsupported_selector:
+        gaps.append("privacy-read:unsupported_selector: dynamic, unsupported or unmapped accessor selector")
     return merge_assignments(records), sorted(set(gaps))
 
 

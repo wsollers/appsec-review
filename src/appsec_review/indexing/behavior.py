@@ -218,7 +218,7 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                     term.catalog_pins.add(pin)
                     privacy.update(catalog_schema=PRIVACY_SCHEMA, capability_rules_sha256=pin)
             if flow_label and primary.get("value_binding") in {
-                    "same-expression", "immediate-local-copy", "modeled-dependence"}:
+                    "same-expression", "immediate-local-copy", "modeled-dependence", "servlet-part-bytes"}:
                 privacy["value_binding"] = primary["value_binding"]
             observation = {"tag": tag, "basis": record["basis"], "operation": annotation["operation"],
                            **privacy,

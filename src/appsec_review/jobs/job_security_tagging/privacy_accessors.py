@@ -7,11 +7,11 @@ import re
 from typing import Any
 
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
+from appsec_review.identifiable_data import Category, PrivacyCatalog
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.storage import canonical_json
 
 from .behavior import SelectionCards, behavior_evidence
-from .privacy_catalog import Category, PrivacyCatalog
 from .taxonomy import Vocabulary, assignment
 
 

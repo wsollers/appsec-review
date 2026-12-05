@@ -23,6 +23,7 @@ from .collation import collect_facets
 from .model_pass import run_model_pass
 from .operations import collect_behavior_facts, graph_selection_cards
 from .pii import collect_pii_flows
+from .privacy_declarations import collect_privacy_declarations
 from appsec_review.identifiable_data import CATEGORY_PREFIXES, SCHEMA as PRIVACY_SCHEMA, privacy_tag
 from .crosswalk import Crosswalk, evaluate, load_crosswalk
 from .producers import (
@@ -320,7 +321,6 @@ def build_job(*, infer=None) -> Job:
         behavior_records, behavior_gaps = collect_behavior_facts(
             indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards)
         flow_records, flow_gaps = collect_pii_flows(indexes, scope, vocabulary, rules, graph_records, limit)
-        from .privacy_declarations import collect_privacy_declarations
         declarations, declaration_gaps = collect_privacy_declarations(
             indexes, scope, vocabulary, rules, limit,
             max_source_bytes=_collation_settings(unit.job.config.settings).max_source_bytes_per_file)

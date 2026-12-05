@@ -513,7 +513,9 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
             _require(subject["kind"] == "dataflow_path" and primary["ref"] == subject["logical_id"]
                      and basis == "invoked", "PII movement requires a specific supported flow")
             if tag.startswith(FLOW_PREFIXES):
-                _require(primary.get("value_binding") in {"same-expression", "immediate-local-copy"}
+                bindings = ({"servlet-part-bytes"} if tag.startswith("data:upload-flow:")
+                            else {"same-expression", "immediate-local-copy"})
+                _require(primary.get("value_binding") in bindings
                          and len(evidence_values) >= 3,
                          "category transit requires a supported value binding and both endpoint citations")
         else:
