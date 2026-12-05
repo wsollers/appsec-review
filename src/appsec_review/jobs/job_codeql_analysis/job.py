@@ -1040,39 +1040,113 @@ def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, r
 def _filter_prepared_outside_seeds(
     prepared: seeding.PreparedSeeds,
     plan_value: CodeQLPlan,
+    *,
+    language: str | None = None,
+    export_languages: Iterable[str] | None = None,
 ) -> seeding.PreparedSeeds:
-    """Drop outside seed locations on files without an applicable CodeQL extractor (e.g. ``.sh`` scripts)."""
+    """Drop outside seed locations on files outside the applicable CodeQL export language(s)."""
     if not prepared.outside_locations:
         return prepared
     active_languages = {scope.language for scope in plan_value.scopes} | {
         str(raw.get("language"))
         for raw in plan_value.decisions
-        if isinstance(raw, Mapping) and raw.get("action") in {"run", "gap"}
+        if isinstance(raw, Mapping) and str(raw.get("action") or "").upper() in {"RUN", "GAP"}
     }
     na_languages = {
         str(item.get("language"))
         for item in plan_value.non_applicable
         if isinstance(item, Mapping) and item.get("language")
+    } | {
+        str(raw.get("language"))
+        for raw in plan_value.decisions
+        if isinstance(raw, Mapping)
+        and str(raw.get("action") or "").upper() == "SKIP"
+        and str(raw.get("language") or "") not in active_languages
     }
     eligible_inventory = set(plan_value.extractor_inventory)
+    allowed_exports = set(export_languages) if export_languages is not None else None
 
     def _eligible(path: str) -> bool:
-        language = codeql_language_for_path(path)
-        if language is None:
+        file_language = codeql_language_for_path(path)
+        if file_language is None:
             return False
-        if language in active_languages:
+        if language is not None and file_language != language:
+            return False
+        if allowed_exports is not None and file_language not in allowed_exports:
+            return False
+        if file_language in active_languages:
             return True
-        if language in na_languages:
+        if file_language in na_languages:
             return False
-        return language in eligible_inventory
+        return file_language in eligible_inventory
 
     filtered = tuple(item for item in prepared.outside_locations if _eligible(item[0]))
     if filtered == prepared.outside_locations:
         return prepared
     identity = hashlib.sha256(
-        canonical_json({"base_identity": prepared.identity, "outside_locations": filtered})
+        canonical_json({
+            "base_identity": prepared.identity,
+            **({"language": language} if language is not None else {}),
+            "outside_locations": filtered,
+        })
     ).hexdigest()
     return replace(prepared, identity=identity, outside_locations=filtered)
+
+
+def _export_completeness_gaps(item: Mapping[str, Any]) -> list[str]:
+    """Return graph-export gaps that represent incomplete CodeQL database, budget, or query coverage."""
+    raw = [str(gap) for gap in item.get("gaps", ()) if str(gap)]
+    if item.get("export_status") not in {"SUCCEEDED", "NOT_APPLICABLE"}:
+        return raw
+    return seeding.completeness_gaps(raw)
+
+
+def _control_dispositions(
+    decisions: Sequence[Mapping[str, Any]],
+    scope_statuses: Mapping[tuple[Any, Any], str] | None = None,
+) -> list[dict[str, Any]]:
+    """Map applicability decisions to schema-valid control-layer ``ProducerStatus`` dispositions."""
+    partial_reasons = {
+        "EVIDENCE_INCOMPLETE",
+        "ARTIFACT_VALIDATION_FAILED",
+        "INVENTORY_UNAVAILABLE",
+        "CAPABILITY_UNSUPPORTED",
+    }
+    failure_statuses = {
+        "FAILED", "BLOCKED", "TIMED_OUT", "TIMEOUT", "OOM_KILLED", "UNAVAILABLE",
+        "COMPLETED_WITH_GAPS", "PARTIAL", "DEGRADED",
+    }
+    status_by_key = scope_statuses or {}
+    mapped: list[dict[str, Any]] = []
+    for decision in decisions:
+        if not isinstance(decision, Mapping):
+            continue
+        raw = decision.get("disposition")
+        scope_id = decision.get("project_id") or decision.get("scope_id")
+        language = decision.get("language")
+        reason_code = decision.get("reason_code")
+        feature = decision.get("feature")
+        if raw in {"SUCCEEDED", "SKIPPED_NA", "SKIPPED_POLICY", "NOT_APPLICABLE"}:
+            status = str(raw)
+        elif raw == "GAP":
+            scope_status = status_by_key.get((language, scope_id))
+            if reason_code in partial_reasons:
+                status = "COMPLETED_WITH_GAPS"
+            elif isinstance(scope_status, str) and scope_status in failure_statuses:
+                status = scope_status
+            else:
+                status = "COMPLETED_WITH_GAPS" if reason_code is not None else "FAILED"
+        elif isinstance(raw, str) and raw:
+            status = raw
+        else:
+            continue
+        entry: dict[str, Any] = {"terminal_status": status}
+        if isinstance(scope_id, str) and scope_id.strip():
+            entry["scope_id"] = scope_id
+        if isinstance(feature, str) and feature and isinstance(reason_code, str) and reason_code:
+            entry["reason"] = f"{feature}: {reason_code}"
+        mapped.append(entry)
+    return mapped
 
 
 def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
@@ -1562,7 +1636,8 @@ def publication_status(processing_decisions: Sequence[Mapping[str, Any]],
     uncovered = (bool(gaps)
                  or any(item.get("disposition") == ProcessingDisposition.GAP.value for item in processing_decisions)
                  or any(item.get("terminal_status") != "SUCCEEDED" for item in scopes)
-                 or any(item.get("export_status") not in {"SUCCEEDED", "NOT_APPLICABLE"} or item.get("gaps")
+                 or any(item.get("export_status") not in {"SUCCEEDED", "NOT_APPLICABLE"}
+                        or bool(_export_completeness_gaps(item))
                         for item in exports))
     return "COMPLETED_WITH_GAPS" if uncovered else "SUCCEEDED"
 
@@ -1718,6 +1793,11 @@ def build_job() -> Job:
                 normalized_by_scope.setdefault(value["scope"]["scope_id"], []).append(item)
             return item
 
+        export_languages = frozenset(
+            lang for lang in settings.languages if _export_profile(settings, lang) is not None
+        )
+        seeds_by_language: dict[str, seeding.PreparedSeeds] = {}
+
         def export_one(value):
             nonlocal shared_seeds
             scope = _scope_from(value["scope"])
@@ -1737,9 +1817,19 @@ def build_job() -> Job:
                                     include_structural_fallbacks=True,
                                 ),
                                 plan_value,
+                                export_languages=export_languages,
                             )
                         except seeding.SeedIntegrityError as exc:
                             raise FrameworkIntegrityError(str(exc)) from exc
+                    language_seeds = seeds_by_language.get(scope.language)
+                    if language_seeds is None:
+                        language_seeds = _filter_prepared_outside_seeds(
+                            shared_seeds,
+                            plan_value,
+                            language=scope.language,
+                            export_languages=export_languages,
+                        )
+                        seeds_by_language[scope.language] = language_seeds
                 with normalized_lock:
                     extra_shards = [
                         item["index_identity"]
@@ -1747,7 +1837,7 @@ def build_job() -> Job:
                         if isinstance(item.get("index_identity"), Mapping)
                     ]
                 scope_plan = _seed_plan(unit, plan_value.scopes, extra_observation_shards=extra_shards,
-                                        prepared=shared_seeds)
+                                        prepared=language_seeds)
             return _export_isolated(unit, value, seed_plan=scope_plan)
 
         def export_ready(value):
@@ -1800,7 +1890,10 @@ def build_job() -> Job:
         immutable_bytes(unit.job.run_root, domain_path.relative_to(unit.job.run_root).as_posix(),
                         domain_bytes)
         execution_artifact = _artifact(unit.job.run_root, domain_path)
-        gaps = list(dict.fromkeys(gap for item in [*normalized, *exports] for gap in item.get("gaps", ())))
+        gaps = list(dict.fromkeys([
+            *(gap for item in normalized for gap in item.get("gaps", ())),
+            *(gap for item in exports for gap in _export_completeness_gaps(item)),
+        ]))
         return {"scopes": normalized, "exports": exports, "graph_export_artifact": artifact,
                 "artifact": execution_artifact,
                 "databases": results["database"], "queries": results["query"],
@@ -1837,7 +1930,7 @@ def build_job() -> Job:
             scope = item["scope"]
             profile = item.get("query_profile", {"query_id": "default", "kind": "default"})
             export_item = export_by_scope.get(scope["scope_id"], {})
-            scope_gaps = list(dict.fromkeys([*item.get("gaps", ()), *export_item.get("gaps", ())]))
+            scope_gaps = list(dict.fromkeys([*item.get("gaps", ()), *_export_completeness_gaps(export_item)]))
             scopes.append({"scope_id": scope["scope_id"], "language": scope["language"],
                 "source_languages": scope["source_languages"], "root": scope["root"],
                 "build_unit_id": scope["build_unit_id"], "mode": scope["mode"],
@@ -1854,6 +1947,8 @@ def build_job() -> Job:
         scopes_by_key: dict[tuple[Any, Any], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
         for idx, item in enumerate(scopes):
             scopes_by_key[(item["language"], item["build_unit_id"])].append((idx, item))
+        hard_failures = {"FAILED", "BLOCKED", "TIMED_OUT", "TIMEOUT", "OOM_KILLED", "UNAVAILABLE"}
+        scope_statuses: dict[tuple[Any, Any], str] = {}
         processing_decisions = []
         for raw in plan_value.decisions:
             decision = decision_from_mapping(raw)
@@ -1871,12 +1966,27 @@ def build_job() -> Job:
                     export_by_scope[item["scope_id"]]
                     for item in matching if item["scope_id"] in export_by_scope
                 ]
+                if matching:
+                    failed_status = next(
+                        (
+                            str(status)
+                            for status in [
+                                *(item.get("terminal_status") for item in matching),
+                                *(item.get("export_status") for item in matching_exports),
+                            ]
+                            if isinstance(status, str) and status in hard_failures
+                        ),
+                        None,
+                    )
+                    scope_statuses[(decision.language, decision.project_id)] = (
+                        failed_status or "COMPLETED_WITH_GAPS"
+                    )
                 exports_succeeded = all(
                     item.get("export_status") in {"SUCCEEDED", "NOT_APPLICABLE"}
                     for item in matching_exports
                 )
                 exports_complete = exports_succeeded and not any(
-                    item.get("gaps") for item in matching_exports
+                    _export_completeness_gaps(item) for item in matching_exports
                 )
                 decision = finalize_processing(
                     decision, succeeded=bool(matching) and exports_succeeded and all(
@@ -1907,7 +2017,7 @@ def build_job() -> Job:
                 "item_count": normalized["observation_count"], "scope_count": len(scopes),
                 "gaps": gaps, "non_applicable": list(plan_value.non_applicable),
                 "processing_decisions": processing_decisions,
-                "dispositions": processing_decisions,
+                "dispositions": _control_dispositions(processing_decisions, scope_statuses),
                 "scope_dispositions": {f"{item['scope_id']}:{item['query_profile']}": item["terminal_status"]
                                        for item in scopes}}
 

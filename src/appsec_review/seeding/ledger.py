@@ -553,6 +553,9 @@ def whole_program_section() -> dict[str, Any]:
             "seeds": [], "status_counts": {}, "gaps": []}
 
 
+EMPTY_NEIGHBORHOOD_GAP = "seeded neighborhood is empty: no seed location resolves to a function definition"
+_NO_FUNCTION_UNRESOLVED_SUFFIX = "seed locations lie in no function body (file scope, macro or generated code)"
+
 _CANONICAL_UNRESOLVED_REASONS = (
     "no_function",
     "no_translation_unit",
@@ -570,16 +573,38 @@ def unresolved_seed_gap(
     """Summarize why unresolved seeds stayed unresolved without misattributing non-function causes."""
     active = {str(key): int(val) for key, val in (reason_counts or {}).items() if int(val) > 0}
     if not active or set(active) == {"no_function"}:
-        return (
-            f"seed_unresolved: {unresolved_count} of {total_count} seed locations lie in no "
-            "function body (file scope, macro or generated code)"
-        )
+        return f"seed_unresolved: {unresolved_count} of {total_count} {_NO_FUNCTION_UNRESOLVED_SUFFIX}"
     ordered = [
         *[key for key in _CANONICAL_UNRESOLVED_REASONS if key in active],
         *sorted(key for key in active if key not in _CANONICAL_UNRESOLVED_REASONS),
     ]
     detail = ", ".join(f"{active[key]} {key}" for key in ordered)
     return f"seed_unresolved: {unresolved_count} of {total_count} seed locations stayed unresolved ({detail})"
+
+
+def completeness_gaps(gaps: Iterable[str]) -> list[str]:
+    """Return gaps that represent incomplete database, seed-budget, or query coverage.
+
+    File-scope, macro, or generated-code locations that lie outside any function body remain
+    recorded on ``seeded`` ledgers for call-neighborhood consumers, but do not make a cleanly
+    built and queried database incomplete unless non-AST unresolved reasons also occurred.
+    """
+    def _is_ast_non_enclosure(item: str) -> bool:
+        return item.startswith("seed_unresolved: ") and item.endswith(_NO_FUNCTION_UNRESOLVED_SUFFIX)
+
+    items = [str(gap) for gap in gaps if str(gap)]
+    has_ast_non_enclosure = any(_is_ast_non_enclosure(item) for item in items)
+    has_non_ast_unresolved = any(
+        item.startswith("seed_unresolved: ") and not _is_ast_non_enclosure(item)
+        for item in items
+    )
+    if has_non_ast_unresolved:
+        return items
+    return [
+        item for item in items
+        if not _is_ast_non_enclosure(item)
+        and not (has_ast_non_enclosure and item == EMPTY_NEIGHBORHOOD_GAP)
+    ]
 
 
 def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan: SeedPlan,
@@ -621,7 +646,7 @@ def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan
     if counts[UNRESOLVED]:
         gaps.append(unresolved_seed_gap(counts[UNRESOLVED], len(ledger)))
     if ledger and not counts[RESOLVED]:
-        gaps.append("seeded neighborhood is empty: no seed location resolves to a function definition")
+        gaps.append(EMPTY_NEIGHBORHOOD_GAP)
     gaps.extend(plan.shared_gaps())
     return {"mode": "seeded", "depth": depth, "seed_limit": seed_limit, "seed_count": len(ledger),
             "resolved_seed_count": counts[RESOLVED], "neighborhood_function_count": len(members),

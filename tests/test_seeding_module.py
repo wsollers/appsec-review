@@ -521,3 +521,32 @@ def test_unresolved_seed_gap_and_with_reasons_report_exact_reason_counts() -> No
     updated = seeding.with_reasons(section, {("a.c", 1, 1): "no_translation_unit", ("b.c", 2, 2): "producer_failed"})
     expected = "seed_unresolved: 2 of 4 seed locations stayed unresolved (1 no_translation_unit, 1 producer_failed)"
     assert updated["gaps"] == [expected, "other_gap"]
+
+
+def test_completeness_gaps_distinguishes_ast_non_enclosure_from_coverage_gaps() -> None:
+    ast_only = [
+        seeding.ledger.unresolved_seed_gap(10, 130, {"no_function": 10}),
+        seeding.EMPTY_NEIGHBORHOOD_GAP,
+    ]
+    assert seeding.completeness_gaps(ast_only) == []
+    assert seeding.completeness_gaps([seeding.EMPTY_NEIGHBORHOOD_GAP]) == [
+        seeding.EMPTY_NEIGHBORHOOD_GAP,
+    ]
+
+    mixed_with_budget_and_db_gaps = [
+        "seed_limit_exceeded: 5 of 205 seeds dropped",
+        *ast_only,
+        "seed_file_not_in_database: 3 finding locations lie in no CodeQL database scope and cannot seed a neighborhood",
+        "CodeQL graph export call_edges truncated at 50000 rows",
+    ]
+    assert seeding.completeness_gaps(mixed_with_budget_and_db_gaps) == [
+        "seed_limit_exceeded: 5 of 205 seeds dropped",
+        "seed_file_not_in_database: 3 finding locations lie in no CodeQL database scope and cannot seed a neighborhood",
+        "CodeQL graph export call_edges truncated at 50000 rows",
+    ]
+
+    operational_unresolved = [
+        seeding.ledger.unresolved_seed_gap(2, 4, {"no_function": 1, "producer_failed": 1}),
+        seeding.EMPTY_NEIGHBORHOOD_GAP,
+    ]
+    assert seeding.completeness_gaps(operational_unresolved) == operational_unresolved
