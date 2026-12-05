@@ -180,8 +180,8 @@ def _decision_audit(args: argparse.Namespace) -> int:
     from appsec_review.review.decision_audit.query import Query, execute
     from appsec_review.review.decision_audit.reader import load_decision_audit
     query = Query(args.template, lead_id=args.lead_id, claim_id=args.claim_id,
-                  predicate=args.predicate, stage=args.stage, role=args.role)
-    audit = load_decision_audit(args.run)
+                  predicate=args.predicate, stage=args.stage, role=args.role, cell_id=args.cell_id)
+    audit = load_decision_audit(args.run, hunter_cell=query.cell_id) if query.cell_id else load_decision_audit(args.run)
     print(json.dumps(execute(audit, query, limit=args.limit, cursor=args.cursor), sort_keys=True, indent=1))
     return 0
 
@@ -248,6 +248,7 @@ def parser() -> argparse.ArgumentParser:
     decisions.add_argument("--template", choices=[item.value for item in Template], required=True)
     decisions.add_argument("--lead-id")
     decisions.add_argument("--claim-id")
+    decisions.add_argument("--cell-id", help="exact accepted hunter cell, for hunter_activity only")
     decisions.add_argument("--predicate", choices=[item.value for item in Predicate])
     decisions.add_argument("--stage", choices=[item.value for item in Stage])
     decisions.add_argument("--role", choices=[item.value for item in Role],

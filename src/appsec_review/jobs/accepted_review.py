@@ -202,7 +202,7 @@ def poc_candidate_agrees(candidate: Mapping[str, Any], package: Mapping[str, Any
 
 
 def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: int,
-                         include_decision_audit: bool = False) -> VerifiedReview:
+                         include_decision_audit: bool = False, hunter_cell: str | None = None) -> VerifiedReview:
     """Verify accepted review state; protected audit consumption requires an explicit caller opt-in."""
     run_root = Path(run_root).resolve()
     try:
@@ -360,7 +360,7 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         return VerifiedReview(document)
     audit = verify_decision_audit(
         run_root, accepted=accepted, published=published, review=review, scope=scope,
-        projection=ledger.to_json(), projection_ref=projection_ref, findings=findings)
+        projection=ledger.to_json(), projection_ref=projection_ref, findings=findings, hunter_cell=hunter_cell)
     # Gate projections may discard the typed sidecar, but never its certified byte bindings.
     bindings.update((row.path, row.sha256) for row in audit.reads)
     document["bindings"] = [{"path": path, "sha256": digest} for path, digest in sorted(bindings)]

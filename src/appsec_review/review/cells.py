@@ -39,8 +39,10 @@ from appsec_review.inference.usage import Usage
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.review.capability import (
     EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, AuthorityDenied, CellCapability, TOOL_SCHEMAS,
+    normalize_request,
 )
 from appsec_review.review.cell_retrieval import adapt_graph_request, corrected_shape, expand_plan, related_identities
+from appsec_review.review import hunter_activity
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.labels import LabelTable
@@ -198,6 +200,7 @@ class _Attempt:
     input_tokens: int | None = 0
     output_tokens: int | None = 0
     retry_error: BaseException | FailureCategory = FailureCategory.SCHEMA
+    previous_receipt: dict[str, Any] | None = None
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
@@ -249,6 +252,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         safety.check_running()
         number = _reserve_number(cell_root)
         attempt = _Attempt(number)
+        if paths and spec.role == Role.HYPOTHESIS_HUNTER:
+            attempt.previous_receipt = {"attempt": attempts[-1].number, "sha256": file_sha256(paths[-1])}
         try:
             attempt = _run_attempt(spec, cell_id, number, infer=infer, core=core, capability=capability,
                                    validate_final=validate_final, repair_errors=repair, attempt=attempt,
@@ -277,6 +282,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             retry = execution.retry(retry_index + 1, attempt.retry_error, policy)
         except BaseException as exc:
             waiting = _Attempt(_reserve_number(cell_root))
+            if spec.role == Role.HYPOTHESIS_HUNTER:
+                waiting.previous_receipt = {"attempt": attempt.number, "sha256": file_sha256(paths[-1])}
             if isinstance(exc, ExecutionLimit):
                 waiting.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
             else:
@@ -490,6 +497,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         task_input["artifact_admission"]["material_gap_count"] = len(view.document.get("material_gaps", ()))
         task_input["artifact_admission"]["view_omitted"] = dict(view.document.get("omitted", {}))
     previous_catalog_sha256 = None
+    previous_given = None
     for turn_number in range(1, capability.max_turns + 1):
         final_required = (
             turn_number == capability.max_turns
@@ -547,6 +555,14 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         finally:
             if len(execution.receipts) > recorded_before:
                 receipt = execution.receipts[-1]
+                if spec.role == Role.HYPOTHESIS_HUNTER:
+                    dispatch = hunter_activity.dispatch(receipt, request)
+                    entry["hunter_dispatch"] = dispatch
+                    if dispatch["state"] == "dispatched":
+                        observed = hunter_activity.given(request, attempt.labels)
+                        if observed != previous_given:
+                            entry["given"] = observed
+                        previous_given = observed
                 _usage(attempt, entry, receipt.usage, dispatched=receipt.dispatched)
                 entry.update(receipt.prompt_metrics, client_reused=receipt.client_reused,
                              client_cold_start_ms=receipt.client_cold_start_ms)
@@ -570,6 +586,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                      f"of {over_cap.cap} {over_cap.dimension} tokens"))
             if not kept:
                 # Only a final answer is worth keeping over the cap: the cell cannot continue after this turn.
+                if not error and spec.role == Role.HYPOTHESIS_HUNTER:
+                    entry["hunter_not_executed"] = hunter_activity.not_executed(
+                        turn["requests"], capability, attempt.labels, attempt.seen)
                 attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
                 attempt.retry_error = over_cap
                 return attempt
@@ -605,6 +624,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.result = final
             return attempt
         if final_required:
+            if spec.role == Role.HYPOTHESIS_HUNTER:
+                entry["hunter_not_executed"] = hunter_activity.not_executed(
+                    turn["requests"], capability, attempt.labels, attempt.seen)
             attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cap_reached_without_final")
             attempt.repair_errors = ("the cell's query or turn cap was reached; the next turn must be final",)
             return attempt
@@ -613,6 +635,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             responses = [_retrieve(spec, cell_id, attempt, capability, core, turn_number, index, item, entry,
                                    max_window_lines=max_window_lines)
                          for index, item in enumerate(turn["requests"])]
+        if spec.role == Role.HYPOTHESIS_HUNTER:
+            for call, response in zip(entry["retrievals"], responses, strict=True):
+                call["activity"]["return_sha256"] = sha256_hex(response)
         if attempt.repeated is not None:
             attempt.end(CellStatus.INVALID, GapClass.AUTHORITY_ERROR, attempt.repeated)
             attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
@@ -685,6 +710,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
               max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> dict[str, Any]:
     """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself."""
     view = spec.view
+    original = request
     request, notes = adapt_graph_request(core, request)
     decision = capability.authorize(
         request, queries_used=attempt.queries, granted=attempt.seen, labels=attempt.labels.labels,
@@ -692,6 +718,14 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
     tool = request.get("tool") if isinstance(request, Mapping) else None
     tool = tool if isinstance(tool, str) and tool in TOOL_SCHEMAS else "<unknown>"
     call: dict[str, Any] = {"index": index, "tool": tool, "filter_sha256": decision.filter_sha256}
+    if capability.role == Role.HYPOTHESIS_HUNTER:
+        activity = hunter_activity.safe_parameters(original, capability, attempt.labels, attempt.seen)
+        activity["adapted"] = bool(notes or original != normalize_request(request))
+        if not isinstance(decision, AuthorityDenied):
+            effective = hunter_activity.safe_parameters({"tool": decision.tool, "parameters": decision.parameters},
+                                                        capability, attempt.labels, attempt.seen)
+            activity.update(effective_parameters=effective["parameters"], effective_omitted=effective["omitted"])
+        call["activity"] = activity
     entry["retrievals"].append(call)
     if isinstance(decision, AuthorityDenied):
         attempt.denials += 1
@@ -706,8 +740,10 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         key = (decision.filter_sha256, decision.code)
         attempt.denied[key] = attempt.denied.get(key, 0) + 1
         if attempt.denied[key] >= MAX_IDENTICAL_DENIALS and attempt.repeated is None:
-            shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
-            attempt.repeated = f"repeated_denial:{decision.code}:{tool} {shown}"
+            attempt.repeated = f"repeated_denial:{decision.code}:{tool}"
+            if "activity" not in call:
+                shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
+                attempt.repeated += f" {shown}"
         return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
                 "corrected": corrected_shape(request, decision.code, capability.tools),
                 "counted_as_query": decision.code != "query_cap_exceeded"}
@@ -738,6 +774,9 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
 
             response = core.query_cfg_function(**decision.parameters, _cell_line=decision.line, _cell_fits=fits)
             if not fits(response):  # Even a terminal gap/timeout must fit its envelope.
+                if "activity" in call:
+                    rows = response.get("results")
+                    call["activity"]["lookup_rows"] = len(rows) if isinstance(rows, (list, tuple)) else None
                 response = {**response, "results": [], "pagination": {"next_cursor": None}, "truncated": True,
                             "gaps_truncated": True, "coverage_gaps": ["CFG result cannot fit the cell byte cap"]}
                 if not fits(response):
@@ -751,11 +790,16 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
     except RetrievalIntegrityError as exc:
         raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
     except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
-        # The receipt keeps what the next reader needs to reproduce the failure: the normalized request and
-        # the frames that raised; the gap reason names the site so the ledger alone locates it.
+        # The ledger retains the failure site; the hunter projection never echoes raw parameters or exceptions.
         site, frames = _failure_site(exc)
-        call.update(status="tool_error", error_class=type(exc).__name__,
-                    request=_bounded_parameters(decision.parameters), traceback=frames)
+        call.update(status="tool_error", error_class=type(exc).__name__)
+        if "activity" in call:
+            call["activity"]["error_code"] = next(code for kind, code in (
+                (RetrievalGap, "retrieval_gap"), (ValueError, "invalid_value"), (LookupError, "lookup_error"),
+                (OSError, "io_error"), (sqlite3.Error, "index_error"), (RuntimeError, "runtime_error"))
+                if isinstance(exc, kind))
+        else:
+            call.update(request=_bounded_parameters(decision.parameters), traceback=frames)
         attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"{turn}/{index}", GapClass.COVERAGE_GAP,
                                  f"tool_error:{decision.tool}:{type(exc).__name__} at {site}"))
         if not isinstance(exc, RetrievalGap):
@@ -769,6 +813,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
 def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCapability, attempt: _Attempt,
                   view: Any, call: dict[str, Any], index: int, notes: Sequence[str], skipped: Sequence[Any]
                   ) -> dict[str, Any]:
+    raw_count = len(response["results"]) if isinstance(response.get("results"), (list, tuple)) else None
     if decision.line is not None:
         response = {**response, "results": [row for row in response.get("results", ())
                                             if _covers_line(row, decision.line)]}
@@ -803,7 +848,11 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         extra["adapted"] = notes
     if skipped:
         extra["skipped"] = skipped
-    return {"index": index, "status": "ok", **extra, **bounded}
+    result = {"index": index, "status": "ok", **extra, **bounded}
+    if "activity" in call:
+        call["activity"].update(hunter_activity.returns(response, bounded, seen, attempt.labels,
+            skipped=len(skipped), raw_count=call["activity"].get("lookup_rows", raw_count)))
+    return result
 
 
 def _syntax_omissions(tool: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -1270,6 +1319,8 @@ def _write_receipt(cell_root: Path, spec: CellSpec, cell_id: str, capability: Ce
     }
     if spec.admission is not None:
         document["admission"] = spec.admission
+    if spec.role == Role.HYPOTHESIS_HUNTER:
+        document["hunter_activity"] = {"schema": hunter_activity.SCHEMA, "previous": attempt.previous_receipt}
     if attempt.verifier_metrics is not None:
         document["verifier_metrics"] = attempt.verifier_metrics
     if reused_from is not None:
@@ -1292,7 +1343,7 @@ _RECEIPT_KEYS = frozenset({"schema", "cell_id", "attempt", "attempt_id", "execut
                            "provider", "model", "status", "gap_class", "reason", "turns", "counts",
                            "gaps", "security_events", "seen_identities", "label_table", "compact_result",
                            "feedback", "repair_errors", "result", "result_sha256"})
-_OPTIONAL_RECEIPT_KEYS = frozenset({"reused_from", "admission", "verifier_metrics"})
+_OPTIONAL_RECEIPT_KEYS = frozenset({"reused_from", "admission", "verifier_metrics", "hunter_activity"})
 _REUSED_FROM_KEYS = frozenset({"cell_id", "attempt", "receipt_sha256", "memo_key"})
 
 
