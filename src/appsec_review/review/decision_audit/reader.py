@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 from types import MappingProxyType
 from typing import Any
@@ -61,6 +62,9 @@ class AcceptedAudit:
     accepted_handoff_sha256: str
     unavailable_reason: str | None = None
     lead_membership_unavailable: tuple[str, ...] = ()
+    hunter_cell: str | None = None
+    hunter_events: tuple[Mapping[str, Any], ...] = ()
+    hunter_unavailable: str | None = None
     _records: Mapping[str, c.Product] = field(init=False, repr=False, compare=False)
     _bases: Mapping[str, c.DecisionBasisRecord] = field(init=False, repr=False, compare=False)
     _continued: Mapping[str, tuple[c.SourceRef | c.RelationRef, ...]] = field(init=False, repr=False, compare=False)
@@ -664,10 +668,105 @@ def _observed_sources(store: _BoundReader, records: Sequence[c.Product], project
                          "audit verifier relation is not among its own observed reads")
 
 
+def _hunter_events(store: _BoundReader, projection, outputs, cell_id):
+    from appsec_review.guidance.compose import verify_bundle
+    from appsec_review.review.capability import CellCapability
+    from appsec_review.review.hunter_activity import SCHEMA, attempt_events
+
+    _require(re.fullmatch(r"cell-[0-9a-f]{64}", cell_id) is not None, "invalid hunter cell identity")
+    cells = projection["cells"].get(cell_id)
+    if not cells:
+        return (), "cell_not_recorded"
+    _require(len(cells) == 1, "ambiguous hunter cell")
+    cell = cells[0]
+    if cell["role"] != Role.HYPOTHESIS_HUNTER or cell["lane"] != "hunt":
+        return (), "not_a_hunter"
+    lane_ref = outputs["hunt_review.teams"]["artifact"]
+    declared = store.declarations.get("review_cells")
+    _require(declared is not None and declared.disposition == "protected" and
+             store.attempt in PurePosixPath(lane_ref["path"]).parents and
+             any(kind == "review_cells" and pattern.fullmatch(lane_ref["path"])
+                 for kind, pattern in store.output_patterns), "hunter activity lacks its protected lane binding")
+    lane = store.document(lane_ref)
+    if "hunter_assignments" not in lane:
+        return (), "legacy_unrecorded"
+    assignment = lane["hunter_assignments"].get(cell_id)
+    _require(isinstance(assignment, Mapping) and assignment.get("schema") == SCHEMA and
+             all(assignment[key] == cell[key] for key in ("role", "persona", "task", "package_id")),
+             "hunter assignment differs from its terminal cell")
+    caps = [row for row in lane["capabilities"] if row["cell_id"] == cell_id]
+    _require(len(caps) == 1, "hunter assignment lacks a unique capability")
+    capability = CellCapability.from_json(caps[0])
+    scope = store.document(outputs["scope.accept_manifest"]["artifact"])
+    _require(capability.manifest_sha256 == scope["manifest_sha256"], "hunter capability has a foreign input manifest")
+    _require((capability.run_id, capability.package_id, capability.package_sha256, capability.capability_sha256,
+              capability.role, capability.round) == (store.root.name, cell["package_id"], assignment["package_sha256"],
+              assignment["capability_sha256"], Role.HYPOTHESIS_HUNTER, assignment["round"]),
+             "hunter capability disagrees with assignment")
+    packages = store.document(outputs["packages.assemble_hunt_packages"]["artifact"])
+    pins = [row for row in packages["packages"] if row["package_id"] == cell["package_id"]]
+    _require(len(pins) == 1 and pins[0]["sha256"] == capability.package_sha256 and
+             store.document(pins[0])["package_id"] == cell["package_id"],
+             "hunter assignment does not identify its accepted package")
+    digest = assignment["guidance_bundle_sha256"]
+    _require(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None,
+             "invalid hunter guidance pin")
+    ref = {"path": f"data/guidance/{digest}/bundle.json", "sha256": assignment["guidance_file_sha256"]}
+    store.admit(ref)
+    bundle = store.document(ref, maximum=256 * 1024)
+    _require(verify_bundle(bundle) == digest, "hunter guidance differs from its original pin")
+    tasks = [row for row in bundle["sections"] if row["name"] == "task" and row["id"] == cell["task"]]
+    _require(len(tasks) == 1, "hunter task is absent from pinned guidance")
+    assigned = {key: assignment[key] for key in ("component_id", "operation_id", "operation_source",
+        "operation_questions", "campaign_plan_id", "role", "task", "round",
+        "persona", "model", "provider", "reasoning", "selection", "selection_origin", "rank_position", "rank_signals",
+        "persona_basis", "panel_slot", "scanner_blind_grant", "budgets", "capability_sha256", "tools_not_admitted",
+        "reused")}
+    events = [{"event": "assigned", **assigned, "source": {key: lane_ref[key] for key in ("path", "sha256")},
+               "guidance": ref,
+               "guidance_bundle_sha256": digest, "task_instruction": tasks[0]["text"],
+               "package": {key: pins[0][key] for key in ("path", "sha256", "package_id")}}]
+    if cell["attempts"] == 0:
+        _require(cell["receipt_sha256"] is None and cell["status"] != "succeeded",
+                 "unattempted hunter claims a result")
+        gap_classes = sorted({row["gap_class"] for row in projection["gaps"] if row["gap_id"] in cell["gap_ids"]})
+        events.append({"event": "finished", "disposition": cell["status"], "stop_reason": "no_attempt_recorded",
+                       "gap_classes": gap_classes, "gap_ids": cell["gap_ids"], "cited": None})
+        return tuple(events), None
+    number, digest = cell["attempts"], cell["receipt_sha256"]
+    _require(type(number) is int and number > 0 and digest is not None, "attempted hunter lacks a terminal receipt")
+    path = PurePosixPath(_cell_artifact_path(store, cell_id, f"attempt-{number}.json"))
+    groups = []
+    while True:
+        ref = {"path": path.with_name(f"attempt-{number}.json").as_posix(), "sha256": digest}
+        store.admit(ref)
+        receipt = store.document(ref)
+        _require(receipt["schema"] == "appsec-review/cell-attempt-receipt/1" and
+                 (receipt["cell_id"], receipt["attempt"], receipt["attempt_id"]) ==
+                 (cell_id, number, f"{cell_id}/attempt-{number}") and
+                 (bool(groups) or receipt["status"] == cell["status"]), "hunter receipt identity mismatch")
+        if "hunter_activity" not in receipt:
+            return (), "legacy_unrecorded"
+        activity = receipt["hunter_activity"]
+        _require(activity["schema"] == SCHEMA and receipt["guidance_bundle_sha256"] == assignment["guidance_bundle_sha256"]
+                 and receipt["capability_sha256"] == capability.capability_sha256, "hunter receipt scope changed")
+        rows = attempt_events(receipt, ref)
+        store.records(len(rows))
+        groups.append(rows)
+        prior = activity["previous"]
+        if prior is None:
+            break
+        _require(type(prior["attempt"]) is int and 0 < prior["attempt"] < number, "invalid hunter retry order")
+        number, digest = prior["attempt"], prior["sha256"]
+    events.extend(event for group in reversed(groups) for event in group)
+    return tuple(events), None
+
+
 def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[str, Any],
                           review: Mapping[str, Any], scope: Mapping[str, Any],
                           projection: Mapping[str, Any], projection_ref: Mapping[str, str],
-                          findings: Sequence[tuple[Mapping[str, str], Mapping[str, Any]]]) -> AcceptedAudit:
+                          findings: Sequence[tuple[Mapping[str, str], Mapping[str, Any]]],
+                          hunter_cell: str | None = None) -> AcceptedAudit:
     """Verify control inputs under the fixed default 64 MiB bootstrap bound.
 
     A strictly validated unavailable publication returns its frozen settings without
@@ -785,18 +884,22 @@ def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[s
                  for _, pattern in store.output_patterns), "audit source is not a declared accepted output")
         store.read(source.to_dict())
     _observed_sources(store, records, projection, handoff["outputs"], continued)
+    events, reason = (_hunter_events(store, projection, handoff["outputs"], hunter_cell)
+                      if hunter_cell is not None else ((), None))
     return AcceptedAudit(reference, manifest, records, tuple(sorted(continued.items())),
                          tuple(store.receipts[key] for key in sorted(store.receipts)), settings, accepted.sha256,
-                         lead_membership_unavailable=tuple(sorted(store.lead_membership_unavailable)))
+                         lead_membership_unavailable=tuple(sorted(store.lead_membership_unavailable)),
+                         hunter_cell=hunter_cell, hunter_events=events, hunter_unavailable=reason)
 
 
-def load_decision_audit(run_root: Path, *, max_packages: int = 10000) -> AcceptedAudit:
+def load_decision_audit(run_root: Path, *, max_packages: int = 10000, hunter_cell: str | None = None) -> AcceptedAudit:
     """Operator/application adapter; uses existing admitted upstream loading and read receipts."""
     from appsec_review.application_paths import application_asset
     from appsec_review.jobs.accepted_review import load_accepted_review
     from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
     schemas = SchemaSet(application_asset(SCHEMA_DIRECTORY / "handoff.schema.json").parent)
-    audit = load_accepted_review(run_root, schemas, max_packages=max_packages, include_decision_audit=True).decision_audit
+    audit = load_accepted_review(run_root, schemas, max_packages=max_packages, include_decision_audit=True,
+                                 hunter_cell=hunter_cell).decision_audit
     _require(audit is not None, "accepted review loader did not verify decision audit capability")
     return audit
 

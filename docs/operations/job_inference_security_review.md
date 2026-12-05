@@ -18,6 +18,10 @@ claim predicates by themselves. Deterministic evidence/adjudication rules distin
 from confirmed findings; publication, scoring, judge agreement and compile-only PoC eligibility
 are separate decisions.
 
+For a no-claim hunt, use the protected [single-hunter activity query](finding-metrics.md#following-one-hunter)
+on the accepted run. It resolves the assigned task and the evidence returned, dispatched and cited
+without running another review. Neither this projection nor its receipt links change a cell's grant.
+
 The typed input contract admits `job_code_graph_index/alternate_cpg_index`
 (`appsec-review/alternate-cpg/1`) as optional producer evidence. Reading its
 `analysis/alternate-cpg` shard still requires the exact admitted producer handoff and unchanged

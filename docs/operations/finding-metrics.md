@@ -365,6 +365,39 @@ membership are errors, not an empty successful result.
 | `lead_trace` | required `--lead-id` | Exact receipt-scoped proposal links and canonical claim outcomes, not other leads sharing a cell |
 | `claim_basis` | required `--claim-id` | Accepted decision basis and its original references |
 | `verification_coverage` | optional `--claim-id`, `--predicate` | Separate recorded blindness, diversity and evidence-support coverage |
+| `hunter_activity` | required `--cell-id` | Ordered assignment, dispatch, lookup and terminal observations for one hunter, including its linked retries |
+
+### Following one hunter
+
+First list hunters with `--template population --stage cell_execution --role hypothesis_hunter`.
+Copy `context.subject.cell_id.value` from a record, not a package, persona, or claim ID. Then run:
+
+```sh
+.venv/bin/python -m appsec_review.observability.findings decision-audit \
+  --run "$RUN" --template hunter_activity --cell-id "$CELL" --limit 20
+```
+
+Continue with the same options and `--cursor "$NEXT_CURSOR"` until `next_cursor` is null.
+The host reads only verified run artifacts. Do not give a worker this command, the receipt
+directory, or access to the protected audit. The timeline exposes neither a raw transcript nor
+an explanation of private model intent.
+
+| Event | How to interpret it |
+| --- | --- |
+| `assigned` | `task_instruction` is the task section from the verified guidance bundle, not a generic role summary. The package pin resolves the component/operation and any campaign context. Selection, panel slot, persona basis, model and limits describe the assignment, not execution. A blind grant does not establish scanner-independent selection; unknown stays unknown. |
+| `given_evidence` | `dispatch` distinguishes application dispatch, replay, a prepared request not dispatched, and unknown. On dispatch, `shown` lists structured package/round evidence anchors; `query_addresses` are addresses in the grant, **not** supplied evidence rows. Check `query_tools`, `datasets`, `tools_not_admitted` and omissions for what could be queried or was unavailable. Later turns reference the unchanged package inventory by turn number. Dispatch does not establish provider receipt or model use. |
+| `requested_returned` | Compare original and effective allowlisted parameters and their omission counts. `denied` has a reason code; `not_executed` spent no lookup. `lookup_rows` counts rows before cell scoping, `withheld_count` counts removed records (possibly nested), and `scoped_evidence` identifies only bounded, attributable anchors. An empty lookup differs from a nonempty lookup whose identities are withheld. Partial/truncated pages do not establish absence. |
+| `finished` | Each attempt ends independently. `cited` comes from validated final evidence references, not everything offered. An empty list differs from `null` (no validated citations available). `no_supported_claim`, `missing_evidence`, `budget_exhausted` and a proposal describe different outcomes; none is a target-safety verdict. Reported gap kinds, open requests and attempt gaps qualify the result. |
+
+A return with `delivery: included` matched the exact bounded response in the next application
+dispatch of **that attempt**, including denial feedback when appropriate. A return with
+`delivery: not_included` and no `included_in_turn` may be the last successful lookup before a
+reservation failed. The following turn and terminal stop reason distinguish that from a delivered
+but uncited record. A reused receipt reports original activity, not another model call.
+Identity lists keep up to 128 distinct anchors each, with `omitted` counts. `other_scoped_references`
+are IDs present in the bounded response, not separately returned evidence records. Unlabelled rows,
+omitted IDs, receipt gaps and historical `legacy_unrecorded` are limits on interpretation;
+do not treat an unlisted identity as disproved or infer that a hunter ignored it.
 
 Available JSON pages distinguish `available`, `total`, `returned`, `coverage`, `omissions` and
 `next_cursor`. An unavailable historical or disabled capability has `available: false`,

@@ -105,6 +105,7 @@ from appsec_review.review.judge import (
     side_assignment,
 )
 from appsec_review.review.ledger import EvidenceRequestOutcome, LedgerWriter, gap_json
+from appsec_review.review import hunter_activity
 from appsec_review.review.lead_triage import menu_effective_severity
 from appsec_review.review.models import (
     BlueTask, CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, HuntStrategy, IntegrityError,
@@ -507,6 +508,7 @@ class TeamResult:
     security_events: list[Mapping[str, Any]] = field(default_factory=list)
     triage: list[dict[str, Any]] = field(default_factory=list)
     audit_proposals: list[dict[str, Any]] = field(default_factory=list)
+    hunter_assignments: dict[str, dict[str, Any]] = field(default_factory=dict)
     leads: tuple[str, ...] = ()                                   # the package's lead menu
     lead_entries: list[tuple[str, str, str]] = field(default_factory=list)   # (cell, lead, outcome)
     chain_seeds: list[dict[str, Any]] = field(default_factory=list)
@@ -538,6 +540,7 @@ class _Cell:
     outcome: CellOutcome | None = None
     record: CellRecord | None = None
     requests: list[bytes] = field(default_factory=list)
+    assignment: dict[str, Any] | None = None
 
     @property
     def cell_id(self) -> str:
@@ -684,7 +687,11 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         validator_version=ctx.red_validator_version() if invocation else VALIDATOR_VERSION, reuse_basis=work.basis,
         view=view if view is not None else ctx.package_view(work), expand=expand,
         admission=_admission_summary(candidates, capability, population, guidance["bundle"]))
-    return _Cell(spec, capability, kind, strategy, invocation)
+    cell = _Cell(spec, capability, kind, strategy, invocation)
+    if role == Role.HYPOTHESIS_HUNTER:
+        cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
+            configured=work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()))
+    return cell
 
 
 def _lead_ids(work: PackageWork) -> tuple[str, ...]:
@@ -1156,6 +1163,8 @@ def _red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
 def _record(result: TeamResult, cell: _Cell) -> None:
     assert cell.record is not None and cell.outcome is not None
     result.cells.append(cell.record)
+    if cell.assignment is not None:
+        result.hunter_assignments[cell.record.cell_id] = {**cell.assignment, "reused": cell.outcome.reused}
     result.gaps.extend(cell.outcome.gaps)
     result.security_events.extend(cell.outcome.security_events)
     result.capabilities.append({"cell_id": cell.record.cell_id, "role": cell.spec.role.value,
@@ -2287,6 +2296,8 @@ def _seal(ctx: ReviewContext | None, lane: Lane, teams: Sequence[TeamResult], al
         ),
         "coverage": [row for team in teams for row in team.coverage],
         "capabilities": [row for team in teams for row in team.capabilities],
+        **({"hunter_assignments": {key: value for team in teams for key, value in team.hunter_assignments.items()}}
+           if lane == Lane.HUNT else {}),
         "security_events": [dict(event) for team in teams for event in team.security_events],
         "counts": {key: sum(team.counts[key] for team in teams)
                    for key in ("cells_run", "cells_reused", "cells_memo_reused", "cells_not_launched",

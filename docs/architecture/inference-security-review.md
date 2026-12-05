@@ -40,6 +40,13 @@ design below: cross-package/cross-lane seeds and unresolved specialist referrals
 See [current execution boundaries](../operations/inference-security-review.md#routing-follow-up-rounds-and-coverage).
 Role-selected, pinned procedures and evidence-preserving compact investigation fields are described
 in [guidance procedures](guidance-procedures.md) and [red discovery output](red-discovery-output.md).
+The [operator hunter timeline](../operations/finding-metrics.md#following-one-hunter) joins the
+accepted lane assignment and package to its issued capability, pinned task section and ledger
+terminal cell. Its `hunter-activity/1` observations live in the existing protected lane and cell
+receipts. Each retry links to the previous immutable receipt from the same execution; the reader
+does not discover attempts by scanning a directory. A lookup's scoped response is joined to the
+next dispatched application transcript by turn, request index and exact response digest, never by
+an ID appearing in both turns. These observations are not evidence, worker tools or claim-state inputs.
 The separate `job_document_issue_analysis` retains its private candidate ledger and publishes
 late provisional navigation facts into inference's source-scoped package context. Its document
 hunts are not themselves inference packages or findings.

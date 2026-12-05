@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 import hashlib
 import json
+import re
 from typing import Any
 
 from appsec_review.review.models import IntegrityError, Predicate, Role
@@ -28,6 +29,7 @@ class Template(StrEnum):
     CLAIM_BASIS = "claim_basis"
     VERIFICATION_COVERAGE = "verification_coverage"
     POPULATION = "population"
+    HUNTER_ACTIVITY = "hunter_activity"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +40,7 @@ class Query:
     predicate: Predicate | None = None
     stage: c.Stage | None = None
     role: Role | None = None
+    cell_id: str | None = None
 
     def __post_init__(self) -> None:
         for key, enum in (("template", Template), ("predicate", Predicate), ("stage", c.Stage), ("role", Role)):
@@ -49,6 +52,7 @@ class Query:
             Template.CLAIM_BASIS: {"claim_id"},
             Template.VERIFICATION_COVERAGE: {"claim_id", "predicate"},
             Template.POPULATION: {"stage", "role"},
+            Template.HUNTER_ACTIVITY: {"cell_id"},
         }
         selected = {key for key, value in asdict(self).items() if key != "template" and value is not None}
         if self.template not in allowed or not selected <= allowed[self.template]:
@@ -58,7 +62,11 @@ class Query:
             if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 200
                                       or any(ord(char) < 32 for char in value)):
                 raise ValueError("decision audit query identity is invalid")
-        required = {Template.LEAD_TRACE: "lead_id", Template.CLAIM_BASIS: "claim_id"}.get(self.template)
+        if self.cell_id is not None and (not isinstance(self.cell_id, str)
+                                         or not re.fullmatch(r"cell-[0-9a-f]{64}", self.cell_id)):
+            raise ValueError("invalid hunter cell identity")
+        required = {Template.LEAD_TRACE: "lead_id", Template.CLAIM_BASIS: "claim_id",
+                    Template.HUNTER_ACTIVITY: "cell_id"}.get(self.template)
         if required is not None and getattr(self, required) is None:
             raise ValueError(f"{self.template} requires {required}")
 
@@ -153,14 +161,30 @@ def execute(audit: AcceptedAudit, query: Query, *, limit: int | None = None,
         "accepted_handoff": audit.accepted_handoff_sha256,
         "manifest": None if audit.reference is None else audit.reference.to_dict(),
         "query": asdict(query), "limit": limit})).hexdigest()
-    if not audit.available:
+    hunter = query.template == Template.HUNTER_ACTIVITY
+    if hunter and audit.available and audit.hunter_cell != query.cell_id:
+        raise ValueError("hunter activity must be loaded for this exact cell")
+    unavailable = audit.hunter_unavailable if hunter and audit.available else audit.unavailable_reason
+    if not audit.available or unavailable is not None:
         if cursor is not None:
             raise ValueError("unavailable decision audit has no continuation")
-        return {"available": False, "unavailable_reason": _redact(audit.unavailable_reason),
+        return {"available": False, "unavailable_reason": _redact(unavailable),
                 "query": asdict(query), "records": [], "total": None, "next_cursor": None,
                 "coverage": None}
     if audit.reference is None or audit.manifest is None:
         raise IntegrityError("available decision audit has no accepted manifest")
+    if hunter:
+        rows = audit.hunter_events
+        offset = _offset(cursor, identity, len(rows), limit)
+        end = offset + limit
+        return {"available": True, "query": asdict(query), "manifest": audit.reference.to_dict(),
+                "review_attempt": audit.manifest.origin.review_attempt_id,
+                "records": list(rows[offset:end]), "returned": len(rows[offset:end]), "total": len(rows),
+                "offset": offset, "next_cursor": None if end >= len(rows) else base64.urlsafe_b64encode(
+                    canonical_json({"identity": identity, "offset": end})).decode("ascii"),
+                "notice": "Dispatch is an application observation, not proof of provider receipt, reading or use. "
+                          "Query addresses are not evidence rows. Omitted identities and unknown provenance "
+                          "cannot establish absence. A hunter disposition is not an adjudication."}
     population, trace = (audit.records, None)
     if query.template == Template.LEAD_TRACE:
         population, trace = _lead_trace(audit, query.lead_id)

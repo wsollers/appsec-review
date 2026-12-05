@@ -36,7 +36,8 @@ class Fixture:
     def __init__(self, base: Path, *, settings: DecisionAuditSettings | None = None, receipt_changes=None,
                  scores=False, chain_cell=False, cell_package="package-1", proposal=False, proposal_count=1,
                  discovery_results=None, capture_items=None, other_claim=False, discovery_status="succeeded",
-                 qualification_cell="blue-1", second_proposal_package="original-red-2", config_padding_bytes=0, attempt_scoped_cells=False):
+                 qualification_cell="blue-1", second_proposal_package="original-red-2", config_padding_bytes=0,
+                 attempt_scoped_cells=False, hunter_record=None):
         self.root = base.resolve() / "run-1"
         self.attempt = f"data/jobs/{REVIEW_JOB}/attempts/attempt_0001"
         cells_root = f"{self.attempt}/cells" if attempt_scoped_cells else f"data/jobs/{REVIEW_JOB}/cells"
@@ -116,6 +117,9 @@ class Fixture:
                 "retrieval_receipt_sha256": self.receipt_ref["sha256"] if identity == "support"
                 else digest("receipt-" + identity), "locator": f"example/{identity}.c:1",
                 "shard_id": "default"})
+        if hunter_record is not None:
+            from appsec_review.review.ledger import cell_json
+            self.projection["cells"][hunter_record.cell_id] = [cell_json(hunter_record)]
         self.projection_ref = self.write(self.attempt + "/steps/publication/ledger/projection.json", self.projection)
         self.adjudications = {"adjudications": [{
             "adjudication_id": "adjudication-1", "claim_id": "claim-1", "state": "confirmed",
@@ -269,7 +273,7 @@ class Fixture:
         atomic_json(handoff.parent.parent.parent / "latest.json",
                     {"handoff_path": handoff.relative_to(self.root).as_posix(), "handoff_sha256": file_sha256(handoff)})
 
-    def load(self):
+    def load(self, *, hunter_cell=None):
         accepted = accepted_handoff(self.root, REVIEW_JOB)
         published = accepted.handoff["outputs"]["publication.publish_handoff"]
         return verify_decision_audit(
@@ -277,7 +281,7 @@ class Fixture:
             review=read_bound_json(self.root, published["artifact"]),
             scope=read_bound_json(self.root, accepted.handoff["outputs"]["scope.accept_manifest"]["artifact"]),
             projection=read_bound_json(self.root, self.projection_ref), projection_ref=self.projection_ref,
-            findings=((self.finding_ref, read_bound_json(self.root, self.finding_ref)),))
+            findings=((self.finding_ref, read_bound_json(self.root, self.finding_ref)),), hunter_cell=hunter_cell)
 
     def dossier(self):
         return {"run_id": self.root.name, "kind": "confirmed_finding",
@@ -313,7 +317,8 @@ def source_declarations(attempt):
                                                        attempt + "/steps/scoring/**"), reason="fixture"),
         protected("review_cells", "lead_review", "inference_review", "appsec-review/cell-attempt-receipt/1",
                   "Synthetic cells", artifacts=(f"data/jobs/{REVIEW_JOB}/cells/**", attempt + "/cells/**",
-                                                 attempt + "/steps/lead_review/**"), reason="fixture",
+                                                 attempt + "/steps/lead_review/**", attempt + "/steps/hunt_review/**"),
+                  reason="fixture",
                   authority=EvidenceAuthority.PROVISIONAL),
     )
 

@@ -153,6 +153,55 @@ def test_receipts_hold_hashes_not_prompts_guidance_or_retrieved_text(tmp_path: P
     assert all(len(turn[key]) == 64 for key in ("request_sha256", "transcript_sha256", "response_sha256"))
 
 
+@pytest.mark.parametrize("stop", [False, True], ids=["no-claim", "last-return-interrupted"])
+def test_hunter_activity_separates_dispatch_return_and_citation(tmp_path, stop):
+    from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+    from appsec_review.review.hunter_activity import attempt_events
+    from appsec_review.storage import file_sha256
+
+    class CallLimit:
+        def reserve(self, request):
+            if stop and request.transcript:
+                raise CellBudgetExceeded("cell_deadline")
+            return "reservation"
+
+        def settle(self, reservation, *, usage, dispatched):
+            pass
+
+    private = "private.user@example.invalid"
+    search = {"tool": "search", "parameters": {"query": private, "limit": 2}}
+    denied = {"tool": "find", "parameters": {"path": private}}
+    package = {"source": [{"label": "L1", "text": SECRET_EXCERPT}]}
+    result = {"schema": "appsec-review/red-discovery-result/1", "package": {"basis_sha256": MANIFEST},
+              "role": "hypothesis_hunter", "round_id": "0", "result_status": "completed",
+              **{key: [] for key in ("lead_accounting", "proposals", "proof_obligations", "taint_paths", "chain_seeds",
+                                    "evidence_refs", "evidence_requests", "gaps")}}
+    infer = ScriptedInfer(retrieve(search, denied), {"action": "final", "result": result})
+    schemas = SchemaSet(Path(__file__).resolve().parents[2] / SCHEMA_DIRECTORY)
+    outcome = run_cell(spec(view=view_for(), task_input={"package": package}), infer=infer, core=FakeCore(),
+                       capability=capability(), receipts_root=tmp_path,
+                       validate_final=lambda doc: schemas.errors("red-discovery-result", doc), accounting=CallLimit())
+    path, = outcome.receipt_paths
+    events = attempt_events(json.loads(path.read_bytes()), {"path": path.name, "sha256": file_sha256(path)})
+    first, lookup, denial, second, finish = events
+    assert {row["id"] for row in first["given"]["shown"]["items"]} == {LEAD}
+    assert {row["id"] for row in first["given"]["query_addresses"]["items"]} == {LEAD, SPAN, SINK}
+    assert lookup["lookup_rows"] == 2 and lookup["withheld_count"] == 1
+    assert [row["id"] for row in lookup["scoped_evidence"]["items"]] == [SPAN]
+    assert lookup["parameters"] == {"limit": 2} and lookup["omitted"] == 1
+    assert denial["status"] == "denied" and denial["denial_code"] == "forbidden_parameter"
+    assert denial["parameters"] == {} and denial["omitted"] == 1
+    assert not any(secret in json.dumps(events) for secret in (private, SECRET_EXCERPT, OUTSIDE))
+    if stop:
+        assert len(infer.requests) == 1 and second["dispatch"] == "not_dispatched"
+        assert lookup["delivery"] == "not_included" and lookup["included_in_turn"] is None
+        assert finish["disposition"] == "budget_exhausted" and finish["cited"] is None
+    else:
+        assert second["dispatch"] == "dispatched" and second["package_inventory_turn"] == 1
+        assert lookup["delivery"] == "included" and lookup["included_in_turn"] == 2
+        assert finish["disposition"] == "no_supported_claim" and finish["cited"]["items"] == []
+
+
 def test_denials_are_feedback_with_a_corrected_shape_not_gaps_and_the_loop_continues(tmp_path: Path) -> None:
     infer = ScriptedInfer(
         retrieve({"tool": "read_excerpt", "parameters": {"identity": OUTSIDE}},
@@ -181,7 +230,8 @@ def test_the_same_denial_twice_ends_the_cell_with_one_authority_gap(tmp_path: Pa
     assert outcome.record.status is CellStatus.INVALID and len(infer.requests) == 2
     [gap] = outcome.gaps
     assert gap.gap_class is GapClass.AUTHORITY_ERROR
-    assert gap.reason.startswith("repeated_denial:entity_out_of_scope:read_excerpt") and OUTSIDE[-12:] in gap.reason
+    assert gap.reason == "repeated_denial:entity_out_of_scope:read_excerpt"
+    assert OUTSIDE not in outcome.receipt_paths[-1].read_text()
     different = ScriptedInfer(retrieve(denied), retrieve({"tool": "read_excerpt", "parameters": {"identity": SINK}}),
                               final(SINK))
     assert run(tmp_path / "other", different).record.status is CellStatus.SUCCEEDED
@@ -271,9 +321,10 @@ def test_tool_errors_record_the_request_and_the_failure_site(tmp_path: Path) -> 
     receipt = json.loads(next((tmp_path / "cells").rglob("attempt-1.json")).read_text())
     call = receipt["turns"][0]["retrievals"][0]
     assert call["status"] == "tool_error" and call["error_class"] == "ValueError"
-    assert call["request"]["kind"] == "not_a_kind"
-    assert "invalid logical identifier" in call["traceback"] and "test_cells.py" in call["traceback"]
-    assert len(call["traceback"]) <= 1200
+    assert "request" not in call and "traceback" not in call
+    assert call["activity"]["error_code"] == "invalid_value"
+    assert call["activity"]["omitted"] == 1
+    assert "not_a_kind" not in json.dumps(call)
 
 
 def test_retrieved_rows_get_q_labels_that_the_final_answer_can_cite(tmp_path: Path) -> None:
