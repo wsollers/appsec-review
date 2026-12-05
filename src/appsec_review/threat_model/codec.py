@@ -15,7 +15,8 @@ from typing import Any, Callable, Mapping, Sequence, TypeVar
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
-    BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow, InputLedgerRow, InputState,
+    BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind, EntryPoint, EvidenceRef,
+    ExpectedControl, Fact, FactKind, Flow, InputLedgerRow, InputState,
     Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, PieceKind, Publication, Role, RoleKind,
     SecurityProperty, Stride, SystemPiece, Threat, ThreatPriority, ThreatState, TrustLevel, Unknown, UnknownKind,
 )
@@ -68,6 +69,11 @@ def evidence_ref_from_plain(value: Any) -> EvidenceRef:
 
 def _evidence(value: Any) -> tuple[EvidenceRef, ...]:
     return _each(value, "evidence", evidence_ref_from_plain)
+
+
+def boundary_evidence(flow: Flow) -> tuple[EvidenceRef, ...]:
+    return tuple(evidence_ref_from_plain(item["evidence"]) for item in flow.attributes.get("boundary_controls", ())
+                 if item.get("state") == "context_only")
 
 
 def fact_from_plain(value: Any) -> Fact:
@@ -174,6 +180,14 @@ def mitigation_from_plain(value: Any) -> Mitigation:
     return Mitigation(MitigationState(record["state"]), _evidence(record["evidence"]))
 
 
+def _assessment(value: Any) -> ControlAssessment:
+    row = _object(value, ControlAssessment)
+    return ControlAssessment(None if row["expected"] is None else ExpectedControl(**_object(row["expected"], ExpectedControl)),
+                             ControlAssessmentState(row["state"]), row["established"],
+                             _texts(row["evidence_refs"], "assessment evidence"),
+                             row["missing_fact"], row["supplier_role"], row["unmapped_reason"])
+
+
 def threat_from_plain(value: Any) -> Threat:
     record = _object(value, Threat)
     return Threat(
@@ -186,6 +200,7 @@ def threat_from_plain(value: Any) -> Threat:
         _texts(record["asset_ids"], "asset_ids"), _texts(record["role_ids"], "role_ids"),
         _texts(record["assumption_ids"], "assumption_ids"), _texts(record["piece_ids"], "piece_ids"),
         ThreatPriority(record["priority"]), record["precondition"], record["impact_summary"],
+        _each(record["control_assessments"], "control_assessments", _assessment),
     )
 
 

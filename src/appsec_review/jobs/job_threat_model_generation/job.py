@@ -454,6 +454,7 @@ def build_job() -> Job:
         )
         cited_refs = {item.ref for record in all_records for item in record.evidence}
         cited_refs.update(item.ref for threat in threats for item in threat.mitigation.evidence)
+        cited_refs.update(item.ref for flow in assembly.flows for item in codec.boundary_evidence(flow))
         view = _view(unit)
         with validation_scope(unit.job.run_root):
             kept, remaining, gaps = resolve_citations(assembly, threats, view.resolves, unit_id=unit.unit_id)

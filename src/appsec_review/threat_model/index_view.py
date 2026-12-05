@@ -433,7 +433,7 @@ class IndexEvidenceView:
                     continue
                 rec_name = str(
                     item.get("id") or item.get("control_id") or item.get("work_item_id")
-                    or item.get("component_id") or item.get("row_id") or item.get("package_id")
+                    or item.get("row_id") or item.get("package_id") or item.get("component_id")
                     or item.get("control_identity") or f"{ref['path']}#{idx}"
                 )
                 records.append(EvidenceRecord(

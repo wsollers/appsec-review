@@ -692,17 +692,24 @@ class ExpectedControl:
 
 @dataclass(frozen=True, slots=True)
 class ControlAssessment:
-    expected: ExpectedControl
+    expected: ExpectedControl | None
     state: ControlAssessmentState
     established: str | None
     evidence_refs: tuple[str, ...]
     missing_fact: str
     supplier_role: str
+    unmapped_reason: str | None = None
 
     def __post_init__(self) -> None:
-        _require(isinstance(self.expected, ExpectedControl) and isinstance(self.state, ControlAssessmentState),
-                 "invalid control assessment")
+        _require(isinstance(self.state, ControlAssessmentState), "invalid control assessment")
+        if self.expected is None:
+            _text(self.unmapped_reason, "unmapped control reason")
+            _require(self.state is ControlAssessmentState.CANNOT_VERIFY, "an unmapped control cannot receive credit")
+        else:
+            _require(isinstance(self.expected, ExpectedControl) and self.unmapped_reason is None,
+                     "invalid expected control")
         _ids(self.evidence_refs, "control assessment evidence")
+        _require(all(item.startswith("ev:") for item in self.evidence_refs), "invalid control evidence identity")
         supported = self.state is ControlAssessmentState.PARTIALLY_SUPPORTED
         _require(supported == bool(self.evidence_refs) and supported == (self.established is not None),
                  "partial support requires an established fact and its citations")
@@ -755,6 +762,14 @@ class Threat:
         if self.impact_summary is not None:
             _text(self.impact_summary, "threat impact summary")
         _evidence(self.evidence, "threat")
+        if self.control_assessments:
+            credited = {key for row in self.control_assessments for key in row.evidence_refs}
+            _require(credited == {ev.ref for ev in self.mitigation.evidence}, "control evidence must match mitigation")
+            allowed = ({MitigationState.PARTIALLY_MITIGATED} if credited else
+                       {MitigationState.NOT_EXAMINED, MitigationState.NOT_FOUND_IN_EVIDENCE})
+            _require(self.mitigation.state in allowed and not self.related_controls, "invalid scoped mitigation state")
+            _require(len({row.expected for row in self.control_assessments}) == len(self.control_assessments),
+                     "duplicate expected control")
         object.__setattr__(self, "related_controls", _freeze(self.related_controls))
         object.__setattr__(self, "crosswalk", _freeze(self.crosswalk))
 

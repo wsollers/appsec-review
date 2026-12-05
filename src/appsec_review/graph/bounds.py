@@ -91,7 +91,7 @@ def guard_bounds_destination(result: Mapping[str, Any] | None) -> GuardBound:
         return _no(f"comparison operator {operator!r} is missing or not recognized")
     operands = comparison.get("operands")
     by_role = {item.get("role"): item for item in operands if isinstance(item, Mapping)} \
-        if isinstance(operands, list) else {}
+        if isinstance(operands, (list, tuple)) else {}
     if set(by_role) != {"lhs", "rhs"}:
         return _no("the compared operands are not both recorded")
     polarity = result.get("polarity")

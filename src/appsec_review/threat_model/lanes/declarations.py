@@ -1138,6 +1138,59 @@ def _extract_static_observations(
         ))
 
 
+def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None:
+    """Recognised route sites are topology; only a reviewed, satisfied site contributes control evidence."""
+    row = rec.payload
+    identity = "ASVS:5.0.0:V8.2.1"
+    if row.get("assessment_mode") != "assessment" or row.get("control_identity") != identity:
+        return
+    for result in _seq_maps(row.get("obligations")):
+        obligation = _mapping(result, "obligation")
+        subject = _mapping(obligation, "subject")
+        locator = _mapping(subject, "locator")
+        scope = _mapping(subject, "scope")
+        subject_id = _text(subject.get("subject_id"))
+        path = _text(locator.get("path"))
+        operation = _mapping(subject, "operation")
+        function = _mapping(operation, "locator")
+        if (obligation.get("supported") is not True or obligation.get("control_identity") != identity
+                or _mapping(obligation, "procedure").get("recognizer") != "python_http_operation/1"
+                or not subject_id or not re.fullmatch("[0-9a-f]{64}", subject_id)
+                or subject_id != obligation.get("subject_id")
+                or not scope.get("component_id") or scope["component_id"] != row.get("component_id")
+                or not scope.get("target_snapshot") or scope["target_snapshot"] != row.get("target_snapshot")
+                or not path or locator.get("kind") != "source" or function.get("path") != path
+                or not re.fullmatch("[0-9a-f]{64}", str(locator.get("file_sha256")))
+                or function.get("file_sha256") != locator["file_sha256"]
+                or not _text(obligation.get("obligation_id"))):
+            continue
+        site = cite_artifact(rec, Basis.OBSERVED_SYNTAX, "owasp.recognized_route",
+                             locator=str(obligation["obligation_id"]) + ":subject")
+        attrs = {"interaction": "http_request_handle", "path": path, "component_id": scope["component_id"],
+                 "build_unit_id": scope.get("build_unit_id"), "enclosing_symbol": subject.get("name")}
+        out.append(_PendingFact(FactKind.INTERACTION, ["owasp_route", subject_id], f"HTTP operation in {path}",
+                                Basis.OBSERVED_SYNTAX, site, attrs))
+        reviewer = _mapping(result, "independent_assessment")
+        if (result.get("final_outcome") != "satisfied" or result.get("disposition") != "independently_assessed"
+                or _mapping(reviewer, "obligation").get("subject_id") != subject_id
+                or not all(verdict.get("outcome") == "satisfied" and verdict.get("supporting")
+                           and any(check.get("subject_binding") is True and check.get("resolution") == "resolved"
+                                   and not check.get("reason") for check in _seq_maps(verdict.get("citation_checks")))
+                           and not verdict.get("contradictory") and not verdict.get("gaps")
+                           for verdict in (result, reviewer))):
+            continue
+        proof = cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "owasp.reviewed_permission",
+                              locator=str(obligation["obligation_id"]) + ":final_outcome")
+        out.append(_PendingFact(
+            FactKind.MITIGATION_HINT, ["owasp_reviewed_permission", obligation["obligation_id"]],
+            "Reviewed function-level permission", Basis.VERIFIED_SEMANTIC, proof, {
+                **attrs, "source": "owasp_workbench", "control_id": "V8.2.1", "operation_ref": site.ref,
+                "mitigation_kind": "reviewed_function_permission",
+                "summary": f"Independent source assessments support explicit function permission at {path} "
+                           f"(route subject {subject_id}); not object ownership or all entry paths.",
+            }))
+
+
 def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
     for rec in records:
         payload = rec.payload
@@ -1215,6 +1268,17 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
             continue
 
         if family == "control-result":
+            _http_permission_sites(rec, out)
+            if "assessment_mode" in payload:
+                # The joined row is a component aggregate, not an enforcement decision on any route.
+                if payload.get("control_status") not in {None, "not_assessed"}:
+                    out.append(_PendingFact(FactKind.MITIGATION_HINT, ["owasp_result", payload["row_id"]],
+                                            f"Component result for {control_id}", basis, ref, {
+                        "source": "owasp_workbench", "control_id": control_id, "component_id": component_id,
+                        "mitigation_kind": "component_control_result",
+                        "summary": f"Component assessment: {payload['control_status']}; not a flow-level result.",
+                    }))
+                continue
             verdict = (_text(payload.get("outcome")) or _text(payload.get("status"))
                        or _text(payload.get("verdict")) or _text(payload.get("result"))
                        or _text(payload.get("control_status")) or "").lower()

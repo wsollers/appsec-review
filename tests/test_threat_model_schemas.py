@@ -237,7 +237,8 @@ def test_schemas_are_closed_and_match_the_records(schema_id: str) -> None:
                 used_vocabularies.add(vocabulary.__name__)
             for nested in found & set(RECORDS.values()):
                 target = entry["items"] if get_origin(hint) is tuple else entry
-                assert target == {"$ref": f"#/$defs/{nested.__name__}"}
+                ref = {"$ref": f"#/$defs/{nested.__name__}"}
+                assert target == ({"oneOf": [ref, {"type": "null"}]} if type(None) in get_args(hint) else ref)
 
     # The vocabularies: every enum keyword in the file is a contract vocabulary, value for value.
     assert {name for name in definitions if name in VOCABULARIES} == used_vocabularies

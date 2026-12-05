@@ -46,6 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol
 
+from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
 from appsec_review.graph.contract import Producer, ineligibility_reasons
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import view as views
@@ -414,7 +415,7 @@ def _stride_for_guard(mitigation_kind: str, sink_class: str | None = None) -> tu
 @dataclass(frozen=True, slots=True)
 class _MitigationCandidate:
     native_identity: tuple[str, ...]
-    name: st
+    name: str
     reference: EvidenceRef
     attributes: Mapping[str, Any]
 
@@ -595,6 +596,8 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
     """Interaction and code-guard mitigation facts with their gaps and ledger rows."""
     candidates: list[_Candidate] = []
     mitigation_candidates: list[_MitigationCandidate] = []
+    receive_paths: list[tuple[_Candidate, EvidenceRecord]] = []
+    bounded_guards: dict[tuple[str, str, str], tuple[EvidenceRef, str]] = {}
     gaps: list[Mapping[str, Any]] = []
     ledger: list[InputLedgerRow] = []
     read_any = False
@@ -636,6 +639,9 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
                         f"{', '.join(reasons)}",
                         unit_id=unit_id, scope_id=record.entity_id))
                 return None
+            if (kind == "dataflow_path" and candidate is not None
+                    and candidate.interaction is Interaction.NETWORK_RECEIVE):
+                receive_paths.append((candidate, record))
             mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
             if mit is not None:
                 mitigation_candidates.append(mit)
@@ -652,6 +658,15 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
             if _qualify_graph_payload(record, expected):
                 return
             basis = Basis.VERIFIED_SEMANTIC
+            if kind == "guard_fact" and record.span:
+                result = _mapping(payload, "result")
+                sink = _mapping(result, "sink")
+                scope = _text(_mapping(payload, "scope").get("scope_id"))
+                key = _text(sink.get("sink_site"))
+                if scope and key and sink.get("sink_class") == "memory_write":
+                    bound = guard_bounds_destination(result)
+                    if bound.bounds:
+                        bounded_guards[scope, key, record.entity_id] = (cite(record, basis, BOUNDS_RULE), bound.reason)
         else:
             basis = Basis.VERIFIED_SEMANTIC
         mit = _graph_mitigation(record, kind, basis)
@@ -810,6 +825,28 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
     for item in mitigation_candidates:
         mit_groups.setdefault(canonical(list(item.native_identity)), []).append(item)
     mitigation_facts = [_mitigation_fact(group, limits) for group in mit_groups.values()]
+    for candidate, path in receive_paths:
+        result = _mapping(path.payload, "result")
+        sink = _mapping(result, "sink")
+        scope = _text(_mapping(path.payload, "scope").get("scope_id"))
+        key = _text(sink.get("sink_site"))
+        if not scope or not key or sink.get("sink_class") != "memory_write":
+            continue
+        for guard_id in sorted(_string_items(result.get("guards"))):
+            witness = bounded_guards.get((scope, key, guard_id))
+            if witness is None:
+                continue
+            guard, bound = witness
+            mitigation_facts.append(Fact(
+                FactKind.MITIGATION_HINT, [BOUNDS_RULE, path.entity_id, guard_id],
+                "Destination upper bound on one received-data path", Basis.VERIFIED_SEMANTIC,
+                (candidate.reference, guard), {
+                    "source": "code_analysis", "mitigation_kind": BOUNDS_RULE,
+                    "control_id": "V1.4.1", "failure_mode": "FM-BUFFER-WRITE",
+                    "operation_ref": candidate.reference.ref, "path": candidate.path,
+                    "summary": f"At {candidate.path}:{candidate.start_line}, the dominating check establishes {bound}.",
+                }))
+            break
     if len(mitigation_facts) > limits.max_declaration_records:
         mitigation_facts.sort(key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact.native_identity)))
         mitigation_facts = mitigation_facts[:limits.max_declaration_records]

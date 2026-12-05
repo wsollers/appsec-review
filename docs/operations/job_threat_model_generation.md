@@ -437,11 +437,12 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 
 1. In `threats.enumerate`, match boundary-crossing flows and (when `emit_element_stride_threats = true`)
    processes, data stores and external entities against pinned STRIDE templates and control crosswalks.
-2. Evaluate deterministic mitigation states (`evidence_found`, `partially_mitigated`,
-   `gap_identified`, `not_found_in_evidence`, `not_examined`) from CodeQL guard/sanitizer facts,
-   OWASP control results/gaps and tool observations, attaching bounded `mitigation.evidence`
-   references and structured `related_controls` without converting candidate questions into
-   confirmed findings.
+2. Read `threats[].control_assessments` for the exact expected ASVS requirement and failure
+   mode, what the cited operation proves, and what is still missing. A `cannot_verify` row
+   identifies the missing fact and its supplier; a `partially_supported` row also identifies
+   the established fact and its citations. A directory match, component verdict or dependency
+   advisory belongs only to boundary context. Do not infer a missing authorization check from
+   missing evidence, or promote a partial answer into a finding.
 
 ### `validation`
 

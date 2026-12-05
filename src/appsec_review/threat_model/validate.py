@@ -28,8 +28,10 @@ from typing import Any, Callable, Mapping, Sequence
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import schemas
 from appsec_review.threat_model.assemble import Assembly, bounded_evidence
+from appsec_review.threat_model.codec import boundary_evidence
 from appsec_review.threat_model.contract import (
-    Basis, BoundaryKind, ElementKind, EvidenceRef, Mitigation, MitigationState, Threat, UnknownKind, unknown,
+    Basis, BoundaryKind, ControlAssessmentState, ElementKind, EvidenceRef, Flow, Mitigation, MitigationState,
+    Threat, UnknownKind, unknown,
 )
 
 _EVIDENCED_STATES = frozenset({
@@ -48,7 +50,8 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
     cited: dict[str, EvidenceRef] = {}
     for record in records:
         mitigation = record.mitigation.evidence if isinstance(record, Threat) else ()
-        for item in (*record.evidence, *mitigation):
+        context = boundary_evidence(record) if isinstance(record, Flow) else ()
+        for item in (*record.evidence, *mitigation, *context):
             cited.setdefault(item.ref, item)
     resolved = {ref for ref in sorted(cited) if resolves(cited[ref])}
 
@@ -133,7 +136,20 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
 
     elements_raw = [replace(item, evidence=kept(item)) for item in assembly.elements if item.id not in cause]
     existing = {item.id for item in elements_raw}
-    flows_raw = [replace(item, evidence=kept(item)) for item in assembly.flows if item.id not in cause]
+    gaps = []
+    flows_raw = []
+    for flow in assembly.flows:
+        if flow.id in cause:
+            continue
+        attrs = flow.attributes
+        if attrs.get("control_state") == "context_only":
+            before = attrs["boundary_controls"]
+            after = tuple(item for item in before if item["evidence"]["ref"] in resolved)
+            if len(before) != len(after):
+                gaps.append(producer_gap(GapCode.LOCATION_UNRESOLVED, "Unresolved boundary observations omitted.",
+                                         unit_id=unit_id, scope_id=flow.id))
+            attrs = {**attrs, "boundary_controls": after}
+        flows_raw.append(replace(flow, evidence=kept(flow), attributes=attrs))
     boundaries = []
     for boundary in assembly.boundaries:
         if boundary.id in had_crossing:
@@ -187,7 +203,21 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
         if threat.id in cause:
             continue
         found = tuple(item for item in threat.mitigation.evidence if item.ref in resolved)
-        if found == threat.mitigation.evidence:
+        assessments = threat.control_assessments
+        if assessments and found != threat.mitigation.evidence:
+            assessments = tuple(
+                row if set(row.evidence_refs) <= resolved else
+                replace(row, state=ControlAssessmentState.CANNOT_VERIFY, established=None, evidence_refs=(),
+                        missing_fact=f"Supply resolving evidence for {row.expected.requirement_id} on this operation. "
+                                     + " ".join(threat.obligations))
+                for row in assessments)
+            surviving = {key for row in assessments for key in row.evidence_refs}
+            found = tuple(item for item in found if item.ref in surviving)
+            mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, found) if found
+                          else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE))
+            gaps.append(producer_gap(GapCode.LOCATION_UNRESOLVED, "Scoped control support lost a required citation.",
+                                     unit_id=unit_id, scope_id=threat.id))
+        elif found == threat.mitigation.evidence:
             mitigation = threat.mitigation
         elif found:
             state = threat.mitigation.state if threat.mitigation.state in _EVIDENCED_STATES else MitigationState.EVIDENCE_FOUND
@@ -195,7 +225,7 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
         else:
             mitigation = Mitigation(MitigationState.NOT_EXAMINED)
         remaining_raw.append(replace(
-            threat, evidence=kept(threat), mitigation=mitigation,
+            threat, evidence=kept(threat), mitigation=mitigation, control_assessments=assessments,
             boundary_ids=tuple(item for item in threat.boundary_ids if item in present),
             asset_ids=tuple(item for item in threat.asset_ids if item in asset_ids),
             role_ids=tuple(item for item in threat.role_ids if item in role_ids),
@@ -246,7 +276,6 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
     )
 
     unknowns = {item.id: item for item in assembly.unknowns if not any(subject in cause for subject in item.subject_ids)}
-    gaps = []
     for identity in sorted(citations):
         count = citations[identity]
         cascaded = sum(1 for removed, by in cause.items() if by == identity and removed != identity)
@@ -372,6 +401,18 @@ def validate_documents(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], 
         for pid in assumption["piece_ids"]:
             _exists(f"assumption {assumption['id']} piece_ids", pid, pieces, "a system piece")
     for threat in model_arrays["threats"]:
+        if threat["control_assessments"]:
+            credited = {ref for row in threat["control_assessments"] for ref in row["evidence_refs"]}
+            permitted = ({MitigationState.PARTIALLY_MITIGATED.value} if credited else
+                         {MitigationState.NOT_EXAMINED.value, MitigationState.NOT_FOUND_IN_EVIDENCE.value})
+            if threat["mitigation"]["state"] not in permitted or threat["related_controls"]:
+                _fail(f"control assessment disagrees with reported mitigation for {threat['id']}")
+            if credited != {ev["ref"] for ev in threat["mitigation"]["evidence"]}:
+                _fail(f"control assessment citations disagree with mitigation evidence for {threat['id']}")
+            operations = {ev["ref"] for ev in threat["evidence"]}
+            for row in threat["control_assessments"]:
+                if row["evidence_refs"] and (not threat["flow_ids"] or not operations.intersection(row["evidence_refs"])):
+                    _fail(f"control assessment lacks an operation citation for {threat['id']}")
         for key, known, what in (
             ("element_ids", kinds, "an element"), ("flow_ids", flows, "a flow"),
             ("boundary_ids", boundaries, "a boundary"), ("asset_ids", assets, "an asset"),
@@ -398,6 +439,9 @@ def validate_documents(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], 
         for key, records in arrays.items():
             for record in records:
                 groups = [record.get("evidence") or ()]
+                if key == "flows":
+                    groups.append([obs["evidence"] for obs in record["attributes"].get("boundary_controls", ())
+                                   if obs.get("state") == "context_only"])
                 if key == "threats":
                     groups.append(record["mitigation"].get("evidence") or ())
                 for item in (item for group in groups for item in group):

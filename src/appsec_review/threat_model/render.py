@@ -502,9 +502,6 @@ def _mitigation_summary_cell(threat: Mapping[str, Any]) -> _Prose | None:
                 control_set.add(label.strip())
         elif _text(c).strip():
             control_set.add(_text(c).strip())
-    for ob in threat.get("obligations") or ():
-        if _text(ob).strip():
-            control_set.add(_text(ob).strip())
     controls = sorted(control_set)
     mit_locs = _all_locators(mit)
     parts: list[str] = []
@@ -576,6 +573,18 @@ def _stride_catalog_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]
             _all_locators(item),
         ])
     return rows
+
+
+def _assessment_table(threats: Iterable[Mapping[str, Any]]) -> list[str]:
+    rows = (
+        (threat["id"], (row["expected"] or {}).get("requirement_id") or "Unmapped",
+         (row["expected"] or {}).get("failure_mode") or _Prose(row["unmapped_reason"]), row["state"],
+         _prose_or_none(row["established"]), row["evidence_refs"], _Prose(row["missing_fact"]), row["supplier_role"])
+        for threat in threats for row in threat.get("control_assessments", ())
+    )
+    return ["## Scoped control assessments", "", *_table(
+        ("Threat", "Expected ASVS requirement", "Failure mode", "Assessment", "Established", "Evidence",
+         "Missing fact", "Can supply"), rows)]
 
 
 def _markdown_header_block(
@@ -746,6 +755,7 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
         ),
         _stride_catalog_rows(threats),
     )
+    lines += _assessment_table(threats)
 
     unknowns = {_text(item.get("id")): item for item in (*_records(dfd, "unknowns"),
                                                          *_records(threat_model, "unknowns"))}
@@ -920,6 +930,7 @@ def render_piece_markdown(
             ),
             _stride_catalog_rows(p_threats),
         )
+        lines += _assessment_table(p_threats)
 
         views[f"pieces/{slug}.md"] = "\n".join(lines).rstrip("\n") + "\n"
 

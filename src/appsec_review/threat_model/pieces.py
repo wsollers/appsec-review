@@ -504,7 +504,9 @@ def _collect_cited_references(
     cited: dict[str, dict[str, Any]] = {}
     for key in ("elements", "flows", "boundaries"):
         for rec in dfd_doc[key]:
-            for item in rec.get("evidence") or ():
+            context = [obs["evidence"] for obs in rec.get("attributes", {}).get("boundary_controls", ())
+                       if obs.get("state") == "context_only"] if key == "flows" else []
+            for item in (*(rec.get("evidence") or ()), *context):
                 existing = cited.get(item["ref"])
                 if existing is None or _reading_rank(item) < _reading_rank(existing):
                     cited[item["ref"]] = dict(item)

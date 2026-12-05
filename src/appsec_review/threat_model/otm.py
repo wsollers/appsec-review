@@ -347,9 +347,6 @@ def render_otm(
                     raw_controls.add(label)
             elif _text(c):
                 raw_controls.add(_text(c))
-        for ob in threat.get("obligations") or ():
-            if _text(ob):
-                raw_controls.add(_text(ob))
         controls = sorted(raw_controls)
         evidenced_mitigated = mit_state == "evidence_found" and bool(mit_ev)
 
@@ -359,7 +356,7 @@ def render_otm(
             otm_threat_state = "mitigated"
             otm_mit_state = "implemented"
         elif mit_state == "partially_mitigated":
-            risk_reduction = 40
+            risk_reduction = 0 if threat.get("control_assessments") else 40
             otm_threat_state = "exposed"
             otm_mit_state = "partially_implemented"
         elif mit_state == "gap_identified":
@@ -384,6 +381,7 @@ def render_otm(
                     "state": mit_state,
                     "evidence": mit_ev,
                     "related_controls": controls,
+                    "control_assessments": _int_clean(threat.get("control_assessments", [])),
                 },
             }
         )

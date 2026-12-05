@@ -283,24 +283,29 @@ validation). There is no `confirmed` state; confirming a weakness is the review'
 
 ### 5.3 Crosswalk (`appsec-review/threat-crosswalk/1`)
 
-No OWASP-to-STRIDE mapping exists in the repository, so this file is new. It maps, per template:
+The template file keeps the following broad taxonomy for routing, not control credit:
 ASVS 5.0.0 chapters, MASVS 2.1.0 groups, OWASP Top 10 2025 and API Top 10 2023 entries, CWE
 families used by the graph's sink classes, and the T-070 attacker-position vocabulary
 (`client_to_server`, `server_to_client`, `peer_to_peer`, `hostile_content`, `local`). A unit test
 requires every chapter and entry of the pinned catalogs to be either mapped or listed as
 explicitly unmapped, so the crosswalk cannot silently fall behind a catalog update.
 
-How the OWASP assessment maps in:
+Each question also selects exact ASVS requirement/failure-mode pairs, or gives a reason
+there is no supported pair. The loader verifies those edges against the hash-pinned
+`asvs-5.0.0-r2` release and its ASVS inventory. A selected requirement says what to look for,
+not that a safeguard exists. Component results, nearby guards and dependency advisories can
+appear under `flow.attributes.boundary_controls` as `context_only`, with separate citations;
+they cannot establish the flow or mitigate its threats.
 
-- `component-classification` roles become attributes of the process that contains the component
-  and select which template groups apply (for example `authentication_identity`, `storage`).
-- `applicability` rows with outcome `applicable` or `conditional` attach to candidate threats
-  through the crosswalk as `related_controls`.
-- `control-result` rows attach as mitigation evidence with their own status
-  (`satisfied`, `not_satisfied`, `cannot_verify`, `not_assessed`); they are model-assisted
-  upstream and are labelled so.
-
-The OWASP data is context for the threat list. It never creates a DFD element.
+Two evidence paths currently support a partial answer. A normalized CodeQL received-data
+path must name the exact guard and memory-write sink in the same scope, and the guard must
+demonstrably bound the size operand against that destination. This proves an upper bound on
+one path, not signed lower bounds or protection on other paths. Separately, a recognized
+Python HTTP route from an admitted ASVS V8.2.1 obligation can establish an operation site.
+Only a satisfied, independently assessed obligation for that same subject contributes
+function-permission evidence; it does not establish object ownership or deployed middleware.
+In both cases the site citation must belong to this flow, not several flows. A source-root
+guess, a test-only endpoint, a declaration, a passing test or a component verdict is not proof.
 
 ## 6. Output schemas
 
@@ -310,7 +315,7 @@ Four documents, each canonical JSON (sorted keys, sorted arrays, no timestamps i
 | Schema id | File | Content |
 | --- | --- | --- |
 | `appsec-review/generated-dfd/1` | `dfd.json` | Elements, flows, boundaries, unknowns |
-| `appsec-review/generated-threat-model/1` | `threat-model.json` | Assets, actors, entry points, threats, obligations, unknowns |
+| `appsec-review/generated-threat-model/2` | `threat-model.json` | Assets, actors, entry points, threats, scoped control assessments, obligations, unknowns |
 | `appsec-review/generated-model-evidence/1` | `evidence.json` | The evidence references both documents cite |
 | `appsec-review/threat-model-generation/1` | `result.json` | Input ledger, counts, gap list, reference-data hashes, artifact references |
 
@@ -402,10 +407,15 @@ How elements are established:
 - `entry_points[]`: `{id, process, interaction, source_class, enclosing_symbol, basis,
   evidence[]}`.
 - `threats[]`: `{id, state, stride, template_id, title, question, element_ids[], flow_ids[],
-  boundary_ids[], evidence[], obligations[], mitigation, related_controls[], crosswalk}`.
-  `mitigation` is `{state, evidence[]}` with `state` one of `evidence_found`,
-  `not_found_in_evidence`, `not_examined`. There is no "absent": the job never claims a control
-  does not exist.
+  boundary_ids[], evidence[], obligations[], mitigation, related_controls[], crosswalk, control_assessments[]}`.
+  Each control assessment names the expected release, manifest digest, requirement and failure
+  mode (or `expected: null` and `unmapped_reason`), its state, the fact established, the
+  operation and supporting citation IDs, the missing fact and the role that can supply it.
+  `cannot_verify` has no credited citations. `partially_supported` requires both an established
+  fact and its complete citation set, and still names the remaining question. If a required
+  citation does not resolve, the assessment loses credit rather than keeping a surviving half
+  of the proof. The threat-level mitigation summarizes the scoped assessments; no assessment
+  status is a job status or a finding. Historical `/1` artifacts contain no such decisions.
 - `obligations[]`: what a reviewer would need to establish to answer a threat's question, in the
   form the review protocol's proof obligations use.
 - `supplied_documents[]`: ids of any target-supplied `dfd` or `threat_model` records, listed for
@@ -501,7 +511,7 @@ Datasets (`Job.datasets`), all with authority `routing_context` except the recei
 | Output kind | Schema | Disposition | Sensitivity |
 | --- | --- | --- | --- |
 | `generated_dfd` | `appsec-review/generated-dfd/1` | artifact_only | internal |
-| `generated_threat_model` | `appsec-review/generated-threat-model/1` | artifact_only | internal |
+| `generated_threat_model` | `appsec-review/generated-threat-model/2` | artifact_only | internal |
 | `generated_model_evidence` | `appsec-review/generated-model-evidence/1` | artifact_only | internal |
 | `generated_model_views` | `text/markdown` | artifact_only | internal |
 | `threat_model_documents` | `appsec-review/threat-model-generation/1` | artifact_only | internal |
@@ -710,7 +720,7 @@ the output is worth the model step, the deployment job and the consumers.
 8. **Gate from T-059.** T-059 gates every fleet row on T-057's first scored run. Does this
    request lift that gate for F07 and the static half of F06?
 
-## 17. Implementation status (first slice)
+## 17. Historical implementation status (first slice only)
 
 On branch `dfd-threat-model`, not merged. Unit tests only; integration, acceptance and live
 validation have not been run.
@@ -719,7 +729,7 @@ Implemented: the contract and closed schemas; the three reference data files; th
 interaction lanes; assembly; template threats; citation validation; the Mermaid and Markdown
 views; the evidence view over admitted index shards; the job itself, disabled by default.
 
-Not implemented, each a named limit of what a run publishes today:
+The following were limitations of that slice, not of current output. Sections 5 and 6 describe current control assessments.
 
 - **Model elaboration** (section 4.2) and its guidance. `origin.model` is always `null`.
 - **Declarations lane** (declared operations, dependencies, OWASP roles and results, tags, tool

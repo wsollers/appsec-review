@@ -86,10 +86,12 @@ Written-name calls are restricted to catalogued languages and capped by `max_cal
   uncorroborated exposure stays in `unknowns`.
 - **STRIDE and mitigations**: `threats.enumerate` evaluates all six STRIDE categories across trust
   boundary crossings and (when `emit_element_stride_threats = true`) processes, data stores and
-  external entities. Mitigation state is derived deterministically from CodeQL `guard_fact`/sanitizer
-  counts, OWASP `control-result`/gap records and tool observations (`evidence_found`,
-  `partially_mitigated`, `gap_identified`, `not_found_in_evidence`, `not_examined`), with bounded
-  `mitigation.evidence` references and structured `related_controls`.
+  external entities. In `generated-threat-model/2`, inspect each `control_assessments` row:
+  `expected` is a pinned requirement/failure-mode pair, not evidence. `partially_supported`
+  names the established fact and citation IDs; `cannot_verify` names the missing fact and
+  supplier without claiming failure. An unmapped question explicitly says why. The
+  `context_only` observations on a crossing (including dependency and component signals)
+  do not enter its operation citations, control assessment or priority.
 - **Overall and per-piece models**: When `emit_piece_models = true`, `assembly.pieces` partitions
   processes, data stores, flows, boundaries, roles, assumptions and threats into higher-level
   functional pieces (such as authentication, API ingress, persistence, outbound integration,

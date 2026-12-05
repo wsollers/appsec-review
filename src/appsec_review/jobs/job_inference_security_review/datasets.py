@@ -120,7 +120,7 @@ CONTRACT = JobContract(
           for kind, schema in (
               ("handoff", "appsec-review/job-handoff/2"),
               ("generated_dfd", "appsec-review/generated-dfd/1"),
-              ("generated_threat_model", "appsec-review/generated-threat-model/1"),
+              ("generated_threat_model", "appsec-review/generated-threat-model/2"),
               ("generated_model_evidence", "appsec-review/generated-model-evidence/1"),
               ("generated_sarif", "application/sarif+json;version=2.1.0"),
               ("threat_model_observations", "appsec-review/retrieval-index/2"),
