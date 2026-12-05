@@ -222,10 +222,18 @@ def _read_declared_model(run_root: Path, ref: Mapping[str, Any]) -> dict[str, An
     return document
 
 
-def _load_verified_upstream(run_root: Path) -> dict[str, Any]:
+def _load_verified_upstream(
+    run_root: Path,
+    *,
+    expected_handoff_sha256: str | None = None,
+) -> dict[str, Any]:
     with validation_scope(run_root):
         tm_up = accepted_upstream(run_root, UPSTREAM_JOB, required=True)
         assert tm_up is not None
+        if expected_handoff_sha256 is not None and tm_up.sha256 != expected_handoff_sha256:
+            raise IntegrityError(
+                "accepted job_threat_model_generation handoff disagrees with claimed upstream_handoffs pin"
+            )
         if tm_up.handoff.get("run_id") != run_root.name or tm_up.handoff.get("job_id") != UPSTREAM_JOB:
             raise IntegrityError("accepted threat-model handoff identity does not match this run")
         verify_handoff(run_root, tm_up.handoff)
@@ -347,6 +355,7 @@ def _load_verified_upstream(run_root: Path) -> dict[str, Any]:
 
     return {
         "threat_model_handoff": {"path": tm_up.path, "sha256": tm_up.sha256},
+        "upstream_handoffs": {UPSTREAM_JOB: tm_up.sha256},
         "upstream_attempt_id": str(tm_up.handoff.get("attempt_id") or ""),
         "upstream_terminal_status": str(tm_up.handoff.get("terminal_status") or "SUCCEEDED"),
         "target_snapshot_id": str(tm_up.handoff.get("target_snapshot") or "none"),
@@ -622,7 +631,10 @@ def build_job(
 
     def load_inputs(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
-        verified = _load_verified_upstream(run_root)
+        verified = _load_verified_upstream(
+            run_root,
+            expected_handoff_sha256=unit.job.upstream_handoffs.get(UPSTREAM_JOB),
+        )
 
         load_gaps: list[dict[str, Any]] = []
         if verified["upstream_terminal_status"] != ProducerStatus.SUCCEEDED.value or verified["upstream_gap_count"] > 0:
@@ -831,7 +843,10 @@ def build_job(
         rendered = unit.output("report.render")
         pdf_out = unit.output("report.render_pdf")
 
-        reverified = _load_verified_upstream(run_root)
+        reverified = _load_verified_upstream(
+            run_root,
+            expected_handoff_sha256=unit.job.upstream_handoffs.get(UPSTREAM_JOB),
+        )
         if reverified["threat_model_handoff"] != loaded["threat_model_handoff"]:
             raise IntegrityError(
                 "accepted job_threat_model_generation handoff changed during threat model report execution"

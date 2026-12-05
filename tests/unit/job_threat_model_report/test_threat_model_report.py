@@ -28,7 +28,7 @@ from appsec_review.reporting.threat_model_report import (
     render_threat_model_latex,
     render_threat_model_markdown,
 )
-from appsec_review.reporting.text import tex
+from appsec_review.reporting.text import tex, tex_mono
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, JobRunner, Unit
 from appsec_review.runtime.contracts import JobContract
@@ -537,16 +537,40 @@ def test_scoped_assessments_keep_distinct_facts_for_threats_on_same_crossing_in_
     assert system["boundary_observations"] == piece["boundary_observations"]
     assert system["boundary_observations"][0]["summary"] == "Packet filter on crossing."
     for output, encode in _rendered(built):
-        # Once per displayed scope. A join on the shared flow would repeat these in unrelated rows.
-        for text in ("The check precedes dispatch.", "check.c:4-6", "Partially supported",
-                     "Show the denied branch.", "Code owner", "FM-AUTH",
-                     "Other boundary observations", "Packet filter on crossing.", "No boundary observation recorded.",
-                     "Firewall", "Cannot verify"):
-            assert output.count(encode(text)) == 2
-        for text in ("Show the file policy.", "Storage owner", "FM-STORAGE", "No exact pair for this question.",
-                     "Show the audit rule.", "Audit owner"):
+        # Canonical control-assessment detail facts appear once globally; piece cross-reference
+        # tables summarize status without duplicating 20-row detail cards per piece.
+        for text in (
+            "The check precedes dispatch.",
+            "check.c:4-6",
+            "Show the denied branch.",
+            "Code owner",
+            "FM-AUTH",
+            "Show the file policy.",
+            "Storage owner",
+            "FM-STORAGE",
+            "No exact pair for this question.",
+            "Show the audit rule.",
+            "Audit owner",
+        ):
             assert output.count(encode(text)) == 1
+        # Concise status and boundary observations appear in both Overall System and Piece summaries.
+        for text in (
+            "Partially supported",
+            "Other boundary observations",
+            "Packet filter on crossing.",
+            "No boundary observation recorded.",
+            "Firewall",
+            "Cannot verify",
+        ):
+            assert output.count(encode(text)) == 2
         assert "unmitigated" not in output
+
+    md_out = render_threat_model_markdown(built.payload)
+    html_out = render_threat_model_html(built.document)
+    tex_out = render_threat_model_latex(built.document)
+    assert '<a id="tm-TM-0001"></a>' in md_out and "[`TM-0001`](#tm-TM-0001)" in md_out
+    assert 'id="tm-TM-0001"' in html_out and 'href="#tm-TM-0001"' in html_out
+    assert r"\hypertarget{tm-TM-0001}" in tex_out and r"\hyperlink{tm-TM-0001}" in tex_out
 
 
 @pytest.mark.parametrize("missing_from", ["mitigation", "evidence_document"])
@@ -666,6 +690,10 @@ def test_job_runner_handles_pdf_disabled_and_pdf_container_failure_gaps(tmp_path
     assert res_1["status"]["status"] == "COMPLETED_WITH_GAPS"
     pub_1 = accepted_handoff(run_root_1, JOB_ID)
     assert pub_1 is not None
+    assert pub_1.handoff["upstream_handoff_sha256"] == {TM_JOB: tm_sha_1}
+    verified_ref = pub_1.handoff["outputs"]["load.accepted_inputs"]["artifact"]
+    verified_doc = read_bound_json(run_root_1, verified_ref)
+    assert verified_doc["upstream_handoffs"] == {TM_JOB: tm_sha_1}
     out_1 = _publish_result(run_root_1, pub_1.handoff)
     assert out_1["pdf"]["state"] == "not_rendered"
     assert out_1["pdf"]["file"] is None
@@ -704,6 +732,14 @@ def test_job_runner_rejects_tampered_upstream_dfd_artifact(tmp_path: Path) -> No
     tm_handoff = accepted_handoff(run_root, TM_JOB)
     assert tm_handoff is not None
 
+    with pytest.raises((IntegrityError, ValueError)):
+        _execute_job(
+            runner,
+            build_job(repository_root=ROOT),
+            run_id=run_id,
+            upstream_handoffs={TM_JOB: "0" * 64},
+        )
+
     tm_res_ref = tm_handoff.handoff["outputs"]["publication.publish_handoff"]["artifact"]
     tm_res_doc = read_bound_json(run_root, tm_res_ref)
     dfd_rel = tm_res_doc["artifacts"]["dfd.json"]["path"]
@@ -740,3 +776,110 @@ def test_decomposed_subsystem_enclosing_process_boundary_validates_and_isolates_
     storage_procs = [e["name"] for e in pieces_by_kind["data_persistence"]["dfd"]["elements"] if e["kind"] == "process"]
     assert auth_procs == ["rsync: Authentication and Session"]
     assert storage_procs == ["rsync: Storage and File Transfer"]
+
+
+def test_multi_piece_report_deduplicates_detail_cards_coalesces_boundaries_and_scales_tikz() -> None:
+    inputs = _assessment_inputs()
+    base_piece: PieceReportView = inputs["pieces"][0]
+    repeated_pieces = [
+        PieceReportView(
+            piece_id=f"piece:sub-{idx}",
+            slug=f"sub-{idx}",
+            name=f"Subsystem {idx}",
+            kind=base_piece.kind,
+            summary=base_piece.summary,
+            dfd=base_piece.dfd,
+            threat_model=base_piece.threat_model,
+            evidence=base_piece.evidence,
+            svg=base_piece.svg,
+        )
+        for idx in range(10)
+    ]
+    # Add repeated identical boundary observations across multiple flows to verify display coalescing.
+    extra_flows = [
+        {
+            "id": f"flow:{idx:016x}",
+            "source": "el:client",
+            "target": "el:server",
+            "crosses": ["tb:edge"],
+            "boundary_controls": [
+                {"name": "Firewall", "state": "observed", "summary": "Packet filter on crossing.", "locator": ""}
+            ],
+        }
+        for idx in range(1, 6)
+    ]
+    inputs["system_dfd"]["flows"].extend(extra_flows)
+
+    built = build_threat_model_report(**{**inputs, "pieces": repeated_pieces})
+    _check_report_schema(ROOT, "threat-model-report.schema.json", built.payload)
+    # Raw JSON preserves all 7 crossing observations, while rendered views coalesce duplicate Firewall rows.
+    assert len(built.payload["system"]["boundary_observations"]) == 7
+
+    md_out = render_threat_model_markdown(built.payload)
+    html_out = render_threat_model_html(built.document)
+    tex_out = render_threat_model_latex(built.document)
+
+    # Even across 10 pieces, canonical detail card text appears ONCE in every rendered view.
+    for output, encode in ((md_out, lambda s: s), (html_out, lambda s: s), (tex_out, tex)):
+        assert output.count(encode("The check precedes dispatch.")) == 1
+        assert output.count(encode("Show the denied branch.")) == 1
+
+    # Exactly 1 hypertarget/anchor per Finding ID, with cross-reference links from all 10 pieces + system table.
+    assert tex_out.count(r"\hypertarget{tm-TM-0001}") == 1
+    assert tex_out.count(r"\hyperlink{tm-TM-0001}") == 11
+    assert r"\begin{longtable}" in tex_out
+    assert r"\setlength{\headheight}{18pt}" in tex_out
+    assert "flow:0000000000000001 (+4 more)" in md_out
+    assert "flow:0000000000000001 (+4 more)" in html_out
+    assert tex_mono("flow:0000000000000001 (+4 more)") in tex_out
+
+    # When Overall System truncates at max_threats_per_section=1, a piece threat unseen in System
+    # still receives its canonical card and target once on first piece appearance.
+    storage_piece = PieceReportView(
+        piece_id="piece:storage",
+        slug="storage",
+        name="Storage Piece",
+        kind="data_persistence",
+        summary="Storage scope",
+        dfd=base_piece.dfd,
+        threat_model={
+            **base_piece.threat_model,
+            "threats": [inputs["system_threat_model"]["threats"][1]],
+        },
+        evidence=base_piece.evidence,
+        svg=base_piece.svg,
+    )
+    trunc_built = build_threat_model_report(
+        **{**inputs, "pieces": [storage_piece, base_piece], "max_threats_per_section": 1}
+    )
+    trunc_tex = render_threat_model_latex(trunc_built.document)
+    assert trunc_tex.count(r"\hypertarget{tm-TM-0001}") == 1
+    assert trunc_tex.count(r"\hypertarget{tm-TM-0002}") == 1
+    assert trunc_tex.count(tex("Show the file policy.")) == 1
+
+    # Verify oversized DFD coordinates scale safely within _MAX_TIKZ_DIM_PT (never approaching TeX \maxdimen).
+    from dataclasses import replace
+    from appsec_review.reporting.model import DfdDiagram, DfdNode
+
+    huge_dfd = DfdDiagram(
+        title="Huge DFD",
+        width=18000.0,
+        height=12000.0,
+        nodes=(
+            DfdNode(
+                node_id="n1",
+                kind="process",
+                label="Giant Node",
+                x=17500.0,
+                y=11500.0,
+                width=400.0,
+                height=300.0,
+            ),
+        ),
+        edges=(),
+        boundaries=(),
+    )
+    scaled_doc = replace(built.document, blocks=(huge_dfd,))
+    scaled_tex = render_threat_model_latex(scaled_doc)
+    assert "(2400.000,1600.000)" in scaled_tex
+    assert "18000.000" not in scaled_tex

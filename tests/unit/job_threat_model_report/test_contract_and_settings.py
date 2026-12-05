@@ -123,7 +123,7 @@ def test_settings_defaults_bounds_identity_and_invalid_inputs() -> None:
         with pytest.raises(ValueError, match="table_page_rows must be an integer in"):
             ThreatModelReportSettings.from_mapping({**base, "table_page_rows": bad_rows})
 
-    for bad_timeout in (0, 601, True, "300", None):
+    for bad_timeout in (0, 1801, True, "300", None):
         with pytest.raises(ValueError, match="render_timeout_seconds must be an integer in"):
             ThreatModelReportSettings.from_mapping({**base, "render_timeout_seconds": bad_timeout})
 

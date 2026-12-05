@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
@@ -20,7 +21,24 @@ from typing import Any, Mapping, Sequence
 from appsec_review.jobs.engineering_contracts import THREAT_MODEL_REPORT_SCHEMA
 from appsec_review.reporting.detailed_finding_report import sanitize_report_text
 from appsec_review.reporting.html import render_html
-from appsec_review.reporting.latex import render_latex
+from appsec_review.reporting.latex import (
+    DEFAULT_HEAD_LABEL,
+    SKELETON,
+    _ASCII,
+    _DFD_STRUCTURAL_KINDS,
+    _bar_chart,
+    _chart_close,
+    _chart_open,
+    _fit,
+    _flow_diagram,
+    _inline_cut,
+    _legend,
+    _pt,
+    _stats,
+    _trunc,
+    badge as _latex_badge,
+    default_template_dir,
+)
 from appsec_review.reporting.model import (
     Bar,
     BarChart,
@@ -28,6 +46,7 @@ from appsec_review.reporting.model import (
     Box,
     Bullets,
     Cell,
+    Code,
     DfdBoundary,
     DfdDiagram,
     DfdEdge,
@@ -35,16 +54,22 @@ from appsec_review.reporting.model import (
     Document,
     Field,
     Fields,
+    FlowDiagram,
     Heading,
+    IdList,
+    Item,
+    Legend,
     Note,
     PageBreak,
     Para,
+    PngFigure,
     Stat,
     Stats,
     Table,
     Truncation,
 )
-from appsec_review.reporting.tokens import BoxKind
+from appsec_review.reporting.text import clean, tex, tex_code_line, tex_mono
+from appsec_review.reporting.tokens import STYLE_BY_KIND, BoxKind
 from appsec_review.storage import atomic_bytes
 from appsec_review.threat_model.contract import (
     THREAT_MODEL_SCHEMA,
@@ -66,6 +91,20 @@ ISSUE_TABLE_HEADERS: tuple[str, str, str, str] = (
     "Description of issue",
 )
 ISSUE_TABLE_WIDTHS: tuple[float, float, float, float] = (0.19, 0.14, 0.22, 0.45)
+
+PIECE_ISSUE_TABLE_HEADERS: tuple[str, str, str, str, str] = (
+    "Finding ID",
+    "STRIDE CAT",
+    "Priority",
+    "Affected Element / Flow",
+    "Title & Control Status",
+)
+PIECE_ISSUE_TABLE_WIDTHS: tuple[float, float, float, float, float] = (0.14, 0.14, 0.08, 0.26, 0.38)
+
+_FINDING_ID_RE = re.compile(r"^TM-\d+$")
+_CARD_TITLE_FINDING_RE = re.compile(r"^(TM-\d+)\s+\u2014\s+")
+_LEADING_PRIORITY_RE = re.compile(r"^\[P\d+\]\s*")
+_TRAILING_THREAT_ID_RE = re.compile(r"\s*\[threat:[^\]]+\]\s*$")
 
 STRIDE_SHORT_LABELS: Mapping[str, tuple[str, str]] = {
     "spoofing": ("S", "S (Spoofing)"),
@@ -495,12 +534,46 @@ def _assessment_fields(row: Mapping[str, Any]) -> list[tuple[str, tuple[Field, .
     return details
 
 
+def _concise_piece_issue_summary(row: Mapping[str, Any]) -> str:
+    raw_desc = str(row.get("description") or "")
+    stripped = _TRAILING_THREAT_ID_RE.sub("", _LEADING_PRIORITY_RE.sub("", raw_desc)).strip()
+    title_part = sanitize_report_text(stripped or raw_desc, max_len=140)
+    if "legacy_mitigation" in row:
+        state_part = f"Legacy recorded mitigation ({row['legacy_mitigation']['state']})"
+    elif not row.get("control_assessments"):
+        state_part = "No scoped assessment recorded"
+    else:
+        statuses = list(dict.fromkeys(
+            f"{a['expected']['requirement_id'] if a['expected'] else 'Unmapped'}: "
+            f"{a['state'].replace('_', ' ').capitalize()}"
+            for a in row["control_assessments"]
+        ))
+        extra = f" (+{len(statuses) - 3} more)" if len(statuses) > 3 else ""
+        state_part = "; ".join(statuses[:3]) + extra
+    return f"{title_part} — {state_part}" if title_part else state_part
+
+
+def _piece_xref_cells(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
+    prio_short = PRIORITY_ORDER.get(str(row.get("priority") or ""), (9, str(row.get("priority") or "P4")))[1]
+    subject_disp = sanitize_report_text(
+        row.get("subject_display") or row.get("subject") or row.get("primary_locator") or "unscoped",
+        max_len=120,
+    )
+    return (
+        str(row["finding_id"]),
+        str(row["stride_display"]),
+        prio_short,
+        subject_disp,
+        _concise_piece_issue_summary(row),
+    )
+
+
 def _issue_table_boxes(
     *,
     section_title: str,
     entries: Sequence[Mapping[str, Any]],
     truncation: Truncation | None,
-    table_page_rows: int,
+    canonical_rendered_ids: set[str] | None = None,
 ) -> list[Box]:
     if not entries:
         return [
@@ -517,42 +590,94 @@ def _issue_table_boxes(
             )
         ]
 
-    page_size = max(1, int(table_page_rows))
-    total = len(entries)
-    boxes: list[Box] = []
-    for start in range(0, total, page_size):
-        chunk = entries[start : start + page_size]
-        end = start + len(chunk)
-        is_last = end >= total
-        rows = tuple(
-            (
-                Cell(text=str(row["finding_id"]), mono=True),
-                Cell(text=str(row["stride_display"])),
-                Cell(text=_expected_summary(row)),
-                Cell(text=str(row["description"])),
-            )
-            for row in chunk
+    rendered_ids = canonical_rendered_ids if canonical_rendered_ids is not None else set()
+    rows = tuple(
+        (
+            Cell(text=str(row["finding_id"]), mono=True),
+            Cell(text=str(row["stride_display"])),
+            Cell(text=_expected_summary(row)),
+            Cell(text=str(row["description"])),
         )
-        range_label = f"{total}" if total <= page_size else f"{start + 1}-{end} of {total}"
-        boxes.append(
+        for row in entries
+    )
+    boxes: list[Box] = [
+        Box(
+            kind=BoxKind.CLAIM,
+            chip="STRIDE",
+            title=f"{section_title} — Candidate Threat Issues ({len(entries)})",
+            meta="Candidate review questions (THREATS_ARE_QUESTIONS); verify source before filing findings",
+            items=(
+                Table(
+                    headers=ISSUE_TABLE_HEADERS,
+                    rows=rows,
+                    widths=ISSUE_TABLE_WIDTHS,
+                    omitted=truncation,
+                ),
+            ),
+        )
+    ]
+    for row in entries:
+        fid = str(row["finding_id"])
+        if fid in rendered_ids:
+            continue
+        rendered_ids.add(fid)
+        for title, fields in _assessment_fields(row):
+            boxes.append(Box(kind=BoxKind.VERIFICATION, title=title, items=(Fields(rows=fields),)))
+    return boxes
+
+
+def _piece_issue_xref_boxes(
+    *,
+    section_title: str,
+    entries: Sequence[Mapping[str, Any]],
+    truncation: Truncation | None,
+    canonical_rendered_ids: set[str],
+) -> list[Box]:
+    if not entries:
+        return [
             Box(
-                kind=BoxKind.CLAIM,
-                chip="STRIDE",
-                title=f"{section_title} — Candidate Threat Issues ({range_label})",
-                meta="Candidate review questions (THREATS_ARE_QUESTIONS); verify source before filing findings",
+                kind=BoxKind.GAP,
+                title=f"{section_title} — Candidate Threat Issues (0)",
+                badges=("coverage_gap",),
                 items=(
-                    Table(
-                        headers=ISSUE_TABLE_HEADERS,
-                        rows=rows,
-                        widths=ISSUE_TABLE_WIDTHS,
-                        omitted=truncation if is_last else None,
+                    Para(
+                        "Zero candidate STRIDE threats were enumerated for this scope. "
+                        "Treat as an unverified coverage gap, never proof that the scope is clean."
                     ),
                 ),
             )
+        ]
+
+    rows = tuple(
+        tuple(Cell(text=text, mono=(idx == 0)) for idx, text in enumerate(_piece_xref_cells(row)))
+        for row in entries
+    )
+    boxes: list[Box] = [
+        Box(
+            kind=BoxKind.CLAIM,
+            chip="STRIDE",
+            title=f"{section_title} — Candidate Threat Cross-Reference ({len(entries)})",
+            meta=(
+                "Compact piece summary; full control assessments appear once in the canonical "
+                "Overall System Threat Model catalog (follow Finding ID links)."
+            ),
+            items=(
+                Table(
+                    headers=PIECE_ISSUE_TABLE_HEADERS,
+                    rows=rows,
+                    widths=PIECE_ISSUE_TABLE_WIDTHS,
+                    omitted=truncation,
+                ),
+            ),
         )
-        for row in chunk:
-            for title, fields in _assessment_fields(row):
-                boxes.append(Box(kind=BoxKind.VERIFICATION, title=title, items=(Fields(rows=fields),)))
+    ]
+    for row in entries:
+        fid = str(row["finding_id"])
+        if fid in canonical_rendered_ids:
+            continue
+        canonical_rendered_ids.add(fid)
+        for title, fields in _assessment_fields(row):
+            boxes.append(Box(kind=BoxKind.VERIFICATION, title=title, items=(Fields(rows=fields),)))
     return boxes
 
 
@@ -604,11 +729,46 @@ def _boundary_cells(row: Mapping[str, str]) -> tuple[str, str, str, str]:
     return row["flow_id"], row["route"], row["boundary"], details
 
 
+def _coalesce_boundary_observations(observations: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
+    grouped: dict[tuple[str, str, str, str], list[Mapping[str, str]]] = {}
+    for obs in observations:
+        key = (obs["label"], obs["state"], obs["summary"], obs["locator"])
+        grouped.setdefault(key, []).append(obs)
+    coalesced: list[dict[str, str]] = []
+    for group in grouped.values():
+        first = group[0]
+        if len(group) == 1:
+            coalesced.append(dict(first))
+            continue
+        flows = list(dict.fromkeys(r["flow_id"] for r in group if r["flow_id"]))
+        routes = list(dict.fromkeys(r["route"] for r in group if r["route"]))
+        bounds = list(dict.fromkeys(r["boundary"] for r in group if r["boundary"]))
+        flow_disp = flows[0] if len(flows) <= 1 else f"{flows[0]} (+{len(flows) - 1} more)"
+        route_disp = routes[0] if len(routes) <= 1 else f"{routes[0]} (+{len(routes) - 1} routes)"
+        bound_disp = (
+            bounds[0]
+            if len(bounds) <= 1
+            else sanitize_report_text(f"{bounds[0]} (+{len(bounds) - 1} more)", max_len=160)
+        )
+        coalesced.append({
+            "flow_id": flow_disp,
+            "route": route_disp,
+            "boundary": bound_disp,
+            "label": first["label"],
+            "state": first["state"],
+            "summary": first["summary"],
+            "locator": first["locator"],
+        })
+    return coalesced
+
+
 def _boundary_controls_box(observations: Sequence[Mapping[str, str]], table_page_rows: int) -> list[Box]:
-    crossing_rows = [
+    _ = table_page_rows
+    display_obs = _coalesce_boundary_observations(observations)
+    crossing_rows = tuple(
         tuple(Cell(text=text, mono=(i == 0)) for i, text in enumerate(_boundary_cells(row)))
-        for row in observations
-    ]
+        for row in display_obs
+    )
 
     if not crossing_rows:
         return [
@@ -619,29 +779,26 @@ def _boundary_controls_box(observations: Sequence[Mapping[str, str]], table_page
             )
         ]
 
-    # Long observation summaries wrap in the narrow fourth column; a PDF tabular cannot split.
-    page_size = max(1, min(4, table_page_rows))
-    boxes: list[Box] = []
-    total = len(crossing_rows)
-    for start in range(0, total, page_size):
-        chunk = tuple(crossing_rows[start : start + page_size])
-        end = start + len(chunk)
-        label = f"{total}" if total <= page_size else f"{start + 1}-{end} of {total}"
-        boxes.append(
-            Box(
-                kind=BoxKind.EVIDENCE,
-                title=f"{BOUNDARY_TITLE} ({label})",
-                meta=BOUNDARY_NOTE,
-                items=(
-                    Table(
-                        headers=BOUNDARY_HEADERS,
-                        rows=chunk,
-                        widths=(0.20, 0.30, 0.22, 0.28),
-                    ),
+    raw_total = len(observations)
+    count_label = (
+        f"{raw_total}"
+        if len(crossing_rows) == raw_total
+        else f"{len(crossing_rows)} unique across {raw_total} observations"
+    )
+    return [
+        Box(
+            kind=BoxKind.EVIDENCE,
+            title=f"{BOUNDARY_TITLE} ({count_label})",
+            meta=BOUNDARY_NOTE,
+            items=(
+                Table(
+                    headers=BOUNDARY_HEADERS,
+                    rows=crossing_rows,
+                    widths=(0.20, 0.30, 0.22, 0.28),
                 ),
-            )
+            ),
         )
-    return boxes
+    ]
 
 
 def _roles_and_assumptions_boxes(tm_doc: Mapping[str, Any], result_doc: Mapping[str, Any]) -> list[Box]:
@@ -825,12 +982,13 @@ def build_threat_model_report(
             unit=f"{len(sys_graph.nodes)} nodes / {len(sys_graph.edges)} flows",
         )
     )
+    canonical_rendered_ids: set[str] = set()
     blocks.extend(
         _issue_table_boxes(
             section_title="Overall System",
             entries=sys_entries,
             truncation=sys_trunc,
-            table_page_rows=table_page_rows,
+            canonical_rendered_ids=canonical_rendered_ids,
         )
     )
 
@@ -910,11 +1068,11 @@ def build_threat_model_report(
                 )
             )
             blocks.extend(
-                _issue_table_boxes(
+                _piece_issue_xref_boxes(
                     section_title=sanitize_report_text(piece.name, max_len=64),
                     entries=piece_entries,
                     truncation=piece_trunc,
-                    table_page_rows=table_page_rows,
+                    canonical_rendered_ids=canonical_rendered_ids,
                 )
             )
             piece_observations = _boundary_observations(piece.dfd) if include_boundary_controls else None
@@ -1028,7 +1186,9 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
         ]
     )
 
-    def _append_section(
+    canonical_md_ids: set[str] = set()
+
+    def _append_section_preamble(
         heading: str,
         section: Mapping[str, Any],
         summary: str = "",
@@ -1051,12 +1211,33 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
             lines.extend([f"**{BOUNDARY_TITLE}**", "", BOUNDARY_NOTE, ""])
             if observations:
                 lines.extend(["| " + " | ".join(BOUNDARY_HEADERS) + " |", "| :--- | :--- | :--- | :--- |"])
-                for obs in observations:
+                for obs in _coalesce_boundary_observations(observations):
                     lines.append("| " + " | ".join(_md_cell(cell) for cell in _boundary_cells(obs)) + " |")
             else:
                 lines.append("No trust-boundary crossing flows were observed in the generated DFD.")
             lines.append("")
 
+    def _append_canonical_cards(issues: Sequence[Mapping[str, Any]]) -> None:
+        any_cards = False
+        for row in issues:
+            fid = str(row.get("finding_id") or "")
+            if fid in canonical_md_ids:
+                continue
+            canonical_md_ids.add(fid)
+            cards = _assessment_fields(row)
+            if not cards:
+                continue
+            if not any_cards:
+                lines.append("")
+                any_cards = True
+            for idx, (title, fields) in enumerate(cards):
+                anchor_prefix = f'<a id="tm-{fid}"></a>' if idx == 0 and _FINDING_ID_RE.fullmatch(fid) else ""
+                lines.extend([f"{anchor_prefix}**{_md_cell(title)}**", ""])
+                lines.extend(f"- **{field.label}:** {_md_cell(field.value)}" for field in fields)
+                lines.append("")
+
+    def _append_system_section(section: Mapping[str, Any]) -> None:
+        _append_section_preamble("## Overall System Threat Model", section)
         issues = section["issues"]
         if not issues:
             lines.append(
@@ -1069,49 +1250,553 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
         lines.append("| " + " | ".join(ISSUE_TABLE_HEADERS) + " |")
         lines.append("| :--- | :--- | :--- | :--- |")
         for row in issues:
+            fid = str(row.get("finding_id") or "")
+            has_cards = bool(_assessment_fields(row))
+            if _FINDING_ID_RE.fullmatch(fid):
+                fid_cell = f"[`{fid}`](#tm-{fid})" if has_cards else f'<a id="tm-{fid}"></a>`{fid}`'
+            else:
+                fid_cell = f"`{_md_cell(fid)}`"
             lines.append(
-                f"| `{_md_cell(row.get('finding_id'))}` "
+                f"| {fid_cell} "
                 f"| {_md_cell(row.get('stride_display'))} "
                 f"| {_md_cell(_expected_summary(row))} "
                 f"| {_md_cell(row.get('description'))} |"
             )
+        _append_canonical_cards(issues)
         truncated = section["truncated_threats"]
         if truncated > 0:
-            lines.append("")
-            for row in issues:
-                for title, fields in _assessment_fields(row):
-                    lines.extend([f"**{_md_cell(title)}**", ""])
-                    lines.extend(f"- **{field.label}:** {_md_cell(field.value)}" for field in fields)
-                    lines.append("")
             lines.append(f"_Truncated {truncated} additional candidate threat row(s) per configured limit._")
-        lines.append("")
+            lines.append("")
+        elif lines[-1] != "":
+            lines.append("")
+
+    def _append_piece_section(piece: Mapping[str, Any]) -> None:
+        _append_section_preamble(
+            f"### Piece: {_md_cell(piece.get('name') or piece.get('slug'))}",
+            piece,
+            summary=f"[{piece.get('kind')}] {piece.get('summary') or piece.get('piece_id')}",
+        )
+        issues = piece["issues"]
+        if not issues:
+            lines.append(
+                "_Zero candidate STRIDE threats enumerated for this scope "
+                "(unverified coverage gap, never proof of clean scope)._"
+            )
+            lines.append("")
+            return
+
+        lines.append("| " + " | ".join(PIECE_ISSUE_TABLE_HEADERS) + " |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for row in issues:
+            fid, stride_disp, prio_short, subj_disp, status_disp = _piece_xref_cells(row)
+            if _FINDING_ID_RE.fullmatch(fid):
+                has_target = fid in canonical_md_ids or bool(_assessment_fields(row))
+                fid_cell = f"[`{fid}`](#tm-{fid})" if has_target else f'<a id="tm-{fid}"></a>`{fid}`'
+            else:
+                fid_cell = f"`{_md_cell(fid)}`"
+            lines.append(
+                f"| {fid_cell} "
+                f"| {_md_cell(stride_disp)} "
+                f"| {_md_cell(prio_short)} "
+                f"| {_md_cell(subj_disp)} "
+                f"| {_md_cell(status_disp)} |"
+            )
+        _append_canonical_cards(issues)
+        truncated = piece["truncated_threats"]
+        if truncated > 0:
+            lines.append(f"_Truncated {truncated} additional candidate threat row(s) per configured limit._")
+            lines.append("")
+        elif lines[-1] != "":
+            lines.append("")
 
     system_sec = payload.get("system") if isinstance(payload.get("system"), Mapping) else {}
-    _append_section(
-        "## Overall System Threat Model",
-        system_sec,
-    )
+    _append_system_section(system_sec)
 
     pieces = [p for p in (payload.get("pieces") or ()) if isinstance(p, Mapping)]
     if pieces:
         lines.append("## Subsystem & Functional Piece Threat Models")
         lines.append("")
         for piece in pieces:
-            _append_section(
-                f"### Piece: {_md_cell(piece.get('name') or piece.get('slug'))}",
-                piece,
-                summary=f"[{piece.get('kind')}] {piece.get('summary') or piece.get('piece_id')}",
-            )
+            _append_piece_section(piece)
 
     return "\n".join(lines).rstrip() + "\n"
 
 
+_HTML_CARD_H4_RE = re.compile(r"<h4>(TM-\d+)(\s+\u2014\s+[^<]*)</h4>")
+_HTML_TABLE_FID_RE = re.compile(r"<td><code>(TM-\d+)</code></td>")
+
+
 def render_threat_model_html(document: Document) -> str:
-    return render_html(document)
+    raw = render_html(document)
+    anchored: set[str] = set()
+
+    def _anchor_card(match: re.Match[str]) -> str:
+        fid, rest = match.group(1), match.group(2)
+        if fid in anchored:
+            return match.group(0)
+        anchored.add(fid)
+        return f'<h4 id="tm-{fid}">{fid}{rest}</h4>'
+
+    with_card_anchors = _HTML_CARD_H4_RE.sub(_anchor_card, raw)
+
+    def _link_table_cell(match: re.Match[str]) -> str:
+        fid = match.group(1)
+        if fid in anchored:
+            return f'<td><a href="#tm-{fid}"><code>{fid}</code></a></td>'
+        anchored.add(fid)
+        return f'<td id="tm-{fid}"><code>{fid}</code></td>'
+
+    return _HTML_TABLE_FID_RE.sub(_link_table_cell, with_card_anchors)
+
+
+_TM_LATEX_PREAMBLE_EXTRAS = r"""\usepackage{longtable}
+\setlength{\headheight}{18pt}
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\setlength{\LTpre}{3pt}
+\setlength{\LTpost}{4pt}
+\makeatletter
+\renewcommand{\@pnumwidth}{2.4em}
+\renewcommand{\@tocrmarg}{3.2em}
+\makeatother
+\renewcommand{\chip}[2]{{\setlength{\fboxsep}{2.2pt}\colorbox{#1-accent}{\sffamily\bfseries\fontsize{6.6}{7.4}\selectfont\textcolor{white}{\strut #2}}}}
+\renewcommand{\badge}[2]{{\setlength{\fboxsep}{2.2pt}\colorbox{verdict-#1}{\sffamily\bfseries\fontsize{6.8}{7.6}\selectfont\textcolor{white}{\strut #2}}}}
+\AtBeginDocument{%
+  \begingroup\sffamily\bfseries\fontsize{8}{9.5}\selectfont\xdef\dfdbndfnt{\the\font}\endgroup
+  \begingroup\sffamily\fontsize{7.2}{8.6}\selectfont\xdef\dfdedgefnt{\the\font}\endgroup
+  \begingroup\sffamily\bfseries\fontsize{8.8}{10.5}\selectfont\xdef\dfdnodefnt{\the\font}\endgroup
+  \begingroup\sffamily\bfseries\fontsize{6.4}{7.6}\selectfont\xdef\dfdkindfnt{\the\font}\endgroup
+  \begingroup\ttfamily\bfseries\fontsize{6.2}{7.2}\selectfont\xdef\dfdstridefnt{\the\font}\endgroup
+}
+\newcommand{\dfdbnd}[6]{%
+  \begingroup\colorlet{dfdtmp}{#1!55!white}%
+  \pgfsetfillcolor{dfdtmp}\pgfsetstrokecolor{#2}\pgfsetlinewidth{0.9pt}%
+  \pgfsetdash{{3pt}{2pt}}{0pt}\pgfsetcornersarced{\pgfpoint{5pt}{5pt}}%
+  \pgfpathrectanglecorners{\pgfpointxy{#3}{#4}}{\pgfpointxy{#5}{#6}}%
+  \pgfusepath{fill,stroke}\endgroup}
+\newcommand{\dfdrect}[8]{%
+  \begingroup\pgfsetfillcolor{#1}\pgfsetstrokecolor{#2}\pgfsetlinewidth{#3}%
+  \pgfsetcornersarced{\pgfpoint{#4}{#4}}%
+  \pgfpathrectanglecorners{\pgfpointxy{#5}{#6}}{\pgfpointxy{#7}{#8}}%
+  \pgfusepath{fill,stroke}\endgroup}
+\newcommand{\dfdstore}[4]{%
+  \begingroup\pgfsetfillcolor{feedback-fill}%
+  \pgfpathrectanglecorners{\pgfpointxy{#1}{#2}}{\pgfpointxy{#3}{#4}}\pgfusepath{fill}%
+  \pgfsetstrokecolor{feedback-accent}\pgfsetlinewidth{1.35pt}%
+  \pgfpathmoveto{\pgfpointxy{#1}{#2}}\pgfpathlineto{\pgfpointxy{#3}{#2}}%
+  \pgfpathmoveto{\pgfpointxy{#1}{#4}}\pgfpathlineto{\pgfpointxy{#3}{#4}}%
+  \pgfusepath{stroke}\endgroup}
+\newcommand{\dfdpoly}[3]{%
+  \begingroup\pgfsetstrokecolor{#1}\pgfsetlinewidth{0.95pt}#2%
+  #3\pgfusepath{stroke}\endgroup}
+\newcommand{\dfdarrow}[7]{%
+  \begingroup\pgfsetfillcolor{#1}%
+  \pgfpathmoveto{\pgfpointxy{#2}{#3}}\pgfpathlineto{\pgfpointxy{#4}{#5}}%
+  \pgfpathlineto{\pgfpointxy{#6}{#7}}\pgfpathclose\pgfusepath{fill}\endgroup}
+\newcommand{\dfdtw}[4]{\pgftext[left,at={\pgfpointxy{#1}{#2}}]{\color{#3}\dfdbndfnt #4}}
+\newcommand{\dfdtc}[5]{\pgftext[at={\pgfpointxy{#1}{#2}}]{\color{#3}#4 #5}}
+\newcommand{\dfdtag}[3]{\pgftext[at={\pgfpointxy{#1}{#2}}]{{\setlength{\fboxsep}{1.2pt}\fboxrule=0.4pt\fcolorbox{claim-accent}{claim-fill}{\color{claim-accent}\dfdstridefnt #3}}}}
+\newcommand{\tmboxheader}[5]{%
+  \par\vspace{5pt}\needspace{5\baselineskip}%
+  \noindent{\setlength{\fboxsep}{0pt}\colorbox{#1-accent}{\hspace{2.6pt}%
+    \colorbox{#1-fill}{\hspace{7pt}\parbox{\dimexpr\linewidth-16.6pt\relax}{%
+      \vspace{4pt}\raggedright%
+      \chip{#1}{#2}\enspace{\sffamily\bfseries\fontsize{9.2}{11.5}\selectfont\textcolor{ink}{#3}}%
+      \ifstrempty{#5}{}{\enspace #5}%
+      \ifstrempty{#4}{}{\par\vspace{1.5pt}{\fontsize{7.4}{9.5}\selectfont\color{muted}#4}}%
+      \vspace{4pt}%
+    }\hspace{7pt}}%
+  }}\par\nopagebreak\vspace{1pt}%
+}
+\newenvironment{tmcard}[5]{%
+  \tmboxheader{#1}{#2}{#3}{#4}{#5}%
+  \par\begingroup\leftskip=9.6pt\rightskip=2pt\parindent=0pt\small\vspace{1pt}%
+}{%
+  \par\vspace{2pt}\endgroup\noindent{\color{rule}\hrule height 0.35pt}\par\vspace{3pt}%
+}"""
+
+_MAX_TIKZ_DIM_PT = 2400.0
+_DENSE_DFD_EDGE_THRESHOLD = 120
+
+
+def _tm_latex_field(row: Field) -> str:
+    if row.badge:
+        value = _latex_badge(row.badge, row.badge_label)
+    elif row.mono:
+        value = rf"\mono{{{tex_mono(row.value)}}}"
+    else:
+        value = tex(row.value)
+    if row.truncation:
+        value += _inline_cut(row.truncation)
+    return rf"\kv{{{tex(row.label)}}}{{{value}}}"
+
+
+def _tm_latex_longtable(
+    item: Table,
+    *,
+    card_targets: frozenset[str],
+    emitted_targets: set[str],
+) -> list[str]:
+    col_count = len(item.widths)
+    columns = []
+    for index, width in enumerate(item.widths):
+        mono = any(row[index].mono for row in item.rows if index < len(row))
+        columns.append(rf"{'M' if mono else 'Y'}{{\dimexpr {width:.3f}\textwidth-2\tabcolsep\relax}}")
+    header_line = " & ".join(rf"\thead{{{tex(header)}}}" for header in item.headers) + r" \tabularnewline"
+    lines = [
+        r"\begingroup\arrayrulecolor{rule}",
+        r"\begin{longtable}{@{}" + "".join(columns) + r"@{}}",
+        header_line,
+        r"\midrule",
+        r"\endfirsthead",
+        rf"\multicolumn{{{col_count}}}{{@{{}}l@{{}}}}{{\scriptsize\itshape\color{{muted}}Continued from previous page}} \tabularnewline",
+        header_line,
+        r"\midrule",
+        r"\endhead",
+        r"\bottomrule",
+        r"\endlastfoot",
+    ]
+    for row in item.rows:
+        cells = []
+        for idx, cell in enumerate(row):
+            if cell.badge:
+                cells.append(rf"\cellbadge{{{_latex_badge(cell.badge, cell.badge_label)}}}")
+            elif cell.mono and idx == 0 and _FINDING_ID_RE.fullmatch(cell.text):
+                fid = cell.text
+                mono_fid = rf"\mono{{{tex_mono(fid)}}}"
+                if fid in card_targets or fid in emitted_targets:
+                    cells.append(rf"\hyperlink{{tm-{fid}}}{{{mono_fid}}}")
+                else:
+                    emitted_targets.add(fid)
+                    cells.append(rf"\hypertarget{{tm-{fid}}}{{{mono_fid}}}")
+            elif cell.mono:
+                cells.append(tex_mono(cell.text))
+            else:
+                cells.append(tex(cell.text))
+        lines.append(" & ".join(cells) + r" \tabularnewline")
+    lines.append(r"\end{longtable}")
+    lines.append(r"\endgroup")
+    if item.omitted:
+        lines.append(_trunc(item.omitted))
+    return lines
+
+
+def _tm_latex_item(
+    item: Item,
+    *,
+    card_targets: frozenset[str],
+    emitted_targets: set[str],
+) -> list[str]:
+    if isinstance(item, Para):
+        text = tex(item.text)
+        lines = [rf"\boxmuted{{{text}}}" if item.muted else rf"\boxpara{{{text}}}"]
+        if item.truncation:
+            lines.append(_trunc(item.truncation))
+        return lines
+    if isinstance(item, Fields):
+        return [_tm_latex_field(row) for row in item.rows]
+    if isinstance(item, Code):
+        lines = [r"\begin{codebox}"]
+        if item.caption:
+            lines.append(rf"\codecaption{{{tex(item.caption)}}}")
+        lines += (
+            [rf"\codeline{{{tex_code_line(line)}}}" for line in item.text.split("\n")]
+            if item.text
+            else [r"\codeline{}"]
+        )
+        if item.truncation:
+            lines.append(_trunc(item.truncation))
+        lines.append(r"\end{codebox}")
+        return lines
+    if isinstance(item, Table):
+        return _tm_latex_longtable(item, card_targets=card_targets, emitted_targets=emitted_targets)
+    if isinstance(item, IdList):
+        lines = [rf"\sublabel{{{tex(item.label)}}}"] + [rf"\idrow{{{tex_mono(identity)}}}" for identity in item.ids]
+        if item.omitted:
+            lines.append(_trunc(item.omitted))
+        return lines
+    if isinstance(item, Bullets):
+        lines = [rf"\bulletitem{{{tex(text)}}}" for text in item.items]
+        if item.omitted:
+            lines.append(_trunc(item.omitted))
+        return lines
+    raise TypeError(f"unknown item {type(item).__name__}")
+
+
+def _tm_latex_box(
+    box: Box,
+    *,
+    card_targets: frozenset[str],
+    emitted_targets: set[str],
+) -> list[str]:
+    style = STYLE_BY_KIND[box.kind]
+    badges = " ".join(_latex_badge(state) for state in box.badges)
+    chip_tex = tex(box.chip or style.chip)
+    title_tex = tex(box.title)
+    meta_tex = tex(box.meta)
+
+    target_prefix: list[str] = []
+    if box.kind is BoxKind.VERIFICATION:
+        match = _CARD_TITLE_FINDING_RE.match(box.title)
+        if match:
+            fid = match.group(1)
+            if fid not in emitted_targets:
+                emitted_targets.add(fid)
+                target_prefix.append(rf"\hypertarget{{tm-{fid}}}{{}}%")
+
+    if style.dashed and not any(isinstance(it, Table) for it in box.items):
+        lines = [
+            *target_prefix,
+            rf"\begin{{gapbox}}{{{box.kind.value}}}{{{chip_tex}}}{{{title_tex}}}{{{meta_tex}}}{{{badges}}}",
+        ]
+        for item in box.items:
+            lines.extend(_tm_latex_item(item, card_targets=card_targets, emitted_targets=emitted_targets))
+        lines.append(r"\end{gapbox}")
+        return lines
+
+    if any(isinstance(it, Table) for it in box.items):
+        lines = [
+            *target_prefix,
+            rf"\tmboxheader{{{box.kind.value}}}{{{chip_tex}}}{{{title_tex}}}{{{meta_tex}}}{{{badges}}}",
+        ]
+        for item in box.items:
+            lines.extend(_tm_latex_item(item, card_targets=card_targets, emitted_targets=emitted_targets))
+        return lines
+
+    lines = [
+        *target_prefix,
+        rf"\begin{{tmcard}}{{{box.kind.value}}}{{{chip_tex}}}{{{title_tex}}}{{{meta_tex}}}{{{badges}}}",
+    ]
+    for item in box.items:
+        lines.extend(_tm_latex_item(item, card_targets=card_targets, emitted_targets=emitted_targets))
+    lines.append(r"\end{tmcard}")
+    return lines
+
+
+def _tex_dfd_line(text: str) -> str:
+    """Escape single-line pre-truncated diagram text without break tokens."""
+    return tex(text).replace(r"\allowbreak{}", "").replace("%\n", "").replace("\n", " ")
+
+
+def _tm_latex_dfd_diagram(block: DfdDiagram) -> list[str]:
+    lines = _chart_open(block.title, block.unit)
+    if not block.nodes:
+        lines.append(r"\chartempty{No DFD elements}")
+        return lines + _chart_close(block.caption, None)
+
+    raw_w = max(120.0, float(block.width))
+    raw_h = max(80.0, float(block.height))
+    max_dim = max(raw_w, raw_h)
+    scale = (_MAX_TIKZ_DIM_PT / max_dim) if max_dim > _MAX_TIKZ_DIM_PT else 1.0
+
+    def sc(val: float) -> str:
+        return f"{val * scale:.3f}"
+
+    width = raw_w * scale
+    height = raw_h * scale
+    if height / width > 185.0 / 168.0:
+        open_box = r"\noindent\makebox[\linewidth][c]{\resizebox{!}{185mm}{\begin{tikzpicture}[x=1pt,y=-1pt]"
+        close_box = r"\end{tikzpicture}}}\par"
+    else:
+        open_box = r"\noindent\resizebox{\linewidth}{!}{\begin{tikzpicture}[x=1pt,y=-1pt]"
+        close_box = r"\end{tikzpicture}}\par"
+
+    lines += [
+        open_box,
+        rf"\useasboundingbox {_pt(0.0, 0.0)} rectangle {_pt(width, height)};",
+        rf"\fill[white] {_pt(0.0, 0.0)} rectangle {_pt(width, height)};",
+    ]
+
+    for bnd in block.boundaries:
+        is_structural = bnd.kind in _DFD_STRUCTURAL_KINDS
+        fill_col = "provenance-fill" if is_structural else "gap-fill"
+        draw_col = "provenance-accent" if is_structural else "gap-accent"
+        lines.append(
+            rf"\dfdbnd{{{fill_col}}}{{{draw_col}}}{{{sc(bnd.x)}}}{{{sc(bnd.y)}}}"
+            rf"{{{sc(bnd.x + bnd.width)}}}{{{sc(bnd.y + bnd.height)}}}"
+        )
+        hdr_lines = bnd.header_lines or (f"[{bnd.kind.upper()}] {bnd.label}",)
+        max_chars = max(16, int((bnd.width - 16.0) / 5.2))
+        for idx, hdr in enumerate(hdr_lines[:2]):
+            hy = bnd.y + 11.0 + idx * 11.0
+            lines.append(
+                rf"\dfdtw{{{sc(bnd.x + 8.0)}}}{{{sc(hy)}}}{{{draw_col}}}{{{_tex_dfd_line(_fit(hdr, max_chars))}}}"
+            )
+
+    dense_edges = len(block.edges) > _DENSE_DFD_EDGE_THRESHOLD
+    for edge in block.edges:
+        if len(edge.points) < 2:
+            continue
+        stroke_col = "gap-accent" if edge.crosses_boundary else "muted"
+        dash_cmd = r"\pgfsetdash{{3pt}{2pt}}{0pt}" if edge.crosses_boundary else ""
+        p0x, p0y = edge.points[0]
+        segs = [rf"\pgfpathmoveto{{\pgfpointxy{{{sc(p0x)}}}{{{sc(p0y)}}}}}"]
+        for px, py in edge.points[1:]:
+            segs.append(rf"\pgfpathlineto{{\pgfpointxy{{{sc(px)}}}{{{sc(py)}}}}}")
+        lines.append(rf"\dfdpoly{{{stroke_col}}}{{{dash_cmd}}}{{{''.join(segs)}}}")
+
+        (x_prev, y_prev), (x_end, y_end) = edge.points[-2], edge.points[-1]
+        dx = (x_end - x_prev) * scale
+        dy = (y_end - y_prev) * scale
+        seg_len = math.hypot(dx, dy)
+        if seg_len > 1e-3:
+            ux, uy = dx / seg_len, dy / seg_len
+            ex, ey = x_end * scale, y_end * scale
+            ax1, ay1 = ex - 4.8 * ux + 2.0 * uy, ey - 4.8 * uy - 2.0 * ux
+            ax2, ay2 = ex - 4.8 * ux - 2.0 * uy, ey - 4.8 * uy + 2.0 * ux
+            lines.append(
+                rf"\dfdarrow{{{stroke_col}}}{{{ex:.3f}}}{{{ey:.3f}}}"
+                rf"{{{ax1:.3f}}}{{{ay1:.3f}}}{{{ax2:.3f}}}{{{ay2:.3f}}}"
+            )
+
+        if dense_edges and not edge.crosses_boundary and not edge.stride_letters:
+            continue
+        raw_lbl = edge.label.strip()
+        if edge.stride_letters:
+            stride_tag = "/".join(edge.stride_letters)
+            raw_lbl = f"{raw_lbl} [{stride_tag}]" if raw_lbl else f"[{stride_tag}]"
+        if raw_lbl:
+            cw = edge.callout_width if edge.callout_width > 12.0 else min(168.0, max(42.0, len(raw_lbl) * 5.0 + 12.0))
+            ch = edge.callout_height if edge.callout_height > 10.0 else 16.0
+            max_lbl_chars = max(10, int((cw - 8.0) / 4.8))
+            lx0 = edge.label_x - cw / 2.0
+            ly0 = edge.label_y - ch / 2.0
+            lines.append(
+                rf"\dfdrect{{white}}{{{stroke_col}}}{{0.45pt}}{{2.5pt}}"
+                rf"{{{sc(lx0)}}}{{{sc(ly0)}}}{{{sc(lx0 + cw)}}}{{{sc(ly0 + ch)}}}"
+            )
+            lines.append(
+                rf"\dfdtc{{{sc(edge.label_x)}}}{{{sc(edge.label_y)}}}{{ink}}{{\dfdedgefnt}}"
+                rf"{{{_tex_dfd_line(_fit(raw_lbl, max_lbl_chars))}}}"
+            )
+
+    for node in block.nodes:
+        x, y, w, h = node.x, node.y, node.width, node.height
+        if node.kind == "external_entity":
+            lines.append(
+                rf"\dfdrect{{evidence-fill}}{{evidence-accent}}{{1.1pt}}{{0pt}}"
+                rf"{{{sc(x)}}}{{{sc(y)}}}{{{sc(x + w)}}}{{{sc(y + h)}}}"
+            )
+            sub_txt = "EXTERNAL ENTITY"
+            accent = "evidence-accent"
+        elif node.kind == "data_store":
+            lines.append(rf"\dfdstore{{{sc(x)}}}{{{sc(y)}}}{{{sc(x + w)}}}{{{sc(y + h)}}}")
+            sub_txt = "DATA STORE"
+            accent = "feedback-accent"
+        else:
+            lines.append(
+                rf"\dfdrect{{result-fill}}{{result-accent}}{{1.1pt}}{{7pt}}"
+                rf"{{{sc(x)}}}{{{sc(y)}}}{{{sc(x + w)}}}{{{sc(y + h)}}}"
+            )
+            sub_txt = "PROCESS"
+            accent = "result-accent"
+
+        cx = x + w / 2.0
+        cy = y + h / 2.0
+        max_node_chars = max(10, int((w - 14.0) / 5.4))
+        title_y = cy - 6.0 if node.stride_letters else cy - 3.5
+        sub_y = cy + 6.5 if node.stride_letters else cy + 8.5
+        lines.append(
+            rf"\dfdtc{{{sc(cx)}}}{{{sc(title_y)}}}{{ink}}{{\dfdnodefnt}}"
+            rf"{{{_tex_dfd_line(_fit(node.label, max_node_chars))}}}"
+        )
+        if h >= 34.0:
+            lines.append(
+                rf"\dfdtc{{{sc(cx)}}}{{{sc(sub_y)}}}{{{accent}}}{{\dfdkindfnt}}{{{sub_txt}}}"
+            )
+        if node.stride_letters and h >= 48.0:
+            stride_str = " ".join(node.stride_letters)
+            count_sfx = f" ({node.threat_count})" if node.threat_count > 0 else ""
+            lines.append(
+                rf"\dfdtag{{{sc(cx)}}}{{{sc(y + h - 8.5)}}}{{{_tex_dfd_line(stride_str + count_sfx)}}}"
+            )
+
+    lines.append(close_box)
+    return lines + _chart_close(block.caption, None)
+
+
+def _tm_latex_block(
+    block: Block,
+    *,
+    card_targets: frozenset[str],
+    emitted_targets: set[str],
+) -> list[str]:
+    if isinstance(block, Heading):
+        command = {1: r"\rsection", 2: r"\rsubsection", 3: r"\rsubsubsection", 4: r"\rminor"}.get(
+            block.level, r"\rminor"
+        )
+        lines = [r"\clearpage"] if block.new_page else []
+        lines.append(rf"{command}{{{tex(block.text)}}}{{{tex(block.subtitle)}}}{{{clean(block.anchor)}}}")
+        return lines
+    if isinstance(block, Box):
+        return _tm_latex_box(block, card_targets=card_targets, emitted_targets=emitted_targets)
+    if isinstance(block, Stats):
+        return _stats(block)
+    if isinstance(block, Note):
+        return [rf"\par{{\small\muted{{{tex(block.text)}}}}}"]
+    if isinstance(block, Legend):
+        return _legend()
+    if isinstance(block, PageBreak):
+        return [r"\clearpage"]
+    if isinstance(block, PngFigure):
+        return [
+            rf"\noindent\includegraphics[width=\linewidth,height=0.78\textheight,keepaspectratio]{{{block.filename}}}\par"
+        ]
+    if isinstance(block, BarChart):
+        return _bar_chart(block)
+    if isinstance(block, FlowDiagram):
+        return _flow_diagram(block)
+    if isinstance(block, DfdDiagram):
+        return _tm_latex_dfd_diagram(block)
+    raise TypeError(f"unknown block {type(block).__name__}")
 
 
 def render_threat_model_latex(document: Document, template_dir: Path | None = None) -> str:
-    return render_latex(document, template_dir=template_dir)
+    """Render deterministic XeLaTeX threat-model report with pageable longtables and canonical anchors."""
+    directory = Path(template_dir) if template_dir else default_template_dir()
+    try:
+        skeleton = (directory / SKELETON).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise FileNotFoundError(
+            f"LaTeX template skeleton not found at {directory / SKELETON}; pass --template-dir"
+        ) from exc
+
+    card_ids: set[str] = set()
+    for block in document.blocks:
+        if isinstance(block, Box) and block.kind is BoxKind.VERIFICATION:
+            match = _CARD_TITLE_FINDING_RE.match(block.title)
+            if match:
+                card_ids.add(match.group(1))
+    card_targets = frozenset(card_ids)
+    emitted_targets: set[str] = set()
+
+    pdftitle = _ASCII.sub("", f"{document.title} {document.run_id}").strip() or "Security review report"
+    status = _latex_badge(document.status_tone, document.status_badge.replace("_", " "))
+    setup = [
+        _TM_LATEX_PREAMBLE_EXTRAS,
+        r"\reportsetup{",
+        rf"  title={{{tex(document.title)}}},",
+        rf"  subtitle={{{tex(document.subtitle)}}},",
+        rf"  run={{{tex_mono(document.run_id)}}},",
+        rf"  status={{{status}}},",
+        rf"  head={{{tex_mono(document.ledger_head)}}},",
+    ]
+    if document.head_label != DEFAULT_HEAD_LABEL:
+        setup.append(rf"  headlabel={{{tex(document.head_label)}}},")
+    setup += [
+        rf"  renderer={{{tex(document.renderer)}}},",
+        rf"  pdftitle={{{pdftitle}}}}}",
+    ]
+    preamble = "\n".join(setup)
+    if any(isinstance(block, PngFigure) for block in document.blocks):
+        preamble = "\\usepackage{graphicx}\n\\geometry{landscape,margin=15mm}\n" + preamble
+
+    body: list[str] = []
+    for block in document.blocks:
+        body.extend(_tm_latex_block(block, card_targets=card_targets, emitted_targets=emitted_targets))
+        body.append("")
+    text = skeleton.replace("%%PREAMBLE%%", preamble).replace("%%BODY%%", "\n".join(body))
+    return text if text.endswith("\n") else text + "\n"
 
 
 def write_threat_model_diagram_files(

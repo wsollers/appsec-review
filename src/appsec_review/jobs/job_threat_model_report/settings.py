@@ -29,7 +29,7 @@ _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _BOUNDS = {
     "max_threats_per_section": (1, 2000),
     "table_page_rows": (5, 100),
-    "render_timeout_seconds": (1, 600),
+    "render_timeout_seconds": (1, 1800),
     "max_pdf_bytes": (1, 67108864),
 }
 
