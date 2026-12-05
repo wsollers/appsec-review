@@ -1,0 +1,181 @@
+---
+title: "Independent Review Club architecture"
+kind: "architecture"
+subsystem: "review inference and guidance"
+status: "current"
+jobs: ["job_independent_review_club", "job_inference_security_review"]
+last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+---
+# Independent Review Club architecture
+
+![Independent Review Club dataflow and blind verification](../assets/independent-review-club-flow.svg)
+
+`job_independent_review_club` (`cohort = "independent_review_club"`, guidance key
+`independent-review-club`) is an autonomous, read-only, SAST-blind code-dissection producer in the
+`wave1_review` graph upstream of `job_inference_security_review`. Teams claim first-party components
+from a neutral board, record cryptographically sealed `outside_in` and `inside_out` readings before
+any peer exchange, challenge candidate propositions with an embedded Blue reviewer that holds no
+veto, resolve cross-scope deciding facts with at most one autonomous depth-1 bounded read (or emit
+`producer-gap/1` records when evidence is absent), and hand neutral predicate propositions to the
+existing blind `independent_verifier` and deterministic adjudicator in
+`job_inference_security_review`.
+
+The diagram ([`../assets/independent-review-club-flow.svg`](../assets/independent-review-club-flow.svg),
+regenerated deterministically by
+[`../../scripts/render-independent-review-club-flow.py`](../../scripts/render-independent-review-club-flow.py)
+through `appsec_review.threat_model.layout.layout_dfd`) shows supported data and audit contracts,
+not a live execution receipt or proof that every optional route ran in a given review. See
+[operations, configuration, and telemetry](../operations/independent-review-club.md) and the
+[implementation plan](../reviews/independent-review-club/implementation-plan.md).
+
+## Architectural boundary: SAST-blind dissection vs fixed-question and SAST lanes
+
+The review pipeline separates scanner/nomination evaluation from blind structural dissection so
+neither contaminates the other's attribution or recall:
+
+- **Fixed-question and SAST lanes (`job_inference_security_review`):** scanner alerts, CodeQL SARIF
+  findings, Clang/CBMC static-analyzer alerts, derived cross-source nominations, and owner-approved
+  fixed questions route to Lane A (`lead` review) and post-seal
+  [Bounded Hunt Club](../reviews/bounded-hunt-club/operating-model.md) inside
+  [`job_inference_security_review`](inference-security-review.md).
+- **SAST-blind Independent Review Club (`job_independent_review_club`):** operates over a frozen
+  target snapshot and finite component scope with `sast_blind = true` and **zero human-in-the-loop
+  pauses**. It never receives SAST alerts, scanner-derived `lead_hints`, prior run verdicts, or
+  benchmark answer keys.
+
+### Dissection surface ("code dissecting jujitsu") and PII metadata boundary
+
+`job_independent_review_club` builds an explicit, non-SAST `IndexSelection` (`read_view_sha256`) and
+issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_blind = true`:
+
+| Surface category | Producers and retrieval indexes | Boundary enforcement |
+| --- | --- | --- |
+| Admitted structural, compiler, and binary dissection | Source & Tree-sitter AST/CFG (`job_tree_sitter_ast`), Joern CPG (`job_cpg_analysis`), SVF alias/indirect-call slices (`job_svf_alias_analysis`), CodeQL structural graph facts (`job_code_graph_index`), clangd C/C++ symbols (`job_cpp_symbol_index`), build-bound PDB/DWARF symbols (`job_debug_symbol_indexing`), Clang AST & LLVM IR (`job_cpp_compiled_analysis`), build/link receipts (`job_project_build`, `job_language_build`, `job_build_iteration`, `job_post_build_security_assessment`), produced binary/archive catalogs (`job_artifact_indexing`), Ghidra pseudo-C (`job_binary_evidence_indexing`), DFD flows (`job_threat_model_generation`), non-SAST behavior/PII metadata tags (`job_security_tagging`), coverage/profile/history (`job_test_coverage`, `job_profile_data`, `job_source_history_analysis`, `job_change_context_analysis`, `job_target_catalog`) | Bound to the run's accepted manifest and non-SAST `IndexSelection`; `cell_retrieval.filter_graph_rows` strips any `asr:tool_observation:` entity or reference from `graph` shards; `query_artifacts` queries only non-SAST `artifacts` catalog shards |
+| Neutral component board (including untagged first-party) | `ComponentBoardItem` records (`appsec-review/independent-club-board/1`) with `SelectionProvenance` in `blind_inventory`, `behavior_tag`, `untagged_first_party`, `shared_boundary`, `sast_tainted_withheld`, `unknown_withheld` | First-party components without security tags remain eligible (`untagged_first_party = true`); any SAST-tainted or unknown-provenance entry is withheld and counted (`withheld_non_blind_components`) |
+| Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
+| PII metadata-only anchor (`PiiMetadataRef`) | `job_security_tagging` privacy/data-classification metadata (`entity_id`, `classification_kind`, `category`, `resolving_source_id`) | Carries structural classification, read, and movement metadata only?never personal values, sample payloads, or value hashes; privacy-tag `read_excerpt` calls return metadata-only gaps |
+
+## Roles and information boundaries
+
+Opaque runtime identifiers prevent role or model identity leakage across audit and verification
+boundaries: `ptc_[0-9a-f]{24}` (participant), `tm_[0-9a-f]{16}` (team), `asg_[0-9a-f]{24}`
+(assignment), `att_[0-9a-f]{24}` (attempt), `msg_[0-9a-f]{24}` (inbox message), and
+`asr:[a-z][a-z0-9_]*:[0-9a-f]{64}` (logical evidence anchors).
+
+| Actor / role | Execution kind | Admitted inputs | Excluded / withheld information | Validated output & authority |
+| --- | --- | --- | --- | --- |
+| `ClubManager` (`club_manager`, `managers_per_club = 1`) | Deterministic Python coordinator (zero LLM calls) | Frozen `IndependentClubSettings`, accepted non-SAST `IndexSelection`, `club_board.sqlite3` state | Target filesystem writes, SAST shards, answer keys | Owns atomic area claims, monotonic deadline clipping, `CellCapability` grants, observation sealing, turn-boundary inbox delivery, depth-1 follow-up gating, and immutable dataset publication |
+| Team Lead (`club_team_lead`, `leads_per_team = 1`) | Bounded model worker (`independent-club-workflow` runtime skill) | Neutral `ComponentBoardItem` board (selection); after sealing, both `SealedObservation` records, bounded inbox replies, Embedded Blue challenges, and depth-1 follow-up results | Unsealed peer drafts, SAST/scanner alerts, other teams' private scratch, verifier results | Selection: `appsec-review/club-lead-selection/1`. Reconciliation: `appsec-review/club-lead-reconciliation/1` (`propositions_emitted`, `no_claim`, `unresolved_missing_evidence`; `lead_position`: `agrees_narrowed`, `disagrees_proceed`, `unresolved_preserved`). Proposes predicates; never sets final `ClaimState` |
+| Reviewer A (`club_outside_in_reviewer`) | Bounded model worker (`direction = "outside_in"`) | Area slice, Lead's `outside_in_question`, scoped SAST-blind `CellCapability` (entry points, interfaces, trust boundaries, caller-to-callee paths); post-seal `team_inbox` questions only after sealing | Reviewer B's prompt, lookups, and unsealed draft; SAST alerts; Embedded Blue output | `appsec-review/club-reviewer-observation/1` (`prediction`, `observation_summary`, `citations`, `strongest_counterevidence`, `counterevidence_citations`, `uncertainty_and_limits`, `missing_fact`, `missing_supplier`), sealed into `appsec-review/independent-club-observation/1` |
+| Reviewer B (`club_inside_out_reviewer`) | Bounded model worker (`direction = "inside_out"`) | Area slice, Lead's `inside_out_question`, scoped SAST-blind `CellCapability` (state invariants, memory/type layouts, IR/Ghidra/debug symbols, sink-to-caller paths); post-seal `team_inbox` questions only after sealing | Reviewer A's prompt, lookups, and unsealed draft; SAST alerts; Embedded Blue output | `appsec-review/club-reviewer-observation/1`, cryptographically sealed into `appsec-review/independent-club-observation/1` before peer exchange |
+| Embedded Blue Challenger (`club_blue_challenger`, `blue_per_team = 1`) | Bounded model worker (skipped when team emits `0` propositions) | Reconciled team propositions, cited `asr:...` anchors, scoped SAST-blind `CellCapability` | Veto power over publication; SAST alerts; downstream verifier state | `appsec-review/club-blue-challenge/1` (`BlueChallengeDisposition`: `contradicts`, `narrows`, `unresolved` with `scope_critique`, `alternative_explanation`, `citations`). Advisory challenge only?**no veto**; Lead dissent (`disagrees_proceed`) is preserved |
+| Downstream Blind Verifier & Adjudicator (`independent_verifier` + `review/adjudication.py` in `job_inference_security_review`) | Existing blind model verifier (`verify_independence()`) + deterministic Python adjudicator | `NeutralVerifierProposition.verifier_view()` (`neutral_predicate`, `security_predicate`, `cwe_id`, `required_predicates`, `affected_entities`, `admitted_evidence_ids`, `graph_scopes`) | All club prose, votes, `disputed_by_embedded_blue`, `blue_disposition`, `lead_position`, and club `participant_id` / actor IDs (checked against `forbidden_markers` and `origin_actor_records`) | Independently retrieves predicate evidence in a fresh session; `adjudication.py` sets canonical `ClaimState` and feeds `job_final_publication_gate` |
+
+## Sealing invariant and SQLite coordination vs immutable publications
+
+### Pre-exchange sealing (`SealedObservation`)
+
+For each claimed `ComponentBoardItem`, `ClubManager` dispatches `club_outside_in_reviewer` and
+`club_inside_out_reviewer` in isolated sessions. Neither worker can read `club_board.sqlite3`,
+`team_inbox`, or peer output during its initial pass. As each pass returns a schema-valid
+`appsec-review/club-reviewer-observation/1`, `ClubManager` records `sealed_at_ns`, sets
+`fact_origin = "independent"` (`FactOrigin.INDEPENDENT`), and computes `seal_sha256` over the
+canonical JSON body (`appsec-review/independent-club-observation/1`).
+
+Peer exchange (`max_peer_exchanges_per_area`) and Team Lead reconciliation unlock **only after**
+both directional passes are sealed (or an assignment reaches a terminal failure/deadline state in
+`AssignmentLifecycle`). Any evidence or clarification surfaced through post-seal `team_inbox` or
+`cross_team_inbox` turns carries `fact_origin = "collaborative"` (`FactOrigin.COLLABORATIVE`) and
+never overwrites a `SealedObservation`.
+
+### Attempt-scoped `club_board.sqlite3` vs published datasets
+
+`club_board.sqlite3` lives inside the attempt directory (`data/jobs/job_independent_review_club/attempts/<attempt_id>/`)
+and coordinates concurrent teams within that single attempt:
+
+- **Atomic area claims:** transitions `AreaState` (`available` -> `assigned` -> `closed`) in SQLite
+  transactions so two teams never double-claim an area (`area_claim_collisions` counts contended
+  attempts).
+- **Turn-boundary mailboxes (`InboxKind`):** `team_inbox` (bounded intra-team clarification after
+  sealing) and `cross_team_inbox` (bounded `cross_team_questions` targeting another `area_id` at a
+  shared boundary, capped by `max_cross_team_questions_per_team`). `ClubManager` validates recipient
+  scope and `CellCapability` before injecting queued messages at the **next turn boundary**
+  (`InboxDeliveryState`: `queued`, `included_in_dispatched_turn`, `answered`,
+  `unanswered_at_cutoff`, `denied_access`), counting rejected cross-scope deliveries in
+  `recipient_access_denials`.
+- **Assignment and failure tracking:** records `AssignmentLifecycle` (`unstarted`,
+  `dispatched_no_result`, `returned_not_included`, `included_in_dispatched_turn`,
+  `signed_off_final`, `no_claim`, `wrapper_failed`, `cli_failed`, `model_failed`, `schema_failed`,
+  `expired_no_dispatch`) and `FailureLayer` (`none`, `wrapper`, `cli`, `model`, `schema`,
+  `deadline`).
+
+`club_board.sqlite3` is attempt-local operational state (`OPERATIONAL`, `protected`), never an
+accepted cross-job artifact and never salvaged across retries. Cross-job consumers read only the
+immutable JSON datasets pinned by `handoff.json` (`appsec-review/independent-review-club-handoff/1`)
+through `runtime.consume.accepted_upstream`.
+
+## Autonomous depth-1 cross-scope follow-up and `producer-gap/1`
+
+When reconciliation identifies a deciding fact outside the area's initial slice (`followup_requests`
+in `appsec-review/club-lead-reconciliation/1`), `ClubManager` resolves it autonomously with
+`strict_gaps=True`, **zero human pause**, and **zero recursive follow-up loop**
+(`max_followup_depth = 1`):
+
+1. **Admitted anchor available (`dispatched_depth1` -> `settled`):** if `depth == 0`, team quota
+   (`max_autonomous_followups_per_team`) and monotonic `club_deadline_seconds` remain, and
+   `subject_anchor` resolves in the run's non-SAST `IndexSelection`, `ClubManager` issues one
+   narrowly scoped depth-1 read and delivers the bounded rows to final Lead reconciliation,
+   recording `resolved_citations` on `AutonomousFollowupRecord`. Any depth-2 request is
+   deterministically refused (`denied_depth_limit`).
+2. **Missing artifact or producer (`unresolved_missing_evidence` + `producer-gap/1`):** if the
+   deciding artifact or build/symbol binding is absent from the non-SAST `IndexSelection`,
+   `ClubManager` records `FollowupResolution.UNRESOLVED_MISSING_EVIDENCE` in
+   `autonomous_followup_ledger` (`appsec-review/independent-club-followup-ledger/1`) and emits a
+   `producer-gap/1` record (gap code `producer_reported_gap` or `input_unavailable`, linked via
+   `gap_id`) naming `missing_evidence_description` and `appropriate_supplier`.
+3. **Policy or deadline cutoff (`denied_depth_limit`, `denied_expired`, `denied_out_of_scope`):**
+   recorded deterministically in `autonomous_followup_ledger` and `autonomous_followups_by_resolution`
+   without blocking publication or fabricating a clean result.
+
+### Synthetic worked example: UTC receipt-timestamp promise vs build-selected formatter
+
+Consider a synthetic `receipt_writer` component whose public contract and generated DFD boundary
+state that persisted audit receipts always normalize timestamps to UTC:
+
+1. **Sealed orthogonal readings:** Reviewer A (`outside_in`) traces the public RPC handler into
+   `write_receipt(raw_ts)` -> `FormatReceiptTimestamp(raw_ts)`, noting that `FormatReceiptTimestamp`
+   is bound at compile/link time across platform targets. Reviewer B (`inside_out`) inspects
+   `time_format.cpp`, finding both `format_iso8601_utc()` and a local-offset `format_local_tz()`
+   helper. Both observations are sealed (`seal_sha256`) before exchange.
+2. **Why a nearby formatter is not proof:** seeing `format_local_tz()` or `format_iso8601_utc()` in
+   adjacent source files proves neither a defect nor compliance. Which formatter executes in the
+   reviewed target depends on the **build-selected compilation unit, preprocessor flags, and link
+   binding**, not file proximity.
+3. **Autonomous depth-1 resolution:** Team Lead reconciliation submits one `followup_requests` entry
+   naming `FormatReceiptTimestamp`'s build/symbol anchor and `job_cpp_compiled_analysis` /
+   `job_debug_symbol_indexing` as the supplier:
+   - **Admitted build binding present:** the depth-1 read resolves `FormatReceiptTimestamp` in the
+     accepted compiled/debug-symbol shard to `format_local_tz()`. Lead records `settled` with those
+     resolving `asr:...` citations and emits a `NeutralVerifierProposition`; Embedded Blue
+     challenges scope/preconditions without veto, and `job_inference_security_review` verifies the
+     neutral predicate blind via `independent_verifier`. (If the binding instead resolves to
+     `format_iso8601_utc()`, Lead closes the area with `outcome = "no_claim"`.)
+   - **Build binding absent:** only uncompiled source was indexed. `ClubManager` refuses to infer
+     behavior from the nearby formatter, records `unresolved_missing_evidence` naming the compiled
+     build producer as `appropriate_supplier`, and publishes a `producer-gap/1` record.
+
+## Published datasets and schema contracts
+
+| Output / artifact | Schema | Producer step | Consumers | Authority & disposition |
+| --- | --- | --- | --- | --- |
+| Job handoff summary (`handoff.json` payload) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
+| `club_board_and_coverage` | `appsec-review/independent-club-board/1` | `publication` | `job_inference_security_review`, `smoke_score`, `observability.findings` | `PRODUCER_EVIDENCE`, `artifact_only` |
+| `sealed_observations` | `appsec-review/independent-club-observation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` (`seal_sha256` verified) |
+| Reconciliation records | `appsec-review/independent-club-reconciliation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` |
+| `embedded_blue_challenges` | `appsec-review/independent-club-challenge/1` | `publication` | `observability.findings`, `smoke_score` | `PROVISIONAL`, `protected` |
+| `autonomous_followup_ledger` | `appsec-review/independent-club-followup-ledger/1` | `publication` | `job_final_publication_gate`, `observability.findings` | `PRODUCER_EVIDENCE`, `artifact_only` (links `producer-gap/1` `gap_id`s) |
+| `verifier_handoffs` | `appsec-review/independent-club-verifier-handoff/1` | `publication` | `job_inference_security_review` (`independent_verifier` + `adjudication.py`) | `PROVISIONAL`, `protected` (`verifier_view()` strips prose, votes, and Blue metadata) |
+| `club_accounting_and_metrics` | `appsec-review/independent-club-accounting/1`, `appsec-review/independent-club-metrics/1` | `publication` | `smoke_score`, `smoke_scorecard`, `telemetry.overview`, `model_comparison_report` | `OPERATIONAL`, `artifact_only` |
+| `club_operator_timeline` | `appsec-review/independent-club-timeline/1` | `publication` | `observability.findings independent-club` CLI | `OPERATIONAL`, `protected` (sanitized IDs/phases only) |
+| `club_coordination_store` (`club_board.sqlite3`) | Attempt-local SQLite | `board`, `club` | Attempt-local deterministic `ClubManager` only | `OPERATIONAL`, `protected` (never an accepted cross-job handoff) |
+| Worker turn outputs | `appsec-review/club-lead-selection/1`, `appsec-review/club-reviewer-observation/1`, `appsec-review/club-lead-reconciliation/1`, `appsec-review/club-blue-challenge/1` | `club` | Validated in-process by `ClubManager` (`docs/schemas/independent-review-club/*.schema.json`) | Untrusted model judgment until citation- and schema-validated |

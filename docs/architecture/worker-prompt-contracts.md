@@ -3,7 +3,7 @@ title: "Effective worker prompt contracts"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_inference_security_review", "job_remediation_planning"]
+jobs: ["job_independent_review_club", "job_inference_security_review", "job_remediation_planning"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Effective worker prompt contracts
@@ -41,6 +41,10 @@ guidance. The same selected content is verified before rendering and pinned unde
 | PoC writing: `poc_writer` | Role plus `poc-writer`; accepted brief and bounded PoC basis | `poc-writer-answer/1`; exact compact function/negative-control or decline contract | Application `read_source` / `find_declaration`, no direct tools. Query/turn limits and denial recovery are retained. Generated source is not an executed reproduction. |
 | Remediation: `remediation_writer` | Bounded correction responsibility, supplied invariant and accepted source/evidence; selected `stateful-invariant-analysis` plus hash-pinned `evidence-and-graph-querying` | Worker-turn containing `PlanAnswer`; `evidence_ids` must be supplied **relation IDs**, not paths | Optional application `SourceReader.retrieve` over admitted source windows, not the general review-tool catalog. Insufficient evidence or architectural changes require the corresponding explicit non-patch outcome. |
 | Remediation review: `remediation_reviewer` | Independent semantic responsibility; planner argument withheld; selected `stateful-invariant-analysis` | Worker-turn containing exact `decision`, `reason`, `evidence_ids`, `residual_concerns`; same relation IDs | Current dispatch is final-only. Analyst assessment and static/compile results are not proof of a runtime fix. |
+| Independent club lead: `club_team_lead` | `job_independent_review_club` area selection and post-seal reconciliation role/tasks plus `independent-club-workflow` runtime skill | Selection: `appsec-review/club-lead-selection/1`; reconciliation: `appsec-review/club-lead-reconciliation/1` (`propositions_emitted`, `no_claim`, `unresolved_missing_evidence`) with resolving `asr:...` citations | SAST-blind `CellCapability` (`scanner_blind = true`); unsealed peer drafts withheld until both directional readings seal; cross-scope deciding facts request at most one autonomous depth-1 read or record `producer-gap/1`. |
+| Independent club reader: `club_outside_in_reviewer` | `outside_in` entry-to-sink dissection role/task plus `independent-club-workflow` | `appsec-review/club-reviewer-observation/1`, sealed (`seal_sha256`) into `appsec-review/independent-club-observation/1` before peer exchange | SAST-blind `CellCapability` over non-SAST `IndexSelection`; Reviewer B's prompt, lookups, and unsealed draft withheld; missing bindings reported via `missing_fact` / `missing_supplier`. |
+| Independent club reader: `club_inside_out_reviewer` | `inside_out` invariant/sink-to-caller dissection role/task plus `independent-club-workflow` | `appsec-review/club-reviewer-observation/1`, sealed (`seal_sha256`) into `appsec-review/independent-club-observation/1` before peer exchange | SAST-blind `CellCapability` over non-SAST `IndexSelection`; Reviewer A's prompt, lookups, and unsealed draft withheld; PII tags expose metadata only (`PiiMetadataRef`). |
+| Independent club challenge: `club_blue_challenger` | Skeptical Embedded Blue challenge role/task plus `independent-club-workflow` (skipped when team emits `0` propositions) | `appsec-review/club-blue-challenge/1` (`contradicts`, `narrows`, `unresolved`) with `scope_critique`, `alternative_explanation`, and `citations` | Same SAST-blind `CellCapability`; holds **no veto** (Lead disagreement `disagrees_proceed` still forwards a blinded `NeutralVerifierProposition` to `independent_verifier`). |
 
 `api_web` still maps to `network_api_surface`; `deployment_operations` still maps to
 `cloud_container_deployment`. Native dependency personas are substantive files despite their
@@ -49,9 +53,11 @@ Selected stateful review personas/tasks add the same bounded invariant procedure
 [selection matrix](guidance-procedures.md#selection-and-provenance). This does not expand grants
 or inject deployment/threat-model artifacts whose producers have not yet supplied them.
 
-`independent_scorer`, `finding_adjudicator`, `completeness_reviewer`, and workbench
-`component_classifier`, `applicability_router`, `evidence_verifier`, `result_adjudicator` describe
-deterministic responsibilities, not additional model dispatches. `poc_designer`, `poc_verifier`, and `attack_chain_analyst` (with chain refuter/verifier tasks)
+`independent_scorer`, `finding_adjudicator`, `completeness_reviewer`, Independent Review Club
+`club_manager` (`ClubManager` coordinating `club_board.sqlite3`, sealing, turn-boundary inboxes,
+and autonomous depth-1 follow-ups; see [`independent-review-club.md`](independent-review-club.md)),
+and workbench `component_classifier`, `applicability_router`, `evidence_verifier`,
+`result_adjudicator` describe deterministic responsibilities, not additional model dispatches. `poc_designer`, `poc_verifier`, and `attack_chain_analyst` (with chain refuter/verifier tasks)
 are registered in guidance but not dispatched by the current PoC writer or model-free `attack_chains` paths. No scorer rubric, tools, new
 worker pool, or development skill was added.
 

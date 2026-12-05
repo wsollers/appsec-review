@@ -427,3 +427,37 @@ finding remain different facts; judge dissent and counterevidence never become s
 
 See the [design and implementation boundary](../architecture/triage-verifier-enhancement.md)
 and T-150 in the [registry](../TODO.md#t-150-publish-complete-protected-review-decision-products).
+
+## 10. Inspect Independent Review Club findings and sanitized timeline
+
+The `independent-club` command inspects an accepted `job_independent_review_club` publication
+(`appsec-review/independent-review-club-handoff/1`) offline without calling models, opening
+attempt-local `club_board.sqlite3`, or reading the target checkout
+([`independent-review-club.md`](independent-review-club.md)):
+
+```sh
+RUN="runs/<run-id>"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --team "$TEAM_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --area "$AREA_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --proposition "$PROP_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --timeline
+```
+
+The reader verifies the accepted handoff, manifest/snapshot bindings, and SHA-256 digests of
+`board`, `sealed_observations`, `blue_challenges`, `followup_ledger`, `verifier_handoffs`,
+`accounting`, `metrics`, and `timeline` before returning records (exiting `0` with
+`{"available": false, "reason": "not_published"}` when absent, or `2` on integrity failure).
+
+When `--timeline` is selected, `appsec-review/independent-club-timeline/1` surfaces sanitized
+`TimelineEvent` phases in monotonic `sequence` order?never raw source bodies, secrets, or free-text
+search queries:
+
+| Phase | Meaning |
+| --- | --- |
+| `assigned` | `ClubManager` bound `team_id`, `participant_id`, `role`, `assignment_id`, and `area_id` with frozen limits. |
+| `evidence_shown` | Initial slice anchors and turn-boundary inbox references included in the dispatched worker request. |
+| `request_allowed` / `request_denied` | In-process `CellCapability.authorize` outcome (`detail_code` and `limits`, never raw query strings). |
+| `results_returned` | Bounded retrieval rows (`<= 128` `evidence_refs` plus `evidence_refs_omitted`) returned to `ClubManager`; does **not** prove model receipt. |
+| `included_in_next_dispatch` | Returned rows or queued inbox items actually injected into the next dispatched model turn before deadline cutoff. |
+| `cited_or_finished` | Validated terminal outcome (`signed_off_final`, `no_claim`, or failure/cutoff layer) and cited `asr:...` anchors. |

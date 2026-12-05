@@ -3,7 +3,7 @@ title: "Near-terminal inference security review"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_code_graph_index", "job_cpg_analysis", "job_document_issue_analysis", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_tree_sitter_ast"]
+jobs: ["job_code_graph_index", "job_cpg_analysis", "job_document_issue_analysis", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_tree_sitter_ast"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Near-terminal inference security review
@@ -77,6 +77,26 @@ chain. Existing Blue, verifier, policy, publication and recovery decisions remai
 See [operator configuration, missing evidence and coverage](../operations/inference-security-review.md#bounded-hunt-club)
 and the [design and acceptance boundaries](../reviews/bounded-hunt-club/operating-model.md).
 
+### SAST-blind Independent Review Club verifier bridge
+
+Upstream `job_independent_review_club` (`cohort = "independent_review_club"`) performs autonomous,
+SAST-blind code dissection over a neutral component board (including untagged first-party
+components), seals independent `outside_in` and `inside_out` readings before peer exchange,
+evaluates advisory Embedded Blue challenges (`contradicts`, `narrows`, `unresolved`) without
+granting Blue a veto, and publishes neutral predicate propositions
+(`appsec-review/independent-club-verifier-handoff/1`).
+
+`job_inference_security_review` consumes `verifier_handoffs` through
+`NeutralVerifierProposition.verifier_view()`, which strips all club narratives, peer-exchange
+summaries, `disputed_by_embedded_blue`, `blue_disposition`, `lead_position`, and club participant
+identities (enforced against `forbidden_markers` and `origin_actor_records`). Each proposition is
+verified in a fresh blinded session by the existing `independent_verifier`
+(`review/independence.py::verify_independence()`) and decided by deterministic
+`review/adjudication.py`, merging into the single claim ledger while preserving
+`independent_review_club` origin attribution into `job_final_publication_gate`. See
+[`independent-review-club.md`](independent-review-club.md) and
+[operations](../operations/independent-review-club.md).
+
 ### Review-wide invariants
 
 `job_inference_security_review` is the near-terminal, evidence-bound inference job that turns the
@@ -141,6 +161,7 @@ The registered completion graph at `b702eb7` is:
 
 ```text
 accepted analysis/index manifest
+  -> job_independent_review_club (SAST-blind dissection -> verifier_handoffs)
   -> job_inference_security_review
      -> job_poc_generation
      -> job_remediation_planning

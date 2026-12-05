@@ -3,7 +3,7 @@ title: "Runtime model profiles"
 kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_dependency_intelligence", "job_inference_security_review", "job_model_connectivity", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_review_intake", "job_target_analysis_plan"]
+jobs: ["job_dependency_intelligence", "job_independent_review_club", "job_inference_security_review", "job_model_connectivity", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_review_intake", "job_target_analysis_plan"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Runtime model profiles
@@ -12,7 +12,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 scripts (`-Profile prod` in PowerShell). The default is `dev`; all six `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`,
 `copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-prod` and `copilot-carbon-prod`) run with
 prod-level per-call token limits (`800,000` input / `64,000` output), timeouts (`600-2,400s`),
-multi-turn bounds, exploration lane, `7` review teams, `1,000` active claims, `"all"` team packages,
+multi-turn bounds, exploration lane, `7` review teams (`4` Independent Review Club teams vs `2` in `dev`, `prod`, and `wsollers1-dev`), `1,000` active claims, `"all"` team packages,
 and high aggregate AI budgets (`10,000,000,000` input / `1,000,000,000` output tokens, `86,400s` run timeout);
 `wsollers1-dev` inherits the base configuration and sets WSOLLERS1's OWASP control-assessment turn
 and token budgets while keeping `-dev` operational override eligibility.
@@ -97,6 +97,16 @@ These are ceilings, not targets. Host resource pools, role assignments (except `
 `copilot-prod` and `copilot-carbon-prod`) and assurance/citation policies stay intact. Non-Copilot
 `dev` and `prod` are unchanged. Old `copilot-dev` and `copilot-prod` keep their inherited Claude
 `planner`/`verifier` slots as the known [T-5270](../TODO.md) limitation.
+
+**Independent Review Club team counts and benchmark parity:** all six `copilot-*` profiles set
+`[jobs.job_independent_review_club.settings] teams = 4` (`17` logical participants), whereas
+`appsec-review.toml` (`dev`), `profiles/prod.toml`, and `profiles/wsollers1-dev.toml` set
+`teams = 2` (`9` logical participants). The three uniform Copilot comparison profiles share
+`teams = 4` and matching club budgets so model-family comparisons among them run at equal
+capacity. Comparing a 4-team `copilot-*` profile against a 2-team non-Copilot profile compares
+**deployment profiles** rather than model quality alone; freeze initial benchmark settings and
+align `teams` and budgets when evaluating model families (see
+[`independent-review-club.md`](independent-review-club.md)).
 
 Uniform-model comparison is **not independent-model confirmation**. All three uniform comparison profiles preserve
 `verification.require_distinct_model_for_ship_blocking = true`: the resolved settings warn,
@@ -264,6 +274,7 @@ rejected with a message that names the key.
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
 | `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64, capacity only) |
 | `jobs.job_inference_security_review.settings.rounds` | `max_active_claims` (integer 1-100,000) |
+| `jobs.job_independent_review_club.settings` | `teams` (integer 1-16; `4` on `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`), `deadlines`, `concurrency`, `coordination`, `models.<profile>`, `roles.<role>`, `budgets` |
 
 Medium/low exploration is **on in `prod` and all six `copilot-*` profiles**, and remains **off in
 `dev` and `wsollers1-dev`**. `prod` and all `copilot-*` files explicitly set `exploration_enabled = true` and

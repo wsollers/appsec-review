@@ -23,15 +23,24 @@ PANELS = (
     ),
     (
         "02   Review and verification",
-        "Lane origin survives deduplication. A proposed claim is not a published finding.",
+        "Lane and club origins survive deduplication. A proposed claim is not a published finding.",
         (
             ("leads", "external_entity", "Scanner leads", "Eligible vs admitted"),
             ("scope", "external_entity", "Scoped review", "Assigned units"),
+            ("dissect", "external_entity", "Dissection board", "SAST-blind components"),
             ("cells", "process", "Review packages", "Granted evidence only"),
+            ("irc", "process", "Independent Club", "job_independent_review_club"),
             ("policy", "process", "Verify and decide", "Blue, verifier, policy"),
             ("ledger", "data_store", "Claim ledger", "Origins and outcomes"),
         ),
-        (("leads", "cells"), ("scope", "cells"), ("cells", "policy"), ("policy", "ledger")),
+        (
+            ("leads", "cells"),
+            ("scope", "cells"),
+            ("dissect", "irc"),
+            ("cells", "policy"),
+            ("irc", "policy"),
+            ("policy", "ledger"),
+        ),
         "#285888",
     ),
     (
@@ -41,8 +50,8 @@ PANELS = (
             ("approved", "external_entity", "Approved intake", "Plus sealed ledger"),
             ("compare", "process", "Bounded Club", "Compare shown evidence"),
             ("review", "data_store", "Disposition", "Or human referral"),
-            ("turns", "external_entity", "Cell receipts", "Scoped audit records"),
-            ("audit", "process", "Operator audit", "Per-hunter timeline"),
+            ("turns", "external_entity", "Scoped receipts", "Cell & club timelines"),
+            ("audit", "process", "Operator audit", "Decision & club CLI"),
             ("observed", "data_store", "Observed activity", "Returned vs dispatched"),
         ),
         (("approved", "compare"), ("compare", "review"), ("turns", "audit"), ("audit", "observed")),
@@ -60,8 +69,9 @@ def render():
                      **{"aria-labelledby": "title desc", "font-family": "sans-serif"})
     ET.SubElement(doc, "title", id="title").text = "Review evidence and publication flow"
     ET.SubElement(doc, "desc", id="desc").text = (
-        "Three panels show evidence lookup, scoped claim review, and the optional fixed-question "
-        "referral and operator activity records. Panels are data paths, not a complete job DAG.")
+        "Three panels show evidence lookup, scoped and SAST-blind Independent Review Club claim "
+        "verification, and the optional Bounded Hunt Club referral and operator activity records. "
+        "Panels are supported data paths, not a complete job DAG or live execution receipt.")
     arrow = ET.SubElement(ET.SubElement(doc, "defs"), "marker", id="arrow", viewBox="0 0 10 10",
                           refX="10", refY="5", markerWidth="5", markerHeight="5", orient="auto")
     ET.SubElement(arrow, "path", d="M0 0 L10 5 L0 10 z", fill="#334155")

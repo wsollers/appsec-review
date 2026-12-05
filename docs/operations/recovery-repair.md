@@ -3,7 +3,7 @@ title: "Recovery and repair admission"
 kind: "operations"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_ci_configuration_analysis", "job_model_connectivity", "job_review_intake", "job_source_history_analysis"]
+jobs: ["job_ci_configuration_analysis", "job_independent_review_club", "job_model_connectivity", "job_review_intake", "job_source_history_analysis"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Recovery and repair admission
@@ -47,6 +47,26 @@ that must run cause refusal or whole-job recomputation, never successful-looking
 Old release manifests remain immutable: installing a change to the identity machinery itself may
 require a conservative baseline rerun; it does not retroactively certify old computations under
 new rules.
+
+### Whole-job recovery for `job_independent_review_club`
+
+`job_independent_review_club` follows the same whole-job atomic recovery boundary
+([`independent-review-club.md`](independent-review-club.md)):
+
+- **No partial team or area salvage:** an accepted attempt is reused as a whole (`REUSE` /
+  `REVALIDATE`), while any failed, interrupted, or invalidated execution reruns from scratch in a
+  fresh `attempts/<attempt_id>/` workspace without importing prior area claims, sealed
+  `outside_in`/`inside_out` observations, or partial propositions.
+- **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
+  `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
+  accepted job artifacts and never reused across attempts or read by downstream jobs.
+- **Monotonic attempt deadline:** `deadlines.club_deadline_seconds` (`1800`s default) is fixed
+  when an attempt begins and **never reset** within that attempt by retries, inbox exchanges, or
+  autonomous depth-1 follow-ups; `worker_assignment_timeout_seconds` (`900`s default) clips
+  dynamically to remaining club seconds. `concurrency.max_concurrent_inflight_calls` is a
+  capacity-only bound (stripped from `semantic_club_settings_sha256`), whereas `teams`,
+  `deadlines`, `coordination`, `models`, `roles`, and `budgets` are semantic and apply only to
+  new attempts.
 
 ## Operational configuration revisions
 

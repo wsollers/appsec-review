@@ -199,7 +199,7 @@ discovery and attribution in `smoke_score.py`, `smoke_scorecard.py`, and `smoke_
 credit **every** lane in `origin_lanes` (`unique_to_hunt`, `overlap_with_lead`, `unique_to_lead`,
 `both_lanes`) while overall claim precision and recall stay deduplicated by `claim_id`.
 
-When keyed scoring runs, `keyed.team_grades` scores the three separated review responsibilities.
+When keyed scoring runs, `keyed.team_grades` scores the separated review responsibilities and cohorts.
 The scorer follows the accepted review's `publication.publish_handoff.artifact`, then each
 accounting record's `path` and `sha256`. A changed record is an error, not a missing or zero
 grade. A same-named file elsewhere in the attempt does not replace a published record.
@@ -223,6 +223,16 @@ grade. A same-named file elsewhere in the attempt does not replace a published r
   explicit `*_reason` (`zero_false_claims_exposed`, `zero_true_claims_exposed`), never `1.0` or
   `0.0`. Pre-Plan-2 archived runs without the optional accounting files remain valid without false
   reader gaps.
+- **`independent_review_club`**: reads `appsec-review/independent-club-accounting/1`
+  (`cohort = "independent_review_club"`, `sast_blind`, `leaked_sast_fields`, board, sealing,
+  Embedded Blue, and autonomous follow-up counts) and `appsec-review/independent-club-board/1`
+  from the accepted `job_independent_review_club` handoff
+  ([`independent-review-club.md`](independent-review-club.md)). It verifies `sast_blind == true`
+  with empty `leaked_sast_fields`, computes `scoped_recall` over planted positive code items in
+  `areas_claimed` alongside whole-corpus recall, tracks `unique_to_independent_club` and overlap
+  with `lead` and `hunt` after downstream blind verification in `job_inference_security_review`,
+  and keeps zero-exposure denominators `null` while overall claim recall and precision remain
+  deduplicated by `claim_id`.
 
 `smoke_score.compare_smoke_scores(baseline, candidate, ...)` deterministically compares two keyed
 `smoke-score/1` documents sharing an answer key and reports `unique_true_defects_candidate_only`,
