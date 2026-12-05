@@ -338,3 +338,68 @@ def test_cpp_clangd_svf_and_binary_inputs_yield_verified_and_heuristic_interacti
     assert by_rule["clangd.symbol.recv"].basis is Basis.VERIFIED_SEMANTIC
     assert by_rule["svf.indirect_call.connect"].basis is Basis.VERIFIED_SEMANTIC
     assert by_rule["binary.call_site.accept"].basis is Basis.OBSERVED_SYNTAX
+
+
+def test_non_first_party_vendored_generated_and_test_candidates_are_filtered() -> None:
+    from appsec_review.review.dispositions import SourceDispositions
+
+    dispositions = SourceDispositions.from_mapping({
+        "vendored": ["**/third_party/**", "**/vendor/**", "custom_vendor/**"],
+        "test": ["**/tests/**", "*_test.*"],
+        "generated": ["**/generated/**"],
+    })
+    view = FakeEvidenceView().add(
+        entry_point("ep:fp", "remote", "src/protocol.cpp", 42),
+        entry_point("ep:tp", "remote", "third_party/studio_compat/httplib.h", 571),
+        sink_site("sink:tp", "command_execution", "third_party/bzip2/bzlib.c", 1425),
+        sink_site("sink:custom", "command_execution", "custom_vendor/exec.c", 19),
+        signal("sig:tp", "r-tp", "ingress", "route_handler", "vendor/http/router.cpp", 88),
+        signal("sig:test", "r-test", "ingress", "route_handler", "app/src/udp_protocol_test.cpp", 14),
+        record(*CLANGD, "symbol", "sym:tp",
+               {"lang": "cpp", "name": "recv", "scope": "httplib::", "build_unit_id": "unit-1"},
+               at=span("third_party/studio_compat/httplib.h", 600), name="recv"),
+    )
+    view.add_call("recv", call_site("call:tp", "recv", "third_party/bzip2/bzlib.c", 30),
+                  call_site("call:gen", "recv", "src/generated/wire.c", 11))
+
+    result = interactions(view, FakeRules(), Limits(), dispositions=dispositions)
+    (fact,) = result.facts
+    assert fact.attributes["path"] == "src/protocol.cpp"
+    assert fact.evidence[0].entity_id == "ep:fp"
+
+
+def test_job_dispositions_loads_from_settings_or_resolved_configuration(tmp_path) -> None:
+    import json
+    from types import SimpleNamespace
+    from appsec_review.jobs.job_threat_model_generation.job import _dispositions
+
+    cfg_dir = tmp_path / "data" / "configuration"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "resolved.json").write_text(
+        json.dumps({
+            "jobs": {
+                "job_inference_security_review": {
+                    "settings": {
+                        "source_dispositions": {
+                            "vendored": ["custom_third_party/**"],
+                            "test": ["custom_tests/**"],
+                        }
+                    }
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    fallback_ctx = SimpleNamespace(config=SimpleNamespace(settings={}), run_root=tmp_path)
+    resolved_disp = _dispositions(fallback_ctx)
+    assert resolved_disp is not None
+    assert resolved_disp.classify("custom_third_party/lib.c") == "vendored"
+    assert resolved_disp.classify("custom_tests/check.cpp") == "test"
+
+    direct_ctx = SimpleNamespace(
+        config=SimpleNamespace(settings={"source_dispositions": {"sdk": ["external_sdk/**"]}}),
+        run_root=tmp_path,
+    )
+    direct_disp = _dispositions(direct_ctx)
+    assert direct_disp is not None
+    assert direct_disp.classify("external_sdk/api.h") == "sdk"

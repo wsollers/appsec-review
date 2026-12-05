@@ -49,6 +49,7 @@ from typing import Any, Mapping, Protocol
 from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
 from appsec_review.graph.contract import Producer, ineligibility_reasons
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
@@ -79,6 +80,24 @@ _INTERACTION_VALUES = frozenset(item.value for item in Interaction)
 _NON_GUARD_STATES = frozenset({"none", "post_dominating_only", "unguarded", "absent", "missing"})
 _FALLBACK_SINK_CLASSES = frozenset({"network_output", "crypto_misuse", "unclassified"})
 _EXTRA_GRAPH_KINDS = ("dataflow_path", "taint_flow", "flow_summary", "guard_fact", "guard", "sanitizer", "validator")
+_NON_FIRST_PARTY_DISPOSITIONS = frozenset({
+    "vendored", "third_party", "sdk", "generated", "test", "tests", "fixture", "fixtures", "benchmark",
+})
+_DEFAULT_SOURCE_DISPOSITIONS = SourceDispositions.from_mapping({
+    "vendored": [
+        "third_party/**", "**/third_party/**", "vendor/**", "**/vendor/**",
+        "node_modules/**", "**/node_modules/**", "external/**", "**/external/**",
+        "submodules/**", "**/submodules/**",
+    ],
+    "sdk": ["sdk/**", "**/sdk/**"],
+    "generated": ["generated/**", "**/generated/**", "*.pb.*", "**/*.pb.*", "*.min.js", "**/*.min.js"],
+    "test": [
+        "test/**", "**/test/**", "tests/**", "**/tests/**", "spec/**", "**/spec/**",
+        "__tests__/**", "**/__tests__/**", "testdata/**", "**/testdata/**",
+        "test_*", "**/test_*", "*_test.*", "**/*_test.*", "*.test.*", "**/*.test.*",
+        "*.spec.*", "**/*.spec.*", "*Test.java", "**/*Test.java", "*Tests.cs", "**/*Tests.cs",
+    ],
+})
 
 
 class InteractionRules(Protocol):
@@ -211,7 +230,44 @@ def _resolve_sink_interaction(klass: str | None, api_name: str | None, language:
     return None
 
 
-def _graph_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules) -> _Candidate | None:
+def _record_path(record: EvidenceRecord) -> str | None:
+    if record.span is not None and record.span.path:
+        return record.span.path
+    payload = record.payload
+    result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
+    return _text(payload.get("path")) or _text(result.get("path")) or _text(scope.get("path"))
+
+
+def _is_non_first_party(record: EvidenceRecord, dispositions: SourceDispositions | None = None) -> bool:
+    payload = record.payload
+    result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
+    if payload.get("generated") is True or scope.get("generated") is True or result.get("generated") is True:
+        return True
+    for raw_disp in (
+        payload.get("source_disposition"),
+        payload.get("disposition"),
+        scope.get("source_disposition"),
+        scope.get("disposition"),
+        result.get("source_disposition"),
+    ):
+        if isinstance(raw_disp, str) and raw_disp.strip().lower() in _NON_FIRST_PARTY_DISPOSITIONS:
+            return True
+    path = _record_path(record)
+    if path is None:
+        return False
+    if dispositions is not None and dispositions.configured and dispositions.classify(path) != FIRST_PARTY:
+        return True
+    return _DEFAULT_SOURCE_DISPOSITIONS.classify(path) != FIRST_PARTY
+
+
+def _graph_candidate(
+    record: EvidenceRecord,
+    kind: str,
+    rules: InteractionRules,
+    dispositions: SourceDispositions | None = None,
+) -> _Candidate | None:
+    if _is_non_first_party(record, dispositions):
+        return None
     payload = record.payload
     result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
     language = _text(scope.get("language")) or _text(payload.get("language"))
@@ -259,7 +315,14 @@ def _graph_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules)
                       sink_class=klass, callee=api_name, **common)
 
 
-def _syntax_candidate(record: EvidenceRecord, name: str, interaction: Interaction) -> _Candidate | None:
+def _syntax_candidate(
+    record: EvidenceRecord,
+    name: str,
+    interaction: Interaction,
+    dispositions: SourceDispositions | None = None,
+) -> _Candidate | None:
+    if _is_non_first_party(record, dispositions):
+        return None
     syntax = _mapping(record.payload, "syntax")
     if syntax.get("category") != "call_expression" or syntax.get("written_name") != name:
         return None  # not exactly a catalogued callee: nothing is claimed
@@ -280,7 +343,13 @@ def _signal_symbol(payload: Mapping[str, Any]) -> str | None:
     return function_id
 
 
-def _signal_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candidate | None:
+def _signal_candidate(
+    record: EvidenceRecord,
+    rules: InteractionRules,
+    dispositions: SourceDispositions | None = None,
+) -> _Candidate | None:
+    if _is_non_first_party(record, dispositions):
+        return None
     payload = record.payload
     category, rule_id = _text(payload.get("category")), _text(payload.get("rule_id"))
     interaction = rules.interaction_for_signal(category, _text(payload.get("surface"))) if category else None
@@ -291,7 +360,13 @@ def _signal_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candi
                       enclosing_symbol=_signal_symbol(payload))
 
 
-def _clangd_symbol_candidate(record: EvidenceRecord, rules: InteractionRules) -> _Candidate | None:
+def _clangd_symbol_candidate(
+    record: EvidenceRecord,
+    rules: InteractionRules,
+    dispositions: SourceDispositions | None = None,
+) -> _Candidate | None:
+    if _is_non_first_party(record, dispositions):
+        return None
     payload = record.payload
     raw_lang = (_text(payload.get("lang")) or "").lower()
     lang = "cpp" if raw_lang in {"cpp", "c++", "cxx", "cc"} else ("c" if raw_lang == "c" else None)
@@ -313,7 +388,14 @@ def _clangd_symbol_candidate(record: EvidenceRecord, rules: InteractionRules) ->
     )
 
 
-def _svf_candidates(record: EvidenceRecord, kind: str, rules: InteractionRules) -> tuple[_Candidate, ...]:
+def _svf_candidates(
+    record: EvidenceRecord,
+    kind: str,
+    rules: InteractionRules,
+    dispositions: SourceDispositions | None = None,
+) -> tuple[_Candidate, ...]:
+    if _is_non_first_party(record, dispositions):
+        return ()
     payload = record.payload
     enclosing = _text(payload.get("function_demangled")) or _text(payload.get("function"))
     if kind == "points_to_set":
@@ -363,7 +445,14 @@ def _svf_candidates(record: EvidenceRecord, kind: str, rules: InteractionRules) 
     return tuple(out)
 
 
-def _binary_candidate(record: EvidenceRecord, kind: str, rules: InteractionRules) -> _Candidate | None:
+def _binary_candidate(
+    record: EvidenceRecord,
+    kind: str,
+    rules: InteractionRules,
+    dispositions: SourceDispositions | None = None,
+) -> _Candidate | None:
+    if _is_non_first_party(record, dispositions):
+        return None
     payload = record.payload
     if kind == "binary_function":
         if payload.get("is_export") is not True:
@@ -470,13 +559,17 @@ def _summarize_guard_tokens(
     return sink_class or fallback
 
 
-def _graph_mitigation(record: EvidenceRecord, kind: str, basis: Basis) -> _MitigationCandidate | None:
+def _graph_mitigation(
+    record: EvidenceRecord,
+    kind: str,
+    basis: Basis,
+    dispositions: SourceDispositions | None = None,
+) -> _MitigationCandidate | None:
+    if _is_non_first_party(record, dispositions):
+        return None
     payload = record.payload
     result, scope = _mapping(payload, "result"), _mapping(payload, "scope")
-    path = record.span.path if record.span is not None else (_text(payload.get("path")) or _text(result.get("path")))
-    if path and any(seg in {"third_party", "vendor", "node_modules", "external", "submodules"}
-                    for seg in path.replace("\\", "/").lower().split("/")[:-1]):
-        return None
+    path = _record_path(record)
     component_id = _text(scope.get("component_id")) or _text(payload.get("component_id")) or _text(result.get("component_id"))
     build_unit_id = _text(scope.get("build_unit_id")) or _text(payload.get("build_unit_id")) or _text(result.get("build_unit_id"))
     function = _mapping(result, "enclosing_function")
@@ -591,8 +684,14 @@ def _fact(group: list[_Candidate], limits: Limits) -> Fact:
                 strongest(*(item.reference.basis for item in group)), evidence, lead.attributes)
 
 
-def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
-                 unit_id: str = "facts.interactions") -> LaneResult:
+def interactions(
+    view: EvidenceView,
+    rules: InteractionRules,
+    limits: Limits,
+    *,
+    unit_id: str = "facts.interactions",
+    dispositions: SourceDispositions | None = None,
+) -> LaneResult:
     """Interaction and code-guard mitigation facts with their gaps and ledger rows."""
     candidates: list[_Candidate] = []
     mitigation_candidates: list[_MitigationCandidate] = []
@@ -618,14 +717,16 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
         return any(key in payload for key in ("family", "admissibility", "cross_check", "producer"))
 
     def graph(record: EvidenceRecord, kind: str) -> _Candidate | None:
+        if _is_non_first_party(record, dispositions):
+            return None
         payload = record.payload
         is_enveloped = _has_normalizer_envelope(payload)
-        candidate = _graph_candidate(record, kind, rules)
+        candidate = _graph_candidate(record, kind, rules, dispositions=dispositions)
         if kind in {"entry_point", "sink_site"} or is_enveloped:
             if candidate is None and kind in {"entry_point", "sink_site"}:
                 # Still inspect qualified sink_site sanitizer metadata if enveloped & eligible.
                 if kind == "sink_site" and not _qualify_graph_payload(record, kind):
-                    mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
+                    mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC, dispositions=dispositions)
                     if mit is not None:
                         mitigation_candidates.append(mit)
                 return None
@@ -642,16 +743,18 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
             if (kind == "dataflow_path" and candidate is not None
                     and candidate.interaction is Interaction.NETWORK_RECEIVE):
                 receive_paths.append((candidate, record))
-            mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
+            mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC, dispositions=dispositions)
             if mit is not None:
                 mitigation_candidates.append(mit)
             return candidate
-        mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC)
+        mit = _graph_mitigation(record, kind, Basis.VERIFIED_SEMANTIC, dispositions=dispositions)
         if mit is not None:
             mitigation_candidates.append(mit)
         return candidate
 
     def graph_guard_only(record: EvidenceRecord, kind: str) -> None:
+        if _is_non_first_party(record, dispositions):
+            return
         payload = record.payload
         if _has_normalizer_envelope(payload):
             expected = "guard_fact" if kind == "guard_fact" else str(payload.get("family") or kind)
@@ -669,11 +772,13 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
                         bounded_guards[scope, key, record.entity_id] = (cite(record, basis, BOUNDS_RULE), bound.reason)
         else:
             basis = Basis.VERIFIED_SEMANTIC
-        mit = _graph_mitigation(record, kind, basis)
+        mit = _graph_mitigation(record, kind, basis, dispositions=dispositions)
         if mit is not None:
             mitigation_candidates.append(mit)
 
     def syntax(record: EvidenceRecord, name: str, interaction: Interaction) -> _Candidate | None:
+        if _is_non_first_party(record, dispositions):
+            return None
         language = _text(record.payload.get("language"))
         if language is None:
             gaps.append(producer_gap(
@@ -682,7 +787,7 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
             return None
         if language not in rules.languages_for_callee(name):
             return None
-        return _syntax_candidate(record, name, interaction)
+        return _syntax_candidate(record, name, interaction, dispositions=dispositions)
 
     def take(query: str, page: views.Page, reading: Any) -> tuple[int, int]:
         if page.truncated:
@@ -753,7 +858,11 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
     if opened.readable:
         read_any = True
         page = view.entities(*SIGNAL_INPUT, "review_signal", limit=limits.max_query_rows)
-        read, unlocated = take("signal.review_signal", page, lambda record: _signal_candidate(record, rules))
+        read, unlocated = take(
+            "signal.review_signal",
+            page,
+            lambda record: _signal_candidate(record, rules, dispositions=dispositions),
+        )
         unlocated_gap("signal.review_signal", unlocated)
     ledger.append(views.with_count(opened.row, read))
 
@@ -763,7 +872,11 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
     if opened.readable:
         read_any = True
         page = view.entities(*CLANGD_SYMBOLS_INPUT, "symbol", limit=limits.max_query_rows)
-        read, unlocated = take("clangd.symbol", page, lambda record: _clangd_symbol_candidate(record, rules))
+        read, unlocated = take(
+            "clangd.symbol",
+            page,
+            lambda record: _clangd_symbol_candidate(record, rules, dispositions=dispositions),
+        )
         unlocated_gap("clangd.symbol", unlocated)
     ledger.append(views.with_count(opened.row, read))
 
@@ -782,7 +895,7 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
                 if record.span is None:
                     unlocated += 1
                     continue
-                candidates.extend(_svf_candidates(record, svf_kind, rules))
+                candidates.extend(_svf_candidates(record, svf_kind, rules, dispositions=dispositions))
             unlocated_gap(f"svf.{svf_kind}", unlocated)
     ledger.append(views.with_count(opened.row, read))
 
@@ -802,7 +915,7 @@ def interactions(view: EvidenceView, rules: InteractionRules, limits: Limits, *,
                     if bin_kind == "binary_call_site" and record.payload.get("line_match") == "unique":
                         unlocated += 1
                     continue
-                found = _binary_candidate(record, bin_kind, rules)
+                found = _binary_candidate(record, bin_kind, rules, dispositions=dispositions)
                 if found is not None:
                     candidates.append(found)
             unlocated_gap(f"binary.{bin_kind}", unlocated)
