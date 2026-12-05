@@ -1,0 +1,2801 @@
+"""Deterministic Python coordinator for ``job_independent_review_club``.
+
+``ClubManager`` dispatches zero LLM calls of its own. It seeds and manages the attempt-scoped
+SQLite ``ClubCoordinationStore``, throttles simultaneous model dispatches with a bounded semaphore,
+enforces whole-job token/turn/query budgets and monotonic deadlines, seals independent outside-in
+and inside-out readings before peer exchange, executes at most depth-1 SAST-blind cross-scope
+follow-up reads (recording missing evidence as ``producer-gap/1``), runs advisory Embedded Blue
+challenges without veto, and normalizes neutral predicate propositions for downstream blind
+verification.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+import contextlib
+from dataclasses import dataclass, field
+import json
+import math
+from pathlib import Path, PurePosixPath
+import subprocess
+import threading
+import time
+from typing import Any
+from uuid import uuid4
+
+from appsec_review.config.independent_club import IndependentClubModelSettings, IndependentClubSettings
+from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
+from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
+from appsec_review.inference.errors import ExecutionLimit, ProviderError
+from appsec_review.inference.execution import CallContext
+from appsec_review.inference.usage import Usage
+from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
+from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.retrieval.core import retrieval_caller
+from appsec_review.retrieval.model import EntityKind
+from appsec_review.review import obligations
+from appsec_review.review.capability import EXPAND_TOOL, TOOL_OBSERVATION_PREFIX, CellCapability
+from appsec_review.review.cell_retrieval import ScannerBlindRetrievalCore, bind_cell_core
+from appsec_review.review.cells import (
+    CellBudgetExceeded,
+    CellOutcome,
+    CellSpec,
+    cell_fingerprint,
+    run_cell,
+)
+from appsec_review.review.claims import (
+    claim_identity,
+    normalize_cwe,
+    normalize_entities,
+    normalize_security_predicate,
+)
+from appsec_review.review.compact import Expansion
+from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.independence import ActorRecord
+from appsec_review.review.independent_club import (
+    BLUE_CHALLENGE_OUTPUT_SCHEMA,
+    CLUB_ROLES,
+    COHORT_ID,
+    GUIDANCE_JOB,
+    JOB_ID,
+    LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+    LEAD_SELECTION_OUTPUT_SCHEMA,
+    LOGICAL_ID_RE,
+    METRICS_SCHEMA,
+    RECONCILIATION_SCHEMA,
+    REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
+    AreaState,
+    AssignmentLifecycle,
+    AutonomousFollowupRecord,
+    BlueChallengeDisposition,
+    BlueChallengeRecord,
+    ClubCohortAccounting,
+    ComponentBoardItem,
+    FactOrigin,
+    FailureLayer,
+    FollowupResolution,
+    InboxDeliveryState,
+    InboxKind,
+    NeutralVerifierProposition,
+    ReadingDirection,
+    SealedObservation,
+    canonical_digest,
+)
+from appsec_review.review.labels import LabelTable
+from appsec_review.review.models import (
+    CellStatus,
+    GapClass,
+    IntegrityError,
+    Lane,
+    Predicate,
+    Role,
+    SecurityPredicate,
+)
+from appsec_review.review.references import load_cwe_reference
+from appsec_review.runtime.execution_safety import ReviewStopped
+from appsec_review.storage import file_sha256
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
+
+from .coordination import AssignmentLease, ClubCoordinationStore, ExecutionToken, TeamRegistration
+from .dissection_scope import (
+    DissectionBoardScope,
+    issue_area_capability,
+    resolve_followup_anchor,
+)
+from .timeline import TimelineRecorder
+
+CLUB_SCHEMA_DIRECTORY = Path("docs") / "schemas" / "independent-review-club"
+CLUB_VALIDATOR_VERSION = "independent-review-club/1"
+TAXONOMY_DIRECTORY = Path("data") / "reference" / "taxonomy"
+
+TASK_SELECT_AREA = "select_and_frame_area"
+TASK_OUTSIDE_IN = "outside_in_reading"
+TASK_INSIDE_OUT = "inside_out_reading"
+TASK_RECONCILE = "reconcile_readings"
+TASK_BLUE_CHALLENGE = "embedded_blue_challenge"
+
+_MIN_MARKER_CHARS = 16
+_CLOSED_SECURITY_PREDICATES: frozenset[str] = frozenset(item.value for item in SecurityPredicate)
+
+_REVIEWER_PERSONA_PAIRS: tuple[tuple[str, str], ...] = (
+    ("network_api_surface", "memory_safety_native"),
+    ("authentication_session", "parsing_deserialization"),
+    ("authorization_access_control", "injection_interpreters"),
+    ("business_logic_abuse", "filesystem_resources"),
+    ("cryptography_data_protection", "cloud_container_deployment"),
+    ("ci_cd_pipeline", "build_supply_chain"),
+)
+_BLUE_PERSONAS: tuple[str, ...] = (
+    "authorization_access_control",
+    "cryptography_data_protection",
+    "memory_safety_native",
+    "authentication_session",
+)
+
+_SUPPLIER_TO_DISSECTION_FAMILY: Mapping[str, str] = {
+    "job_tree_sitter_ast": "ast_syntax",
+    "job_code_graph_index": "code_graph",
+    "job_cpg_analysis": "code_graph",
+    "job_svf_alias_analysis": "code_graph",
+    "job_cpp_symbol_index": "code_graph",
+    "job_project_build": "build_receipts",
+    "job_language_build": "build_receipts",
+    "job_post_build_security_assessment": "build_receipts",
+    "job_cpp_compiled_analysis": "compiled_ir",
+    "job_debug_symbol_indexing": "debug_symbols",
+    "job_binary_evidence_indexing": "binary_decompilation",
+    "job_artifact_indexing": "artifacts",
+    "job_test_coverage": "test_coverage",
+    "job_profile_data": "test_coverage",
+    "job_threat_model_generation": "dfd_flows",
+    "job_security_tagging": "behavior_tags",
+    "job_source_history_analysis": "history",
+    "job_change_context_analysis": "history",
+}
+
+
+class ClubSchemaSet(SchemaSet):
+    """Draft 2020-12 subset validator for ``docs/schemas/independent-review-club/*.schema.json``."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = Path(directory)
+        self.documents = {
+            path.name: json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(self.directory.glob("*.schema.json"))
+        }
+        if not self.documents:
+            raise ValueError(f"independent review club schema set is empty: {self.directory}")
+
+
+def _club_id(prefix: str, body: Mapping[str, Any]) -> str:
+    return f"{prefix}_{canonical_digest(body)[:24]}"
+
+
+def _infer_stack_profile(source_paths: Sequence[str]) -> str:
+    counts: Counter[str] = Counter()
+    for raw in source_paths:
+        suffix = PurePosixPath(raw).suffix.lower()
+        if suffix in {".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"}:
+            counts["cpp_native_service"] += 1
+        elif suffix in {".c", ".h"}:
+            counts["c_systems_embedded"] += 1
+        elif suffix == ".rs":
+            counts["rust_service"] += 1
+        elif suffix == ".go":
+            counts["go_service"] += 1
+        elif suffix == ".py":
+            counts["python_service"] += 1
+        elif suffix in {".java", ".kt"}:
+            counts["jvm_service"] += 1
+        elif suffix == ".cs":
+            counts["dotnet_service"] += 1
+        elif suffix in {".ts", ".tsx", ".js", ".jsx", ".mjs"}:
+            counts["node_web"] += 1
+        elif suffix == ".php":
+            counts["php_web"] += 1
+    if not counts:
+        return "generic"
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
+def _quantile_ms(values: Sequence[int], percentile: float) -> int | None:
+    if not values:
+        return None
+    ordered = sorted(int(v) for v in values)
+    idx = max(0, min(len(ordered) - 1, math.ceil(percentile * len(ordered)) - 1))
+    return ordered[idx]
+
+
+@dataclass(frozen=True, slots=True)
+class _ClubAreaView:
+    """Minimal cell package view supplying cell-local labels and locator paths to ``run_cell``."""
+
+    labels: Mapping[str, str]
+    locator_paths: frozenset[str]
+    packaged_refs: frozenset[str]
+    document: Mapping[str, Any] = field(default_factory=lambda: {"material_gaps": [], "omitted": {}})
+
+    def table(self, extra_known: Iterable[str] = ()) -> LabelTable:
+        return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known))
+
+    def file_page(self, _name: str, _offset: int, _limit: int) -> dict[str, Any] | None:
+        return None
+
+
+def _build_area_view(
+    entity_ids: Iterable[str],
+    source_paths: Iterable[str],
+) -> tuple[_ClubAreaView, list[dict[str, str]]]:
+    clean_ids = sorted({
+        eid for eid in entity_ids
+        if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+    })
+    labels: dict[str, str] = {}
+    entries: list[dict[str, str]] = []
+    for idx, eid in enumerate(clean_ids, start=1):
+        label = f"A{idx}"
+        labels[label] = eid
+        kind = eid.split(":", 2)[1]
+        entries.append({"label": label, "entity_id": eid, "kind": kind})
+    paths = frozenset(str(p) for p in source_paths if isinstance(p, str) and p)
+    return _ClubAreaView(
+        labels=labels,
+        locator_paths=paths,
+        packaged_refs=frozenset(clean_ids),
+    ), entries
+
+
+class _ClubCellCore:
+    """SAST-blind retrieval adapter bound to ``scope.read_view_sha256`` with timeline hooks."""
+
+    scanner_blind: bool = True
+
+    def __init__(
+        self,
+        raw_core: Any,
+        *,
+        scope: DissectionBoardScope,
+        capability: CellCapability,
+        on_tool_result: Callable[[str, Mapping[str, Any], Any], None] | None = None,
+    ) -> None:
+        view_id = getattr(raw_core, "view_identity", None)
+        if view_id != scope.read_view_sha256:
+            raise IntegrityError("RetrievalCore view_identity disagrees with DissectionBoardScope.read_view_sha256")
+        if getattr(raw_core, "manifest_sha256", None) != scope.manifest_sha256:
+            raise IntegrityError("RetrievalCore manifest_sha256 disagrees with DissectionBoardScope")
+        self._blind: ScannerBlindRetrievalCore = bind_cell_core(
+            raw_core,
+            capability=capability,
+            scanner_blind=True,
+        )
+        self.run_id = scope.run_id
+        self.manifest_sha256 = scope.manifest_sha256
+        self.read_view_sha256 = scope.read_view_sha256
+        self._on_tool_result = on_tool_result
+
+    @property
+    def indexes(self) -> Any:
+        return self._blind.indexes
+
+    def expand(self, **kwargs: Any) -> dict[str, Any]:
+        resp = self._blind.expand(**kwargs)
+        if self._on_tool_result is not None:
+            self._on_tool_result(EXPAND_TOOL, kwargs, resp)
+        return resp
+
+    def dataset_inventory(self, indexes: Iterable[str] | None = None) -> dict[str, Any]:
+        return self._blind.dataset_inventory(indexes)
+
+    def resolve_identities(self, identities: Iterable[str], *, indexes: Iterable[str] | None = None) -> dict[str, Any]:
+        return self._blind.resolve_identities(identities, indexes=indexes)
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self._blind, name)
+        if not callable(target):
+            return target
+
+        def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            resp = target(*args, **kwargs)
+            if self._on_tool_result is not None and isinstance(resp, Mapping):
+                self._on_tool_result(name, kwargs, resp)
+            return resp
+
+        return _wrapped
+
+
+def _extract_response_identities(response: Any) -> tuple[str, ...]:
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _walk(val: Any) -> None:
+        if isinstance(val, str):
+            if LOGICAL_ID_RE.fullmatch(val) and not val.startswith(TOOL_OBSERVATION_PREFIX) and val not in seen:
+                seen.add(val)
+                found.append(val)
+        elif isinstance(val, Mapping):
+            for k, v in val.items():
+                if k in {"identity", "source_identity", "ast_identity", "logical_id", "source_id", "target_id", "entity"}:
+                    _walk(v)
+                elif k in {"results", "relationships", "citations", "affected_entities", "counterevidence_citations"}:
+                    _walk(v)
+        elif isinstance(val, (list, tuple)):
+            for item in val:
+                _walk(item)
+
+    _walk(response)
+    return tuple(found)
+
+
+class ClubBudgetAndMetrics:
+    """Thread-safe tracker enforcing club-wide turn/token/query budgets and recording role/team metrics."""
+
+    def __init__(self, settings: IndependentClubSettings) -> None:
+        self._budgets = settings.budgets
+        self._lock = threading.Lock()
+        self._reserved_turns = 0
+        self._reserved_input = 0
+        self._reserved_output = 0
+        self._settled_turns = 0
+        self._settled_input = 0
+        self._settled_output = 0
+        self._queries_used = 0
+        self._queries_denied = 0
+        self._inflight = 0
+        self._peak_inflight = 0
+        self._reservations: dict[str, tuple[int, int]] = {}
+        self._call_rows: list[dict[str, Any]] = []
+        self._area_turnarounds: list[dict[str, Any]] = []
+
+    @property
+    def peak_inflight_calls(self) -> int:
+        with self._lock:
+            return self._peak_inflight
+
+    def can_reserve_turn(self) -> tuple[bool, str | None]:
+        with self._lock:
+            if self._settled_turns + self._reserved_turns >= self._budgets.max_model_turns:
+                return False, "max_model_turns"
+            if self._settled_input >= self._budgets.max_input_tokens:
+                return False, "max_input_tokens"
+            if self._settled_output >= self._budgets.max_output_tokens:
+                return False, "max_output_tokens"
+            return True, None
+
+    def reserve_call(self, *, max_input_tokens: int, max_output_tokens: int) -> str:
+        with self._lock:
+            if self._settled_turns + self._reserved_turns >= self._budgets.max_model_turns:
+                raise CellBudgetExceeded("max_model_turns")
+            if self._settled_input + self._reserved_input + max_input_tokens > self._budgets.max_input_tokens:
+                raise CellBudgetExceeded("max_input_tokens")
+            if self._settled_output + self._reserved_output + max_output_tokens > self._budgets.max_output_tokens:
+                raise CellBudgetExceeded("max_output_tokens")
+            rid = uuid4().hex
+            self._reservations[rid] = (max_input_tokens, max_output_tokens)
+            self._reserved_turns += 1
+            self._reserved_input += max_input_tokens
+            self._reserved_output += max_output_tokens
+            return rid
+
+    def settle_call(self, reservation_id: str, *, usage: Usage, dispatched: bool) -> None:
+        with self._lock:
+            req_in, req_out = self._reservations.pop(reservation_id, (0, 0))
+            self._reserved_turns = max(0, self._reserved_turns - 1)
+            self._reserved_input = max(0, self._reserved_input - req_in)
+            self._reserved_output = max(0, self._reserved_output - req_out)
+            if dispatched:
+                self._settled_turns += 1
+                self._settled_input += int(usage.input_tokens or 0)
+                self._settled_output += int(usage.output_tokens or 0)
+
+    def enter_inflight(self) -> None:
+        with self._lock:
+            self._inflight += 1
+            if self._inflight > self._peak_inflight:
+                self._peak_inflight = self._inflight
+
+    def exit_inflight(self) -> None:
+        with self._lock:
+            self._inflight = max(0, self._inflight - 1)
+
+    def charge_queries(self, allowed: int, denied: int, *, role: Role, team_id: str) -> None:
+        with self._lock:
+            self._queries_used += max(0, int(allowed))
+            self._queries_denied += max(0, int(denied))
+            self._call_rows.append({
+                "kind": "retrieval",
+                "role": role.value,
+                "team_id": team_id,
+                "allowed": max(0, int(allowed)),
+                "denied": max(0, int(denied)),
+            })
+
+    def remaining_query_budget(self) -> int:
+        with self._lock:
+            return max(0, self._budgets.max_retrieval_queries - (self._queries_used + self._queries_denied))
+
+    def record_model_call(
+        self,
+        *,
+        role: Role,
+        team_id: str,
+        status: str,
+        duration_ms: int,
+        input_tokens: int,
+        output_tokens: int,
+    ) -> None:
+        with self._lock:
+            self._call_rows.append({
+                "kind": "model_call",
+                "role": role.value,
+                "team_id": team_id,
+                "status": status,
+                "duration_ms": max(0, int(duration_ms)),
+                "input_tokens": max(0, int(input_tokens)),
+                "output_tokens": max(0, int(output_tokens)),
+            })
+
+    def record_area_turnaround(self, *, team_id: str, area_id: str, duration_ms: int, closed: bool) -> None:
+        with self._lock:
+            self._area_turnarounds.append({
+                "team_id": team_id,
+                "area_id": area_id,
+                "duration_ms": max(0, int(duration_ms)),
+                "closed": bool(closed),
+            })
+
+    def to_metrics_document(
+        self,
+        *,
+        run_id: str,
+        attempt_id: str,
+        target_snapshot: str,
+        manifest_sha256: str,
+        settings: IndependentClubSettings,
+    ) -> dict[str, Any]:
+        with self._lock:
+            rows = list(self._call_rows)
+            areas = list(self._area_turnarounds)
+            settled_turns = self._settled_turns
+            settled_in = self._settled_input
+            settled_out = self._settled_output
+            queries_used = self._queries_used
+            queries_denied = self._queries_denied
+            peak_inflight = self._peak_inflight
+
+        by_role: dict[str, dict[str, Any]] = {}
+        for role in CLUB_ROLES:
+            r_calls = [r for r in rows if r["kind"] == "model_call" and r["role"] == role.value]
+            r_rets = [r for r in rows if r["kind"] == "retrieval" and r["role"] == role.value]
+            succ_lat = [r["duration_ms"] for r in r_calls if r["status"] == "succeeded"]
+            all_lat = [r["duration_ms"] for r in r_calls]
+            prof = settings.model_for_role(role)
+            by_role[role.value] = {
+                "provider": prof.provider,
+                "model": prof.model,
+                "calls_total": len(r_calls),
+                "succeeded": sum(1 for r in r_calls if r["status"] == "succeeded"),
+                "failed": sum(1 for r in r_calls if r["status"] == "failed"),
+                "timed_out": sum(1 for r in r_calls if r["status"] == "timed_out"),
+                "input_tokens": sum(r["input_tokens"] for r in r_calls),
+                "output_tokens": sum(r["output_tokens"] for r in r_calls),
+                "p50_ms": _quantile_ms(succ_lat, 0.50),
+                "p95_ms": _quantile_ms(succ_lat, 0.95),
+                "max_ms": max(succ_lat) if succ_lat else None,
+                "all_calls_p50_ms": _quantile_ms(all_lat, 0.50),
+                "timeout_ceiling_seconds": prof.timeout_seconds,
+                "retrieval_queries_allowed": sum(r["allowed"] for r in r_rets),
+                "retrieval_queries_denied": sum(r["denied"] for r in r_rets),
+            }
+
+        team_ids = sorted({r["team_id"] for r in rows} | {a["team_id"] for a in areas})
+        by_team: dict[str, dict[str, Any]] = {}
+        for tid in team_ids:
+            t_calls = [r for r in rows if r["kind"] == "model_call" and r["team_id"] == tid]
+            t_rets = [r for r in rows if r["kind"] == "retrieval" and r["team_id"] == tid]
+            t_areas = [a for a in areas if a["team_id"] == tid]
+            succ_lat = [r["duration_ms"] for r in t_calls if r["status"] == "succeeded"]
+            by_team[tid] = {
+                "calls_total": len(t_calls),
+                "succeeded": sum(1 for r in t_calls if r["status"] == "succeeded"),
+                "failed": sum(1 for r in t_calls if r["status"] == "failed"),
+                "timed_out": sum(1 for r in t_calls if r["status"] == "timed_out"),
+                "input_tokens": sum(r["input_tokens"] for r in t_calls),
+                "output_tokens": sum(r["output_tokens"] for r in t_calls),
+                "p50_ms": _quantile_ms(succ_lat, 0.50),
+                "p95_ms": _quantile_ms(succ_lat, 0.95),
+                "max_ms": max(succ_lat) if succ_lat else None,
+                "retrieval_queries_allowed": sum(r["allowed"] for r in t_rets),
+                "retrieval_queries_denied": sum(r["denied"] for r in t_rets),
+                "areas_attempted": len(t_areas),
+                "areas_closed": sum(1 for a in t_areas if a["closed"]),
+                "area_turnaround_ms": [a["duration_ms"] for a in t_areas],
+            }
+
+        area_ms = [a["duration_ms"] for a in areas if a["closed"]]
+        return {
+            "schema": METRICS_SCHEMA,
+            "run_id": run_id,
+            "attempt_id": attempt_id,
+            "target_snapshot": target_snapshot,
+            "manifest_sha256": manifest_sha256,
+            "cohort": COHORT_ID,
+            "teams_configured": settings.teams,
+            "max_concurrent_inflight_calls": settings.max_concurrent_inflight_calls,
+            "max_concurrent_inflight_observed": peak_inflight,
+            "club_manager_model_calls": 0,
+            "totals": {
+                "model_turns": settled_turns,
+                "input_tokens": settled_in,
+                "output_tokens": settled_out,
+                "retrieval_queries_allowed": queries_used,
+                "retrieval_queries_denied": queries_denied,
+                "area_turnaround_p50_ms": _quantile_ms(area_ms, 0.50),
+                "area_turnaround_p95_ms": _quantile_ms(area_ms, 0.95),
+                "area_turnaround_max_ms": max(area_ms) if area_ms else None,
+            },
+            "by_role": by_role,
+            "by_team": by_team,
+            "area_turnarounds": areas,
+        }
+
+
+def _classify_failure(
+    exc: BaseException | None,
+    outcome: CellOutcome | None,
+) -> tuple[AssignmentLifecycle, FailureLayer, str]:
+    if exc is not None:
+        if isinstance(exc, (subprocess.SubprocessError, FileNotFoundError)):
+            return AssignmentLifecycle.CLI_FAILED, FailureLayer.CLI, f"{type(exc).__name__}: {str(exc)[:200]}"
+        if isinstance(exc, ProviderError):
+            code = str(getattr(exc, "code", "") or "").lower()
+            if "cli" in code or "subprocess" in code or "executable" in code:
+                return AssignmentLifecycle.CLI_FAILED, FailureLayer.CLI, f"ProviderError({code}): {str(exc)[:200]}"
+            return AssignmentLifecycle.MODEL_FAILED, FailureLayer.MODEL, f"ProviderError({code}): {str(exc)[:200]}"
+        if isinstance(exc, ModelOutputError):
+            return AssignmentLifecycle.SCHEMA_FAILED, FailureLayer.SCHEMA, f"ModelOutputError: {str(exc)[:200]}"
+        if isinstance(exc, (TimeoutError, CellBudgetExceeded, ExecutionLimit)):
+            return AssignmentLifecycle.MODEL_FAILED, FailureLayer.MODEL, f"{type(exc).__name__}: {str(exc)[:200]}"
+        return AssignmentLifecycle.WRAPPER_FAILED, FailureLayer.WRAPPER, f"{type(exc).__name__}: {str(exc)[:200]}"
+
+    if outcome is None:
+        return AssignmentLifecycle.WRAPPER_FAILED, FailureLayer.WRAPPER, "missing_cell_outcome"
+
+    status = outcome.record.status
+    reasons = "; ".join(gap.reason for gap in outcome.gaps) or status.value
+    if status is CellStatus.INVALID or any(
+        gap.gap_class in {GapClass.SCHEMA_ERROR, GapClass.AUTHORITY_ERROR} for gap in outcome.gaps
+    ):
+        return AssignmentLifecycle.SCHEMA_FAILED, FailureLayer.SCHEMA, reasons[:240]
+    if status in {CellStatus.TIMED_OUT, CellStatus.FAILED, CellStatus.BLOCKED, CellStatus.CANCELED}:
+        return AssignmentLifecycle.MODEL_FAILED, FailureLayer.MODEL, reasons[:240]
+    return AssignmentLifecycle.WRAPPER_FAILED, FailureLayer.WRAPPER, reasons[:240]
+
+
+def _make_selection_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+    def _expand(raw: Mapping[str, Any], _labels: LabelTable) -> Expansion:
+        exp = Expansion()
+        if not isinstance(raw, Mapping):
+            exp.errors.append("selection output must be a JSON object")
+            return exp
+        errs = schemas.errors("lead-selection", dict(raw))
+        if errs:
+            exp.errors.extend(errs)
+            return exp
+        exp.result = {
+            "schema": LEAD_SELECTION_OUTPUT_SCHEMA,
+            "area_id": str(raw["area_id"]).strip(),
+            "selection_reason": str(raw["selection_reason"]).strip(),
+            "outside_in_question": str(raw["outside_in_question"]).strip(),
+            "inside_out_question": str(raw["inside_out_question"]).strip(),
+            "shared_boundaries_noted": [str(item).strip() for item in raw["shared_boundaries_noted"] if str(item).strip()],
+        }
+        return exp
+
+    return _expand
+
+
+def _make_observation_expander(
+    schemas: ClubSchemaSet,
+    expected_direction: ReadingDirection,
+) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+    def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
+        exp = Expansion()
+        if not isinstance(raw, Mapping):
+            exp.errors.append("reviewer observation must be a JSON object")
+            return exp
+        errs = schemas.errors("reviewer-observation", dict(raw))
+        if errs:
+            exp.errors.extend(errs)
+            return exp
+        if raw.get("direction") != expected_direction.value:
+            exp.errors.append(
+                f"observation direction {raw.get('direction')!r} must equal {expected_direction.value!r}"
+            )
+            return exp
+        cites, dropped_cites = labels.resolve_all(raw["citations"])
+        if dropped_cites or not cites:
+            exp.errors.append(f"unresolved or out-of-scope citations: {', '.join(dropped_cites) or 'empty'}")
+        if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in cites):
+            exp.errors.append("SAST tool_observation citations are forbidden")
+        counter_cites, dropped_counter = labels.resolve_all(raw["counterevidence_citations"])
+        if dropped_counter:
+            exp.errors.append(f"unresolved counterevidence_citations: {', '.join(dropped_counter)}")
+        if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in counter_cites):
+            exp.errors.append("SAST tool_observation counterevidence_citations are forbidden")
+        if exp.errors:
+            return exp
+        exp.result = {
+            "schema": REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
+            "direction": expected_direction.value,
+            "prediction": str(raw["prediction"]).strip(),
+            "observation_summary": str(raw["observation_summary"]).strip(),
+            "citations": cites,
+            "strongest_counterevidence": str(raw["strongest_counterevidence"]).strip(),
+            "counterevidence_citations": counter_cites,
+            "uncertainty_and_limits": str(raw["uncertainty_and_limits"]).strip(),
+            "missing_fact": None if raw["missing_fact"] is None else str(raw["missing_fact"]).strip() or None,
+            "missing_supplier": (
+                None if raw["missing_supplier"] is None else str(raw["missing_supplier"]).strip() or None
+            ),
+        }
+        return exp
+
+    return _expand
+
+
+def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+    def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
+        exp = Expansion()
+        if not isinstance(raw, Mapping):
+            exp.errors.append("lead reconciliation must be a JSON object")
+            return exp
+        errs = schemas.errors("lead-reconciliation", dict(raw))
+        if errs:
+            exp.errors.extend(errs)
+            return exp
+        outcome = str(raw["outcome"])
+        raw_props = raw["propositions"]
+        if outcome == "propositions_emitted" and not raw_props:
+            exp.errors.append("outcome 'propositions_emitted' requires at least one proposition")
+        if outcome != "propositions_emitted" and raw_props:
+            exp.errors.append(f"outcome {outcome!r} must have empty propositions list")
+
+        clean_props: list[dict[str, Any]] = []
+        for idx, prop in enumerate(raw_props):
+            sec_pred = str(prop["security_predicate"]).strip()
+            if sec_pred not in _CLOSED_SECURITY_PREDICATES:
+                exp.errors.append(
+                    f"propositions[{idx}].security_predicate {sec_pred!r} is not in closed SecurityPredicate set"
+                )
+                continue
+            raw_cwe = prop["cwe_id"]
+            norm_cwe: str | None = None
+            if raw_cwe is not None:
+                norm_cwe = normalize_cwe(str(raw_cwe))
+                if norm_cwe is None:
+                    exp.errors.append(f"propositions[{idx}].cwe_id {raw_cwe!r} is malformed")
+                    continue
+            aff, dropped_aff = labels.resolve_all(prop["affected_entities"])
+            if dropped_aff or not aff:
+                exp.errors.append(
+                    f"propositions[{idx}].affected_entities unresolved: {', '.join(dropped_aff) or 'empty'}"
+                )
+            cites, dropped_cites = labels.resolve_all(prop["citations"])
+            if dropped_cites or not cites:
+                exp.errors.append(
+                    f"propositions[{idx}].citations unresolved: {', '.join(dropped_cites) or 'empty'}"
+                )
+            if any(x.startswith(TOOL_OBSERVATION_PREFIX) for x in (*aff, *cites)):
+                exp.errors.append(f"propositions[{idx}] contains forbidden SAST tool_observation identity")
+            clean_props.append({
+                "neutral_predicate": str(prop["neutral_predicate"]).strip(),
+                "security_predicate": sec_pred,
+                "cwe_id": norm_cwe,
+                "affected_entities": aff,
+                "citations": cites,
+                "lead_position": str(prop["lead_position"]),
+            })
+
+        clean_questions: list[dict[str, Any]] = []
+        for idx, q in enumerate(raw["cross_team_questions"]):
+            qcites, qdropped = labels.resolve_all(q["citations"])
+            if qdropped:
+                exp.errors.append(f"cross_team_questions[{idx}].citations unresolved: {', '.join(qdropped)}")
+            clean_questions.append({
+                "target_area_id": str(q["target_area_id"]).strip(),
+                "boundary_question": str(q["boundary_question"]).strip(),
+                "citations": qcites,
+            })
+
+        clean_followups: list[dict[str, Any]] = []
+        for idx, req in enumerate(raw["followup_requests"]):
+            examined, edropped = labels.resolve_all(req["evidence_already_examined"])
+            if edropped or not examined:
+                exp.errors.append(
+                    f"followup_requests[{idx}].evidence_already_examined unresolved: {', '.join(edropped) or 'empty'}"
+                )
+            raw_anchor = str(req["subject_anchor"]).strip()
+            resolved_anchor = labels.resolve(raw_anchor)
+            clean_followups.append({
+                "subject_anchor": resolved_anchor if resolved_anchor is not None else raw_anchor,
+                "deciding_question": str(req["deciding_question"]).strip(),
+                "evidence_already_examined": examined,
+                "missing_evidence_description": str(req["missing_evidence_description"]).strip(),
+                "appropriate_supplier": str(req["appropriate_supplier"]).strip(),
+            })
+
+        if exp.errors:
+            return exp
+        exp.result = {
+            "schema": LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+            "outcome": outcome,
+            "reconciliation_summary": str(raw["reconciliation_summary"]).strip(),
+            "propositions": clean_props,
+            "cross_team_questions": clean_questions,
+            "followup_requests": clean_followups,
+        }
+        return exp
+
+    return _expand
+
+
+def _make_blue_expander(
+    schemas: ClubSchemaSet,
+    proposition_count: int,
+) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+    def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
+        exp = Expansion()
+        if not isinstance(raw, Mapping):
+            exp.errors.append("blue challenge must be a JSON object")
+            return exp
+        errs = schemas.errors("blue-challenge", dict(raw))
+        if errs:
+            exp.errors.extend(errs)
+            return exp
+        clean_challenges: list[dict[str, Any]] = []
+        seen_indices: set[int] = set()
+        for idx, ch in enumerate(raw["challenges"]):
+            pidx = int(ch["proposition_index"])
+            if pidx < 0 or pidx >= proposition_count:
+                exp.errors.append(
+                    f"challenges[{idx}].proposition_index {pidx} out of range (0..{max(0, proposition_count - 1)})"
+                )
+                continue
+            if pidx in seen_indices:
+                exp.errors.append(f"duplicate challenge for proposition_index {pidx}")
+                continue
+            seen_indices.add(pidx)
+            cites, dropped = labels.resolve_all(ch["citations"])
+            if dropped or not cites:
+                exp.errors.append(f"challenges[{idx}].citations unresolved: {', '.join(dropped) or 'empty'}")
+            if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in cites):
+                exp.errors.append(f"challenges[{idx}] cites forbidden SAST tool_observation identity")
+            clean_challenges.append({
+                "proposition_index": pidx,
+                "disposition": str(ch["disposition"]),
+                "scope_critique": str(ch["scope_critique"]).strip(),
+                "alternative_explanation": str(ch["alternative_explanation"]).strip(),
+                "citations": cites,
+            })
+        if exp.errors:
+            return exp
+        exp.result = {
+            "schema": BLUE_CHALLENGE_OUTPUT_SCHEMA,
+            "challenges": clean_challenges,
+        }
+        return exp
+
+    return _expand
+
+
+def _read_seen_identities(receipt_path: Path, into: set[str]) -> None:
+    with contextlib.suppress(OSError, ValueError):
+        doc = json.loads(receipt_path.read_text(encoding="utf-8"))
+        for item in doc.get("seen_identities", ()) or ():
+            if isinstance(item, str) and LOGICAL_ID_RE.fullmatch(item) and not item.startswith(TOOL_OBSERVATION_PREFIX):
+                into.add(item)
+
+
+@dataclass(frozen=True, slots=True)
+class _AssignmentOutcome:
+    lease: AssignmentLease
+    succeeded: bool
+    payload: Mapping[str, Any] | None
+    cell_id: str | None
+    actor_record: ActorRecord | None
+    receipt_sha256: str | None
+    seen_identities: frozenset[str]
+    returned_before_cutoff: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ClubRunResult:
+    """Deterministic in-memory result of ``ClubManager.run()`` ready for artifact publication."""
+
+    run_id: str
+    attempt_id: str
+    target_snapshot: str
+    manifest_sha256: str
+    read_view_sha256: str
+    board_document: Mapping[str, Any]
+    sealed_observations: tuple[SealedObservation, ...]
+    reconciliations: tuple[Mapping[str, Any], ...]
+    blue_challenges: tuple[BlueChallengeRecord, ...]
+    followup_records: tuple[AutonomousFollowupRecord, ...]
+    verifier_propositions: tuple[NeutralVerifierProposition, ...]
+    accounting: ClubCohortAccounting
+    metrics_document: Mapping[str, Any]
+    timeline_document: Mapping[str, Any]
+    producer_gaps: tuple[dict[str, Any], ...]
+
+
+class ClubManager:
+    """Deterministic Python coordinator driving SAST-blind Independent Review Club teams."""
+
+    def __init__(
+        self,
+        *,
+        run_root: Path,
+        attempt_root: Path,
+        repository_root: Path,
+        run_id: str,
+        attempt_id: str,
+        settings: IndependentClubSettings,
+        scope: DissectionBoardScope,
+        core: Any,
+        infer: Callable[..., ModelResult],
+        store: ClubCoordinationStore | None = None,
+        timeline: TimelineRecorder | None = None,
+        unit_id: str = "club.run_teams",
+        clock_ns: Callable[[], int] = time.monotonic_ns,
+    ) -> None:
+        if not settings.sast_blind:
+            raise IntegrityError("Independent Review Club requires sast_blind=True")
+        if scope.leaked_sast_fields:
+            raise IntegrityError(
+                f"DissectionBoardScope contains SAST leakage: {', '.join(scope.leaked_sast_fields[:5])}"
+            )
+        self._run_root = Path(run_root).resolve()
+        self._attempt_root = Path(attempt_root).resolve()
+        self._repository_root = Path(repository_root).resolve()
+        self._run_id = run_id
+        self._attempt_id = attempt_id
+        self._settings = settings
+        self._scope = scope
+        self._core = core
+        self._infer = infer
+        self._unit_id = unit_id
+        self._clock_ns = clock_ns
+
+        self._registry = load_registry(self._repository_root)
+        tax_root = self._repository_root / TAXONOMY_DIRECTORY
+        self._vocabulary = load_vocabulary(
+            tax_root / "vocabulary.json",
+            file_sha256(tax_root / "vocabulary.json"),
+        )
+        self._crosswalk = load_crosswalk(
+            tax_root / "crosswalk.json",
+            file_sha256(tax_root / "crosswalk.json"),
+            self._vocabulary,
+        )
+        self._schemas = ClubSchemaSet(self._repository_root / CLUB_SCHEMA_DIRECTORY)
+        self._accepted_cwe_ids = self._load_accepted_cwe_ids()
+        self._role_tools: dict[Role, tuple[str, ...]] = {
+            role: tuple(self._registry["roles"][role.value]["tools"])
+            for role in CLUB_ROLES
+        }
+
+        self._inflight_semaphore = threading.BoundedSemaphore(settings.max_concurrent_inflight_calls)
+        self._budget = ClubBudgetAndMetrics(settings)
+        self._owns_store = store is None
+        db_path = self._attempt_root / "coordination" / "club_board.sqlite3"
+        self._store = store if store is not None else ClubCoordinationStore(
+            db_path,
+            run_id=run_id,
+            attempt_id=attempt_id,
+            club_deadline_seconds=settings.club_deadline_seconds,
+            worker_assignment_timeout_seconds=settings.worker_assignment_timeout_seconds,
+            clock_ns=clock_ns,
+        )
+        self._timeline = timeline if timeline is not None else TimelineRecorder(clock_ns=clock_ns)
+        self._receipts_root = self._attempt_root / "cells"
+        self._lock = threading.RLock()
+        self._bundles: dict[str, tuple[str, str]] = {}
+        self._pinned_bundles: set[str] = set()
+        self._symbol_cache: dict[str, str | None] = {}
+
+        self._reconciliations: list[dict[str, Any]] = []
+        self._blue_challenges: list[BlueChallengeRecord] = []
+        self._followups: list[AutonomousFollowupRecord] = []
+        self._propositions: list[NeutralVerifierProposition] = []
+        self._gaps: list[dict[str, Any]] = list(scope.producer_gaps)
+
+        self._zero_proposition_blue_skips = 0
+        self._lead_blue_disagreements_preserved = 0
+        self._propositions_emitted = 0
+        self._propositions_disputed_by_blue = 0
+        self._blue_dispositions: Counter[str] = Counter()
+        self._claimed_areas_count = 0
+        self._team_questions_sent: Counter[str] = Counter()
+        self._team_followups_used: Counter[str] = Counter()
+        self._team_claimed_areas: dict[str, list[ComponentBoardItem]] = {}
+
+        self._manager_token = self._store.register_manager()
+        self._store.seed_board(scope.board_items)
+        self._teams: tuple[TeamRegistration, ...] = tuple(
+            self._store.register_team(idx) for idx in range(settings.teams)
+        )
+
+    @property
+    def store(self) -> ClubCoordinationStore:
+        return self._store
+
+    @property
+    def timeline(self) -> TimelineRecorder:
+        return self._timeline
+
+    def _load_accepted_cwe_ids(self) -> frozenset[str] | None:
+        try:
+            ref = load_cwe_reference(self._run_root)
+            ids = getattr(ref, "cwe_ids", None) or (ref.get("cwe_ids") if isinstance(ref, Mapping) else None)
+            if ids:
+                return frozenset(str(x) for x in ids)
+        except Exception:
+            return None
+        return None
+
+    def _reviewer_personas(self, team_index: int) -> tuple[str, str]:
+        out_p, in_p = _REVIEWER_PERSONA_PAIRS[team_index % len(_REVIEWER_PERSONA_PAIRS)]
+        if out_p == in_p:
+            raise IntegrityError("outside_in and inside_out reviewer personas must be distinct")
+        return out_p, in_p
+
+    def _blue_persona(self, team_index: int) -> str:
+        return _BLUE_PERSONAS[team_index % len(_BLUE_PERSONAS)]
+
+    def _add_gap(self, gap: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if not any(existing.get("gap_id") == gap.get("gap_id") for existing in self._gaps):
+                self._gaps.append(gap)
+        return gap
+
+    def _compose_and_pin_bundle(
+        self,
+        *,
+        role: Role,
+        persona: str,
+        stack: str,
+        task: str,
+        capability: CellCapability,
+    ) -> tuple[str, str]:
+        receipt = {
+            "granted_tools": sorted(name for name in capability.tools if name != EXPAND_TOOL),
+            "max_queries": capability.max_queries,
+            "max_turns": capability.max_turns,
+            "page_size": capability.page_size,
+        }
+        cache_key = sha256_hex({
+            "role": role.value,
+            "persona": persona,
+            "stack": stack,
+            "task": task,
+            "receipt": receipt,
+            "binary_evidence": self._scope.binary_evidence_present,
+        })
+        with self._lock:
+            cached = self._bundles.get(cache_key)
+        if cached is None:
+            bundle = compose_bundle(
+                self._repository_root,
+                role=role.value,
+                persona=persona,
+                stack=stack,
+                task=task,
+                task_input={"cohort": COHORT_ID},
+                capability=receipt,
+                vocabulary=self._vocabulary,
+                crosswalk=self._crosswalk,
+                job=GUIDANCE_JOB,
+                binary_evidence=self._scope.binary_evidence_present,
+            )
+            text = render_prompt(bundle)
+            bsha = str(bundle["sha256"])
+            with self._lock:
+                self._bundles[cache_key] = (bsha, text)
+                if bsha not in self._pinned_bundles:
+                    pin_bundle(self._run_root, bundle)
+                    self._pinned_bundles.add(bsha)
+            return bsha, text
+        return cached
+
+    def _enclosing_symbol(self, identity: str) -> str | None:
+        with self._lock:
+            if identity in self._symbol_cache:
+                return self._symbol_cache[identity]
+        blind = bind_cell_core(self._core, scanner_blind=True)
+        sym: str | None = None
+        try:
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_symbol_fold", if_unset=True):
+                rows = blind.find(identity=identity, limit=1).get("results", ())
+            if rows:
+                row = rows[0]
+                payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+                res = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
+                for key in ("enclosing_function", "caller"):
+                    fn = res.get(key) if isinstance(res.get(key), Mapping) else {}
+                    cand = fn.get("symbol")
+                    if isinstance(cand, str) and cand.startswith("asr:symbol:") and LOGICAL_ID_RE.fullmatch(cand):
+                        sym = cand
+                        break
+                if sym is None:
+                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                    path, line = loc.get("path"), loc.get("start_line")
+                    if isinstance(path, str) and isinstance(line, int):
+                        with retrieval_caller(job_id=JOB_ID, caller_kind="club_symbol_fold", if_unset=True):
+                            srows = blind.find(kind=EntityKind.SYMBOL.value, path=path, limit=50).get("results", ())
+                        best: tuple[int, str] | None = None
+                        for srow in srows:
+                            sloc = srow.get("location") if isinstance(srow.get("location"), Mapping) else {}
+                            st, en = sloc.get("start_line"), sloc.get("end_line")
+                            sid = str(srow.get("identity") or "")
+                            if isinstance(st, int) and isinstance(en, int) and st <= line <= en and sid.startswith("asr:symbol:"):
+                                cand_pair = (en - st, sid)
+                                if best is None or cand_pair < best:
+                                    best = cand_pair
+                        if best is not None:
+                            sym = best[1]
+        except Exception:
+            sym = None
+        with self._lock:
+            self._symbol_cache[identity] = sym
+        return sym
+
+    def _issue_capability(
+        self,
+        area: ComponentBoardItem,
+        *,
+        role: Role,
+        round_num: int,
+        model_cfg: IndependentClubModelSettings,
+        extra_entities: Sequence[str] = (),
+        extra_graph_scopes: Sequence[str] = (),
+        package_id: str | None = None,
+        package_sha256: str | None = None,
+    ) -> CellCapability:
+        rem_queries = self._budget.remaining_query_budget()
+        eff_queries = min(model_cfg.max_queries, rem_queries)
+        return issue_area_capability(
+            self._scope,
+            area,
+            role=role,
+            round_num=round_num,
+            max_queries=eff_queries,
+            max_turns=model_cfg.max_turns,
+            page_size=self._settings.budgets.page_size,
+            max_depth=self._settings.budgets.max_depth,
+            max_result_bytes=self._settings.budgets.max_result_bytes,
+            extra_entities=extra_entities,
+            extra_graph_scopes=extra_graph_scopes,
+            role_allowed_tools=self._role_tools[role],
+            package_id=package_id,
+            package_sha256=package_sha256,
+        )
+
+    def _execute_assignment(
+        self,
+        *,
+        token: ExecutionToken,
+        team_id: str,
+        role: Role,
+        persona: str,
+        area: ComponentBoardItem,
+        logical_key: str,
+        phase_name: str,
+        task: str,
+        round_num: int,
+        task_input: Mapping[str, Any],
+        output_schema: str,
+        expander: Callable[[Mapping[str, Any], LabelTable], Expansion],
+        extra_entities: Sequence[str] = (),
+        extra_source_paths: Sequence[str] = (),
+        package_id: str | None = None,
+        package_sha256: str | None = None,
+        auto_finalize_lifecycle: AssignmentLifecycle | None = None,
+    ) -> _AssignmentOutcome:
+        with self._inflight_semaphore:
+            lease = self._store.begin_assignment(
+                token,
+                logical_key=logical_key,
+                area_id=area.area_id,
+                phase_name=phase_name,
+            )
+            if not lease.allowed:
+                if lease.deduplicated and lease.cached_payload is not None:
+                    return _AssignmentOutcome(
+                        lease=lease,
+                        succeeded=True,
+                        payload=lease.cached_payload,
+                        cell_id=None,
+                        actor_record=None,
+                        receipt_sha256=None,
+                        seen_identities=frozenset(),
+                    )
+                self._timeline.record_cited_or_finished(
+                    detail_code="expired_no_dispatch",
+                    team_id=team_id,
+                    participant_id=token.participant_id,
+                    role=role,
+                    assignment_id=lease.assignment_id,
+                    attempt_id=lease.attempt_id,
+                    area_id=area.area_id,
+                    limits={"remaining_club_seconds": lease.remaining_club_seconds, "timeout_seconds": 0},
+                    metadata={"lifecycle": lease.lifecycle.value, "failure_layer": lease.failure_layer.value},
+                )
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    f"club deadline expired before dispatching {phase_name} on {area.area_id}",
+                    unit_id=self._unit_id,
+                    scope_id=area.area_id,
+                    retryable=False,
+                ))
+                return _AssignmentOutcome(
+                    lease=lease,
+                    succeeded=False,
+                    payload=None,
+                    cell_id=None,
+                    actor_record=None,
+                    receipt_sha256=None,
+                    seen_identities=frozenset(),
+                )
+
+            assert lease.attempt_id is not None
+            model_cfg = self._settings.model_for_role(role)
+            eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
+            capability = self._issue_capability(
+                area,
+                role=role,
+                round_num=round_num,
+                model_cfg=model_cfg,
+                extra_entities=extra_entities,
+                package_id=package_id,
+                package_sha256=package_sha256,
+            )
+            limits_view = {
+                "timeout_seconds": eff_timeout,
+                "max_queries": capability.max_queries,
+                "max_turns": capability.max_turns,
+                "remaining_club_seconds": lease.remaining_club_seconds,
+                "page_size": capability.page_size,
+                "max_depth": capability.max_depth,
+                "max_result_bytes": capability.max_result_bytes,
+                "max_input_tokens": model_cfg.max_input_tokens,
+                "max_output_tokens": model_cfg.max_output_tokens,
+            }
+            self._timeline.record_assigned(
+                team_id=team_id,
+                participant_id=token.participant_id,
+                role=role,
+                assignment_id=lease.assignment_id,
+                attempt_id=lease.attempt_id,
+                area_id=area.area_id,
+                limits=limits_view,
+                metadata={"phase_name": phase_name, "attempt_number": lease.attempt_number},
+            )
+
+            all_entities = tuple(sorted({
+                eid for eid in (*area.entity_ids, *extra_entities)
+                if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+            }))
+            all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
+            area_view, labelled_entities = _build_area_view(all_entities, all_paths)
+            stack = _infer_stack_profile(all_paths)
+            bundle_sha, prompt_text = self._compose_and_pin_bundle(
+                role=role,
+                persona=persona,
+                stack=stack,
+                task=task,
+                capability=capability,
+            )
+
+            enriched_input = {
+                **dict(task_input),
+                "assignment_id": lease.assignment_id,
+                "area_entities": labelled_entities,
+                "locator_paths": list(all_paths[:64]),
+            }
+            spec = CellSpec(
+                manifest_sha256=self._scope.manifest_sha256,
+                lane=Lane.HUNT,
+                package_id=capability.package_id,
+                package_sha256=capability.package_sha256,
+                claim_id=None,
+                role=role,
+                persona=persona,
+                stack_profile=stack,
+                strategy=phase_name,
+                task=task,
+                task_input=enriched_input,
+                round=round_num,
+                round_delta_sha256=sha256_hex({"attempt_id": lease.attempt_id, "phase": phase_name}),
+                evidence_set=all_entities,
+                guidance_bundle_sha256=bundle_sha,
+                guidance_text=prompt_text,
+                provider=model_cfg.provider,
+                model=model_cfg.model,
+                reasoning=model_cfg.reasoning,
+                max_input_tokens=model_cfg.max_input_tokens,
+                max_output_tokens=model_cfg.max_output_tokens,
+                timeout_seconds=eff_timeout,
+                output_schema=output_schema,
+                validator_version=CLUB_VALIDATOR_VERSION,
+                view=area_view,
+                expand=expander,
+            )
+            cid = cell_fingerprint(spec, capability)
+
+            pending_returned_refs: list[str] = []
+            last_exc: list[BaseException] = []
+            turn_counter = [0]
+
+            def _on_tool(tool_name: str, params: Mapping[str, Any], resp: Any) -> None:
+                refs = _extract_response_identities(resp)
+                pending_returned_refs.extend(refs)
+                self._timeline.record_request_allowed(
+                    team_id=team_id,
+                    participant_id=token.participant_id,
+                    role=role,
+                    assignment_id=lease.assignment_id,
+                    attempt_id=lease.attempt_id,
+                    area_id=area.area_id,
+                    request={"tool": tool_name, "parameters": dict(params)},
+                    evidence_refs=refs,
+                    limits=limits_view,
+                    capability=capability,
+                    metadata={"tool": tool_name, "turn": max(1, turn_counter[0])},
+                )
+                self._timeline.record_results_returned(
+                    team_id=team_id,
+                    participant_id=token.participant_id,
+                    role=role,
+                    assignment_id=lease.assignment_id,
+                    attempt_id=lease.attempt_id,
+                    area_id=area.area_id,
+                    evidence_refs=refs,
+                    limits=limits_view,
+                    metadata={"tool": tool_name, "result_count": len(refs), "turn": max(1, turn_counter[0])},
+                )
+
+            cell_core = _ClubCellCore(
+                self._core,
+                scope=self._scope,
+                capability=capability,
+                on_tool_result=_on_tool,
+            )
+
+            def _club_infer(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+                if self._store.is_expired() or self._store.effective_worker_timeout() <= 0:
+                    raise CellBudgetExceeded("club_deadline_expired")
+                turn_counter[0] += 1
+                tnum = turn_counter[0]
+                if tnum == 1:
+                    self._timeline.record_evidence_shown(
+                        team_id=team_id,
+                        participant_id=token.participant_id,
+                        role=role,
+                        assignment_id=lease.assignment_id,
+                        attempt_id=lease.attempt_id,
+                        area_id=area.area_id,
+                        evidence_refs=all_entities,
+                        limits=limits_view,
+                        metadata={"turn": 1, "sast_blind": True},
+                    )
+                else:
+                    if request.transcript:
+                        last_app = request.transcript[-1]
+                        if isinstance(last_app, Mapping):
+                            for resp_item in last_app.get("responses", ()) or ():
+                                if isinstance(resp_item, Mapping) and resp_item.get("status") == "denied":
+                                    self._timeline.record_request_denied(
+                                        team_id=team_id,
+                                        participant_id=token.participant_id,
+                                        role=role,
+                                        assignment_id=lease.assignment_id,
+                                        attempt_id=lease.attempt_id,
+                                        area_id=area.area_id,
+                                        limits=limits_view,
+                                        capability=capability,
+                                        metadata={
+                                            "denial_code": str(resp_item.get("code") or "denied"),
+                                            "turn": tnum - 1,
+                                        },
+                                    )
+                    self._timeline.record_included_in_next_dispatch(
+                        team_id=team_id,
+                        participant_id=token.participant_id,
+                        role=role,
+                        assignment_id=lease.assignment_id,
+                        attempt_id=lease.attempt_id,
+                        area_id=area.area_id,
+                        evidence_refs=tuple(pending_returned_refs),
+                        limits=limits_view,
+                        metadata={"included_in_turn": tnum},
+                    )
+                    pending_returned_refs.clear()
+
+                reservation_id = self._budget.reserve_call(
+                    max_input_tokens=request.max_input_tokens,
+                    max_output_tokens=request.max_output_tokens,
+                )
+                clipped = max(1, min(int(timeout_seconds), self._store.effective_worker_timeout()))
+                t0 = self._clock_ns()
+                usage = Usage.from_result(None)
+                dispatched = False
+                call_status = "failed"
+                self._budget.enter_inflight()
+                try:
+                    dispatched = True
+                    res = self._infer(request, timeout_seconds=clipped)
+                    usage = Usage.from_result(res)
+                    call_status = "succeeded"
+                    return usage.normalize(res)
+                except (TimeoutError, subprocess.TimeoutExpired, CellBudgetExceeded, ExecutionLimit) as exc:
+                    call_status = "timed_out"
+                    last_exc.append(exc)
+                    raise
+                except BaseException as exc:
+                    last_exc.append(exc)
+                    raise
+                finally:
+                    self._budget.exit_inflight()
+                    dur_ms = max(0, (self._clock_ns() - t0) // 1_000_000)
+                    self._budget.settle_call(reservation_id, usage=usage, dispatched=dispatched)
+                    if dispatched:
+                        self._budget.record_model_call(
+                            role=role,
+                            team_id=team_id,
+                            status=call_status,
+                            duration_ms=dur_ms,
+                            input_tokens=int(usage.input_tokens or 0),
+                            output_tokens=int(usage.output_tokens or 0),
+                        )
+
+            outcome: CellOutcome | None = None
+            caught_exc: BaseException | None = None
+            try:
+                outcome = run_cell(
+                    spec,
+                    infer=_club_infer,
+                    core=cell_core,
+                    capability=capability,
+                    receipts_root=self._receipts_root,
+                    validate_final=lambda _final: (),
+                    max_attempts=1,
+                    retry_on_timeout=False,
+                    retry_on_provider_error=False,
+                    retry_on_invalid_output=False,
+                    execution_context=CallContext(
+                        self._run_root,
+                        self._run_id,
+                        JOB_ID,
+                        self._attempt_id,
+                        "club",
+                        "run_teams",
+                        package_id=capability.package_id,
+                    ),
+                )
+            except (IntegrityError, ReviewStopped, KeyboardInterrupt, SystemExit):
+                raise
+            except Exception as exc:
+                caught_exc = exc
+
+            if outcome is not None:
+                q_total = int(outcome.counts.get("queries") or 0)
+                q_denied = int(outcome.counts.get("denials") or 0)
+                q_allowed = max(0, q_total - q_denied)
+                if q_total > 0 or q_denied > 0:
+                    self._budget.charge_queries(q_allowed, q_denied, role=role, team_id=team_id)
+                if outcome.receipt_paths:
+                    with contextlib.suppress(OSError, ValueError):
+                        rec_doc = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))
+                        turns_list = rec_doc.get("turns", ())
+                        if turns_list:
+                            for rcall in turns_list[-1].get("retrievals", ()) or ():
+                                if isinstance(rcall, Mapping) and rcall.get("status") == "denied":
+                                    self._timeline.record_request_denied(
+                                        team_id=team_id,
+                                        participant_id=token.participant_id,
+                                        role=role,
+                                        assignment_id=lease.assignment_id,
+                                        attempt_id=lease.attempt_id,
+                                        area_id=area.area_id,
+                                        limits=limits_view,
+                                        capability=capability,
+                                        metadata={
+                                            "denial_code": str(rcall.get("denial_code") or "denied"),
+                                            "tool": str(rcall.get("tool") or "unknown"),
+                                        },
+                                    )
+
+            if (
+                caught_exc is None
+                and outcome is not None
+                and outcome.record.status is CellStatus.SUCCEEDED
+                and outcome.result is not None
+            ):
+                receipt_sha = outcome.record.receipt_sha256
+                seen_ids: set[str] = set(all_entities)
+                if outcome.receipt_paths:
+                    _read_seen_identities(outcome.receipt_paths[-1], seen_ids)
+                self._store.record_assignment_return(
+                    token,
+                    lease.assignment_id,
+                    lease.attempt_id,
+                    payload=outcome.result,
+                    receipt_sha256=receipt_sha,
+                )
+                actor = ActorRecord(
+                    actor_id=make_id("actor", 1, {"cell_id": cid, "participant_id": token.participant_id}),
+                    provider=model_cfg.provider,
+                    model=model_cfg.model,
+                    conversation_id=f"{cid}:{lease.attempt_id}",
+                )
+                if self._store.is_expired():
+                    self._timeline.record_cited_or_finished(
+                        detail_code="returned_not_included_at_cutoff",
+                        team_id=team_id,
+                        participant_id=token.participant_id,
+                        role=role,
+                        assignment_id=lease.assignment_id,
+                        attempt_id=lease.attempt_id,
+                        area_id=area.area_id,
+                        evidence_refs=_extract_response_identities(outcome.result),
+                        limits=limits_view,
+                        receipt_sha256=receipt_sha,
+                        metadata={"lifecycle": AssignmentLifecycle.RETURNED_NOT_INCLUDED.value},
+                    )
+                    return _AssignmentOutcome(
+                        lease=lease,
+                        succeeded=True,
+                        payload=outcome.result,
+                        cell_id=cid,
+                        actor_record=actor,
+                        receipt_sha256=receipt_sha,
+                        seen_identities=frozenset(seen_ids),
+                        returned_before_cutoff=True,
+                    )
+
+                if auto_finalize_lifecycle is not None:
+                    self._store.finalize_assignment(
+                        token,
+                        lease.assignment_id,
+                        lease.attempt_id,
+                        lifecycle=auto_finalize_lifecycle,
+                        payload=outcome.result,
+                    )
+                    self._timeline.record_cited_or_finished(
+                        detail_code="assignment_finished",
+                        team_id=team_id,
+                        participant_id=token.participant_id,
+                        role=role,
+                        assignment_id=lease.assignment_id,
+                        attempt_id=lease.attempt_id,
+                        area_id=area.area_id,
+                        evidence_refs=_extract_response_identities(outcome.result),
+                        limits=limits_view,
+                        receipt_sha256=receipt_sha,
+                        metadata={"lifecycle": auto_finalize_lifecycle.value},
+                    )
+
+                return _AssignmentOutcome(
+                    lease=lease,
+                    succeeded=True,
+                    payload=outcome.result,
+                    cell_id=cid,
+                    actor_record=actor,
+                    receipt_sha256=receipt_sha,
+                    seen_identities=frozenset(seen_ids),
+                    returned_before_cutoff=False,
+                )
+
+            root_exc = caught_exc if caught_exc is not None else (last_exc[-1] if last_exc else None)
+            fail_lifecycle, fail_layer, err_detail = _classify_failure(root_exc, outcome)
+            self._store.finalize_assignment(
+                token,
+                lease.assignment_id,
+                lease.attempt_id,
+                lifecycle=fail_lifecycle,
+                failure_layer=fail_layer,
+                error_detail=err_detail,
+            )
+            receipt_sha = outcome.record.receipt_sha256 if outcome is not None else None
+            self._timeline.record_cited_or_finished(
+                detail_code=f"assignment_failed.{fail_layer.value}",
+                team_id=team_id,
+                participant_id=token.participant_id,
+                role=role,
+                assignment_id=lease.assignment_id,
+                attempt_id=lease.attempt_id,
+                area_id=area.area_id,
+                limits=limits_view,
+                receipt_sha256=receipt_sha,
+                metadata={"lifecycle": fail_lifecycle.value, "failure_layer": fail_layer.value},
+            )
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_FAILED,
+                f"club worker {role.value} failed in {phase_name} on {area.area_id} ({fail_layer.value}): {err_detail}",
+                unit_id=self._unit_id,
+                scope_id=area.area_id,
+                retryable=fail_layer in {FailureLayer.CLI, FailureLayer.MODEL, FailureLayer.WRAPPER},
+            ))
+            return _AssignmentOutcome(
+                lease=lease,
+                succeeded=False,
+                payload=None,
+                cell_id=cid,
+                actor_record=None,
+                receipt_sha256=receipt_sha,
+                seen_identities=frozenset(),
+            )
+
+    def _select_and_claim_area(
+        self,
+        team: TeamRegistration,
+        iteration: int,
+    ) -> tuple[ComponentBoardItem | None, Mapping[str, Any] | None, _AssignmentOutcome | None]:
+        max_claim_attempts = max(2, self._settings.teams + 1)
+        for attempt_idx in range(max_claim_attempts):
+            if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+                return None, None, None
+            with self._lock:
+                if self._claimed_areas_count >= self._settings.max_areas_per_run:
+                    return None, None, None
+            board_snapshot = self._store.list_board()
+            available = [entry for entry in board_snapshot if entry.get("state") == AreaState.AVAILABLE.value]
+            if not available:
+                return None, None, None
+
+            first_area = self._store.get_board_item(str(available[0]["area_id"]))
+            if first_area is None:
+                return None, None, None
+            union_entities: list[str] = []
+            union_paths: list[str] = []
+            for entry in available[:16]:
+                for eid in entry.get("entity_ids", ()):
+                    if len(union_entities) < 256:
+                        union_entities.append(str(eid))
+                for sp in entry.get("source_paths", ()):
+                    if len(union_paths) < 128:
+                        union_paths.append(str(sp))
+
+            sel_pkg_id = f"board:{team.team_id}:{iteration}:{attempt_idx}"
+            sel_pkg_sha = canonical_digest({"board": available, "team_id": team.team_id, "attempt": attempt_idx})
+            sel_outcome = self._execute_assignment(
+                token=team.lead,
+                team_id=team.team_id,
+                role=Role.CLUB_TEAM_LEAD,
+                persona="generalist",
+                area=first_area,
+                logical_key=f"select|{team.team_id}|{iteration}|{attempt_idx}",
+                phase_name="select_and_frame_area",
+                task=TASK_SELECT_AREA,
+                round_num=0,
+                task_input={
+                    "available_areas": available,
+                    "behavior_tag_cloud": dict(self._scope.behavior_tag_cloud),
+                    "available_dissection_sources": list(self._scope.available_sources),
+                },
+                output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
+                expander=_make_selection_expander(self._schemas),
+                extra_entities=union_entities,
+                extra_source_paths=union_paths,
+                package_id=sel_pkg_id,
+                package_sha256=sel_pkg_sha,
+                auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+            )
+            if not sel_outcome.succeeded or sel_outcome.payload is None or sel_outcome.returned_before_cutoff:
+                return None, None, sel_outcome
+
+            chosen_area_id = str(sel_outcome.payload["area_id"])
+            target_item = self._store.get_board_item(chosen_area_id)
+            if target_item is None:
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_FAILED,
+                    f"team {team.team_id} lead selected unknown board area_id {chosen_area_id!r}",
+                    unit_id=self._unit_id,
+                    scope_id=chosen_area_id,
+                    retryable=False,
+                ))
+                return None, None, sel_outcome
+
+            with self._lock:
+                if self._claimed_areas_count >= self._settings.max_areas_per_run:
+                    return None, None, sel_outcome
+                claimed, _state = self._store.claim_primary_area(
+                    team.lead,
+                    chosen_area_id,
+                    str(sel_outcome.payload["selection_reason"]),
+                )
+                if claimed:
+                    self._claimed_areas_count += 1
+                    claimed_item = self._store.get_board_item(chosen_area_id) or target_item
+                    self._team_claimed_areas.setdefault(team.team_id, []).append(claimed_item)
+                    for boundary in sel_outcome.payload.get("shared_boundaries_noted", ()):
+                        b_str = str(boundary).strip()
+                        if b_str and b_str != chosen_area_id:
+                            self._store.record_cross_team_collaboration(
+                                team.lead,
+                                chosen_area_id,
+                                b_str,
+                                str(sel_outcome.payload["selection_reason"]),
+                            )
+                    return claimed_item, sel_outcome.payload, sel_outcome
+            # Collision occurred (area_claim_collisions incremented by store): retry remaining available areas!
+        return None, None, None
+
+    def _resolve_depth1_followup(
+        self,
+        *,
+        team: TeamRegistration,
+        origin_area: ComponentBoardItem,
+        req: Mapping[str, Any],
+        current_depth: int,
+        seq_idx: int,
+    ) -> tuple[AutonomousFollowupRecord, list[dict[str, Any]]]:
+        anchor = str(req["subject_anchor"]).strip()
+        question = str(req["deciding_question"]).strip()
+        examined = tuple(str(x) for x in req["evidence_already_examined"])
+        missing_desc = str(req["missing_evidence_description"]).strip()
+        supplier = str(req["appropriate_supplier"]).strip()
+        followup_id = _club_id(
+            "fup",
+            {
+                "run_id": self._run_id,
+                "attempt_id": self._attempt_id,
+                "team_id": team.team_id,
+                "origin_area_id": origin_area.area_id,
+                "subject_anchor": anchor,
+                "seq": seq_idx,
+                "depth": current_depth + 1,
+            },
+        )
+
+        if current_depth >= self._settings.max_followup_depth:
+            return (
+                AutonomousFollowupRecord(
+                    followup_id=followup_id,
+                    team_id=team.team_id,
+                    origin_area_id=origin_area.area_id,
+                    origin_participant_id=team.lead.participant_id,
+                    subject_anchor=anchor,
+                    deciding_question=question,
+                    evidence_already_examined=examined,
+                    missing_evidence_description=missing_desc,
+                    appropriate_supplier=supplier,
+                    depth=current_depth + 1,
+                    resolution=FollowupResolution.DENIED_DEPTH_LIMIT,
+                ),
+                [],
+            )
+
+        if self._store.is_expired() or self._store.effective_worker_timeout() <= 0:
+            return (
+                AutonomousFollowupRecord(
+                    followup_id=followup_id,
+                    team_id=team.team_id,
+                    origin_area_id=origin_area.area_id,
+                    origin_participant_id=team.lead.participant_id,
+                    subject_anchor=anchor,
+                    deciding_question=question,
+                    evidence_already_examined=examined,
+                    missing_evidence_description=missing_desc,
+                    appropriate_supplier=supplier,
+                    depth=1,
+                    resolution=FollowupResolution.DENIED_EXPIRED,
+                ),
+                [],
+            )
+
+        with self._lock:
+            used = self._team_followups_used[team.team_id]
+            if used >= self._settings.max_autonomous_followups_per_team:
+                return (
+                    AutonomousFollowupRecord(
+                        followup_id=followup_id,
+                        team_id=team.team_id,
+                        origin_area_id=origin_area.area_id,
+                        origin_participant_id=team.lead.participant_id,
+                        subject_anchor=anchor,
+                        deciding_question=question,
+                        evidence_already_examined=examined,
+                        missing_evidence_description=missing_desc,
+                        appropriate_supplier=supplier,
+                        depth=1,
+                        resolution=FollowupResolution.DENIED_OUT_OF_SCOPE,
+                    ),
+                    [],
+                )
+            self._team_followups_used[team.team_id] = used + 1
+
+        required_family = _SUPPLIER_TO_DISSECTION_FAMILY.get(supplier)
+        if required_family is not None and required_family not in self._scope.available_sources:
+            gap = self._add_gap(producer_gap(
+                GapCode.INPUT_UNAVAILABLE,
+                f"missing deciding evidence for {anchor} on {origin_area.area_id}: {missing_desc} (supplier: {supplier})",
+                unit_id=self._unit_id,
+                scope_id=origin_area.area_id,
+                retryable=False,
+            ))
+            return (
+                AutonomousFollowupRecord(
+                    followup_id=followup_id,
+                    team_id=team.team_id,
+                    origin_area_id=origin_area.area_id,
+                    origin_participant_id=team.lead.participant_id,
+                    subject_anchor=anchor,
+                    deciding_question=question,
+                    evidence_already_examined=examined,
+                    missing_evidence_description=missing_desc,
+                    appropriate_supplier=supplier,
+                    depth=1,
+                    resolution=FollowupResolution.UNRESOLVED_MISSING_EVIDENCE,
+                    resolved_citations=(),
+                    gap_id=str(gap["gap_id"]),
+                ),
+                [],
+            )
+
+        target_area = resolve_followup_anchor(self._scope, anchor)
+        matched_rows: list[dict[str, Any]] = []
+        matched_ids: list[str] = []
+        blind_lookup = bind_cell_core(self._core, scanner_blind=True)
+
+        if target_area is None and not anchor.startswith(TOOL_OBSERVATION_PREFIX):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_depth1_followup", if_unset=True):
+                if LOGICAL_ID_RE.fullmatch(anchor):
+                    found_resp = blind_lookup.find(identity=anchor, limit=10)
+                    for row in found_resp.get("results", ()) or ():
+                        if isinstance(row, Mapping):
+                            matched_rows.append(dict(row))
+                else:
+                    found_resp = blind_lookup.find(name=anchor, limit=10)
+                    for row in found_resp.get("results", ()) or ():
+                        if isinstance(row, Mapping):
+                            matched_rows.append(dict(row))
+                    if not matched_rows and "debug_symbols" in self._scope.available_sources:
+                        with contextlib.suppress(Exception):
+                            dbg_resp = blind_lookup.query_debug_symbols(symbol=anchor, limit=10)
+                            for row in dbg_resp.get("results", ()) or ():
+                                if isinstance(row, Mapping):
+                                    matched_rows.append(dict(row))
+            for row in matched_rows:
+                rid = row.get("identity")
+                if isinstance(rid, str) and LOGICAL_ID_RE.fullmatch(rid) and not rid.startswith(TOOL_OBSERVATION_PREFIX):
+                    matched_ids.append(rid)
+                loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                lpath = loc.get("path")
+                if target_area is None and isinstance(lpath, str):
+                    target_area = resolve_followup_anchor(self._scope, lpath)
+            if target_area is None and matched_ids:
+                target_area = origin_area
+
+        if target_area is None:
+            gap = self._add_gap(producer_gap(
+                GapCode.INPUT_UNAVAILABLE,
+                f"unresolved follow-up anchor {anchor!r} on {origin_area.area_id}: {missing_desc} (supplier: {supplier})",
+                unit_id=self._unit_id,
+                scope_id=origin_area.area_id,
+                retryable=False,
+            ))
+            return (
+                AutonomousFollowupRecord(
+                    followup_id=followup_id,
+                    team_id=team.team_id,
+                    origin_area_id=origin_area.area_id,
+                    origin_participant_id=team.lead.participant_id,
+                    subject_anchor=anchor,
+                    deciding_question=question,
+                    evidence_already_examined=examined,
+                    missing_evidence_description=missing_desc,
+                    appropriate_supplier=supplier,
+                    depth=1,
+                    resolution=FollowupResolution.UNRESOLVED_MISSING_EVIDENCE,
+                    resolved_citations=(),
+                    gap_id=str(gap["gap_id"]),
+                ),
+                [],
+            )
+
+        lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
+        depth1_cap = self._issue_capability(
+            target_area,
+            role=Role.CLUB_TEAM_LEAD,
+            round_num=1,
+            model_cfg=lead_cfg,
+            extra_entities=matched_ids,
+            package_id=f"followup:{followup_id}",
+            package_sha256=canonical_digest({"followup_id": followup_id, "target_area": target_area.area_id}),
+        )
+        scoped_core = _ClubCellCore(self._core, scope=self._scope, capability=depth1_cap)
+
+        retrieved_rows: list[dict[str, Any]] = list(matched_rows)
+        with retrieval_caller(job_id=JOB_ID, caller_kind="club_depth1_followup", if_unset=True):
+            if LOGICAL_ID_RE.fullmatch(anchor):
+                with contextlib.suppress(Exception):
+                    r_find = scoped_core.find(identity=anchor, limit=10)
+                    retrieved_rows.extend(dict(r) for r in r_find.get("results", ()) or () if isinstance(r, Mapping))
+                with contextlib.suppress(Exception):
+                    r_exc = scoped_core.read_excerpt(identity=anchor, context_lines=8)
+                    retrieved_rows.extend(dict(r) for r in r_exc.get("results", ()) or () if isinstance(r, Mapping))
+            else:
+                for eid in (*matched_ids[:8], *target_area.entity_ids[:8]):
+                    with contextlib.suppress(Exception):
+                        r_find = scoped_core.find(identity=eid, limit=5)
+                        retrieved_rows.extend(dict(r) for r in r_find.get("results", ()) or () if isinstance(r, Mapping))
+                    with contextlib.suppress(Exception):
+                        r_exc = scoped_core.read_excerpt(identity=eid, context_lines=6)
+                        retrieved_rows.extend(dict(r) for r in r_exc.get("results", ()) or () if isinstance(r, Mapping))
+
+        resolved_cites = _extract_response_identities(retrieved_rows)
+        if not resolved_cites and target_area.entity_ids:
+            resolved_cites = tuple(
+                eid for eid in target_area.entity_ids[:8]
+                if LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+            )
+
+        if not resolved_cites:
+            gap = self._add_gap(producer_gap(
+                GapCode.INPUT_UNAVAILABLE,
+                f"depth-1 follow-up returned zero resolving entities for {anchor!r}: {missing_desc} (supplier: {supplier})",
+                unit_id=self._unit_id,
+                scope_id=origin_area.area_id,
+                retryable=False,
+            ))
+            return (
+                AutonomousFollowupRecord(
+                    followup_id=followup_id,
+                    team_id=team.team_id,
+                    origin_area_id=origin_area.area_id,
+                    origin_participant_id=team.lead.participant_id,
+                    subject_anchor=anchor,
+                    deciding_question=question,
+                    evidence_already_examined=examined,
+                    missing_evidence_description=missing_desc,
+                    appropriate_supplier=supplier,
+                    depth=1,
+                    resolution=FollowupResolution.UNRESOLVED_MISSING_EVIDENCE,
+                    resolved_citations=(),
+                    gap_id=str(gap["gap_id"]),
+                ),
+                [],
+            )
+
+        self._budget.charge_queries(1, 0, role=Role.CLUB_TEAM_LEAD, team_id=team.team_id)
+        return (
+            AutonomousFollowupRecord(
+                followup_id=followup_id,
+                team_id=team.team_id,
+                origin_area_id=origin_area.area_id,
+                origin_participant_id=team.lead.participant_id,
+                subject_anchor=anchor,
+                deciding_question=question,
+                evidence_already_examined=examined,
+                missing_evidence_description=missing_desc,
+                appropriate_supplier=supplier,
+                depth=1,
+                resolution=FollowupResolution.DISPATCHED_DEPTH1,
+                resolved_citations=resolved_cites,
+                gap_id=None,
+            ),
+            retrieved_rows[:24],
+        )
+
+    def _normalize_verifier_propositions(
+        self,
+        *,
+        team: TeamRegistration,
+        area: ComponentBoardItem,
+        reconciliation: Mapping[str, Any],
+        sealed_pair: tuple[SealedObservation, SealedObservation],
+        blue_by_index: Mapping[int, BlueChallengeRecord],
+        actors: Sequence[ActorRecord],
+        extra_markers: Sequence[str],
+    ) -> list[NeutralVerifierProposition]:
+        emitted: list[NeutralVerifierProposition] = []
+        actor_dicts = tuple(
+            {
+                "actor_id": act.actor_id,
+                "provider": act.provider,
+                "model": act.model,
+                "conversation_id": act.conversation_id,
+                "prior_response_sha256": act.prior_response_sha256,
+                "cache_key": act.cache_key,
+            }
+            for act in actors
+        )
+
+        identity_markers: set[str] = {
+            team.team_id,
+            team.lead.participant_id,
+            team.outside_in.participant_id,
+            team.inside_out.participant_id,
+            team.blue.participant_id,
+            self._manager_token.participant_id,
+            *(role.value for role in CLUB_ROLES),
+            "disagrees_proceed",
+            "agrees_narrowed",
+            "unresolved_preserved",
+            "disputed_by_embedded_blue",
+            *(act.actor_id for act in actors),
+            *(m for m in extra_markers if m),
+        }
+        narrative_candidates: list[str] = [
+            str(reconciliation.get("reconciliation_summary") or ""),
+            sealed_pair[0].prediction,
+            sealed_pair[0].observation_summary,
+            sealed_pair[0].strongest_counterevidence,
+            sealed_pair[1].prediction,
+            sealed_pair[1].observation_summary,
+            sealed_pair[1].strongest_counterevidence,
+        ]
+        for bch in blue_by_index.values():
+            narrative_candidates.append(bch.scope_critique)
+            narrative_candidates.append(bch.alternative_explanation)
+
+        for idx, prop in enumerate(reconciliation.get("propositions", ())):
+            sec_pred, _known = normalize_security_predicate(str(prop["security_predicate"]))
+            raw_cwe = prop.get("cwe_id")
+            norm_cwe = normalize_cwe(str(raw_cwe)) if raw_cwe is not None else None
+            if norm_cwe is not None and self._accepted_cwe_ids is not None and norm_cwe not in self._accepted_cwe_ids:
+                norm_cwe = None
+            norm_entities = normalize_entities(prop["affected_entities"], self._enclosing_symbol)
+            cid = claim_identity(norm_entities, norm_cwe, sec_pred)
+            req_preds = tuple(
+                sorted(
+                    obligations.required_predicates(
+                        (),
+                        security_predicate=sec_pred,
+                        weakness_cwe=norm_cwe,
+                        affected_entities=norm_entities,
+                    ),
+                    key=lambda p: p.value,
+                )
+            )
+            admitted_ev = tuple(sorted({
+                str(c) for c in (*prop["citations"], *norm_entities)
+                if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
+            }))
+
+            bch = blue_by_index.get(idx)
+            blue_disp = bch.disposition if bch is not None else None
+            disputed = blue_disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}
+            lead_pos = str(prop["lead_position"])
+            if disputed and lead_pos == "disagrees_proceed":
+                with self._lock:
+                    self._lead_blue_disagreements_preserved += 1
+
+            prop_id = _club_id(
+                "prp",
+                {
+                    "run_id": self._run_id,
+                    "attempt_id": self._attempt_id,
+                    "team_id": team.team_id,
+                    "area_id": area.area_id,
+                    "claim_id": cid,
+                    "index": idx,
+                },
+            )
+            neutral_text = str(prop["neutral_predicate"]).strip()
+            # Ensure no opaque club identifier leaked into neutral_predicate itself.
+            for id_marker in identity_markers:
+                if id_marker in neutral_text:
+                    neutral_text = neutral_text.replace(id_marker, "[redacted]")
+
+            preview_view_json = json.dumps(
+                {
+                    "proposition_id": prop_id,
+                    "claim_id": cid,
+                    "area_id": area.area_id,
+                    "component_id": area.component_id,
+                    "neutral_predicate": neutral_text,
+                    "security_predicate": sec_pred.value,
+                    "cwe_id": norm_cwe,
+                    "required_predicates": [p.value for p in req_preds],
+                    "affected_entities": list(norm_entities),
+                    "admitted_evidence_ids": list(admitted_ev),
+                    "graph_scopes": list(area.graph_scopes),
+                },
+                sort_keys=True,
+            )
+            prop_markers: set[str] = set(identity_markers)
+            for snippet in narrative_candidates:
+                clean_snip = " ".join(snippet.split()).strip()
+                if len(clean_snip) >= _MIN_MARKER_CHARS and clean_snip not in preview_view_json:
+                    prop_markers.add(clean_snip[:240])
+
+            emitted.append(
+                NeutralVerifierProposition(
+                    proposition_id=prop_id,
+                    claim_id=cid,
+                    area_id=area.area_id,
+                    component_id=area.component_id,
+                    neutral_predicate=neutral_text,
+                    security_predicate=sec_pred,
+                    cwe_id=norm_cwe,
+                    required_predicates=req_preds,
+                    affected_entities=norm_entities,
+                    admitted_evidence_ids=admitted_ev,
+                    graph_scopes=area.graph_scopes,
+                    disputed_by_embedded_blue=disputed,
+                    blue_disposition=blue_disp,
+                    forbidden_markers=tuple(sorted(m for m in prop_markers if m)),
+                    origin_actor_records=actor_dicts,
+                )
+            )
+        return emitted
+
+    def _process_claimed_area(
+        self,
+        team: TeamRegistration,
+        area: ComponentBoardItem,
+        selection_payload: Mapping[str, Any],
+        selection_outcome: _AssignmentOutcome | None,
+    ) -> None:
+        area_started_ns = self._clock_ns()
+        outside_persona, inside_persona = self._reviewer_personas(team.team_index)
+        blue_persona = self._blue_persona(team.team_index)
+
+        # 1. Parallel isolated outside_in and inside_out initial readings (neither sees the other).
+        def _run_outside() -> _AssignmentOutcome:
+            return self._execute_assignment(
+                token=team.outside_in,
+                team_id=team.team_id,
+                role=Role.CLUB_OUTSIDE_IN_REVIEWER,
+                persona=outside_persona,
+                area=area,
+                logical_key=f"outside_in|{team.team_id}|{area.area_id}",
+                phase_name="outside_in_reading",
+                task=TASK_OUTSIDE_IN,
+                round_num=0,
+                task_input={
+                    "area": area.to_dict(),
+                    "outside_in_question": str(selection_payload["outside_in_question"]),
+                    "direction": ReadingDirection.OUTSIDE_IN.value,
+                },
+                output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
+                expander=_make_observation_expander(self._schemas, ReadingDirection.OUTSIDE_IN),
+            )
+
+        def _run_inside() -> _AssignmentOutcome:
+            return self._execute_assignment(
+                token=team.inside_out,
+                team_id=team.team_id,
+                role=Role.CLUB_INSIDE_OUT_REVIEWER,
+                persona=inside_persona,
+                area=area,
+                logical_key=f"inside_out|{team.team_id}|{area.area_id}",
+                phase_name="inside_out_reading",
+                task=TASK_INSIDE_OUT,
+                round_num=0,
+                task_input={
+                    "area": area.to_dict(),
+                    "inside_out_question": str(selection_payload["inside_out_question"]),
+                    "direction": ReadingDirection.INSIDE_OUT.value,
+                },
+                output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
+                expander=_make_observation_expander(self._schemas, ReadingDirection.INSIDE_OUT),
+            )
+
+        with PublicationThreadPoolExecutor(max_workers=2, thread_name_prefix=f"club-{team.team_index}") as pool:
+            f_out = pool.submit(_run_outside)
+            f_in = pool.submit(_run_inside)
+            out_res = f_out.result()
+            in_res = f_in.result()
+
+        # Seal each valid directional observation immediately before any peer exchange!
+        for rev_token, rev_res, rev_persona, rev_dir in (
+            (team.outside_in, out_res, outside_persona, ReadingDirection.OUTSIDE_IN),
+            (team.inside_out, in_res, inside_persona, ReadingDirection.INSIDE_OUT),
+        ):
+            if rev_res.succeeded and rev_res.payload is not None and rev_res.lease.attempt_id is not None:
+                raw_obs = rev_res.payload
+                self._store.seal_reviewer_observation(
+                    rev_token,
+                    SealedObservation(
+                        observation_id="",
+                        team_id=team.team_id,
+                        area_id=area.area_id,
+                        participant_id=rev_token.participant_id,
+                        assignment_id=rev_res.lease.assignment_id,
+                        attempt_id=rev_res.lease.attempt_id,
+                        direction=rev_dir,
+                        persona=rev_persona,
+                        prediction=str(raw_obs["prediction"]),
+                        observation_summary=str(raw_obs["observation_summary"]),
+                        citations=tuple(raw_obs["citations"]),
+                        strongest_counterevidence=str(raw_obs["strongest_counterevidence"]),
+                        counterevidence_citations=tuple(raw_obs["counterevidence_citations"]),
+                        uncertainty_and_limits=str(raw_obs["uncertainty_and_limits"]),
+                        missing_fact=raw_obs["missing_fact"],
+                        missing_supplier=raw_obs["missing_supplier"],
+                        fact_origin=FactOrigin.INDEPENDENT,
+                    ),
+                )
+
+        # If club clock expired before Lead can consume returned readings, preserve RETURNED_NOT_INCLUDED!
+        if self._store.is_expired():
+            dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
+            self._budget.record_area_turnaround(
+                team_id=team.team_id,
+                area_id=area.area_id,
+                duration_ms=dur_ms,
+                closed=False,
+            )
+            return
+
+        if not self._store.are_both_observations_sealed(team.team_id, area.area_id):
+            # One or both directional readers failed; never turn reader failure into NO_CLAIM!
+            for rev_token, rev_res in ((team.outside_in, out_res), (team.inside_out, in_res)):
+                if rev_res.succeeded and rev_res.lease.attempt_id is not None and not rev_res.returned_before_cutoff:
+                    self._store.finalize_assignment(
+                        rev_token,
+                        rev_res.lease.assignment_id,
+                        rev_res.lease.attempt_id,
+                        lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                        payload=rev_res.payload,
+                    )
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_FAILED,
+                f"area {area.area_id} could not proceed to reconciliation because both directional observations were not sealed",
+                unit_id=self._unit_id,
+                scope_id=area.area_id,
+                retryable=True,
+            ))
+            dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
+            self._budget.record_area_turnaround(
+                team_id=team.team_id,
+                area_id=area.area_id,
+                duration_ms=dur_ms,
+                closed=False,
+            )
+            return
+
+        sealed_pair = self._store.read_sealed_observations_for_collaboration(
+            team.lead,
+            team.team_id,
+            area.area_id,
+        )
+        reader_citations = tuple(sorted({
+            *sealed_pair[0].citations,
+            *sealed_pair[0].counterevidence_citations,
+            *sealed_pair[1].citations,
+            *sealed_pair[1].counterevidence_citations,
+        }))
+
+        # Mark both reviewer returns included in Lead's reconciliation dispatch and finalize them.
+        for rev_token, rev_res in ((team.outside_in, out_res), (team.inside_out, in_res)):
+            if rev_res.lease.attempt_id is not None:
+                self._store.mark_included_in_dispatch(
+                    team.lead,
+                    rev_res.lease.assignment_id,
+                    rev_res.lease.attempt_id,
+                )
+                self._store.finalize_assignment(
+                    rev_token,
+                    rev_res.lease.assignment_id,
+                    rev_res.lease.attempt_id,
+                    lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                    payload=rev_res.payload,
+                )
+                self._timeline.record_cited_or_finished(
+                    detail_code="sealed_observation_included",
+                    team_id=team.team_id,
+                    participant_id=rev_token.participant_id,
+                    role=rev_token.role,
+                    assignment_id=rev_res.lease.assignment_id,
+                    attempt_id=rev_res.lease.attempt_id,
+                    area_id=area.area_id,
+                    evidence_refs=reader_citations,
+                    receipt_sha256=rev_res.receipt_sha256,
+                    metadata={"lifecycle": AssignmentLifecycle.SIGNED_OFF_FINAL.value},
+                )
+
+        # Deliver pending turn-boundary team_inbox / cross_team_inbox messages gated by Lead's capability.
+        lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
+        lead_inbox_cap = self._issue_capability(
+            area,
+            role=Role.CLUB_TEAM_LEAD,
+            round_num=0,
+            model_cfg=lead_cfg,
+            extra_entities=reader_citations,
+        )
+        delivered_msgs = self._store.deliver_turn_boundary_messages(team.lead, lead_inbox_cap)
+        inbox_citations: list[str] = []
+        for msg in delivered_msgs:
+            for mcit in msg.get("citations", ()):
+                inbox_citations.append(str(mcit))
+                self._store.record_collaborative_fact(
+                    team.lead,
+                    team_id=team.team_id,
+                    area_id=area.area_id,
+                    citation_id=str(mcit),
+                    learned_from_message_id=str(msg["message_id"]),
+                )
+
+        # 2. Lead initial reconciliation (round 0).
+        rec_extra_entities = tuple(sorted({*reader_citations, *inbox_citations}))
+        rec_outcome = self._execute_assignment(
+            token=team.lead,
+            team_id=team.team_id,
+            role=Role.CLUB_TEAM_LEAD,
+            persona="generalist",
+            area=area,
+            logical_key=f"reconcile|{team.team_id}|{area.area_id}|r0",
+            phase_name="reconcile_readings",
+            task=TASK_RECONCILE,
+            round_num=0,
+            task_input={
+                "area": area.to_dict(),
+                "outside_in_observation": sealed_pair[0].to_dict(),
+                "inside_out_observation": sealed_pair[1].to_dict(),
+                "delivered_inbox_messages": delivered_msgs,
+                "followup_depth": 0,
+                "followup_results": [],
+            },
+            output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+            expander=_make_reconciliation_expander(self._schemas),
+            extra_entities=rec_extra_entities,
+        )
+        if not rec_outcome.succeeded or rec_outcome.payload is None or rec_outcome.returned_before_cutoff:
+            dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
+            self._budget.record_area_turnaround(
+                team_id=team.team_id,
+                area_id=area.area_id,
+                duration_ms=dur_ms,
+                closed=False,
+            )
+            return
+
+        # Mark delivered cross-team questions answered now that Lead processed them in a completed turn.
+        for msg in delivered_msgs:
+            if msg.get("inbox_kind") == InboxKind.CROSS_TEAM.value:
+                with contextlib.suppress(IntegrityError):
+                    self._store.record_message_answered(team.lead, str(msg["message_id"]))
+
+        current_rec = dict(rec_outcome.payload)
+        final_rec_outcome = rec_outcome
+
+        # Enqueue non-blocking cross_team_questions (capped by max_cross_team_questions_per_team).
+        for q_idx, q_item in enumerate(current_rec.get("cross_team_questions", ())):
+            target_aid = str(q_item["target_area_id"]).strip()
+            if not target_aid or target_aid == area.area_id:
+                continue
+            target_board = self._store.get_board_item(target_aid)
+            if target_board is not None and target_board.claimed_by_team == team.team_id:
+                continue
+            with self._lock:
+                sent_cnt = self._team_questions_sent[team.team_id]
+                if sent_cnt >= self._settings.max_cross_team_questions_per_team:
+                    break
+                self._team_questions_sent[team.team_id] = sent_cnt + 1
+            with contextlib.suppress(IntegrityError):
+                self._store.enqueue_cross_team_question(
+                    team.lead,
+                    target_area_id=target_aid,
+                    logical_key=f"xteam|{team.team_id}|{area.area_id}|{q_idx}|{target_aid}",
+                    boundary_question=str(q_item["boundary_question"]),
+                    citations=tuple(q_item.get("citations", ())),
+                )
+
+        # 3. Autonomous depth-1 cross-scope follow-up resolution.
+        raw_followups = list(current_rec.get("followup_requests", ()))
+        dispatched_fups: list[tuple[int, AutonomousFollowupRecord, list[dict[str, Any]]]] = []
+        followup_citations: list[str] = []
+        for f_idx, f_req in enumerate(raw_followups):
+            f_rec, f_rows = self._resolve_depth1_followup(
+                team=team,
+                origin_area=area,
+                req=f_req,
+                current_depth=0,
+                seq_idx=f_idx,
+            )
+            with self._lock:
+                self._followups.append(f_rec)
+                rec_pos = len(self._followups) - 1
+            if f_rec.resolution is FollowupResolution.DISPATCHED_DEPTH1:
+                dispatched_fups.append((rec_pos, f_rec, f_rows))
+                followup_citations.extend(f_rec.resolved_citations)
+
+        if dispatched_fups and not self._store.is_expired():
+            # Finalize round-0 reconciliation before running depth-1 final reconciliation.
+            if rec_outcome.lease.attempt_id is not None:
+                self._store.finalize_assignment(
+                    team.lead,
+                    rec_outcome.lease.assignment_id,
+                    rec_outcome.lease.attempt_id,
+                    lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                    payload=current_rec,
+                )
+            d1_entities = tuple(sorted({*rec_extra_entities, *followup_citations}))
+            d1_outcome = self._execute_assignment(
+                token=team.lead,
+                team_id=team.team_id,
+                role=Role.CLUB_TEAM_LEAD,
+                persona="generalist",
+                area=area,
+                logical_key=f"reconcile|{team.team_id}|{area.area_id}|r1",
+                phase_name="reconcile_readings_depth1",
+                task=TASK_RECONCILE,
+                round_num=1,
+                task_input={
+                    "area": area.to_dict(),
+                    "outside_in_observation": sealed_pair[0].to_dict(),
+                    "inside_out_observation": sealed_pair[1].to_dict(),
+                    "delivered_inbox_messages": delivered_msgs,
+                    "followup_depth": 1,
+                    "followup_results": [
+                        {
+                            "followup_id": frec.followup_id,
+                            "subject_anchor": frec.subject_anchor,
+                            "deciding_question": frec.deciding_question,
+                            "resolved_citations": list(frec.resolved_citations),
+                            "rows": frows,
+                        }
+                        for _pos, frec, frows in dispatched_fups
+                    ],
+                },
+                output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+                expander=_make_reconciliation_expander(self._schemas),
+                extra_entities=d1_entities,
+            )
+            if d1_outcome.succeeded and d1_outcome.payload is not None and not d1_outcome.returned_before_cutoff:
+                current_rec = dict(d1_outcome.payload)
+                final_rec_outcome = d1_outcome
+                with self._lock:
+                    for pos, frec, _frows in dispatched_fups:
+                        self._followups[pos] = AutonomousFollowupRecord(
+                            followup_id=frec.followup_id,
+                            team_id=frec.team_id,
+                            origin_area_id=frec.origin_area_id,
+                            origin_participant_id=frec.origin_participant_id,
+                            subject_anchor=frec.subject_anchor,
+                            deciding_question=frec.deciding_question,
+                            evidence_already_examined=frec.evidence_already_examined,
+                            missing_evidence_description=frec.missing_evidence_description,
+                            appropriate_supplier=frec.appropriate_supplier,
+                            depth=frec.depth,
+                            resolution=FollowupResolution.SETTLED,
+                            resolved_citations=frec.resolved_citations,
+                            gap_id=frec.gap_id,
+                        )
+                # Any further follow-up requests at depth 1 are deterministically refused (DENIED_DEPTH_LIMIT).
+                for f2_idx, f2_req in enumerate(current_rec.get("followup_requests", ())):
+                    denied_rec, _ = self._resolve_depth1_followup(
+                        team=team,
+                        origin_area=area,
+                        req=f2_req,
+                        current_depth=1,
+                        seq_idx=100 + f2_idx,
+                    )
+                    with self._lock:
+                        self._followups.append(denied_rec)
+
+        rec_outcome_kind = str(current_rec["outcome"])
+        props_list = list(current_rec.get("propositions", ()))
+        target_lead_lifecycle = (
+            AssignmentLifecycle.NO_CLAIM
+            if rec_outcome_kind == "no_claim" and not props_list
+            else AssignmentLifecycle.SIGNED_OFF_FINAL
+        )
+        if final_rec_outcome.lease.attempt_id is not None and not final_rec_outcome.returned_before_cutoff:
+            self._store.finalize_assignment(
+                team.lead,
+                final_rec_outcome.lease.assignment_id,
+                final_rec_outcome.lease.attempt_id,
+                lifecycle=target_lead_lifecycle,
+                payload=current_rec,
+            )
+            self._timeline.record_cited_or_finished(
+                detail_code=f"reconciliation.{rec_outcome_kind}",
+                team_id=team.team_id,
+                participant_id=team.lead.participant_id,
+                role=Role.CLUB_TEAM_LEAD,
+                assignment_id=final_rec_outcome.lease.assignment_id,
+                attempt_id=final_rec_outcome.lease.attempt_id,
+                area_id=area.area_id,
+                evidence_refs=_extract_response_identities(current_rec),
+                receipt_sha256=final_rec_outcome.receipt_sha256,
+                metadata={"lifecycle": target_lead_lifecycle.value, "outcome": rec_outcome_kind},
+            )
+
+        if rec_outcome_kind == "unresolved_missing_evidence":
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"team {team.team_id} reported unresolved_missing_evidence on {area.area_id}: {current_rec['reconciliation_summary'][:200]}",
+                unit_id=self._unit_id,
+                scope_id=area.area_id,
+                retryable=False,
+            ))
+
+        reconciliation_doc = {
+            "schema": RECONCILIATION_SCHEMA,
+            "reconciliation_id": _club_id(
+                "rec",
+                {"run_id": self._run_id, "attempt_id": self._attempt_id, "team_id": team.team_id, "area_id": area.area_id},
+            ),
+            "team_id": team.team_id,
+            "area_id": area.area_id,
+            "lead_participant_id": team.lead.participant_id,
+            "assignment_id": final_rec_outcome.lease.assignment_id,
+            "attempt_id": final_rec_outcome.lease.attempt_id,
+            "outcome": rec_outcome_kind,
+            "reconciliation_summary": current_rec["reconciliation_summary"],
+            "propositions": props_list,
+            "cross_team_questions": list(current_rec.get("cross_team_questions", ())),
+            "followup_requests": list(current_rec.get("followup_requests", ())),
+        }
+        with self._lock:
+            self._reconciliations.append(reconciliation_doc)
+
+        # 4. Embedded Blue Challenge (skipped when 0 propositions emitted; never a veto!).
+        blue_by_idx: dict[int, BlueChallengeRecord] = {}
+        blue_outcome: _AssignmentOutcome | None = None
+        if rec_outcome_kind != "propositions_emitted" or not props_list:
+            with self._lock:
+                self._zero_proposition_blue_skips += 1
+        else:
+            with self._lock:
+                self._propositions_emitted += len(props_list)
+            prop_cites = tuple(sorted({
+                str(c)
+                for p in props_list
+                for c in (*p.get("affected_entities", ()), *p.get("citations", ()))
+                if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
+            }))
+            blue_outcome = self._execute_assignment(
+                token=team.blue,
+                team_id=team.team_id,
+                role=Role.CLUB_BLUE_CHALLENGER,
+                persona=blue_persona,
+                area=area,
+                logical_key=f"blue|{team.team_id}|{area.area_id}",
+                phase_name="embedded_blue_challenge",
+                task=TASK_BLUE_CHALLENGE,
+                round_num=0,
+                task_input={
+                    "area": area.to_dict(),
+                    "propositions": [
+                        {
+                            "proposition_index": idx,
+                            "neutral_predicate": p["neutral_predicate"],
+                            "security_predicate": p["security_predicate"],
+                            "cwe_id": p["cwe_id"],
+                            "affected_entities": p["affected_entities"],
+                            "citations": p["citations"],
+                        }
+                        for idx, p in enumerate(props_list)
+                    ],
+                },
+                output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
+                expander=_make_blue_expander(self._schemas, len(props_list)),
+                extra_entities=prop_cites,
+                auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+            )
+            if (
+                blue_outcome.succeeded
+                and blue_outcome.payload is not None
+                and blue_outcome.lease.attempt_id is not None
+                and not blue_outcome.returned_before_cutoff
+            ):
+                for ch in blue_outcome.payload.get("challenges", ()):
+                    pidx = int(ch["proposition_index"])
+                    disp = BlueChallengeDisposition(str(ch["disposition"]))
+                    lead_pos = str(props_list[pidx]["lead_position"])
+                    prop_id = _club_id(
+                        "prp",
+                        {
+                            "run_id": self._run_id,
+                            "attempt_id": self._attempt_id,
+                            "team_id": team.team_id,
+                            "area_id": area.area_id,
+                            "claim_id": claim_identity(
+                                normalize_entities(props_list[pidx]["affected_entities"], self._enclosing_symbol),
+                                (
+                                    normalize_cwe(str(props_list[pidx]["cwe_id"]))
+                                    if props_list[pidx].get("cwe_id") is not None
+                                    and (
+                                        self._accepted_cwe_ids is None
+                                        or normalize_cwe(str(props_list[pidx]["cwe_id"])) in self._accepted_cwe_ids
+                                    )
+                                    else None
+                                ),
+                                normalize_security_predicate(str(props_list[pidx]["security_predicate"]))[0],
+                            ),
+                            "index": pidx,
+                        },
+                    )
+                    ch_rec = BlueChallengeRecord(
+                        challenge_id=_club_id(
+                            "chl",
+                            {"team_id": team.team_id, "area_id": area.area_id, "proposition_id": prop_id},
+                        ),
+                        proposition_id=prop_id,
+                        team_id=team.team_id,
+                        area_id=area.area_id,
+                        participant_id=team.blue.participant_id,
+                        assignment_id=blue_outcome.lease.assignment_id,
+                        attempt_id=blue_outcome.lease.attempt_id,
+                        disposition=disp,
+                        scope_critique=str(ch["scope_critique"]),
+                        alternative_explanation=str(ch["alternative_explanation"]),
+                        citations=tuple(ch["citations"]),
+                        lead_response_position=lead_pos,
+                    )
+                    blue_by_idx[pidx] = ch_rec
+                    with self._lock:
+                        self._blue_challenges.append(ch_rec)
+                        self._blue_dispositions[disp.value] += 1
+                        if disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}:
+                            self._propositions_disputed_by_blue += 1
+
+        # 5. Normalize and record NeutralVerifierProposition records (Blue never vetoes!).
+        if rec_outcome_kind == "propositions_emitted" and props_list:
+            origin_actors = [
+                act
+                for act in (
+                    selection_outcome.actor_record if selection_outcome is not None else None,
+                    out_res.actor_record,
+                    in_res.actor_record,
+                    final_rec_outcome.actor_record,
+                    blue_outcome.actor_record if blue_outcome is not None else None,
+                )
+                if act is not None
+            ]
+            extra_id_markers = [
+                m
+                for m in (
+                    selection_outcome.cell_id if selection_outcome is not None else None,
+                    out_res.cell_id,
+                    in_res.cell_id,
+                    final_rec_outcome.cell_id,
+                    blue_outcome.cell_id if blue_outcome is not None else None,
+                    out_res.lease.assignment_id,
+                    in_res.lease.assignment_id,
+                    final_rec_outcome.lease.assignment_id,
+                    blue_outcome.lease.assignment_id if blue_outcome is not None else None,
+                )
+                if m is not None
+            ]
+            normalized_props = self._normalize_verifier_propositions(
+                team=team,
+                area=area,
+                reconciliation=current_rec,
+                sealed_pair=sealed_pair,
+                blue_by_index=blue_by_idx,
+                actors=origin_actors,
+                extra_markers=extra_id_markers,
+            )
+            with self._lock:
+                self._propositions.extend(normalized_props)
+
+        self._store.close_area(team.lead, area.area_id)
+        dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
+        self._budget.record_area_turnaround(
+            team_id=team.team_id,
+            area_id=area.area_id,
+            duration_ms=dur_ms,
+            closed=True,
+        )
+
+    def _run_team_loop(self, team: TeamRegistration) -> None:
+        iteration = 0
+        while not self._store.is_expired() and self._budget.can_reserve_turn()[0]:
+            with self._lock:
+                if self._claimed_areas_count >= self._settings.max_areas_per_run:
+                    break
+            board_now = self._store.list_board()
+            if not any(entry.get("state") == AreaState.AVAILABLE.value for entry in board_now):
+                break
+            claimed_area, sel_payload, sel_outcome = self._select_and_claim_area(team, iteration)
+            iteration += 1
+            if claimed_area is None or sel_payload is None:
+                break
+            self._process_claimed_area(team, claimed_area, sel_payload, sel_outcome)
+
+    def _settle_pending_cross_team_inbox(self) -> None:
+        """Give active team leads at most 1 bounded turn before cutoff to answer queued cross-team questions."""
+        if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+            return
+        queued = [
+            msg for msg in self._store.list_inbox_messages(inbox_kind=InboxKind.CROSS_TEAM)
+            if msg.get("delivery_state") == InboxDeliveryState.QUEUED.value
+        ]
+        if not queued:
+            return
+        for team in self._teams:
+            if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+                break
+            claimed_list = self._team_claimed_areas.get(team.team_id, ())
+            if not claimed_list:
+                continue
+            primary_area = claimed_list[-1]
+            lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
+            cap = self._issue_capability(primary_area, role=Role.CLUB_TEAM_LEAD, round_num=0, model_cfg=lead_cfg)
+            delivered = self._store.deliver_turn_boundary_messages(team.lead, cap)
+            if not delivered:
+                continue
+            for msg in delivered:
+                for mcit in msg.get("citations", ()):
+                    self._store.record_collaborative_fact(
+                        team.lead,
+                        team_id=team.team_id,
+                        area_id=primary_area.area_id,
+                        citation_id=str(mcit),
+                        learned_from_message_id=str(msg["message_id"]),
+                    )
+                if not self._store.is_expired():
+                    with contextlib.suppress(IntegrityError):
+                        self._store.record_message_answered(team.lead, str(msg["message_id"]))
+
+    def run(self) -> ClubRunResult:
+        """Execute all configured teams over the SAST-blind component board and close the session."""
+        try:
+            if self._scope.board_items and not self._store.is_expired():
+                with PublicationThreadPoolExecutor(
+                    max_workers=max(1, self._settings.teams),
+                    thread_name_prefix="irc-team",
+                ) as pool:
+                    futures = [pool.submit(self._run_team_loop, team) for team in self._teams]
+                    for fut in futures:
+                        fut.result()
+                self._settle_pending_cross_team_inbox()
+
+            summary = self._store.close_session()
+            for uncov_area_id in summary.get("uncovered_area_ids", ()):
+                self._add_gap(producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    f"component board area {uncov_area_id} remained uncovered at club session close",
+                    unit_id=self._unit_id,
+                    scope_id=str(uncov_area_id),
+                    retryable=False,
+                ))
+
+            final_board_entries = self._store.list_board()
+            sealed_obs = tuple(self._store.list_sealed_observations())
+
+            # Deduplicate propositions by claim_id while preserving deterministic order.
+            dedup_props: dict[str, NeutralVerifierProposition] = {}
+            for prop in sorted(self._propositions, key=lambda p: (p.claim_id, p.area_id, p.proposition_id)):
+                if prop.claim_id not in dedup_props:
+                    dedup_props[prop.claim_id] = prop
+            ordered_props = tuple(dedup_props[cid] for cid in sorted(dedup_props))
+
+            followup_counts = {res.value: 0 for res in FollowupResolution}
+            for frec in self._followups:
+                followup_counts[frec.resolution.value] += 1
+
+            blue_counts = {disp.value: int(self._blue_dispositions.get(disp.value, 0)) for disp in BlueChallengeDisposition}
+            failures_all = {layer.value: 0 for layer in FailureLayer}
+            for k, v in summary["failures_by_layer"].items():
+                failures_all[str(k)] = int(v)
+            none_cnt = sum(
+                1
+                for att in self._store.list_assignment_attempts()
+                if att.get("failure_layer") == FailureLayer.NONE.value
+            )
+            failures_all[FailureLayer.NONE.value] = none_cnt
+
+            peak_observed = max(
+                int(summary["max_concurrent_inflight_observed"]),
+                self._budget.peak_inflight_calls,
+            )
+            peak_observed = min(peak_observed, self._settings.max_concurrent_inflight_calls)
+
+            accounting = ClubCohortAccounting(
+                run_id=self._run_id,
+                attempt_id=self._attempt_id,
+                target_snapshot=self._scope.target_snapshot,
+                manifest_sha256=self._scope.manifest_sha256,
+                read_view_sha256=self._scope.read_view_sha256,
+                cohort=COHORT_ID,
+                sast_blind=True,
+                leaked_sast_fields=self._scope.leaked_sast_fields,
+                teams_configured=self._settings.teams,
+                logical_participants_total=self._settings.logical_participants,
+                max_concurrent_inflight_observed=peak_observed,
+                club_deadline_seconds=self._settings.club_deadline_seconds,
+                club_elapsed_ms=int(summary["club_elapsed_ms"]),
+                deadline_expired=bool(summary["deadline_expired"]),
+                eligible_components_total=int(summary["eligible_components_total"]),
+                untagged_first_party_components_total=int(summary["untagged_first_party_components_total"]),
+                withheld_non_blind_components=len(self._scope.withheld_items),
+                areas_available=len(final_board_entries),
+                areas_claimed=int(summary["areas_claimed"]),
+                areas_closed=int(summary["areas_closed"]),
+                areas_uncovered=int(summary["areas_uncovered"]),
+                area_claim_collisions=int(summary["area_claim_collisions"]),
+                assignments_by_lifecycle=summary["assignments_by_lifecycle"],
+                failures_by_layer=failures_all,
+                deduplicated_resubmissions=int(summary["deduplicated_resubmissions"]),
+                expired_post_deadline_skips=int(summary["expired_post_deadline_skips"]),
+                no_claim_teams=int(summary["no_claim_teams"]),
+                sealed_outside_in_count=int(summary["sealed_outside_in_count"]),
+                sealed_inside_out_count=int(summary["sealed_inside_out_count"]),
+                independent_facts_count=int(summary["independent_facts_count"]),
+                collaborative_facts_count=int(summary["collaborative_facts_count"]),
+                team_inbox_counts=summary["team_inbox_counts"],
+                cross_team_inbox_counts=summary["cross_team_inbox_counts"],
+                recipient_access_denials=int(summary["recipient_access_denials"]),
+                propositions_emitted=self._propositions_emitted,
+                propositions_disputed_by_blue=self._propositions_disputed_by_blue,
+                blue_dispositions=blue_counts,
+                zero_proposition_blue_skips=self._zero_proposition_blue_skips,
+                lead_blue_disagreements_preserved=self._lead_blue_disagreements_preserved,
+                autonomous_followups_by_resolution=followup_counts,
+                verifier_handoffs_emitted=len(ordered_props),
+                missing_sources_by_kind=dict(self._scope.missing_sources_by_kind),
+            )
+
+            board_doc = {
+                **self._scope.to_dict(),
+                "board_items": final_board_entries,
+                "cross_team_collaborations": self._store.list_cross_team_collaborations(),
+                "areas_available": len(final_board_entries),
+                "areas_claimed": int(summary["areas_claimed"]),
+                "areas_closed": int(summary["areas_closed"]),
+                "areas_uncovered": int(summary["areas_uncovered"]),
+                "uncovered_area_ids": list(summary["uncovered_area_ids"]),
+            }
+            metrics_doc = self._budget.to_metrics_document(
+                run_id=self._run_id,
+                attempt_id=self._attempt_id,
+                target_snapshot=self._scope.target_snapshot,
+                manifest_sha256=self._scope.manifest_sha256,
+                settings=self._settings,
+            )
+            timeline_doc = self._timeline.to_document(
+                self._run_id,
+                self._attempt_id,
+                self._scope.target_snapshot,
+                self._scope.manifest_sha256,
+            )
+            ordered_reconciliations = tuple(
+                sorted(self._reconciliations, key=lambda r: (str(r["team_id"]), str(r["area_id"])))
+            )
+            ordered_challenges = tuple(
+                sorted(self._blue_challenges, key=lambda c: (c.team_id, c.area_id, c.proposition_id))
+            )
+            ordered_followups = tuple(self._followups)
+            ordered_gaps = tuple(sorted(self._gaps, key=lambda g: str(g["gap_id"])))
+
+            return ClubRunResult(
+                run_id=self._run_id,
+                attempt_id=self._attempt_id,
+                target_snapshot=self._scope.target_snapshot,
+                manifest_sha256=self._scope.manifest_sha256,
+                read_view_sha256=self._scope.read_view_sha256,
+                board_document=board_doc,
+                sealed_observations=sealed_obs,
+                reconciliations=ordered_reconciliations,
+                blue_challenges=ordered_challenges,
+                followup_records=ordered_followups,
+                verifier_propositions=ordered_props,
+                accounting=accounting,
+                metrics_document=metrics_doc,
+                timeline_document=timeline_doc,
+                producer_gaps=ordered_gaps,
+            )
+        finally:
+            if self._owns_store:
+                self._store.close()
+
+
+__all__ = [
+    "CLUB_SCHEMA_DIRECTORY",
+    "CLUB_VALIDATOR_VERSION",
+    "ClubBudgetAndMetrics",
+    "ClubManager",
+    "ClubRunResult",
+    "ClubSchemaSet",
+]
