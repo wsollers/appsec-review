@@ -25,9 +25,8 @@ from appsec_review.storage import file_sha256
 
 SCHEMA = "appsec-review/document-issue-ledger/1"
 RULE = "appsec-review/document-source-mapping/1"
-_ROUTE = re.compile(r"\b(?:app|router|server)\.(get|post|put|patch|delete)\s*\(\s*['\"]([^'\"]+)['\"]", re.I)
 _NON_IMPLEMENTATION = re.compile(r"(^|/)(?:test|tests|spec|specs|docs|fixtures|__tests__)(/|$)|(?:\.test|\.spec)\.[^/]+$", re.I)
-_PARAMETER = re.compile(r"(?<=/)(?::([A-Za-z_][\w]*)|\{([A-Za-z_][\w]*)\})")
+_NON_FIRST_PARTY_PATH = re.compile(r"(^|/)(?:third_party|vendor|node_modules)(/|$)", re.I)
 
 
 def _hash(value: Any) -> str:
@@ -35,7 +34,55 @@ def _hash(value: Any) -> str:
 
 
 def _route_key(value: str) -> str:
-    return _PARAMETER.sub(lambda match: "{" + (match.group(1) or match.group(2)) + "}", value.rstrip("/") or "/")
+    return normalize_route_template(value)
+
+
+def _non_first_party_paths(view: AcceptedShards) -> set[str]:
+    from appsec_review.runtime.inputs import _READS
+
+    analysis_shards = list(view.select("analysis"))
+    reads = _READS.get()
+    if reads is not None:
+        allowed_producers = set(reads.producers) | set(getattr(reads.context, "upstream_handoffs", None) or {})
+        analysis_shards = [
+            shard
+            for shard in analysis_shards
+            if (shard.get("producer") or {}).get("job") in allowed_producers
+            and (shard.get("producer") or {}).get("job") in {"job_target_analysis_plan", "job_target_catalog"}
+        ]
+    excluded: set[str] = set()
+    if analysis_shards:
+        for row in view.entities(
+            analysis_shards,
+            ("source_disposition", "evidence_artifact", "coverage_cell", "dataset_audit", "source_file"),
+        ):
+            is_disp_row = (
+                row.kind == "source_disposition"
+                or row.payload.get("record_type") == "source_disposition"
+                or row.name == "source_disposition"
+            )
+            disp = row.payload.get("disposition") or row.payload.get("source_disposition")
+            loc_path = (row.location or {}).get("path") or row.payload.get("path")
+            if (
+                ((is_disp_row and isinstance(disp, str) and disp != "first_party")
+                 or (isinstance(disp, str) and disp in {"vendored", "sdk", "generated", "test"}))
+                and isinstance(loc_path, str)
+                and loc_path
+            ):
+                excluded.add(loc_path)
+                excluded.add(loc_path.lstrip("./"))
+    return excluded
+
+
+def _is_non_first_party(path: str | None, row: Any, excluded_paths: set[str]) -> bool:
+    disp = row.payload.get("disposition") or row.payload.get("source_disposition")
+    if isinstance(disp, str) and disp in {"vendored", "sdk", "generated", "test"}:
+        return True
+    if any(row.payload.get(flag) is True for flag in ("vendored", "sdk", "generated", "test")):
+        return True
+    if not path:
+        return False
+    return bool(_NON_FIRST_PARTY_PATH.search(path)) or path in excluded_paths or path.lstrip("./") in excluded_paths
 
 
 def _source_lines(core: RetrievalCore, max_files: int, max_file_bytes: int) -> tuple[list[dict[str, Any]], list[str]]:
@@ -43,7 +90,12 @@ def _source_lines(core: RetrievalCore, max_files: int, max_file_bytes: int) -> t
     source = view.select("source", job="job_target_catalog")
     if not source:
         return [], ["accepted source index is unavailable"]
-    all_rows = list(view.entities(source, ("source_file",)))
+    excluded_paths = _non_first_party_paths(view)
+    all_rows = [
+        row
+        for row in view.entities(source, ("source_file",))
+        if not _is_non_first_party((row.location or {}).get("path"), row, excluded_paths)
+    ]
     gaps = []
     if len(all_rows) > max_files:
         gaps.append(f"source mapping truncated: {len(all_rows) - max_files} accepted file(s) exceeded bound")
@@ -65,20 +117,22 @@ def _source_lines(core: RetrievalCore, max_files: int, max_file_bytes: int) -> t
             gaps.append(f"source mapping skipped oversized file: {location['path']}")
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
         except UnicodeError:
             gaps.append(f"source mapping skipped undecodable file: {location['path']}")
             continue
-        masked = _code_mask(text, _EXT_LANG.get(path.suffix.lower(), "")).splitlines()
-        for number, line in enumerate(text.splitlines(), 1):
-            for match in _ROUTE.finditer(line):
-                if not masked[number - 1][match.start():match.start() + 1].strip():
-                    continue
-                result.append({"entity_id": row.identity, "shard_id": row.shard_id,
-                               "shard_sha256": row.shard_sha256, "path": location["path"],
-                               "file_sha256": location["file_sha256"], "line": number,
-                               "column": match.start() + 1,
-                               "method": match.group(1).upper(), "route": match.group(2)})
+        for handler in extract_multilang_route_handlers(location["path"], text, source_id=row.identity):
+            result.append({
+                "entity_id": row.identity,
+                "shard_id": row.shard_id,
+                "shard_sha256": row.shard_sha256,
+                "path": location["path"],
+                "file_sha256": location["file_sha256"],
+                "line": handler["line"],
+                "column": handler["column"],
+                "method": handler["method"],
+                "route": handler["route"],
+            })
     return sorted(result, key=lambda item: (item["method"], item["route"], item["path"],
                                           item["line"], item["column"])), gaps
 
@@ -151,8 +205,34 @@ def analyze_document_hunts(core: RetrievalCore, package_directory: Path, *, max_
     manifest, source_routes, source_gaps = verify_document_issue_inputs(
         core, package_directory, max_files=max_files, max_file_bytes=max_file_bytes)
     routes_by_key: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    routes_by_norm: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in source_routes:
-        routes_by_key[(item["method"], _route_key(item["route"]))].append(item)
+        norm_key = _route_key(item["route"])
+        routes_by_key[(item["method"], norm_key)].append(item)
+        routes_by_norm[norm_key].append(item)
+    param_templates_by_method: dict[str, list[tuple[tuple[str, ...], str]]] = defaultdict(list)
+    for (item_method, norm_key) in sorted(routes_by_key):
+        if "{param}" in norm_key and norm_key != "/":
+            param_templates_by_method[item_method].append((tuple(norm_key[1:].split("/")), norm_key))
+
+    def _fallback_param_matches(target_method: str, cand_segs: tuple[str, ...]) -> list[dict[str, Any]]:
+        scored: list[tuple[int, str]] = []
+        for tmpl_segs, tmpl_norm in param_templates_by_method.get(target_method, ()):
+            if len(tmpl_segs) != len(cand_segs):
+                continue
+            if all(t == "{param}" or t == c for t, c in zip(tmpl_segs, cand_segs)):
+                literal_hits = sum(1 for t in tmpl_segs if t != "{param}")
+                if literal_hits > 0:
+                    scored.append((literal_hits, tmpl_norm))
+        if not scored:
+            return []
+        best_literals = max(score for score, _ in scored)
+        combined: list[dict[str, Any]] = []
+        for score, tmpl_norm in scored:
+            if score == best_literals:
+                combined.extend(routes_by_key[(target_method, tmpl_norm)])
+        return combined
+
     candidates = []
     for entry in manifest["packages"]:
         if entry["kind"] != "document_hunt":
@@ -163,7 +243,28 @@ def analyze_document_hunts(core: RetrievalCore, package_directory: Path, *, max_
         matches = []
         if subject.startswith("route:"):
             method, _, route = subject.removeprefix("route:").partition(" ")
-            matches = list(routes_by_key.get((method, _route_key(route)), ()))
+            method = method.upper()
+            norm_route = _route_key(route)
+            if method == "ANY":
+                matches = list(routes_by_norm.get(norm_route, ()))
+            else:
+                matches = list(routes_by_key.get((method, norm_route), ()))
+                if not matches:
+                    matches = list(routes_by_key.get(("ANY", norm_route), ()))
+            if not matches and "{param}" not in norm_route and norm_route != "/":
+                cand_segs = tuple(norm_route[1:].split("/"))
+                if method == "ANY":
+                    for known_method in sorted(param_templates_by_method):
+                        matches.extend(_fallback_param_matches(known_method, cand_segs))
+                else:
+                    matches = _fallback_param_matches(method, cand_segs)
+                    if not matches:
+                        matches = _fallback_param_matches("ANY", cand_segs)
+            if len(matches) > 1:
+                deduped: dict[tuple[str, int, int], dict[str, Any]] = {}
+                for item in matches:
+                    deduped.setdefault((item["entity_id"], item["line"], item["column"]), item)
+                matches = list(deduped.values())
         status = "unique" if len(matches) == 1 else "ambiguous" if matches else "unmapped"
         gaps = list(package["coverage_gaps"])
         gaps.extend({"gap_id": _hash([RULE, reason]), "producer": RULE,
@@ -244,7 +345,7 @@ DRIFT_KINDS = frozenset({
 _MULTILANG_ROUTE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # JS/TS (Express / Fastify / Koa / Hono)
     ("javascript", re.compile(
-        r"""(?:app|router|server|api)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`](/[^'"`\s)]*)['"`]""",
+        r"""\b(?:app|router|server|api)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*['"`](/[^'"`\s)]*)['"`]""",
         re.IGNORECASE,
     )),
     # Python (Flask / FastAPI / Starlette / Bottle)
@@ -293,10 +394,10 @@ _MULTILANG_ROUTE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
     # C / C++ (Crow / Pistache / Drogon / cpp-httplib)
     ("cpp", re.compile(
-        r"""(?:CROW_ROUTE|CROW_BP_ROUTE)\s*\([^,]+,\s*"(/[^"\s)]*)"\s*\)(?:\s*\.\s*methods\s*\(\s*"([A-Z]+)"_method\s*\))?""",
+        r"""(?:CROW_ROUTE|CROW_BP_ROUTE)\s*\([^,]+,\s*(?:"(\^?/[^\r\n"]*)"|R"([^()\\\s]{0,16})\((\^?/[\s\S]*?)\)\2")\s*\)(?:\s*\.\s*methods\s*\(\s*"([A-Z]+)"_method\s*\))?""",
     )),
     ("cpp", re.compile(
-        r"""\b(?:svr|server|Routes)\s*(?:\.|::)\s*(Get|Post|Put|Patch|Delete)\s*\(\s*"(/[^"\s)]*)"\s*,""",
+        r"""\b(?:svr|server|Routes)\s*(?:\.|::)\s*(Get|Post|Put|Patch|Delete)\s*\(\s*(?:"(\^?/[^\r\n"]*)"|R"([^()\\\s]{0,16})\((\^?/[\s\S]*?)\)\3")\s*,""",
     )),
 )
 
@@ -315,6 +416,9 @@ _AUTH_GUARD_RE = re.compile(
 _ALLOW_ANON_RE = re.compile(r"(?i)\b(AllowAnonymous|PermitAll|public_endpoint|skip_before_action\s+:authenticate)\b")
 _ROLE_TOKEN_RE = re.compile(r"(?i)\b(admin|moderator|staff|owner|write|read|superuser|operator|service)\b")
 _PARAM_SEGMENT_RE = re.compile(r"(?:\{[^{}/]+\}|:[A-Za-z_][A-Za-z0-9_]*|<[^>/]+>)")
+_REGEX_SEGMENT_RE = re.compile(r"[\[\]()\\+*?|^${}<>]")
+_OPTIONAL_ROUTE_SUFFIX_RE = re.compile(r"^(.*?)\((?:\?:)?((?:/[A-Za-z0-9._~-]+)+)\)\?\$?$")
+_CPP_RAW_STRING_RE = r'R"([^()\\\s]{0,16})\([\s\S]*?\)\1"'
 
 _EXT_LANG: dict[str, str] = {
     ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
@@ -330,11 +434,38 @@ _EXT_LANG: dict[str, str] = {
 }
 
 
+def _expand_route_variants(raw_route: str) -> list[str]:
+    stripped = raw_route.strip()
+    unanchored = stripped[1:] if stripped.startswith("^/") else stripped
+    if unanchored.endswith("$") and not unanchored.endswith(r"\$"):
+        unanchored = unanchored[:-1]
+    match = _OPTIONAL_ROUTE_SUFFIX_RE.match(unanchored)
+    if not match:
+        return [raw_route]
+    base = match.group(1) or "/"
+    suffix = match.group(2)
+    expanded = (base.rstrip("/") if base != "/" else "") + suffix
+    return [base, expanded]
+
+
 def normalize_route_template(route: str) -> str:
-    cleaned = "/" + str(route or "/").strip().lstrip("/")
+    cleaned = str(route or "/").strip().replace(r"\/", "/")
+    if cleaned.startswith("^/"):
+        cleaned = cleaned[1:]
+    if cleaned.endswith("$") and not cleaned.endswith(r"\$"):
+        cleaned = cleaned[:-1]
+    cleaned = "/" + cleaned.lstrip("/")
     if len(cleaned) > 1 and cleaned.endswith("/"):
         cleaned = cleaned.rstrip("/")
-    return _PARAM_SEGMENT_RE.sub("{param}", cleaned)
+    if cleaned == "/":
+        return "/"
+    segments: list[str] = []
+    for seg in cleaned[1:].split("/"):
+        if seg.startswith(":") or _PARAM_SEGMENT_RE.search(seg) or _REGEX_SEGMENT_RE.search(seg):
+            segments.append("{param}")
+        else:
+            segments.append(seg)
+    return "/" + "/".join(segments)
 
 
 def _code_mask(text: str, language: str, *, comments_only: bool = False) -> str:
@@ -344,7 +475,8 @@ def _code_mask(text: str, language: str, *, comments_only: bool = False) -> str:
         # A Rust lifetime/label has no closing quote; character literals contain
         # exactly one scalar or escape, not everything up to the next lifetime.
         single_quoted = r"""'(?:\\(?:[nrt\\0'"]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\})|[^'\\\r\n])'"""
-    pattern = single_quoted + r"""|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/"""
+    raw_prefix = (_CPP_RAW_STRING_RE + "|") if language == "cpp" else ""
+    pattern = raw_prefix + single_quoted + r"""|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/"""
     if language in {"python", "ruby"}:
         pattern += r"|#[^\n]*"
 
@@ -484,8 +616,12 @@ def extract_multilang_route_handlers(path: str, text: str, *, source_id: str | N
                     raw_route = "/" + raw_route
                 methods = [verb]
             elif pattern_lang == "cpp" and "CROW_" in regex.pattern:
-                raw_route = groups[0]
-                methods = [(groups[1] or "GET").upper()]
+                raw_route = groups[0] if groups[0] is not None else groups[2]
+                methods = [(groups[3] or "GET").upper()]
+            elif pattern_lang == "cpp":
+                raw_method = groups[0]
+                raw_route = groups[1] if groups[1] is not None else groups[3]
+                methods = [(raw_method or "GET").upper()]
             elif pattern_lang == "go" and len(groups) == 2 and groups[1] and groups[1].startswith("/"):
                 raw_method, raw_route = groups[0], groups[1]
                 methods = [(raw_method or "ANY").upper()]
@@ -510,26 +646,95 @@ def extract_multilang_route_handlers(path: str, text: str, *, source_id: str | N
             observed_roles = sorted({m.group(1).lower() for context in role_contexts
                                      for m in _ROLE_TOKEN_RE.finditer(context)})
 
-            for method in methods:
-                key = (method, raw_route, match.start())
-                if key in found:
-                    continue
-                found[key] = {
-                    "method": method,
-                    "route": raw_route,
-                    "normalized_route": normalize_route_template(raw_route),
-                    "path": path,
-                    "line": line_no,
-                    "column": match.start() - text.rfind(nl, 0, match.start()),
-                    "language": file_lang or pattern_lang,
-                    "source_id": source_id,
-                    "observed_guards": effective_guards,
-                    "observed_roles": observed_roles,
-                    "allow_anonymous": anon_override,
-                    "has_inline_guard": bool(effective_guards),
-                    "window_excerpt": window_text[:400],
-                }
+            for route_variant in _expand_route_variants(raw_route):
+                for method in methods:
+                    key = (method, route_variant, match.start())
+                    if key in found:
+                        continue
+                    found[key] = {
+                        "method": method,
+                        "route": route_variant,
+                        "normalized_route": normalize_route_template(route_variant),
+                        "path": path,
+                        "line": line_no,
+                        "column": match.start() - text.rfind(nl, 0, match.start()),
+                        "language": file_lang or pattern_lang,
+                        "source_id": source_id,
+                        "observed_guards": effective_guards,
+                        "observed_roles": observed_roles,
+                        "allow_anonymous": anon_override,
+                        "has_inline_guard": bool(effective_guards),
+                        "window_excerpt": window_text[:400],
+                    }
     return [found[k] for k in sorted(found)]
+
+
+_INVALID_JSON_POINTER_TILDE_RE = re.compile(r"~(?![01])")
+
+
+def _resolve_openapi_pointer(root: Any, ref_value: str, *, max_hops: int = 64) -> Any | None:
+    """Resolve a local RFC 6901 '#/...' JSON Pointer against root without cycles or external I/O."""
+    from yaml.nodes import MappingNode, ScalarNode, SequenceNode
+
+    current_ref = ref_value
+    visited: set[str] = set()
+    for _ in range(max_hops):
+        if not isinstance(current_ref, str) or not current_ref.startswith("#/"):
+            return None
+        if current_ref in visited:
+            return None
+        visited.add(current_ref)
+        pointer = current_ref[2:]
+        if _INVALID_JSON_POINTER_TILDE_RE.search(pointer):
+            return None
+        node: Any = root
+        for raw_token in pointer.split("/"):
+            token = raw_token.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, MappingNode):
+                try:
+                    entries = interfaces._mapping(node)
+                except interfaces.DocumentParseError:
+                    return None
+                if token not in entries:
+                    return None
+                node = entries[token][1]
+            elif isinstance(node, SequenceNode):
+                if not token.isdigit() or (len(token) > 1 and token.startswith("0")):
+                    return None
+                idx = int(token)
+                if idx >= len(node.value):
+                    return None
+                node = node.value[idx]
+            else:
+                return None
+        if isinstance(node, MappingNode):
+            try:
+                target_entries = interfaces._mapping(node)
+            except interfaces.DocumentParseError:
+                return None
+            if "$ref" in target_entries:
+                next_ref_node = target_entries["$ref"][1]
+                if not isinstance(next_ref_node, ScalarNode):
+                    return None
+                current_ref = interfaces._scalar(next_ref_node)
+                continue
+        return node
+    return None
+
+
+def _deref_openapi_node(root: Any, node: Any) -> tuple[Any, bool]:
+    """Dereference a mapping containing '$ref' if local; return (node, unresolved)."""
+    from yaml.nodes import MappingNode
+
+    if isinstance(node, MappingNode):
+        entries = interfaces._mapping(node)
+        if "$ref" in entries:
+            ref_str = interfaces._scalar(entries["$ref"][1])
+            resolved = _resolve_openapi_pointer(root, ref_str)
+            if resolved is None:
+                return None, True
+            return resolved, False
+    return node, False
 
 
 def _parse_openapi_spec_operations(text: str, spec_path: str, spec_source_id: str | None,
@@ -548,23 +753,103 @@ def _parse_openapi_spec_operations(text: str, spec_path: str, spec_source_id: st
         node = pending.pop()
         if isinstance(node, MappingNode):
             values = mapping(node)
-            if "$ref" in values and gaps is not None:
-                gaps.append(f"unresolved specification reference: {scalar(values['$ref'][1])[:200]}")
+            if "$ref" in values:
+                ref_str = scalar(values["$ref"][1])
+                if _resolve_openapi_pointer(root, ref_str) is None and gaps is not None:
+                    gaps.append(f"unresolved specification reference: {ref_str[:200]}")
             pending.extend(value for _, value in values.values())
         elif isinstance(node, SequenceNode):
             pending.extend(node.value)
 
+    def _collect_parameters(seq_node: Any, into: dict[tuple[str, str], bool]) -> None:
+        if seq_node is None:
+            return
+        if not isinstance(seq_node, SequenceNode):
+            raise interfaces.DocumentParseError("parameters must be a sequence")
+        for raw_param in seq_node.value:
+            param_node, param_unresolved = _deref_openapi_node(root, raw_param)
+            if param_unresolved or param_node is None:
+                continue
+            param_fields = mapping(param_node)
+            if isinstance(raw_param, MappingNode):
+                raw_fields = mapping(raw_param)
+                if "$ref" in raw_fields:
+                    param_fields = {**param_fields, **{k: v for k, v in raw_fields.items() if k != "$ref"}}
+            if "schema" in param_fields:
+                schema_node, schema_unresolved = _deref_openapi_node(root, param_fields["schema"][1])
+                if not schema_unresolved and schema_node is not None:
+                    mapping(schema_node)
+            name = scalar(param_fields["name"][1]) if "name" in param_fields else ""
+            loc = scalar(param_fields["in"][1]) if "in" in param_fields else ""
+            req = (
+                scalar(param_fields["required"][1]).lower() == "true"
+                if "required" in param_fields
+                else False
+            )
+            if name:
+                into[(name, loc)] = req
+
     ops = []
-    for route, (_, path) in sorted(mapping(child(root, "paths")).items()):
+    for route, (_, raw_path) in sorted(mapping(child(root, "paths")).items()):
         if route.startswith("x-"):
             continue
         if not route.startswith("/"):
             raise interfaces.DocumentParseError("expected an absolute OpenAPI route")
-        for method_key, (key, operation) in sorted(mapping(path).items()):
+        raw_path_entries = mapping(raw_path)
+        if "$ref" in raw_path_entries:
+            resolved_path, path_unresolved = _deref_openapi_node(root, raw_path)
+            if path_unresolved or resolved_path is None:
+                continue
+            path_entries = {
+                **mapping(resolved_path),
+                **{k: v for k, v in raw_path_entries.items() if k != "$ref"},
+            }
+        else:
+            path_entries = raw_path_entries
+        path_params: dict[tuple[str, str], bool] = {}
+        if "parameters" in path_entries:
+            _collect_parameters(path_entries["parameters"][1], path_params)
+        for method_key, (key, raw_operation) in sorted(path_entries.items()):
             method = method_key.upper()
             if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}:
                 continue
+            operation, op_unresolved = _deref_openapi_node(root, raw_operation)
+            if op_unresolved or operation is None:
+                continue
             fields = mapping(operation)
+            if isinstance(raw_operation, MappingNode):
+                raw_op_fields = mapping(raw_operation)
+                if "$ref" in raw_op_fields:
+                    fields = {**fields, **{k: v for k, v in raw_op_fields.items() if k != "$ref"}}
+            if "requestBody" in fields:
+                rb_node, rb_unresolved = _deref_openapi_node(root, fields["requestBody"][1])
+                if not rb_unresolved and rb_node is not None:
+                    rb_fields = mapping(rb_node)
+                    if "content" in rb_fields:
+                        for _, (_, media_node) in mapping(rb_fields["content"][1]).items():
+                            media_resolved, media_unres = _deref_openapi_node(root, media_node)
+                            if not media_unres and media_resolved is not None:
+                                media_fields = mapping(media_resolved)
+                                if "schema" in media_fields:
+                                    s_node, s_unres = _deref_openapi_node(root, media_fields["schema"][1])
+                                    if not s_unres and s_node is not None:
+                                        mapping(s_node)
+            if "responses" in fields:
+                for status_key, (_, resp_entry) in mapping(fields["responses"][1]).items():
+                    if status_key.startswith("x-") or status_key.startswith("$"):
+                        continue
+                    resp_node, resp_unres = _deref_openapi_node(root, resp_entry)
+                    if not resp_unres and resp_node is not None:
+                        resp_fields = mapping(resp_node)
+                        if "content" in resp_fields:
+                            for _, (_, media_node) in mapping(resp_fields["content"][1]).items():
+                                media_resolved, media_unres = _deref_openapi_node(root, media_node)
+                                if not media_unres and media_resolved is not None:
+                                    media_fields = mapping(media_resolved)
+                                    if "schema" in media_fields:
+                                        s_node, s_unres = _deref_openapi_node(root, media_fields["schema"][1])
+                                        if not s_unres and s_node is not None:
+                                            mapping(s_node)
             security = fields["security"][1] if "security" in fields else child(root, "security")
             state, schemes = interfaces._security(security)
             declared_security = list(schemes)
@@ -582,14 +867,10 @@ def _parse_openapi_spec_operations(text: str, spec_path: str, spec_source_id: st
                     role_alternatives.append(roles)
             # Alternatives are OR, not a union of mandatory roles.
             required_roles = set.intersection(*role_alternatives) if role_alternatives else set()
-            required_parameters = []
-            for owner in (path, operation):
-                parameters = child(owner, "parameters")
-                if parameters is not None and not isinstance(parameters, SequenceNode):
-                    raise interfaces.DocumentParseError("parameters must be a sequence")
-                for parameter in parameters.value if parameters is not None else ():
-                    if scalar(child(parameter, "required")) == "true":
-                        required_parameters.append(scalar(child(parameter, "name")))
+            op_params = dict(path_params)
+            if "parameters" in fields:
+                _collect_parameters(fields["parameters"][1], op_params)
+            required_parameters = [name for (name, _loc), is_req in op_params.items() if is_req and name]
             ops.append({
                 "spec_format": "openapi", "spec_path": spec_path, "spec_source_id": spec_source_id,
                 "method": method, "route": route, "normalized_route": normalize_route_template(route),
@@ -641,8 +922,17 @@ def analyze_api_spec_drift(
                 gaps.append(f"drift upstream {name} {coverage['area']}: "
                             f"{coverage['gap'] or coverage['status']}")
 
-    source_rows = sorted(view.entities(source_shards, ("source_file",)), key=lambda row: row.identity)
-    doc_rows = sorted(view.entities(doc_shards, ("document_record", "target_document")), key=lambda row: row.identity)
+    excluded_paths = _non_first_party_paths(view)
+    source_rows = [
+        row
+        for row in sorted(view.entities(source_shards, ("source_file",)), key=lambda row: row.identity)
+        if not _is_non_first_party((row.location or {}).get("path"), row, excluded_paths)
+    ]
+    doc_rows = [
+        row
+        for row in sorted(view.entities(doc_shards, ("document_record", "target_document")), key=lambda row: row.identity)
+        if not _is_non_first_party((row.location or {}).get("path"), row, excluded_paths)
+    ]
     documents: dict[tuple[str, str, str], list[Any]] = {}
     locations: dict[str, Mapping[str, Any]] = {}
     sources: dict[str, Any] = {}

@@ -21,6 +21,7 @@ from appsec_review.interchange import (
 )
 from appsec_review.observability.spans import count_work
 from appsec_review.runtime.datasets import read_dataset_contract
+from appsec_review.runtime.release import MAX_MANIFEST_BYTES
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.atomic import canonical_json_sha256
 from appsec_review.storage.shared import reference, safe_path, verify_reference
@@ -28,6 +29,7 @@ from appsec_review.storage.validation import validation_operation
 
 
 from appsec_review.interchange import COVERAGE_ALIASES as _COVERAGE_ALIASES
+MAX_DOCUMENT_BYTES = MAX_MANIFEST_BYTES
 _DETERMINISTIC_FAILURES = {"INVALID_COMPILE_DATABASE", "BLOCKED_BY_COMPILE"}
 # The closed vocabulary lives in interchange.ProducerStatus; publication of a new attempt rejects
 # anything else (runtime.runner validates every unit result), and this mapping only keeps older
@@ -520,16 +522,43 @@ def _verify_accepted_result(root: Path, handoff: Mapping[str, Any],
 def verify_handoff_integrity(root: Path, handoff: Mapping[str, Any], *,
                              accepted_only: bool = True) -> dict[str, Any]:
     handoff = decode_handoff(handoff, run_id=root.name, accepted_only=accepted_only)
+    serialized_size = len(canonical_json(handoff))
+    if serialized_size > MAX_DOCUMENT_BYTES:
+        raise ValueError(f"handoff exceeds {MAX_DOCUMENT_BYTES} bytes: {serialized_size}")
     pinned = {ref["path"]: ref for ref in handoff["artifacts"]}
     for ref in pinned.values():
         verify_reference(root, ref)
     attempt = f"data/jobs/{handoff['job_id']}/attempts/{handoff['attempt_id']}"
     if handoff["resolving_paths"]["attempt"] != attempt:
         raise ValueError("handoff attempt path identity mismatch")
+    handoff_file = safe_path(root, attempt) / (
+        "handoff.json" if handoff["status"] == "ACCEPTED" else "rejected-handoff.json"
+    )
+    if handoff_file.is_file() and handoff_file.stat().st_size > MAX_DOCUMENT_BYTES:
+        raise ValueError(f"handoff exceeds {MAX_DOCUMENT_BYTES} bytes: {handoff_file.stat().st_size}")
     claim_ref = pinned.get(attempt + "/claim.json")
     if claim_ref is None:
         raise ValueError("handoff does not bind its attempt claim")
     claim = _read(root, claim_ref)
+    if (
+        handoff["status"] == "ACCEPTED"
+        and "validation_record" not in handoff
+        and (claim.get("review_policy") or {}).get("mode") == "first_party_managed"
+    ):
+        projected_size = len(
+            canonical_json(
+                {
+                    **handoff,
+                    "validation_record": {
+                        "path": f"evidence-admission/{root.name}/{'0' * 64}.json",
+                        "sha256": "0" * 64,
+                        "size_bytes": MAX_DOCUMENT_BYTES,
+                    },
+                }
+            )
+        )
+        if projected_size > MAX_DOCUMENT_BYTES:
+            raise ValueError(f"handoff exceeds {MAX_DOCUMENT_BYTES} bytes: {projected_size}")
     for name in ("run_id", "job_id", "attempt_id", "source_fingerprint", "resolved_config_sha256",
                  "input_identity"):
         if claim.get(name) != handoff[name]:

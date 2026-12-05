@@ -599,3 +599,77 @@ def test_analyze_handler_rejects_snapshot_and_handoff_tampering(
     _mock_handoff(result_rel, [result_ref])
     with pytest.raises(ValueError, match="review package manifest is not bound to its accepted handoff"):
         analyze_unit.handler(unit)
+
+
+def test_analyze_extracts_human_gap_reasons_deduplicates_and_caps_inline_gaps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+    from appsec_review.jobs.job_document_issue_analysis.job import (
+        MAX_INLINE_RESULT_GAPS,
+        _summarize_inline_gaps,
+    )
+    from appsec_review.storage import canonical_json
+
+    run_root, target, snapshot, manifest_path, manifest_sha, _pkg_dir, pkg_handoff_sha = _seed_document_hunt_run(
+        tmp_path
+    )
+    job = build_job()
+    pins = {"job_review_package_assembly": pkg_handoff_sha}
+
+    ctx1 = _make_job_context(
+        run_root,
+        target,
+        source_fingerprint=snapshot,
+        manifest_path=manifest_path,
+        manifest_sha=manifest_sha,
+        attempt_id="attempt_gap_1",
+        releases={"job_document_issue_analysis": "doc-rel-1", "validation": "val-rel-1"},
+    )
+    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
+        res1 = job.handler(ctx1)
+
+    gaps1 = res1["outputs"]["analysis.map_and_adjudicate"]["gaps"]
+    assert "declared auth guard not verified" in gaps1
+    assert all(re.fullmatch(r"[0-9a-f]{64}", g) is None for g in gaps1)
+    assert len(gaps1) == len(set(gaps1))
+
+    # Simulate high-cardinality duplicate + unique gaps (e.g. 66 candidates * 2,500 gaps = 165,000 items)
+    unique_reasons = [f"synthetic upstream coverage gap #{idx:04d}" for idx in range(2500)]
+    repeated_stream = [UNADJUDICATED_GAP] + (unique_reasons * 66)
+    summarized = _summarize_inline_gaps(repeated_stream)
+    assert len(summarized) == MAX_INLINE_RESULT_GAPS
+    assert len(summarized) == len(set(summarized))
+    assert summarized[0] == UNADJUDICATED_GAP
+    assert summarized[1] == "synthetic upstream coverage gap #0000"
+    assert summarized[-1] == (
+        "document issue gaps summarized: 502 additional unique gap(s) recorded in ledger and drift artifacts"
+    )
+
+    real_drift = job_module.analyze_api_spec_drift
+
+    def _noisy_drift(core):
+        data = dict(real_drift(core))
+        data["gaps"] = list(data["gaps"]) + (unique_reasons * 10)
+        return data
+
+    monkeypatch.setattr(job_module, "analyze_api_spec_drift", _noisy_drift)
+    ctx2 = _make_job_context(
+        run_root,
+        target,
+        source_fingerprint=snapshot,
+        manifest_path=manifest_path,
+        manifest_sha=manifest_sha,
+        attempt_id="attempt_gap_2",
+        releases={"job_document_issue_analysis": "doc-rel-1", "validation": "val-rel-1"},
+    )
+    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
+        res2 = job.handler(ctx2)
+        _validate_output(_make_unit_context(ctx2), res2["outputs"]["analysis.map_and_adjudicate"])
+
+    out2 = res2["outputs"]["analysis.map_and_adjudicate"]
+    assert len(out2["gaps"]) == MAX_INLINE_RESULT_GAPS
+    assert out2["gaps"][-1].startswith("document issue gaps summarized: ")
+    assert all(re.fullmatch(r"[0-9a-f]{64}", g) is None for g in out2["gaps"])
+    assert len(canonical_json(res2)) < 512 * 1024
