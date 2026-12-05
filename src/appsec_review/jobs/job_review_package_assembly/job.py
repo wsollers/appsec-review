@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
@@ -13,6 +12,7 @@ from appsec_review.indexing.store import accepted_handoff
 from appsec_review.review_packages import (
     parse_review_package_bounds,
     publish_review_packages,
+    publish_review_packages_with_manifest,
     verify_review_packages,
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -84,10 +84,9 @@ def build_job() -> Job:
                 (accepted_path.relative_to(run_root).as_posix(), accepted_sha)})):
             raise ValueError("review packages require the accepted review-data-indexing manifest")
         bounds = parse_review_package_bounds(unit.job.config.settings)
-        directory = publish_review_packages(
+        directory, manifest = publish_review_packages_with_manifest(
             core, max_page_size=unit.job.config.settings["max_page_size"], bounds=bounds
         )
-        manifest = verify_review_packages(core, directory, bounds=bounds)
         gaps = manifest["coverage_gaps"]
         manifest_path = directory / "manifest.json"
         manifest_rel = manifest_path.relative_to(run_root).as_posix()
@@ -123,3 +122,6 @@ def build_job() -> Job:
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                units=units, strict_gaps=True,
                datasets=DATASETS, contract=CONTRACT)
+
+
+__all__ = ["JOB_ID", "SCHEMA", "TOPOLOGY", "build_job", "publish_review_packages"]
