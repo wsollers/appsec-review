@@ -533,3 +533,293 @@ def test_the_central_configuration_declares_the_failure_limit() -> None:
     settings = tomllib.loads((Path(__file__).parents[3] / "appsec-review.toml").read_text(encoding="utf-8"))[
         "jobs"]["job_dependency_intelligence"]["settings"]
     assert type(settings["inference_failure_limit"]) is int and settings["inference_failure_limit"] >= 1
+def test_structured_upstream_gaps_unpack_without_nested_dict_repr() -> None:
+    from appsec_review.interchange import GAP_SCHEMA, GapCode
+    from appsec_review.jobs.job_dependency_intelligence.integration import (
+        format_gap_reason, normalize_upstream_producer_gaps,
+    )
+
+    inner = {"detail": "native build unit at . was not built: job_project_build reported BLOCKED",
+             "unit_id": "build-unit-b9c931fa551e02bd12b2"}
+    middle = {
+        "code": "producer_reported_gap",
+        "consumer_job_id": "job_dependency_intelligence",
+        "detail": repr(inner),
+        "producer_job_id": "job_language_build",
+        "schema": "appsec-review/producer-gap/1",
+    }
+    outer = {"detail": repr(middle)}
+    reason = format_gap_reason(outer)
+    assert reason == (
+        "job_language_build: build-unit-b9c931fa551e02bd12b2: "
+        "native build unit at . was not built: job_project_build reported BLOCKED"
+    )
+    assert "{'" not in reason and '{"' not in reason
+
+    partition_gap = {"path": "third_party/foo/Cargo.toml", "reason": repr(middle)}
+    partition_reason = format_gap_reason(partition_gap)
+    assert "third_party/foo/Cargo.toml" in partition_reason
+    assert "{'" not in partition_reason
+
+    triple_nested_real = json.dumps({
+        "dependency_id": "",
+        "detail": repr({
+            "detail": repr({
+                "code": "producer_reported_gap",
+                "evidence_refs": [],
+                "gap_id": "cf60deb0ed92c6db29a5c0491cb0df0ec685aa9fad71ecf98f1190c892034db1",
+                "reason": "build-unit-be860cfdf9391e4c4ac7: build execution blocked",
+                "retryable": False,
+                "schema": "appsec-review/producer-gap/1",
+                "scope_id": "build-unit-be860cfdf9391e4c4ac7",
+                "unit_id": None,
+            }),
+            "evidence_ids": [],
+            "kind": "upstream_partial",
+            "scope": "language-build",
+        }),
+        "kind": "sca_reachability_gap",
+    })
+    normalized = normalize_upstream_producer_gaps(
+        [outer, partition_gap, triple_nested_real],
+        unit_id="inputs.load_accepted",
+    )
+    assert len(normalized) == 3
+    for record in normalized:
+        assert record["schema"] == GAP_SCHEMA and record["code"] in set(GapCode)
+        assert record["unit_id"] == "inputs.load_accepted"
+        assert "{'" not in record["reason"] and '{"' not in record["reason"]
+
+
+def test_xxhash_include_guard_extracts_version_and_reaches_cpe_selection(tmp_path: Path) -> None:
+    import hashlib
+    from appsec_review.jobs.job_dependency_intelligence.curation import curate_native_components
+    from appsec_review.jobs.job_dependency_intelligence.discovery import discover_native_dependencies
+    from appsec_review.jobs.job_dependency_intelligence.investigation import investigate_native_metadata
+    from appsec_review.jobs.job_dependency_intelligence.native_advisories import LookupBounds, select_components
+    from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts import (
+        CURATION_SCHEMA, METADATA_SCHEMA, PLAN_SCHEMA, NativeInferenceBounds,
+    )
+    from appsec_review.jobs.job_dependency_intelligence.native_inference_runtime import NativeProposer
+    from appsec_review.jobs.job_dependency_intelligence.native_sbom_contracts import NativeBounds
+
+    sources = {
+        "third_party/lz4/lib/lz4.h": (
+            b"#if !defined(LZ4_H_2983827168210)\n"
+            b"#define LZ4_H_2983827168210\n"
+            b"#define LZ4_VERSION_MAJOR    1\n"
+            b"#define LZ4_VERSION_MINOR    9\n"
+            b"#define LZ4_VERSION_RELEASE  1\n"
+            b"#endif\n"
+        ),
+        "third_party/lz4/lib/lz4.c": b"int LZ4_versionNumber(void) { return 10901; }\n",
+        "third_party/lz4/lib/xxhash.h": (
+            b"#pragma once\n"
+            b"#ifndef XXHASH_H_5627135585666179\n"
+            b"#define XXHASH_H_5627135585666179 1\n"
+            b"#define XXH_VERSION_MAJOR    0\n"
+            b"#define XXH_VERSION_MINOR    6\n"
+            b"#define XXH_VERSION_RELEASE  5\n"
+            b"#define XXH_VERSION_NUMBER  (XXH_VERSION_MAJOR *100*100 + XXH_VERSION_MINOR *100 + XXH_VERSION_RELEASE)\n"
+            b"#endif\n"
+        ),
+        "third_party/lz4/lib/xxhash.c": b"#define XXH_STATIC_LINKING_ONLY\n#include \"xxhash.h\"\n",
+    }
+    upstream = {"path": "data/catalog.json", "sha256": "a" * 64, "size_bytes": 100}
+    files = [
+        {"domain": "target", "root_id": "target", "path": rel_path,
+         "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw),
+         "upstream": dict(upstream), "backing": None}
+        for rel_path, raw in sorted(sources.items())
+    ]
+    native_bounds = NativeBounds(100, 100, 100, 262144, 8388608, 100, 1000, 100, 4096, 512)
+    disc = discover_native_dependencies(
+        source_fingerprint="snapshot-xxh", files=files, invocations=[], artifacts=[],
+        read_file=lambda f, limit: sources[f["path"]][:limit], bounds=native_bounds,
+    )
+    assert {(c["native_name"], c["release"]["value"]) for c in disc["candidates"]} == {
+        ("lz4", "1.9.1"), ("xxhash", "0.6.5")
+    }
+    assert not any(
+        g["scope"] == "third_party/lz4/lib/xxhash.h" and "conditional version macro" in g["detail"]
+        for g in disc["gaps"]
+    )
+
+    def fake_infer(req, *, timeout_seconds: int | None = None) -> ModelResult:
+        stage = req.summary["stage"]
+        payload = req.summary["payload"]
+        if stage == "curate":
+            by_name = {c["native_name"]: c["candidate_id"] for c in payload["candidates"]}
+            proposal = {
+                "schema": CURATION_SCHEMA,
+                "input_records": payload["input_records"],
+                "libraries": [
+                    {"name": "lz4", "kind": "library", "candidate_ids": [by_name["lz4"]],
+                     "supporting_paths": ["third_party/lz4/lib/lz4.c", "third_party/lz4/lib/lz4.h"],
+                     "basis": "lz4 sources"},
+                    {"name": "xxhash", "kind": "library", "candidate_ids": [by_name["xxhash"]],
+                     "supporting_paths": ["third_party/lz4/lib/xxhash.c", "third_party/lz4/lib/xxhash.h"],
+                     "basis": "vendored xxhash library"},
+                ],
+                "rejected_candidate_ids": [],
+                "uncertain_candidate_ids": [],
+                "sdk_groups": [],
+            }
+        elif stage == "plan":
+            hdr = "third_party/lz4/lib/lz4.h" if payload["candidate"]["name"] == "lz4" else "third_party/lz4/lib/xxhash.h"
+            proposal = {"schema": PLAN_SCHEMA, "candidate_id": payload["candidate_id"],
+                        "files": [hdr], "version_patterns": ["VERSION_MAJOR"]}
+        elif stage == "metadata":
+            f0 = payload["files"][0]
+            lines = {row["line"]: row["text"] for row in f0["lines"]}
+            prefix = "LZ4" if "lz4.h" in f0["path"] else "XXH"
+            maj = next(ln for ln, txt in lines.items() if f"{prefix}_VERSION_MAJOR" in txt)
+            rel = next(ln for ln, txt in lines.items() if f"{prefix}_VERSION_RELEASE" in txt)
+            quote = "".join(lines[i] for i in range(maj, rel + 1))
+            proposal = {
+                "schema": METADATA_SCHEMA,
+                "candidate_id": payload["candidate_id"],
+                "claims": [{"field": "version", "value": "1.9.1" if prefix == "LZ4" else "0.6.5",
+                            "citations": [{"path": f0["path"], "start_line": maj, "end_line": rel, "quote": quote}]}],
+            }
+        else:
+            raise AssertionError(stage)
+        return ModelResult(proposal=proposal, input_tokens=50, output_tokens=25, raw_response=json.dumps(proposal))
+
+    bounds = NativeInferenceBounds()
+    proposer = NativeProposer(
+        repository_root=Path(__file__).parents[3], run_root=tmp_path,
+        model={"enabled": True, "provider": "fake", "model": "fake", "reasoning": "low",
+               "max_input_tokens": 100000, "max_output_tokens": 8000, "timeout_seconds": 10, "retries": 0},
+        infer=fake_infer, bounds=bounds, unit_id="resolution.curate_components",
+    )
+    curated = curate_native_components(disc, files, propose=proposer, bounds=bounds)
+    assert {(c["native_name"], c["identity"]["value"], c["identity"]["status"])
+            for c in curated["discovery"]["candidates"]} == {
+        ("lz4", "lz4", "inferred"), ("xxhash", "xxhash", "inferred")
+    }
+    assert not any(g["scope"] == "third_party/lz4" for g in curated["discovery"]["gaps"])
+
+    investigated = investigate_native_metadata(
+        curated["discovery"], files,
+        read_file=lambda f, limit: sources[f["path"]][:limit],
+        bounds=bounds, propose=proposer,
+    )
+    normalized, norm_gaps = normalize_dependencies(
+        [], [], investigated["discovery"]["candidates"],
+        supported_hosts=("github.com",), max_dependencies=20,
+    )
+    assert norm_gaps == []
+    components, comp_gaps, cpe_gaps = select_components(normalized, LookupBounds(20, 20, 20))
+    assert {(c.name, c.version) for c in components} == {("lz4", "1.9.1"), ("xxhash", "0.6.5")}
+    assert comp_gaps == [] and cpe_gaps == []
+
+
+def test_ambiguous_conditional_version_macros_remain_unevaluated() -> None:
+    import hashlib
+    from appsec_review.jobs.job_dependency_intelligence.discovery import discover_native_dependencies
+    from appsec_review.jobs.job_dependency_intelligence.native_sbom_contracts import NativeBounds
+
+    raw = (
+        b"#ifndef XXHASH_H_GUARD\n"
+        b"#define XXHASH_H_GUARD 1\n"
+        b"#if defined(XXH_LEGACY_ABI)\n"
+        b"#define XXH_VERSION_MAJOR 0\n"
+        b"#define XXH_VERSION_MINOR 5\n"
+        b"#define XXH_VERSION_RELEASE 0\n"
+        b"#else\n"
+        b"#define XXH_VERSION_MAJOR 0\n"
+        b"#define XXH_VERSION_MINOR 6\n"
+        b"#define XXH_VERSION_RELEASE 5\n"
+        b"#endif\n"
+        b"#endif\n"
+    )
+    files = [{
+        "domain": "target", "root_id": "target", "path": "third_party/xxhash/xxhash.h",
+        "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw),
+        "upstream": {"path": "data/catalog.json", "sha256": "b" * 64, "size_bytes": 50},
+        "backing": None,
+    }]
+    disc = discover_native_dependencies(
+        source_fingerprint="snapshot-cond", files=files, invocations=[], artifacts=[],
+        read_file=lambda _f, limit: raw[:limit],
+        bounds=NativeBounds(100, 100, 100, 262144, 8388608, 100, 1000, 100, 4096, 512),
+    )
+    xxh = next(c for c in disc["candidates"] if c["native_name"] == "xxhash")
+    assert xxh["release"]["value"] is None
+    assert any("conditional version macro is not evaluated" in g["detail"] for g in disc["gaps"])
+
+
+def test_metadata_plan_subset_selection_emits_no_unread_gap_and_fits_proposer_summary_bound(tmp_path: Path) -> None:
+    import hashlib
+    from appsec_review.jobs.job_dependency_intelligence.discovery import discover_native_dependencies
+    from appsec_review.jobs.job_dependency_intelligence.investigation import investigate_native_metadata
+    from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts import (
+        METADATA_SCHEMA, PLAN_SCHEMA, NativeInferenceBounds,
+    )
+    from appsec_review.jobs.job_dependency_intelligence.native_inference_runtime import NativeProposer
+    from appsec_review.jobs.job_dependency_intelligence.native_sbom_contracts import NativeBounds
+
+    header_lines = [
+        "#ifndef LZ4_H_GUARD\n",
+        "#define LZ4_H_GUARD 1\n",
+        "#define LZ4_VERSION_MAJOR 1\n",
+        "#define LZ4_VERSION_MINOR 9\n",
+        "#define LZ4_VERSION_RELEASE 4\n",
+    ] + [f"int lz4_api_func_{idx}(int x);\n" for idx in range(180)] + ["#endif\n"]
+    sources = {
+        "third_party/lz4/lz4.h": "".join(header_lines).encode("utf-8"),
+        "third_party/lz4/lz4hc.h": b"int lz4hc(void);\n",
+        "third_party/lz4/lz4frame.h": b"int lz4frame(void);\n",
+        "third_party/lz4/README.md": b"LZ4 library\n",
+        "third_party/lz4/COPYING": b"BSD-2-Clause\n",
+    }
+    upstream = {"path": "data/catalog.json", "sha256": "c" * 64, "size_bytes": 100}
+    files = [
+        {"domain": "target", "root_id": "target", "path": rel_path,
+         "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw),
+         "upstream": dict(upstream), "backing": None}
+        for rel_path, raw in sorted(sources.items())
+    ]
+    disc = discover_native_dependencies(
+        source_fingerprint="snapshot-plan", files=files, invocations=[], artifacts=[],
+        read_file=lambda f, limit: sources[f["path"]][:limit],
+        bounds=NativeBounds(100, 100, 100, 262144, 8388608, 100, 1000, 100, 4096, 512),
+    )
+    tight_bounds = NativeInferenceBounds(max_payload_bytes=4096)
+
+    def fake_infer(req, *, timeout_seconds: int | None = None) -> ModelResult:
+        stage = req.summary["stage"]
+        payload = req.summary["payload"]
+        if stage == "plan":
+            assert len(payload["available_files"]) == 5
+            proposal = {"schema": PLAN_SCHEMA, "candidate_id": payload["candidate_id"],
+                        "files": ["third_party/lz4/lz4.h"], "version_patterns": ["LZ4_VERSION_MAJOR"]}
+        elif stage == "metadata":
+            f0 = payload["files"][0]
+            lines = {row["line"]: row["text"] for row in f0["lines"]}
+            quote = "".join(lines[i] for i in (3, 4, 5))
+            proposal = {
+                "schema": METADATA_SCHEMA,
+                "candidate_id": payload["candidate_id"],
+                "claims": [{"field": "version", "value": "1.9.4",
+                            "citations": [{"path": f0["path"], "start_line": 3, "end_line": 5, "quote": quote}]}],
+            }
+        else:
+            raise AssertionError(stage)
+        return ModelResult(proposal=proposal, input_tokens=40, output_tokens=20, raw_response=json.dumps(proposal))
+
+    proposer = NativeProposer(
+        repository_root=Path(__file__).parents[3], run_root=tmp_path,
+        model={"enabled": True, "provider": "fake", "model": "fake", "reasoning": "low",
+               "max_input_tokens": 100000, "max_output_tokens": 4000, "timeout_seconds": 10, "retries": 0},
+        infer=fake_infer, bounds=tight_bounds, unit_id="resolution.investigate_components",
+    )
+    inv = investigate_native_metadata(
+        disc, files, read_file=lambda f, limit: sources[f["path"]][:limit],
+        bounds=tight_bounds, propose=proposer,
+    )
+    assert not any("catalog files unread" in g["detail"] for g in inv["discovery"]["gaps"])
+    assert inv["metrics"]["omitted_files"] == 0
+    cand = inv["discovery"]["candidates"][0]
+    assert cand["release"]["value"] == "1.9.4" and cand["release"]["status"] == "corroborated"

@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from appsec_review.storage import canonical_json
 
-from .discovery import _domain, _reference, _relative, _text, _within
+from .discovery import _MACRO_PREFIX_ALIASES, _domain, _reference, _relative, _text, _within
 from .native_inference_contracts import (
     CURATION_SCHEMA, CurationResult, CuratedComponent, NativeInferenceBounds,
     NativeInferenceError, NativeInferenceOverCap, Propose, SdkGroup, inference_identity,
@@ -420,6 +420,25 @@ class _Curation:
                 candidate = deepcopy(same_name[0])
                 for field in ("identity", "release", "upstream"):
                     candidate[field] = _merge_claim([source[field] for source in same_name])
+                if (not conservative and local_paths
+                        and candidate["identity"]["status"] == "conflicted"
+                        and candidate["identity"]["value"] is None
+                        and name in {_normalized(alt) for alt in candidate["identity"]["alternatives"]}
+                        and self._isolated_locality_identity(domain, root_id, root, name, local_paths, same_name)):
+                    local_set = set(local_paths)
+                    evidence_ids = {
+                        eid for eid in evidence_ids
+                        if eid in self.evidence
+                        and (self.evidence[eid]["path"] in local_set or self.evidence[eid]["path"] == root)
+                    }
+                    scoped_id_eids = [
+                        eid for eid in candidate["identity"]["evidence_ids"]
+                        if eid in evidence_ids
+                    ] or sorted(evidence_ids)
+                    candidate["identity"] = {
+                        "value": name, "status": "inferred",
+                        "evidence_ids": sorted(scoped_id_eids), "alternatives": [],
+                    }
             else:
                 candidate = deepcopy(originals[0])
                 candidate.update(metadata={}, repository=None, identity={
@@ -429,7 +448,8 @@ class _Curation:
             candidate.update(candidate_id=identifier, native_name=name,
                              evidence_ids=sorted(evidence_ids),
                              observations=_unique([row for source in originals
-                                                   for row in source["observations"]]))
+                                                   for row in source["observations"]
+                                                   if row["evidence_id"] in evidence_ids]))
             candidate["metadata"]["curation"] = {
                 "schema": CURATION_SCHEMA, "status": "inferred", "domain": domain,
                 "source_candidate_ids": sorted(sources), "component_id": component_id,
@@ -669,9 +689,51 @@ class _Curation:
                 "basis": min(previous["basis"], group["basis"]) if previous else group["basis"],
             }
 
+    def _isolated_locality_identity(
+        self, domain: str, root_id: str, root: str, name: str,
+        local_paths: list[str], same_name: list[NativeCandidate],
+    ) -> bool:
+        local_set = set(local_paths)
+        local_basenames = [PurePosixPath(path).name for path in local_paths]
+        own_eids = {
+            eid for source in same_name
+            for claim_field in ("release", "upstream")
+            for eid in source[claim_field]["evidence_ids"]
+            if eid in self.evidence and self.evidence[eid]["path"] in local_set
+        }
+        if not own_eids and not _named_path(name, local_basenames):
+            return False
+        peers = [
+            peer for peer_id, peer in self.sources.items()
+            if peer["root_id"] == root_id and peer["package_root"] == root
+            and self.domains.get(peer_id) == domain and _normalized(peer["native_name"]) != name
+        ]
+        reverse_aliases = {target: prefix for prefix, target in _MACRO_PREFIX_ALIASES.items()}
+        path_only_kinds = {"vendored_path", "header_path", "source_inventory_entry", "unsupported_metadata", "catalog_path"}
+        for peer in peers:
+            alt = _normalized(peer["native_name"])
+            for claim_field in ("release", "upstream"):
+                for eid in peer[claim_field]["evidence_ids"]:
+                    if eid in self.evidence and self.evidence[eid]["path"] in local_set:
+                        return False
+            if _named_path(alt, local_basenames):
+                return False
+            alt_tokens = {alt}
+            if alt in reverse_aliases:
+                alt_tokens.add(reverse_aliases[alt])
+            for ev in self.evidence.values():
+                if (ev["domain"] == domain and ev["root_id"] == root_id
+                        and ev["path"] in local_set and ev["kind"] not in path_only_kinds):
+                    ev_tokens = {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", str(ev["value"]))}
+                    if alt_tokens & ev_tokens:
+                        return False
+        return True
+
     def batch(self, identifiers: list[str], propose: Propose | None) -> None:
         payload = self.payload(identifiers)
-        if len(canonical_json(payload)) > self.bounds.max_payload_bytes:
+        budget_fn = getattr(propose, "payload_byte_limit", None)
+        payload_limit = int(budget_fn("curate")) if callable(budget_fn) else self.bounds.max_payload_bytes
+        if len(canonical_json(payload)) > payload_limit:
             if len(identifiers) > 1:
                 middle = len(identifiers) // 2
                 self.batch(identifiers[:middle], propose)
@@ -732,7 +794,49 @@ class _Curation:
                     memberships[component_id])
         discovery["candidates"] = sorted(self.effective.values(), key=lambda row: row["candidate_id"])
         discovery["evidence"] = [self.evidence[key] for key in sorted(self.evidence)]
-        discovery["gaps"] = _unique([*discovery["gaps"], *self.gaps])
+        resolved_roots: set[str] = set()
+        by_root: dict[tuple[str, str], list[NativeCandidate]] = defaultdict(list)
+        for source in self.sources.values():
+            by_root[source["root_id"], source["package_root"]].append(source)
+        for (root_id, root), root_sources in by_root.items():
+            if not any(src["identity"]["status"] == "conflicted" for src in root_sources):
+                continue
+            if any(src["candidate_id"] in (self.uncertain | self.omitted) for src in root_sources):
+                continue
+            eff_at_root = [
+                cand for cand in self.effective.values()
+                if cand["root_id"] == root_id and cand["package_root"] == root
+            ]
+            if not eff_at_root or any(
+                cand["identity"]["status"] == "conflicted"
+                or cand["metadata"].get("curation", {}).get("conservative", True)
+                for cand in eff_at_root
+            ):
+                continue
+            path_sets = [set(cand["metadata"]["curation"]["supporting_paths"]) for cand in eff_at_root]
+            if all(bool(ps) for ps in path_sets) and sum(len(ps) for ps in path_sets) == len(set().union(*path_sets)):
+                other_roots = [
+                    other_sources for (other_rid, other_r), other_sources in by_root.items()
+                    if other_r == root and other_rid != root_id
+                ]
+                if not any(
+                    any(cand["identity"]["status"] == "conflicted" for cand in self.effective.values()
+                        if cand["root_id"] == src["root_id"] and cand["package_root"] == root)
+                    for other_sources in other_roots for src in other_sources
+                ):
+                    resolved_roots.add(root)
+        retained_gaps = [
+            item for item in discovery["gaps"]
+            if not (
+                item["scope"] in resolved_roots
+                and (item["kind"], item["detail"]) in {
+                    ("identity_conflict", "multiple package names at one locality"),
+                    ("identity_conflict", "incompatible literal claims retained"),
+                    ("ambiguous_root", "multiple package identities share a locality"),
+                }
+            )
+        ]
+        discovery["gaps"] = _unique([*retained_gaps, *self.gaps])
         for field in ("identity", "release"):
             prefix = "identities_" if field == "identity" else "releases_"
             for status in ("unknown", "inferred", "corroborated", "conflicted"):

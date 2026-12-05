@@ -528,6 +528,10 @@ class _Investigation:
         }
         self.gaps[canonical_json(gap)] = gap
 
+    def _payload_limit(self, stage: Literal["plan", "metadata"]) -> int:
+        budget_fn = getattr(self.propose, "payload_byte_limit", None)
+        return int(budget_fn(stage)) if callable(budget_fn) else self.bounds.max_payload_bytes
+
     def request(self, stage: Literal["plan", "metadata"], payload: dict[str, Any]) -> Mapping[str, Any] | None:
         scope = payload["candidate_id"]
         self.last_failure_kind: str | None = None
@@ -537,7 +541,7 @@ class _Investigation:
         if self.calls >= self.bounds.max_calls:
             self.gap("bounds", scope, f"max_calls: {stage} request omitted")
             return None
-        if len(canonical_json(payload)) > self.bounds.max_payload_bytes:
+        if len(canonical_json(payload)) > self._payload_limit(stage):
             self.gap("bounds", scope, f"max_payload_bytes: {stage} request omitted")
             return None
         self.calls += 1
@@ -687,7 +691,7 @@ class _Investigation:
                 self.metrics["omitted_files"] += 1
                 continue
             payload["available_files"].append(file["path"])
-            if len(canonical_json(payload)) > self.bounds.max_payload_bytes:
+            if len(canonical_json(payload)) > self._payload_limit("plan"):
                 payload["available_files"].pop()
                 self.metrics["omitted_files"] += 1
         if len(payload["available_files"]) < len(catalog):
@@ -710,10 +714,8 @@ class _Investigation:
                 self.gap("unsupported_metadata", scope, "plan selected an uncataloged or out-of-scope path")
             elif path not in selected:
                 selected.append(path)
-        unselected = len(payload["available_files"]) - len(selected)
-        if unselected:
-            self.metrics["omitted_files"] += unselected
-            self.gap("upstream_partial", scope, f"metadata plan left {unselected} catalog files unread")
+        if not selected:
+            return
         metadata_payload = {
             "schema": METADATA_SCHEMA, "candidate_id": scope, "candidate": payload["candidate"],
             "version_patterns": plan["version_patterns"], "files": [],
@@ -735,7 +737,7 @@ class _Investigation:
                     continue
                 rendered = {"line": number, "text": line}
                 extra = len(canonical_json(rendered)) - 1 + (1 if entry["lines"] else 0)
-                if used + extra > self.bounds.max_payload_bytes:
+                if used + extra > self._payload_limit("metadata"):
                     truncated_by_bounds = True
                     break
                 entry["lines"].append(rendered)

@@ -73,7 +73,7 @@ _TUPLE_PARTS = {"MAJOR": "MAJOR", "MINOR": "MINOR", "PATCH": "PATCH", "RELEASE":
 # A ``FOO_VERSION`` macro spelled from the numeric tuple is an alias of it, never evaluated.
 _TUPLE_ALIAS = re.compile(r"(\w+)_VERSION_MAJOR\s*\.\s*\1_VERSION_MINOR\s*\.\s*\1_VERSION_(?:PATCH|RELEASE|MICRO)")
 # The only version-macro prefixes allowed to spell a component name differently (kept tiny).
-_MACRO_PREFIX_ALIASES = {"bz": "bzip2"}
+_MACRO_PREFIX_ALIASES = {"bz": "bzip2", "xxh": "xxhash"}
 _NON_COMPONENT_VERSION_PREFIXES = frozenset({
     "next_stable", "prev_stable", "previous_stable", "current_stable", "latest_stable",
 })
@@ -848,10 +848,18 @@ class _Discovery:
         depth = 0
         for position, (index, match) in enumerate(directives):
             operator = match[1]
-            if depth == 0 and operator == "ifndef" and position + 1 < len(directives):
+            if depth == 0 and operator in {"ifndef", "if"} and position + 1 < len(directives):
                 following = directives[position + 1][1]
-                if (following[1] == "define" and match[2].strip() == following[2].strip()
-                        and "VERSION" not in match[2].upper()):
+                raw_cond = match[2].strip()
+                if operator == "ifndef":
+                    guard_name = raw_cond
+                else:
+                    nd_match = re.fullmatch(r"!\s*defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|\s+([A-Za-z_]\w*))", raw_cond)
+                    guard_name = (nd_match[1] or nd_match[2]) if nd_match else ""
+                if (re.fullmatch(r"[A-Za-z_]\w*", guard_name)
+                        and "VERSION" not in guard_name.upper()
+                        and following[1] == "define"
+                        and re.fullmatch(rf"{re.escape(guard_name)}(?:\s+\d+)?", following[2].strip())):
                     guard = index
                     break
             if operator in {"if", "ifdef", "ifndef"}:
