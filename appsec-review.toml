@@ -681,7 +681,7 @@ minor_author_share = 0.05
 young_line_days = 30
 co_change_top_k = 10
 co_change_min_support = 3
-blame_max_files = 50
+blame_max_files = 200
 blame_max_file_bytes = 1048576
 # Length of the SII file ranking copied into the accepted document for the analysis plan.
 ranking_top_n = 200
@@ -694,7 +694,7 @@ interval_days = 30
 
 [jobs.job_source_history_analysis.settings.line_history]
 # Per-file zero-context patches for line regions; files beyond the bound are named gaps.
-max_files = 50
+max_files = 200
 max_file_bytes = 1048576
 
 [jobs.job_source_history_analysis.settings.symbols]
@@ -851,7 +851,8 @@ enabled = true
 production_extensions = [".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".kt",
                          ".php", ".py", ".rb", ".rs", ".scala", ".swift", ".ts", ".tsx"]
 test_patterns = ["test/**", "tests/**", "**/test/**", "**/tests/**", "**/__tests__/**", "**/test_*.py",
-                 "**/*_test.py", "**/*_test.go", "**/*Test.java", "**/*Tests.java", "**/*Tests.cs",
+                 "**/*_test.py", "**/*_test.go", "**/*_test.{c,cc,cpp,cxx}", "**/test_*.{c,cc,cpp,cxx}",
+                 "**/*Tests.{c,cc,cpp,cxx}", "**/*Test.java", "**/*Tests.java", "**/*Tests.cs",
                  "**/*.test.{js,jsx,ts,tsx}", "**/*.spec.{js,jsx,ts,tsx}", "**/*_spec.rb"]
 contract_patterns = ["**/*.proto", "**/*.graphql", "**/*.avsc", "**/openapi*.{json,yaml,yml}",
                      "**/swagger*.{json,yaml,yml}"]
@@ -860,7 +861,7 @@ min_production_churn_lines = 50
 [jobs.job_change_context_analysis.settings.ownership]
 dominant_owner_share = 0.5
 bus_factor_share = 0.5
-line_attribution_max_files = 50
+line_attribution_max_files = 200
 line_attribution_max_file_bytes = 1048576
 
 [jobs.job_change_context_analysis.settings.organization]

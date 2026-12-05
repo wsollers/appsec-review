@@ -31,8 +31,8 @@ from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, fil
 
 from . import metrics as change_metrics
 from .attribution import (
-    ATTRIBUTION_IDENTITY, function_spans, innermost_function, parse_blame_commits, parse_blame_lines,
-    parse_old_hunks,
+    ATTRIBUTION_IDENTITY, callable_span_support, function_spans, innermost_function, parse_blame_commits,
+    parse_blame_lines, parse_old_hunks,
 )
 from .settings import ChangeContextSettings, parse_settings
 from .sources import (
@@ -391,18 +391,22 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         eligible = loaded["eligible"]
         ranking = _read(run_root, loaded["history_signals"])["files"] if loaded.get("history_signals") else {}
         candidates = sorted((path for path, value in ranking.items()
-                             if eligible.get(path, {}).get("exact") and
+                             if value.get("rank_eligibility", "eligible") == "eligible" and
+                             eligible.get(path, {}).get("exact") and
                              int(eligible[path]["size_bytes"]) <= settings.ownership.line_attribution_max_file_bytes),
                             key=lambda path: (-int(ranking[path]["churn_lines"]), path))
         limit = settings.ownership.line_attribution_max_files
         gaps = ["line_attribution_bound_reached"] if len(candidates) > limit else []
         selected = candidates[:limit]
+        support = {path: callable_span_support(path, eligible[path]) for path in selected}
+        callable_selected = [path for path in selected if support[path] == "supported"]
+        unsupported_selected = [path for path in selected if support[path] == "unsupported"]
         tree = _accepted_handoff(run_root, "job_tree_sitter_ast", required=False)
         spans: dict[str, list[dict[str, Any]]] = {}
         unreliable: dict[str, str] = {}
         if tree is None:
             gaps.append("function_spans_unavailable:tree_sitter_not_accepted")
-            unreliable = {path: "function_spans_unavailable" for path in selected}
+            unreliable = {path: "function_spans_unavailable" for path in callable_selected}
         elif selected:
             from appsec_review.runtime.inputs import observe_output
             tree_artifact = tree[0]["outputs"]["acceptance.publish_handoff"]["artifact"]
@@ -410,14 +414,19 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             accepted_tree = _read(run_root, tree_artifact)
             if accepted_tree.get("target_snapshot") != unit.job.source_fingerprint:
                 raise ValueError("Tree-sitter snapshot does not match the change context target")
-            with closing(_iter_tree_sitter_lines(run_root, accepted_tree)) as lines:
-                spans, unreliable = function_spans(
-                    lines,
-                    {path: eligible[path]["sha256"] for path in selected},
-                    unit.job.target_root or Path(),
-                )
-            if unreliable:
-                gaps.append("function_mapping_unreliable")
+            if callable_selected:
+                with closing(_iter_tree_sitter_lines(run_root, accepted_tree)) as lines:
+                    spans, unreliable = function_spans(
+                        lines,
+                        {path: eligible[path]["sha256"] for path in callable_selected},
+                        unit.job.target_root or Path(),
+                    )
+                if unreliable:
+                    gaps.append("function_mapping_unreliable")
+        if unsupported_selected:
+            for path in unsupported_selected:
+                unreliable[path] = "symbol_language_unsupported"
+            gaps.append("symbol_language_unsupported")
         lifetime = _read(run_root, loaded["lifetime"])
         ordinal_of = {value: key for key, value in lifetime["identities"].items()}
         extra: dict[str, str] = {}
@@ -452,8 +461,12 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                                                   "line_authors": defaultdict(int)})
                 item["commits"][commit] += 1
                 item["line_authors"][who] += 1
+            mapping_status = (
+                "not_applicable" if support[path] == "not_applicable"
+                else ("unreliable" if path in unreliable else "surviving-line")
+            )
             files[path] = {"line_count": len(blamed), "line_authors": dict(sorted(line_authors.items())),
-                           "function_mapping": "unreliable" if path in unreliable else "surviving-line",
+                           "function_mapping": mapping_status,
                            "unreliable_reason": unreliable.get(path),
                            "functions": [{**value, "commits": dict(sorted(value["commits"].items())),
                                           "line_authors": dict(sorted(value["line_authors"].items()))}
