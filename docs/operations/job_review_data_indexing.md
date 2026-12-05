@@ -1276,6 +1276,12 @@ this job does not reclassify values. Its privacy projections contain metadata an
 samples, uploaded bytes or value hashes. Missing DFD, graph, selector or input coverage
 remains a gap; operator and cell grants are unchanged.
 
+If an expected term is missing, first look for the bare leaf in the accepted `tags` index.
+If it exists there, inspect coverage for `precomputed/threat_boundaries`: a missing model can
+explain missing membership, but not the loss of a direct observation. A reached product bound
+can omit rows. If the leaf is absent upstream, inspect tagging coverage and the run's pinned
+selectors instead of inferring that the target handles no such data.
+
 ### `fts`
 
 1. In `fts.image_validation`, collect this job's link and product shards.

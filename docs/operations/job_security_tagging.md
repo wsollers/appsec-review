@@ -968,6 +968,11 @@ is an input to a search term or an output of the classifier.
 3. In `publication.publish_handoff`, join standing and collector/rollup gaps, gap tags, counts,
    ownership policy and artifact references. Publish routing facts, never security findings.
 
+When comparing runs, check `tag-cloud.json` → `identifiable_data_catalog.capability_rules_sha256`
+before interpreting a change in counts. Adding a selector can produce more classified sites
+without a target code change. The cloud counts classified sites and paths, not people, uploaded
+files, or runtime transfers.
+
 ## Dataflow
 
 ```mermaid

@@ -117,6 +117,11 @@ their supporting source and output are not extra hits. A member module may inher
 routing labels, but a non-flow privacy declaration/read is never joined as category transit
 to a DFD flow. The existing broad `data:pii-flow` remains separately addressable.
 
+For example, an OpenAPI declaration for an email and a servlet read of an email can both be
+members of the same subsystem. They count as a declaration and a read, not two transfers.
+Neither the shared category nor subsystem membership identifies the same value. Only a
+`data:personal-flow:email` observation links a supported value-preserving path to its output.
+
 This design-family overview includes implemented and planned inputs, not an exhaustive current
 dataset declaration list. The [generated inventory](../generated/inventory.json) and
 [availability matrix](../generated/matrix-bucket-availability.md) own that projection and its
