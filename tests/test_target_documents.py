@@ -30,16 +30,7 @@ def _inventory(root: Path, names: dict[str, str] = FILES) -> list[dict[str, str]
 
 def test_northwind_contracts_intent_and_resolving_source_identity() -> None:
     result = collect_target_documents(FIXTURES, SNAPSHOT, _inventory(FIXTURES))
-    references = {
-        *(name + suffix for name in ("Category", "Customer", "Employee", "Order", "Product", "Shipper", "Supplier")
-          for suffix in ("", "Input", "Page")),
-        "Error", "OrderDetail", "TokenResponse",
-    }
-    assert result.gaps == tuple(
-        {"path": "openapi.json", "reason": "interface_coverage",
-         "detail": f"unresolved specification reference: #/components/schemas/{name}"}
-        for name in sorted(references)
-    )
+    assert result.gaps == ()
     assert {record["kind"] for record in result.records} == set(FILES.values())
     assert all(record["target_snapshot"] == SNAPSHOT and record["line"] >= 1 for record in result.records)
     assert all(record["file_sha256"] == sha256((FIXTURES / record["path"]).read_bytes()).hexdigest()
@@ -476,3 +467,200 @@ def test_document_parser_configuration_rejects_invalid_bounds(field, value):
 
     with pytest.raises(ValueError, match=field):
         TargetDocumentSettings(max_files=128, max_file_bytes=256000, max_records=2000, **{field: value})
+
+
+def test_root_design_docs_and_cpp_unit_test_discovery_and_cases(tmp_path: Path) -> None:
+    candidate_paths = [
+        "design.md",
+        "architecture.md",
+        "threat-model.md",
+        "dfd.md",
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "LICENSE.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "PLANTED.md",
+        "app/src/economy_test.cpp",
+        "gameserver/src/udp_protocol_test.cpp",
+        "src/parser_test.c",
+        "src/net_test.cc",
+        "src/codec_test.cxx",
+        "src/auth_tests.cpp",
+        "src/crypto_tests.c",
+        "src/tls_tests.cc",
+        "src/mux_tests.cxx",
+        "src/test_ringbuf.cpp",
+        "src/test_alloc.cc",
+        "src/widget.test.cpp",
+        "app/src/main.cpp",
+        "src/test_helpers.hpp",
+        "src/contest.cpp",
+    ]
+    selected = select_document_inventory([{"path": p, "sha256": "a" * 64} for p in candidate_paths])
+    by_path = {entry["path"]: entry["kind"] for entry in selected}
+    assert by_path == {
+        "design.md": "design",
+        "architecture.md": "design",
+        "threat-model.md": "threat_model",
+        "dfd.md": "dfd",
+        "app/src/economy_test.cpp": "unit_test",
+        "gameserver/src/udp_protocol_test.cpp": "unit_test",
+        "src/parser_test.c": "unit_test",
+        "src/net_test.cc": "unit_test",
+        "src/codec_test.cxx": "unit_test",
+        "src/auth_tests.cpp": "unit_test",
+        "src/crypto_tests.c": "unit_test",
+        "src/tls_tests.cc": "unit_test",
+        "src/mux_tests.cxx": "unit_test",
+        "src/test_ringbuf.cpp": "unit_test",
+        "src/test_alloc.cc": "unit_test",
+        "src/widget.test.cpp": "unit_test",
+    }
+
+    files_to_write = {
+        "design.md": "# Smoke C++ Design\n\nMermaid component overview.\n",
+        "app/src/economy_test.cpp": "#include <cassert>\nint main() {\n  assert(1 + 1 == 2);\n  return 0;\n}\n",
+        "src/auth_tests.cpp": (
+            'TEST(AuthSuite, RejectsBadToken) { EXPECT_FALSE(false); }\n'
+            'TEST_F(AuthFixture, AcceptsValidTicket) { EXPECT_TRUE(true); }\n'
+            'int main() { return 0; }\n'
+        ),
+        "src/parser_test.c": (
+            "static void test_header_overflow(void) {}\n"
+            'TEST_CASE("parses chunked body") {}\n'
+        ),
+    }
+    catalog_entries = []
+    for rel_path, body in files_to_write.items():
+        dest = tmp_path / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        raw = body.encode("utf-8")
+        dest.write_bytes(raw)
+        catalog_entries.append({"path": rel_path, "sha256": sha256(raw).hexdigest()})
+
+    inv = select_document_inventory(catalog_entries)
+    res = collect_target_documents(tmp_path, SNAPSHOT, inv)
+    assert res.gaps == ()
+    assert any(r["kind"] == "design" and r["path"] == "design.md" for r in res.records)
+    unit_cases = [(r["path"], r["text"], r["line"]) for r in res.records if r["kind"] == "unit_test"]
+    assert unit_cases == [
+        ("app/src/economy_test.cpp", "economy_test", 2),
+        ("src/auth_tests.cpp", "AuthSuite.RejectsBadToken", 1),
+        ("src/auth_tests.cpp", "AuthFixture.AcceptsValidTicket", 2),
+        ("src/parser_test.c", "test_header_overflow", 1),
+        ("src/parser_test.c", "parses chunked body", 2),
+    ]
+
+
+def test_openapi_local_refs_and_yaml_json_parameters_extraction(tmp_path: Path) -> None:
+    valid_yaml = """\
+openapi: 3.0.3
+info:
+  title: Smoke Media API
+  version: 1.0.0
+components:
+  parameters:
+    PhotoId:
+      name: photo_id
+      in: path
+      required: true
+      schema:
+        type: string
+    FormatQuery:
+      name: fmt
+      in: query
+      required: false
+      schema:
+        type: string
+        default: png
+  responses:
+    NotFound:
+      description: Missing photo
+  schemas:
+    a/b~c:
+      type: object
+      properties:
+        next:
+          $ref: '#/components/schemas/a~1b~0c'
+paths:
+  /api/photos/{photo_id}:
+    parameters:
+      - $ref: '#/components/parameters/PhotoId'
+      - name: X-Trace
+        in: header
+        required: false
+        schema:
+          type: integer
+          default: 1
+    get:
+      operationId: getPhoto
+      parameters:
+        - name: X-Trace
+          in: header
+          required: true
+          schema:
+            type: integer
+            default: 2
+        - $ref: '#/components/parameters/FormatQuery'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/a~1b~0c'
+        '404':
+          $ref: '#/components/responses/NotFound'
+"""
+    (tmp_path / "openapi.yaml").write_text(valid_yaml, encoding="utf-8")
+    res_yaml = collect_target_documents(tmp_path, SNAPSHOT, _inventory(tmp_path, {"openapi.yaml": "openapi"}))
+    assert res_yaml.gaps == ()
+    assert len(res_yaml.records) == 1
+    op_fields = res_yaml.records[0]["fields"]
+    assert op_fields["operation_id"] == "getPhoto"
+    assert op_fields["responses"] == ["200", "404"]
+    assert op_fields["parameters"] == [
+        {"name": "photo_id", "in": "path", "required": True, "schema": {"type": "string"}},
+        {"name": "X-Trace", "in": "header", "required": True, "schema": {"type": "integer", "default": 2}},
+        {"name": "fmt", "in": "query", "required": False, "schema": {"type": "string", "default": "png"}},
+    ]
+
+    broken_yaml = """\
+openapi: 3.0.3
+components:
+  schemas:
+    LoopA:
+      $ref: '#/components/schemas/LoopB'
+    LoopB:
+      $ref: '#/components/schemas/LoopA'
+paths:
+  /items:
+    get:
+      parameters:
+        - $ref: '#/components/parameters/MissingParam'
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: './external.yaml#/components/schemas/Ext'
+        '202':
+          description: loop
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoopA'
+"""
+    (tmp_path / "broken_openapi.yaml").write_text(broken_yaml, encoding="utf-8")
+    res_broken = collect_target_documents(
+        tmp_path, SNAPSHOT, _inventory(tmp_path, {"broken_openapi.yaml": "openapi"})
+    )
+    assert [g["detail"] for g in res_broken.gaps] == [
+        "unresolved specification reference: #/components/parameters/MissingParam",
+        "unresolved specification reference: #/components/schemas/LoopA",
+        "unresolved specification reference: #/components/schemas/LoopB",
+        "unresolved specification reference: ./external.yaml#/components/schemas/Ext",
+    ]

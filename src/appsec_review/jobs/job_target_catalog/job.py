@@ -24,7 +24,7 @@ from appsec_review.jobs.build_discovery import (
 )
 from appsec_review.indexing.target_documents import (
     ADDITIONAL_INTERFACE_KINDS, KINDS, PARSER_IDENTITY, InventoryIntegrityError,
-    collect_target_documents, select_document_inventory,
+    classify_document_path, collect_target_documents, select_document_inventory,
 )
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
@@ -727,6 +727,25 @@ def build_job(*, fail_task: str | None = None) -> Job:
         )
         kinds = {entry["kind"] for entry in entries}
         coverage_kinds = (KINDS - ADDITIONAL_INTERFACE_KINDS) | kinds
+        entry_kinds_by_path: dict[str, set[str]] = {}
+        for entry in entries:
+            entry_path = str(entry.get("path") or "")
+            entry_kind = str(entry.get("kind") or "")
+            if entry_path and entry_kind in coverage_kinds:
+                entry_kinds_by_path.setdefault(entry_path, set()).add(entry_kind)
+
+        def _gap_kinds(rec: Mapping[str, Any]) -> set[str]:
+            scope_id = str(rec.get("scope_id") or "")
+            if not scope_id or scope_id in {"<inventory>", "target-documents"}:
+                return set()
+            if scope_id.startswith("target-documents:"):
+                kind_name = scope_id.removeprefix("target-documents:")
+                return {kind_name} if kind_name in coverage_kinds else set()
+            if scope_id in entry_kinds_by_path:
+                return set(entry_kinds_by_path[scope_id])
+            classified = classify_document_path(scope_id)
+            return {classified} if classified in coverage_kinds else set()
+
         gap_records: list[dict[str, Any]] = [
             producer_gap(GapCode.PRODUCER_REPORTED_GAP, f"{kind}: no accepted target document",
                          unit_id=unit.unit_id, scope_id=f"target-documents:{kind}")
@@ -750,6 +769,14 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 GapCode.PRODUCER_REPORTED_GAP, inv_reason,
                 unit_id=unit.unit_id, scope_id=item["path"],
             ))
+        counts_by_kind = Counter(record["kind"] for record in result.records)
+        covered_gap_kinds = {kind for rec in gap_records for kind in _gap_kinds(rec)}
+        for kind in sorted(coverage_kinds):
+            if counts_by_kind[kind] == 0 and kind not in covered_gap_kinds:
+                gap_records.append(producer_gap(
+                    GapCode.EMPTY_RESULT, f"{kind}: no document records extracted",
+                    unit_id=unit.unit_id, scope_id=f"target-documents:{kind}",
+                ))
         gap_records = _dedup_gaps(gap_records)
         if len(gap_records) > 200:
             omitted = len(gap_records) - 200
@@ -808,15 +835,24 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 bool(link["exact"]), 1.0 if link["exact"] else 0.5,
                 payload={"relation": link["relation"], "authority": link["authority"]},
             ))
-        scoped_gap_id = {str(rec["scope_id"]): str(rec["gap_id"]) for rec in gap_records if rec.get("scope_id")}
+        gaps_by_kind: dict[str, list[dict[str, Any]]] = {kind: [] for kind in coverage_kinds}
+        for rec in gap_records:
+            for kind in _gap_kinds(rec):
+                gaps_by_kind[kind].append(rec)
+        trunc_gaps = [rec for rec in gap_records if rec.get("scope_id") == "target-documents"]
         for kind in sorted(coverage_kinds):
-            count = sum(record["kind"] == kind for record in result.records)
+            count = counts_by_kind[kind]
             area = f"target-documents:{kind}"
-            status = "complete" if count and not gap_records else "partial" if count else "unavailable"
-            coverage_gap = (
-                None if status == "complete"
-                else scoped_gap_id.get(area, str(gap_records[0]["gap_id"]) if gap_records else None)
-            )
+            kind_gaps = gaps_by_kind[kind]
+            if count and not kind_gaps:
+                status = "complete"
+                coverage_gap = None
+            elif count:
+                status = "partial"
+                coverage_gap = _coverage_gap_ids(kind_gaps)
+            else:
+                status = "unavailable"
+                coverage_gap = _coverage_gap_ids(kind_gaps or trunc_gaps)
             builder.add_coverage(area, status, coverage_gap)
         builder.add_coverage("target-documents", "complete" if not gap_records else "partial",
                              _coverage_gap_ids(gap_records))

@@ -7,6 +7,7 @@ import json
 import math
 import re
 from typing import Any
+from urllib.parse import unquote
 
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -209,6 +210,138 @@ def _security(node: Node | None) -> tuple[str, list[str]]:
     return ("optional" if any(not value for value in alternatives) else "required"), names
 
 
+_YAML_BOOL_TRUE = frozenset({"true", "yes", "on", "y"})
+_YAML_BOOL_FALSE = frozenset({"false", "no", "off", "n"})
+_SAFE_SCALAR_LOADER = yaml.SafeLoader("")
+
+
+def _step_json_pointer(root: Node | None, ref: str) -> Node | None:
+    if root is None:
+        return None
+    if ref == "#":
+        return root
+    if not ref.startswith("#/"):
+        return None
+    current: Node = root
+    for raw_token in ref[2:].split("/"):
+        token = unquote(raw_token).replace("~1", "/").replace("~0", "~")
+        if isinstance(current, MappingNode):
+            entry = _mapping(current).get(token)
+            if entry is None:
+                return None
+            current = entry[1]
+        elif isinstance(current, SequenceNode):
+            if not (token == "0" or (token.isdigit() and not token.startswith("0"))):
+                return None
+            index = int(token)
+            if index >= len(current.value):
+                return None
+            current = current.value[index]
+        else:
+            return None
+    return current
+
+
+def _resolve_local_ref(root: Node | None, ref: str) -> Node | None:
+    visited: set[str] = set()
+    current_ref = ref
+    while True:
+        if current_ref in visited:
+            return None
+        visited.add(current_ref)
+        target = _step_json_pointer(root, current_ref)
+        if target is None:
+            return None
+        if isinstance(target, MappingNode):
+            values = _mapping(target)
+            if "$ref" in values:
+                current_ref = _scalar(values["$ref"][1])
+                continue
+        return target
+
+
+def _scalar_python_value(node: ScalarNode, *, json_format: bool) -> Any:
+    tag = node.tag
+    raw = node.value
+    if tag == "tag:yaml.org,2002:null":
+        return None
+    if tag == "tag:yaml.org,2002:bool":
+        lowered = raw.lower()
+        if lowered in _YAML_BOOL_TRUE:
+            return True
+        if lowered in _YAML_BOOL_FALSE:
+            return False
+        raise DocumentParseError(f"unsupported boolean scalar: {raw!r}")
+    if tag == "tag:yaml.org,2002:int":
+        if json_format:
+            return int(raw)
+        return _SAFE_SCALAR_LOADER.construct_yaml_int(node)
+    if tag == "tag:yaml.org,2002:float":
+        val = float(raw) if json_format else float(_SAFE_SCALAR_LOADER.construct_yaml_float(node))
+        if not math.isfinite(val):
+            raise DocumentParseError("specification number exceeds finite scalar range")
+        return val
+    return raw
+
+
+def _materialize_node(
+    node: Node,
+    root: Node | None,
+    *,
+    json_format: bool,
+    max_depth: int,
+    max_nodes: int,
+    budget: list[int],
+    depth: int = 0,
+    active_ids: frozenset[int] = frozenset(),
+) -> Any:
+    budget[0] += 1
+    if depth > max_depth or budget[0] > max_nodes:
+        raise DocumentParseError("specification parsing bound reached")
+    if isinstance(node, ScalarNode):
+        return _scalar_python_value(node, json_format=json_format)
+    if isinstance(node, SequenceNode):
+        return [
+            _materialize_node(
+                item, root, json_format=json_format, max_depth=max_depth,
+                max_nodes=max_nodes, budget=budget, depth=depth + 1, active_ids=active_ids,
+            )
+            for item in node.value
+        ]
+    if isinstance(node, MappingNode):
+        values = _mapping(node)
+        if "$ref" in values:
+            ref_str = _scalar(values["$ref"][1])
+            target = _resolve_local_ref(root, ref_str)
+            if target is not None:
+                if id(target) in active_ids:
+                    return {"$ref": ref_str}
+                resolved = _materialize_node(
+                    target, root, json_format=json_format, max_depth=max_depth,
+                    max_nodes=max_nodes, budget=budget, depth=depth + 1,
+                    active_ids=active_ids | {id(target)},
+                )
+                if len(values) == 1 or not isinstance(resolved, dict):
+                    return resolved
+                siblings = {
+                    k: _materialize_node(
+                        v, root, json_format=json_format, max_depth=max_depth,
+                        max_nodes=max_nodes, budget=budget, depth=depth + 1, active_ids=active_ids,
+                    )
+                    for k, (_, v) in values.items()
+                    if k != "$ref"
+                }
+                return {**resolved, **siblings}
+        return {
+            k: _materialize_node(
+                v, root, json_format=json_format, max_depth=max_depth,
+                max_nodes=max_nodes, budget=budget, depth=depth + 1, active_ids=active_ids,
+            )
+            for k, (_, v) in values.items()
+        }
+    raise DocumentParseError("unsupported specification node")
+
+
 def structured_operations(text: str, kind: str, *, max_depth: int, max_nodes: int,
                           json_format: bool = False,
                           ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -223,19 +356,27 @@ def structured_operations(text: str, kind: str, *, max_depth: int, max_nodes: in
         root = _compose(text, max_depth, max_nodes)
 
     def span(key: Node, value: Node, *locator: str) -> tuple[int, int]:
-        return spans[locator] if json_format else _span(key, value)
+        if json_format:
+            if locator in spans:
+                return spans[locator]
+            if locator[:2] in spans:
+                return spans[locator[:2]]
+            return (1, 1)
+        return _span(key, value)
 
     top = _mapping(root)
     operations = []
     gaps = []
-    # References are not fetched or silently treated as complete interface coverage.
+    # External or broken references are recorded explicitly; valid same-document JSON Pointers resolve locally.
     pending = [root]
     while pending:
         node = pending.pop()
         if isinstance(node, MappingNode):
             values = _mapping(node)
             if "$ref" in values:
-                gaps.append(f"unresolved specification reference: {_scalar(values['$ref'][1])[:200]}")
+                ref_target = _scalar(values["$ref"][1])
+                if _resolve_local_ref(root, ref_target) is None:
+                    gaps.append(f"unresolved specification reference: {ref_target[:200]}")
             pending.extend(value for _, value in values.values())
         elif isinstance(node, SequenceNode):
             pending.extend(node.value)
@@ -243,25 +384,84 @@ def structured_operations(text: str, kind: str, *, max_depth: int, max_nodes: in
         version = _scalar(_child(root, "openapi") or _child(root, "swagger"))
         if not (version.startswith("3.") or version == "2.0") or "paths" not in top:
             raise DocumentParseError("expected OpenAPI 3 or Swagger 2 paths")
+        materialized_budget = [0]
+
+        def extract_parameters(param_node: Node | None, scope_name: str) -> list[dict[str, Any]]:
+            if param_node is None:
+                return []
+            if isinstance(param_node, MappingNode) and "$ref" in _mapping(param_node):
+                resolved_seq = _resolve_local_ref(root, _scalar(_mapping(param_node)["$ref"][1]))
+                if resolved_seq is not None:
+                    param_node = resolved_seq
+            if not isinstance(param_node, SequenceNode):
+                raise DocumentParseError(f"{scope_name} parameters must be a sequence")
+            extracted: list[dict[str, Any]] = []
+            for item_node in param_node.value:
+                item_val = _materialize_node(
+                    item_node, root, json_format=json_format,
+                    max_depth=max_depth, max_nodes=max_nodes, budget=materialized_budget,
+                )
+                if not isinstance(item_val, dict):
+                    raise DocumentParseError("OpenAPI parameter must be a mapping")
+                extracted.append(item_val)
+            return extracted
+
         for route, (_, path) in _mapping(_child(root, "paths")).items():
-            for method, (key, value) in _mapping(path).items():
+            path_entries = _mapping(path)
+            if "$ref" in path_entries:
+                resolved_path = _resolve_local_ref(root, _scalar(path_entries["$ref"][1]))
+                if resolved_path is not None:
+                    path_entries = {
+                        **_mapping(resolved_path),
+                        **{k: v for k, v in path_entries.items() if k != "$ref"},
+                    }
+            path_parameters = extract_parameters(
+                path_entries["parameters"][1] if "parameters" in path_entries else None,
+                "path",
+            )
+            for method, (key, value) in path_entries.items():
                 if method.lower() not in {"get", "put", "post", "delete", "options", "head", "patch", "trace"}:
                     continue
                 fields = _mapping(value)
+                if "$ref" in fields:
+                    resolved_op = _resolve_local_ref(root, _scalar(fields["$ref"][1]))
+                    if resolved_op is not None:
+                        fields = {
+                            **_mapping(resolved_op),
+                            **{k: v for k, v in fields.items() if k != "$ref"},
+                        }
                 security = fields["security"][1] if "security" in fields else _child(root, "security")
                 state, schemes = _security(security)
-                parameters = _child(value, "parameters")
-                if parameters is not None and not isinstance(parameters, SequenceNode):
-                    raise DocumentParseError("operation parameters must be a sequence")
+                op_parameters = extract_parameters(
+                    fields["parameters"][1] if "parameters" in fields else None,
+                    "operation",
+                )
+                op_param_keys = {
+                    (param["name"], param["in"])
+                    for param in op_parameters
+                    if isinstance(param.get("name"), str) and isinstance(param.get("in"), str)
+                }
+                merged_parameters = [
+                    param for param in path_parameters
+                    if not (
+                        isinstance(param.get("name"), str)
+                        and isinstance(param.get("in"), str)
+                        and (param["name"], param["in"]) in op_param_keys
+                    )
+                ] + op_parameters
+                responses_node = fields["responses"][1] if "responses" in fields else None
+                if isinstance(responses_node, MappingNode) and "$ref" in _mapping(responses_node):
+                    resolved_resp = _resolve_local_ref(root, _scalar(_mapping(responses_node)["$ref"][1]))
+                    if resolved_resp is not None:
+                        responses_node = resolved_resp
                 operations.append(_operation(
                     "http", method.upper(), route, *span(key, value, "paths", route, method),
-                    operation_id=_scalar(_child(value, "operationId")),
-                    responses=sorted(_mapping(_child(value, "responses"))),
+                    operation_id=_scalar(fields["operationId"][1] if "operationId" in fields else None),
+                    responses=sorted(_mapping(responses_node)),
                     request_body="requestBody" in fields, security_state=state,
                     security_schemes=schemes,
+                    parameters=merged_parameters,
                 ))
-                if json_format:
-                    operations[-1]["parameters"] = document["paths"][route][method].get("parameters", [])
     else:
         version = _scalar(_child(root, "asyncapi"))
         if not version.startswith(("2.", "3.")):

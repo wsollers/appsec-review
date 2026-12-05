@@ -26,11 +26,31 @@ ADDITIONAL_INTERFACE_KINDS = frozenset({"asyncapi", "protobuf", "graphql"})
 KINDS = frozenset({"design", "threat_model", "dfd", "openapi", "postman", "unit_test"}) | ADDITIONAL_INTERFACE_KINDS
 _TEXT_SUFFIXES = {".md", ".markdown", ".rst", ".adoc", ".asciidoc", ".org", ".txt"}
 _DESIGN_DIRS = {"docs", "design", "designs", "architecture", "adr", "adrs", "specs", "specifications"}
+_ROOT_DESIGN_STEMS = frozenset({
+    "design", "designs", "architecture", "system-design", "system_design", "design-doc", "design_doc",
+})
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"})
 _HEADING = re.compile(r"^#{1,6} +(.+?)\s*$")
 _THREAT = re.compile(r"^\|\s*([STRIDE]\d+)\s*\|(.+?)\|\s*(TB\d+(?:/TB\d+)*)\s*\|(.+?)\|(.+?)\|\s*$")
 _BOUNDARY = re.compile(r"^- \*\*(TB\d+)\s*[—-]\s*(.+?)\*\*:")
-_TEST = re.compile(r"\b(?:it|test)\s*\(\s*(['\"`])(.+?)\1")
+_TEST = re.compile(r"\b(?:it|test|TEST_CASE|SCENARIO)\s*\(\s*(['\"`])(.+?)\1")
+_GTEST = re.compile(
+    r"^\s*(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\s*\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)"
+)
+_BOOST_TEST = re.compile(r"^\s*BOOST_(?:AUTO|FIXTURE)_TEST_CASE\s*\(\s*([A-Za-z_]\w*)\b")
+_FUNC_TEST = re.compile(
+    r"^\s*(?:(?:async\s+)?def\s+(test_[A-Za-z0-9_]*)"
+    r"|(?:pub\s+)?(?:async\s+)?fn\s+(test_[A-Za-z0-9_]*)"
+    r"|func\s+(Test[A-Za-z0-9_]*)"
+    r"|(?:static\s+|inline\s+)*(?:void|int|bool)\s+(test_[A-Za-z0-9_]+))\s*\("
+)
+_CPP_MAIN = re.compile(r"^\s*int\s+main\s*\(")
+_CPP_TEST_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx"})
+_UNIT_TEST_NAME = re.compile(
+    r"\.(?:test|spec)\.(?:[cm]?js|[cm]?ts|tsx|jsx|py|c|cc|cpp|cxx)$"
+    r"|_(?:test|tests)\.(?:c|cc|cpp|cxx|py|rs)$"
+    r"|_test\.go$|_spec\.rb$"
+)
 _ROUTE = re.compile(r"\.(get|post|put|patch|delete)\(\s*(['\"`])(/[^'\"`]+)\2")
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 
@@ -46,37 +66,54 @@ class DocumentResult:
     gaps: tuple[dict[str, str], ...]
 
 
+def classify_document_path(raw_path: str) -> str | None:
+    """Return the catalog document kind for a relative repository path, if any."""
+    try:
+        path = normalize_relative_path(raw_path)
+    except ValueError:
+        return None
+    parts = tuple(part.lower() for part in Path(path).parts)
+    name = parts[-1]
+    stem = Path(name).stem.lower()
+    suffix = Path(name).suffix.lower()
+    if suffix == ".proto":
+        return "protobuf"
+    if suffix in {".graphql", ".graphqls", ".gql"}:
+        return "graphql"
+    if suffix in {".json", ".yaml", ".yml"} and "asyncapi" in name:
+        return "asyncapi"
+    if suffix in _TEXT_SUFFIXES and set(parts[:-1]) & _DESIGN_DIRS:
+        if "threat" in name or "stride" in name:
+            return "threat_model"
+        if "dfd" in name or "data-flow" in name or "data_flow" in name:
+            return "dfd"
+        return "design"
+    if suffix in _TEXT_SUFFIXES and len(parts) == 1:
+        if "threat" in stem or "stride" in stem:
+            return "threat_model"
+        if "dfd" in stem or "data-flow" in stem or "data_flow" in stem:
+            return "dfd"
+        if stem in _ROOT_DESIGN_STEMS:
+            return "design"
+    if suffix in {".json", ".yaml", ".yml", ".ts"} and ("openapi" in name or "swagger" in name):
+        return "openapi"
+    if (suffix == ".json" and ("postman" in parts or "postman" in name)
+            and not name.endswith(".postman_environment.json")):
+        return "postman"
+    if (
+        (name.startswith("test_") and suffix in {".py", ".rs", ".c", ".cc", ".cpp", ".cxx"})
+        or _UNIT_TEST_NAME.search(name)
+    ):
+        return "unit_test"
+    return None
+
+
 def select_document_inventory(files: Iterable[Mapping[str, Any]]) -> tuple[dict[str, str], ...]:
     """Classify only files already present in the accepted target catalog."""
     selected: list[dict[str, str]] = []
     for item in files:
         path = normalize_relative_path(item["path"])
-        parts = tuple(part.lower() for part in Path(path).parts)
-        name = parts[-1]
-        suffix = Path(name).suffix.lower()
-        kind: str | None = None
-        if suffix == ".proto":
-            kind = "protobuf"
-        elif suffix in {".graphql", ".graphqls", ".gql"}:
-            kind = "graphql"
-        elif suffix in {".json", ".yaml", ".yml"} and "asyncapi" in name:
-            kind = "asyncapi"
-        elif suffix in _TEXT_SUFFIXES and set(parts[:-1]) & _DESIGN_DIRS:
-            if "threat" in name or "stride" in name:
-                kind = "threat_model"
-            elif "dfd" in name or "data-flow" in name or "data_flow" in name:
-                kind = "dfd"
-            else:
-                kind = "design"
-        elif suffix in {".json", ".yaml", ".yml", ".ts"} and ("openapi" in name or "swagger" in name):
-            kind = "openapi"
-        elif (suffix == ".json" and ("postman" in parts or "postman" in name)
-              and not name.endswith(".postman_environment.json")):
-            kind = "postman"
-        elif (name.startswith("test_") and suffix in {".py", ".rs", ".c", ".cpp"}) or re.search(
-            r"\.(?:test|spec)\.(?:[cm]?js|[cm]?ts|tsx|jsx|py)$|_test\.go$|_spec\.rb$", name
-        ):
-            kind = "unit_test"
+        kind = classify_document_path(path)
         if kind is not None:
             selected.append({"path": path, "sha256": item["sha256"], "kind": kind})
     return tuple(sorted(selected, key=lambda item: item["path"]))
@@ -240,14 +277,38 @@ def collect_target_documents(
             gaps.extend({"path": path, "reason": "interface_coverage", "detail": gap}
                         for gap in sorted(set(limitations)))
         elif kind == "unit_test":
+            saw_unit_item = False
+            main_line: int | None = None
             for number, line in enumerate(lines, 1):
                 match = _TEST.search(line)
                 if match:
+                    saw_unit_item = True
                     emit(path, sha, kind, "case", number, match.group(2))
+                else:
+                    gtest = _GTEST.match(line)
+                    if gtest:
+                        saw_unit_item = True
+                        emit(path, sha, kind, "case", number, f"{gtest.group(1)}.{gtest.group(2)}")
+                    else:
+                        boost = _BOOST_TEST.match(line)
+                        if boost:
+                            saw_unit_item = True
+                            emit(path, sha, kind, "case", number, boost.group(1))
+                        else:
+                            fn_match = _FUNC_TEST.match(line)
+                            if fn_match:
+                                saw_unit_item = True
+                                case_name = next(group for group in fn_match.groups() if group is not None)
+                                emit(path, sha, kind, "case", number, case_name)
+                if main_line is None and _CPP_MAIN.match(line):
+                    main_line = number
                 route = _ROUTE.search(line)
                 if route:
+                    saw_unit_item = True
                     emit(path, sha, kind, "request", number, line.strip(),
                          {"method": route.group(1).upper(), "route": _route(route.group(3))})
+            if not saw_unit_item and main_line is not None and source.suffix.lower() in _CPP_TEST_SUFFIXES:
+                emit(path, sha, kind, "case", main_line, source.stem)
         elif kind == "openapi" and source.suffix.lower() != ".json":
             gaps.append({"path": path, "reason": "unsupported_format",
                          "detail": "OpenAPI source must be a materialized JSON document"})

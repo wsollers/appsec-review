@@ -739,11 +739,23 @@ def _is_extern_linkage_open(stmt: list[_Tok]) -> bool:
     while idx < len(stmt) and stmt[idx].kind == "IDENT" and stmt[idx].val == "export":
         idx += 1
     return (
-        idx + 1 < len(stmt)
+        idx + 2 <= len(stmt)
         and stmt[idx].kind == "IDENT"
         and stmt[idx].val == "extern"
-        and stmt[idx + 1].kind == "LIT"
+        and all(tok.kind == "LIT" for tok in stmt[idx + 1 :])
     )
+
+
+def _strip_extern_linkage_prefix(stmt: list[_Tok]) -> list[_Tok]:
+    idx = 0
+    while idx < len(stmt) and stmt[idx].kind == "IDENT" and stmt[idx].val == "export":
+        idx += 1
+    if idx + 1 < len(stmt) and stmt[idx].kind == "IDENT" and stmt[idx].val == "extern" and stmt[idx + 1].kind == "LIT":
+        idx += 2
+        while idx < len(stmt) and stmt[idx].kind == "LIT":
+            idx += 1
+        return stmt[idx:]
+    return stmt
 
 
 def extract_c_family_symbols(text: str, *, limit: int = 50_000) -> list[CSymbolSpan]:
@@ -778,7 +790,7 @@ def extract_c_family_symbols(text: str, *, limit: int = 50_000) -> list[CSymbolS
     scope_stack: list[tuple[str, bool]] = []
     stmt: list[_Tok] = []
     after_typedef_brace = False
-    pp_stack: list[tuple[list[tuple[str, bool]], bool, list[_Tok]]] = []
+    pp_stack: list[tuple[list[tuple[str, bool]], bool, list[_Tok], list[list[tuple[str, bool]]]]] = []
 
     def current_scope() -> str:
         return scope_stack[-1][0] if scope_stack else "file"
@@ -789,16 +801,32 @@ def extract_c_family_symbols(text: str, *, limit: int = 50_000) -> list[CSymbolS
         tok = tokens[i]
         if tok.kind == "PP":
             if tok.val == "if":
-                pp_stack.append((list(scope_stack), after_typedef_brace, list(stmt)))
+                pp_stack.append((list(scope_stack), after_typedef_brace, list(stmt), []))
             elif tok.val == "else":
                 if pp_stack:
-                    saved_scopes, saved_typedef, saved_stmt = pp_stack[-1]
+                    saved_scopes, saved_typedef, saved_stmt, branch_scopes = pp_stack[-1]
+                    branch_scopes.append(list(scope_stack))
                     scope_stack[:] = list(saved_scopes)
                     after_typedef_brace = saved_typedef
                     stmt[:] = list(saved_stmt)
             elif tok.val == "endif":
                 if pp_stack:
-                    pp_stack.pop()
+                    saved_scopes, _, _, branch_scopes = pp_stack.pop()
+                    if branch_scopes:
+                        all_scopes = [*branch_scopes, list(scope_stack)]
+                        target_open = [*saved_scopes, ("extern", False)]
+                        if any(s == target_open for s in all_scopes) and all(
+                            s in (saved_scopes, target_open) for s in all_scopes
+                        ):
+                            scope_stack[:] = target_open
+                            after_typedef_brace = False
+                        elif saved_scopes and saved_scopes[-1] == ("extern", False):
+                            target_close = saved_scopes[:-1]
+                            if any(s == target_close for s in all_scopes) and all(
+                                s in (saved_scopes, target_close) for s in all_scopes
+                            ):
+                                scope_stack[:] = target_close
+                                after_typedef_brace = False
             i += 1
             continue
 
@@ -849,16 +877,18 @@ def extract_c_family_symbols(text: str, *, limit: int = 50_000) -> list[CSymbolS
             continue
 
         if tok.val == ";":
-            if scope == "file" and _has_kr_header(stmt) and len(stmt) < 128:
+            if scope in {"file", "extern", "namespace"} and _has_kr_header(stmt) and len(stmt) < 128:
                 stmt.append(tok)
                 i += 1
                 continue
             if after_typedef_brace and stmt:
                 for cand in _typedef_names_after_brace(stmt):
                     emit(cand, "typedef")
-            elif stmt and stmt[0].kind == "IDENT" and stmt[0].val == "using":
-                if len(stmt) >= 4 and stmt[1].kind == "IDENT" and stmt[2].val == "=":
-                    emit(stmt[1], "typedef")
+            else:
+                decl_stmt = _strip_extern_linkage_prefix(stmt)
+                if decl_stmt and decl_stmt[0].kind == "IDENT" and decl_stmt[0].val == "using":
+                    if len(decl_stmt) >= 4 and decl_stmt[1].kind == "IDENT" and decl_stmt[2].val == "=":
+                        emit(decl_stmt[1], "typedef")
             after_typedef_brace = False
             stmt.clear()
             i += 1
