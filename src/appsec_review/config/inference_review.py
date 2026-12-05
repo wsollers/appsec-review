@@ -16,6 +16,8 @@ import re
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
+from appsec_review.review.bounded_club import ClubNomination, ClubQuestion, ClubRegister
+from appsec_review.review.bounded_club_settings import parse_club_register
 from appsec_review.review.models import Role
 from appsec_review.review.ranking import RankWeights
 from appsec_review.review.lead_families import FAMILIES as LEAD_FAMILIES
@@ -531,6 +533,7 @@ class InferenceSecurityReviewSettings:
     # Blue-cell result memo (``settings.result_cache``); capacity, never in the semantic view.
     result_cache: ResultCacheSettings = ResultCacheSettings()
     decision_audit: DecisionAuditSettings = DecisionAuditSettings()
+    bounded_club: ClubRegister | None = None
 
     @property
     def judge(self) -> JudgeSettings | None:
@@ -568,12 +571,18 @@ class InferenceSecurityReviewSettings:
 
     def as_document(self) -> dict[str, Any]:
         """Canonical JSON-compatible form of every setting."""
-        return _jsonable(self)
+        document = _jsonable(self)
+        if self.bounded_club is None:
+            del document["bounded_club"]  # Keep pre-register configuration and semantic identities unchanged.
+        return document
 
 
 def _jsonable(value: Any) -> Any:
     if hasattr(value, "__dataclass_fields__"):
-        return {name: _jsonable(getattr(value, name)) for name in value.__dataclass_fields__}
+        fields = {name: _jsonable(getattr(value, name)) for name in value.__dataclass_fields__}
+        if isinstance(value, (ClubQuestion, ClubNomination)):
+            return {name: item for name, item in fields.items() if item is not None}
+        return fields
     if isinstance(value, Mapping):
         return {str(key): _jsonable(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
     if isinstance(value, (list, tuple)):
@@ -830,7 +839,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                        "roles", "routing", "scoring", "poc"},
                       {"ranking", "red_output", "ship_block", "verification", "triage", "poc_candidates",
                        "attack_chains", "result_cache", "decision_audit", "source_dispositions",
-                       "lead_filters", "warrant_policy", "hunting"})
+                       "lead_filters", "warrant_policy", "hunting", "bounded_club"})
 
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
@@ -1027,4 +1036,6 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         result_cache=ResultCacheSettings.from_mapping(settings.get("result_cache"), f"{_PREFIX}.result_cache"),
         decision_audit=DecisionAuditSettings.from_mapping(settings.get("decision_audit"),
                                                           f"{_PREFIX}.decision_audit"),
+        bounded_club=(parse_club_register(settings["bounded_club"], f"{_PREFIX}.bounded_club")
+                      if "bounded_club" in settings else None),
     )
