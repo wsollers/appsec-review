@@ -65,6 +65,7 @@ from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, pla
 from appsec_review.storage.shared import consume_handoff, safe_path, verify_handoff
 from appsec_review.storage.validation import validation_scope
 from appsec_review.threat_model.contract import RESULT_SCHEMA as THREAT_MODEL_HANDOFF_SCHEMA
+from appsec_review.threat_model.contract import THREAT_MODEL_SCHEMA
 from appsec_review.threat_model.validate import validate_documents
 
 from .contracts import PDF_RECEIPT_SCHEMA_SHA256, THREAT_MODEL_REPORT_SCHEMA_SHA256
@@ -74,7 +75,7 @@ from .settings import ThreatModelReportSettings
 JOB_ID = "job_threat_model_report"
 NAME = "threat_model_report"
 UPSTREAM_JOB = "job_threat_model_generation"
-SCHEMA_ROOT = Path("docs") / "schemas" / "threat-model-report" / "v1"
+SCHEMA_ROOT = Path("docs") / "schemas" / "threat-model-report" / "v2"
 PDF_RECEIPT_SCHEMA_ROOT = Path("docs") / "schemas" / "final-report"
 
 TOPOLOGY = {
@@ -214,6 +215,13 @@ def _bind_published_ref(
     return {"path": path, "sha256": sha}
 
 
+def _read_declared_model(run_root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+    document = read_bound_json(run_root, ref)
+    if not isinstance(document, dict) or document.get("schema") != THREAT_MODEL_SCHEMA:
+        raise IntegrityError(f"generated threat model bytes do not match declared input {THREAT_MODEL_SCHEMA}")
+    return document
+
+
 def _load_verified_upstream(run_root: Path) -> dict[str, Any]:
     with validation_scope(run_root):
         tm_up = accepted_upstream(run_root, UPSTREAM_JOB, required=True)
@@ -269,7 +277,7 @@ def _load_verified_upstream(run_root: Path) -> dict[str, Any]:
         observe_output(run_root, UPSTREAM_JOB, "generated_model_evidence", ev_ref)
 
         dfd_doc = read_bound_json(run_root, dfd_ref)
-        tm_doc = read_bound_json(run_root, tm_ref)
+        tm_doc = _read_declared_model(run_root, tm_ref)
         ev_doc = read_bound_json(run_root, ev_ref)
         try:
             validate_documents(dfd_doc, tm_doc, ev_doc, res_doc)
@@ -310,7 +318,7 @@ def _load_verified_upstream(run_root: Path) -> dict[str, Any]:
                 observe_output(run_root, UPSTREAM_JOB, "generated_model_evidence", p_ev)
                 observe_output(run_root, UPSTREAM_JOB, "threat_model_documents", p_res)
                 p_dfd_doc = read_bound_json(run_root, p_dfd)
-                p_tm_doc = read_bound_json(run_root, p_tm)
+                p_tm_doc = _read_declared_model(run_root, p_tm)
                 p_ev_doc = read_bound_json(run_root, p_ev)
                 p_res_doc = read_bound_json(run_root, p_res)
                 try:

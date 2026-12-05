@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 import shutil
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -19,13 +19,16 @@ from appsec_review.jobs.engineering_contracts import (
 )
 from appsec_review.jobs.job_threat_model_generation.datasets import DATASETS as TM_DATASETS
 from appsec_review.jobs.job_threat_model_report import JOB_ID, build_job
+from appsec_review.jobs.job_threat_model_report.job import _check_report_schema, _read_declared_model
 from appsec_review.reporting.threat_model_report import (
+    BuiltThreatModelReport,
     PieceReportView,
     build_threat_model_report,
     render_threat_model_html,
     render_threat_model_latex,
     render_threat_model_markdown,
 )
+from appsec_review.reporting.text import tex
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, JobRunner, Unit
 from appsec_review.runtime.contracts import JobContract
@@ -444,24 +447,148 @@ def test_direct_report_assembly_and_markdown_html_latex_renderers() -> None:
     rows = report_payload["system"]["issues"]
     assert rows[0]["finding_id"] == "TM-0001"
     assert any("(" in r["stride_display"] for r in rows)
-    assert any("ASVS-V2.2.1" in r["control_name"] for r in rows)
+    assert all("control_assessments" in r and "control_name" not in r for r in rows)
 
     md = render_threat_model_markdown(report_payload)
     assert "![Overall System Threat Model](diagrams/system-dfd.svg)" in md
-    assert "| Finding ID | STRIDE CAT | Control name | Description of issue |" in md
+    assert "| Finding ID | STRIDE CAT | Expected controls | Description of issue |" in md
     assert "TM-0001" in md
 
     html_out = render_threat_model_html(built.document)
     assert "data:image/svg+xml;base64," in html_out
     assert "<th>Finding ID</th>" in html_out
     assert "<th>STRIDE CAT</th>" in html_out
-    assert "<th>Control name</th>" in html_out
+    assert "<th>Expected controls</th>" in html_out
     assert "<th>Description of issue</th>" in html_out
 
     tex_out = render_threat_model_latex(built.document)
     assert r"\begin{tikzpicture}" in tex_out
     assert "Finding ID" in tex_out and "STRIDE CAT" in tex_out
-    assert "Control name" in tex_out and "Description of issue" in tex_out
+    assert "Expected controls" in tex_out and "Description of issue" in tex_out
+
+
+def _assessment_inputs() -> dict[str, Any]:
+    fact = {"ref": "ev:" + "a" * 16, "locator": "check.c:4-6#b20-50@" + "a" * 64}
+    context = {"ref": "ev:" + "b" * 16, "locator": "route.c:18-20@" + "b" * 64}
+    control = {
+        "release": "example crosswalk", "release_sha256": "d" * 64,
+        "requirement_id": "V2.2.1", "failure_mode": "FM-AUTH",
+    }
+    partial = {
+        "expected": control, "unmapped_reason": None,
+        "state": "partially_supported", "established": "The check precedes dispatch.",
+        "evidence_refs": [fact["ref"]], "missing_fact": "Show the denied branch.", "supplier_role": "Code owner",
+    }
+    unknown = {
+        "expected": {**control, "requirement_id": "V3.1.1", "failure_mode": "FM-STORAGE"},
+        "unmapped_reason": None,
+        "state": "cannot_verify", "established": None, "evidence_refs": [],
+        "missing_fact": "Show the file policy.", "supplier_role": "Storage owner",
+    }
+    flow_id = "flow:" + "1" * 16
+    common = {"flow_ids": [flow_id], "question": "Which checks apply?", "evidence": [context]}
+    auth = {**common, "id": "threat:" + "2" * 16, "stride": "spoofing", "control_assessments": [partial],
+            "mitigation": {"state": "partially_mitigated", "evidence": [fact]}}
+    storage = {**common, "id": "threat:" + "3" * 16, "stride": "tampering", "control_assessments": [unknown],
+               "mitigation": {"state": "not_examined", "evidence": []}}
+    unmapped = {**storage, "id": "threat:" + "4" * 16, "stride": "repudiation", "control_assessments": [{
+        **unknown, "expected": None, "unmapped_reason": "No exact pair for this question.",
+        "missing_fact": "Show the audit rule.", "supplier_role": "Audit owner",
+    }]}
+    dfd = {"flows": [{
+        "id": flow_id, "source": "client", "target": "server", "crosses": ["external"],
+        "attributes": {"boundary_controls": [{
+            "control_id": "Firewall", "state": "context_only", "summary": "Packet filter on crossing.",
+        }]},
+    }, {"id": "flow:" + "9" * 16, "source": "other", "target": "server", "crosses": ["external"]}]}
+    tm = {"schema": "appsec-review/generated-threat-model/2", "threats": [auth, storage, unmapped]}
+    ev = {"references": [fact, context]}
+    return {
+        "run_id": "example", "target_snapshot_id": "snapshot",
+        "upstream_handoff": {"attempt_id": "attempt", "handoff_sha256": "c" * 64},
+        "system_dfd": dfd, "system_threat_model": tm, "system_evidence": ev, "system_result": {}, "system_svg": "",
+        "pieces": [PieceReportView("piece:example", "auth", "Auth", "subsystem", "Auth scope",
+                                  dfd, {**tm, "threats": [auth]}, ev, "")],
+    }
+
+
+def _rendered(built: BuiltThreatModelReport) -> tuple[tuple[str, Callable[[str], str]], ...]:
+    return (
+        (render_threat_model_markdown(built.payload), str), (render_threat_model_html(built.document), str),
+        (render_threat_model_latex(built.document), tex),
+    )
+
+
+def test_scoped_assessments_keep_distinct_facts_for_threats_on_same_crossing_in_all_views() -> None:
+    built = build_threat_model_report(**_assessment_inputs())
+    _check_report_schema(ROOT, "threat-model-report.schema.json", built.payload)
+    system, piece = built.payload["system"], built.payload["pieces"][0]
+    auth, storage, unmapped = system["issues"]
+    assert piece["issues"] == [auth]
+    verified, = auth["control_assessments"]
+    unverified, = storage["control_assessments"]
+    assert verified["expected"]["requirement_id"] == "V2.2.1"
+    assert verified["citations"] == [{"ref": "ev:" + "a" * 16, "locator": "check.c:4-6"}]
+    assert auth["primary_locator"] == storage["primary_locator"] == "route.c:18-20"
+    assert unverified["established"] is None and unverified["citations"] == []
+    no_pair, = unmapped["control_assessments"]
+    assert no_pair["expected"] is None and no_pair["unmapped_reason"] == "No exact pair for this question."
+    assert "Firewall" not in str(system["issues"])
+    assert system["boundary_observations"] == piece["boundary_observations"]
+    assert system["boundary_observations"][0]["summary"] == "Packet filter on crossing."
+    for output, encode in _rendered(built):
+        # Once per displayed scope. A join on the shared flow would repeat these in unrelated rows.
+        for text in ("The check precedes dispatch.", "check.c:4-6", "Partially supported",
+                     "Show the denied branch.", "Code owner", "FM-AUTH",
+                     "Other boundary observations", "Packet filter on crossing.", "No boundary observation recorded.",
+                     "Firewall", "Cannot verify"):
+            assert output.count(encode(text)) == 2
+        for text in ("Show the file policy.", "Storage owner", "FM-STORAGE", "No exact pair for this question.",
+                     "Show the audit rule.", "Audit owner"):
+            assert output.count(encode(text)) == 1
+        assert "unmitigated" not in output
+
+
+@pytest.mark.parametrize("missing_from", ["mitigation", "evidence_document"])
+def test_unresolved_scoped_citation_is_not_replaced_by_threat_or_flow_evidence(missing_from: str) -> None:
+    inputs = _assessment_inputs()
+    auth = inputs["system_threat_model"]["threats"][0]
+    if missing_from == "mitigation":
+        auth["mitigation"]["evidence"] = []
+    else:
+        inputs["system_evidence"]["references"].pop(0)
+    with pytest.raises(ValueError, match="unresolved threat-specific mitigation citation"):
+        build_threat_model_report(**inputs)
+
+
+def test_historical_model_preserves_recorded_mitigation_without_backfilling_expectations() -> None:
+    inputs = _assessment_inputs()
+    model = inputs["system_threat_model"]
+    model["schema"] = "appsec-review/generated-threat-model/1"
+    for threat in model["threats"]:
+        del threat["control_assessments"]
+    model["threats"][0]["related_controls"] = [{"control_id": "Recorded control", "status": "declared"}]
+    built = build_threat_model_report(**{**inputs, "pieces": []})
+    _check_report_schema(ROOT, "threat-model-report.schema.json", built.payload)
+    rows = built.payload["system"]["issues"]
+    assert all("control_assessments" not in row for row in rows)
+    assert rows[0]["legacy_mitigation"]["state"] == "partially_mitigated"
+    assert rows[0]["legacy_mitigation"]["related_controls"] == ["Recorded control (declared)"]
+    assert rows[0]["legacy_mitigation"]["citations"][0]["locator"] == "check.c:4-6"
+    assert "Firewall" not in str(rows)
+    for output, _ in _rendered(built):
+        assert "Legacy recorded mitigation" in output and "Recorded control (declared)" in output
+        assert "Not assessed (legacy model)" in output
+        assert output.count("Firewall") == 1 and "Who can supply it" not in output
+    with pytest.raises(ValueError, match="original run"):
+        render_threat_model_markdown({"schema": "appsec-review/threat-model-report/1"})
+
+
+def test_current_job_does_not_admit_historical_bytes_as_new_model(tmp_path: Path) -> None:
+    model = tmp_path / "model.json"
+    model.write_bytes(canonical({"schema": "appsec-review/generated-threat-model/1"}))
+    with pytest.raises(IntegrityError, match="do not match declared input"):
+        _read_declared_model(tmp_path, artifact_ref(tmp_path, model))
 
 
 def _publish_result(run_root: Path, accepted_ho: dict[str, Any]) -> dict[str, Any]:
@@ -509,8 +636,13 @@ def test_job_runner_publishes_pdf_html_markdown_and_diagrams(tmp_path: Path) -> 
     assert payload["terminal_status"] == "SUCCEEDED"
     assert payload["pdf"]["state"] == "rendered"
     assert read_bound(run_root, payload["pdf"]["file"]) == PDF_BYTES
-    assert b"![Overall System Threat Model" in read_bound(run_root, payload["markdown"])
-    assert b"data:image/svg+xml;base64," in read_bound(run_root, payload["html"])
+    markdown = read_bound(run_root, payload["markdown"])
+    html = read_bound(run_root, payload["html"])
+    latex = read_bound(run_root, payload["pdf"]["latex"])
+    assert b"![Overall System Threat Model" in markdown
+    assert b"data:image/svg+xml;base64," in html
+    for output in (markdown, html, latex):
+        assert b"Expected controls" in output and b"Other boundary observations" in output
     assert len(payload["diagram_files"]) >= 2
     report_json = read_bound_json(run_root, payload["artifact"])
     assert report_json["schema"] == THREAT_MODEL_REPORT_SCHEMA

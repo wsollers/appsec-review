@@ -10,8 +10,8 @@ from appsec_review.jobs.engineering_contracts import (
 )
 
 THREAT_MODEL_REPORT_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
-    "threat-model-report-handoff.schema.json": "7dc2ed60c737ffc58b9c6e9e4fc205e98fb08a483318c88276e239095c752641",
-    "threat-model-report.schema.json": "a4ca74a6d28fe73e3682df374f7c9f1a729c1c071c87738a1c0585d03c9c7f25",
+    "threat-model-report-handoff.schema.json": "7e7db5a6a7624a2046a2a14bfab6254b990c47416dd07d4578d161b56550e780",
+    "threat-model-report.schema.json": "6925868e4d39b9aba9326098876bd8a461bf570c7199843cf0014fd0ca4e3e23",
 })
 
 PDF_RECEIPT_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
