@@ -166,18 +166,19 @@ def test_symbol_index_exact_50000_cpp_boundary_complete(tmp_path, monkeypatch):
         INDEX_UNITS, PARTITION, capture_indexes, context, handler, partition, source,
     )
 
-    assert catalog_job.MAX_CPP_SYMBOLS == 50_000
+    assert catalog_job.MAX_CPP_SYMBOLS == 500_000
+    monkeypatch.setattr(catalog_job, "MAX_CPP_SYMBOLS", 1_000)
     builders_ok = capture_indexes(monkeypatch)
     unit_ok = context(tmp_path, INDEX_UNITS[1])
     unit_ok.job.config.job_id = "job_target_catalog"
-    part_a = "".join(f"int a{i}(){{}}\n" for i in range(30_000)).encode("utf-8")
-    part_b = "".join(f"int b{i}(){{}}\n" for i in range(20_000)).encode("utf-8")
+    part_a = "".join(f"int a{i}(){{}}\n" for i in range(600)).encode("utf-8")
+    part_b = "".join(f"int b{i}(){{}}\n" for i in range(400)).encode("utf-8")
     f_a = source(unit_ok, "src/part_a.cpp", part_a, "C++")
     f_b = source(unit_ok, "src/part_b.cpp", part_b, "C++")
     unit_ok.outputs[PARTITION] = partition([f_a, f_b])
     res_ok = handler(unit_ok.unit_id)(unit_ok)
     validate_unit_output(res_ok, unit_id=unit_ok.unit_id, strict_gaps=True)
-    assert res_ok["item_count"] == 50_000
+    assert res_ok["item_count"] == 1_000
     assert res_ok["gaps"] == []
     assert builders_ok[0].coverage == [("declarations", "complete", None)]
 
@@ -189,16 +190,98 @@ def test_symbol_index_exact_50000_cpp_boundary_with_remaining_file_partial(tmp_p
         INDEX_UNITS, PARTITION, capture_indexes, context, handler, partition, source,
     )
 
-    assert catalog_job.MAX_CPP_SYMBOLS == 50_000
+    assert catalog_job.MAX_CPP_SYMBOLS == 500_000
+    monkeypatch.setattr(catalog_job, "MAX_CPP_SYMBOLS", 1_000)
     builders_trunc = capture_indexes(monkeypatch)
     unit_trunc = context(tmp_path, INDEX_UNITS[1])
     unit_trunc.job.config.job_id = "job_target_catalog"
-    full_50k = "".join(f"int c{i}(){{}}\n" for i in range(50_000)).encode("utf-8")
-    f_full = source(unit_trunc, "src/full.cpp", full_50k, "C++")
+    full_1k = "".join(f"int c{i}(){{}}\n" for i in range(1_000)).encode("utf-8")
+    f_full = source(unit_trunc, "src/full.cpp", full_1k, "C++")
     f_later = source(unit_trunc, "src/later.cpp", b"int missed_fn(){}\n", "C++")
     unit_trunc.outputs[PARTITION] = partition([f_full, f_later])
     res_trunc = handler(unit_trunc.unit_id)(unit_trunc)
     validate_unit_output(res_trunc, unit_id=unit_trunc.unit_id, strict_gaps=True)
-    assert res_trunc["item_count"] == 50_000
+    assert res_trunc["item_count"] == 1_000
     assert [g["code"] for g in res_trunc["gaps"]] == [GapCode.TRUNCATED.value]
     assert builders_trunc[0].coverage == [("declarations", "partial", res_trunc["gaps"][0]["gap_id"])]
+
+
+def test_c_symbols_extern_c_header_guards_and_single_decl_linkage():
+    source = """\
+#pragma once
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct frame {
+    char data[64];
+    char tag[4];
+    size_t used;
+};
+
+void frame_reset(struct frame *f);
+int frame_fill(struct frame *f, const char *src, size_t n);
+
+static inline int frame_empty(const struct frame *f) {
+    return f->used == 0;
+}
+
+typedef struct packet_hdr_s {
+    unsigned magic;
+} packet_hdr_t;
+
+int kr_inside_extern(a, b)
+    int a;
+    int b;
+{
+    return a + b;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+namespace bridge {
+#ifdef __cplusplus
+extern "C" {
+#else
+/* C fallback */
+#endif
+int bridged_init(void) { return 1; }
+#ifdef __cplusplus
+}
+#else
+/* C fallback */
+#endif
+
+extern "C" int single_decl_fn(int code) {
+    return code + 1;
+}
+
+extern "C" struct SingleDeclStruct {
+    int field;
+};
+
+extern "C++" using CallbackPtr = void (*)(int);
+
+struct AfterGuardStruct {
+    int ok() const { return 1; }
+};
+} // namespace bridge
+"""
+    hits = extract_c_family_symbols(source)
+    extracted = [(h.name, h.kind, h.line) for h in hits]
+    assert extracted == [
+        ("frame", "struct", 7),
+        ("frame_empty", "function", 16),
+        ("packet_hdr_s", "struct", 20),
+        ("packet_hdr_t", "typedef", 22),
+        ("kr_inside_extern", "function", 24),
+        ("bridged_init", "function", 41),
+        ("single_decl_fn", "function", 48),
+        ("SingleDeclStruct", "struct", 52),
+        ("CallbackPtr", "typedef", 56),
+        ("AfterGuardStruct", "struct", 58),
+        ("ok", "function", 59),
+    ]

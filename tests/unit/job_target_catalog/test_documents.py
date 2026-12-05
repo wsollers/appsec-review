@@ -259,8 +259,12 @@ def test_document_index_reports_missing_kinds_parser_and_inventory_gaps(tmp_path
     assert builders[0].coverage == [
         *(
             (f"target-documents:{kind}",
-             "partial" if kind == "design" else "unavailable",
-             result["gaps"][0]["gap_id"] if kind == "design" else by_scope[f"target-documents:{kind}"])
+             "complete" if kind == "design" else "unavailable",
+             None if kind == "design" else (
+                 f"{by_scope['target-documents:openapi']},{by_scope['api/openapi.json']}"
+                 if kind == "openapi"
+                 else by_scope[f"target-documents:{kind}"]
+             ))
             for kind in REQUIRED_KINDS
         ),
         ("target-documents", "partial", ",".join(gap["gap_id"] for gap in result["gaps"][:10])),
@@ -316,6 +320,39 @@ def test_document_index_additional_interface_kind_is_covered_only_when_present(t
     result = handler(UNIT)(unit)
     assert result["item_count"] == 7 and result["gaps"] == []
     assert (f"target-documents:{additional}", "complete", None) in builders[0].coverage
+
+
+def test_document_index_per_kind_coverage_isolates_status_and_gap_ids(tmp_path, monkeypatch):
+    unit, builders, _, _, _ = fixture(
+        tmp_path,
+        monkeypatch,
+        kinds=("openapi", "postman", "unit_test"),
+        gaps=[{"path": "openapi.yaml", "reason": "interface_coverage", "detail": "unresolved specification reference: ./ext.yaml"}],
+    )
+    unit.outputs[PARTITION]["gaps"] = [{"path": ".git", "reason": "excluded_directory"}]
+    result = handler(UNIT)(unit)
+    validate_unit_output(result, unit_id=UNIT, strict_gaps=True)
+
+    by_scope = {gap["scope_id"]: gap["gap_id"] for gap in result["gaps"]}
+    coverage_map = {area: (status, gap_id) for area, status, gap_id in builders[0].coverage}
+    assert coverage_map["target-documents:design"] == ("unavailable", by_scope["target-documents:design"])
+    assert coverage_map["target-documents:dfd"] == ("unavailable", by_scope["target-documents:dfd"])
+    assert coverage_map["target-documents:threat_model"] == ("unavailable", by_scope["target-documents:threat_model"])
+    assert coverage_map["target-documents:openapi"] == ("partial", by_scope["openapi.yaml"])
+    assert coverage_map["target-documents:postman"] == ("complete", None)
+    assert coverage_map["target-documents:unit_test"] == ("complete", None)
+    assert coverage_map["target-documents"][0] == "partial"
+
+
+def test_document_index_accepted_kind_with_zero_records_emits_kind_gap(tmp_path, monkeypatch):
+    unit, builders, records, _, _ = fixture(tmp_path, monkeypatch, kinds=("design",))
+    records.clear()
+    result = handler(UNIT)(unit)
+    validate_unit_output(result, unit_id=UNIT, strict_gaps=True)
+    by_scope = {gap["scope_id"]: gap["gap_id"] for gap in result["gaps"]}
+    coverage_map = {area: (status, gap_id) for area, status, gap_id in builders[0].coverage}
+    assert coverage_map["target-documents:design"] == ("unavailable", by_scope["target-documents:design"])
+
 
 
 def test_document_index_nonexact_relation_exposes_missing_ambiguity_contract(tmp_path, monkeypatch):
