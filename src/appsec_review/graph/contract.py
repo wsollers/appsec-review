@@ -208,6 +208,9 @@ NATIVE_IDENTITY_FIELDS: Mapping[Family, tuple[str, ...]] = {
     Family.GUARD_FACT: ("scope_id", "sink_identity", "condition_path", "condition_start_byte", "condition_end_byte"),
     Family.RANGE_FACT: ("scope_id", "sink_identity", "operand_index"),
 }
+OPTIONAL_NATIVE_IDENTITY_FIELDS: Mapping[Family, tuple[str, ...]] = {
+    Family.RANGE_FACT: ("operand_path", "operand_start_byte", "operand_end_byte"),
+}
 
 PAYLOAD_KEYS = frozenset({"schema", "family", "producer", "scope", "exact", "coverage_status", "gaps", "cross_check",
                           "admissibility", "result", "upstream", "authority"})
@@ -228,8 +231,14 @@ def _require(condition: bool, message: str) -> None:
 def fact_identity(family: Family | str, target_snapshot: str, native: Mapping[str, Any]) -> LogicalIdentity:
     """Derive a fact's logical identity from exactly its family's native identity fields."""
     family = Family(family)
-    expected = NATIVE_IDENTITY_FIELDS[family]
-    _require(set(native) == set(expected), f"{family.value} native identity must have exactly {list(expected)}")
+    required = NATIVE_IDENTITY_FIELDS[family]
+    optional = OPTIONAL_NATIVE_IDENTITY_FIELDS.get(family, ())
+    keys = set(native)
+    if optional and keys == set(required) | set(optional):
+        expected = required + optional
+    else:
+        _require(keys == set(required), f"{family.value} native identity must have exactly {list(required)}")
+        expected = required
     _require(all(native[name] is not None and native[name] != "" for name in expected),
              f"{family.value} native identity fields must be non-empty")
     return LogicalIdentity.derive(FAMILY_KINDS[family], target_snapshot, {name: native[name] for name in expected})

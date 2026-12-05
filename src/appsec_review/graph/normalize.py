@@ -808,6 +808,8 @@ class _Normalizer:
             conversions[self.key6(row)].append(row)
         if "range_conversions" not in self.exports:
             self.family_gap(family, "export_unavailable: range_conversions; conversion chains are unknown")
+        resolved: list[tuple[dict[str, Any], Key6, GraphFact, _Mapped, list[str]]] = []
+        operand_spans: dict[tuple[str, int], set[tuple[str, int, int]]] = defaultdict(set)
         for row in rows:
             key = self.key6(row)
             sink = self.sinks.get(key)
@@ -823,6 +825,12 @@ class _Normalizer:
                 gaps.append("operand_unmapped: the operand location does not resolve; the sink span is used")
             elif mapped.reason:
                 gaps.append(f"{mapped.reason}: operand location is not exact")
+            assert mapped.location is not None
+            operand_spans[(sink.identity.value, key[5])].add(
+                (mapped.location.path, mapped.location.start_byte, mapped.location.end_byte)
+            )
+            resolved.append((row, key, sink, mapped, gaps))
+        for row, key, sink, mapped, gaps in resolved:
             chain = []
             exact = True
             for item in sorted(conversions.get(key, ()), key=lambda value: (int(value["step"]),
@@ -852,7 +860,16 @@ class _Normalizer:
                 "sign_change": any(item["kind"] == "sign_change" for item in chain),
                 "analysis": analysis, "precision": "may_over_approximate",
             }
-            native = {"scope_id": self.scope_id, "sink_identity": sink.identity.value, "operand_index": key[5]}
+            native: dict[str, Any] = {
+                "scope_id": self.scope_id, "sink_identity": sink.identity.value, "operand_index": key[5],
+            }
+            if len(operand_spans[(sink.identity.value, key[5])]) > 1:
+                assert mapped.location is not None
+                native.update(
+                    operand_path=mapped.location.path,
+                    operand_start_byte=mapped.location.start_byte,
+                    operand_end_byte=mapped.location.end_byte,
+                )
             fact = self.fact(family, native, f"{row['type_display']} operand {key[5]} of {sink.name}", result, mapped,
                              exact=exact, gaps=gaps)
             if self.add(fact):

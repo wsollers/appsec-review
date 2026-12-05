@@ -1296,3 +1296,304 @@ def test_publish_alternate_cpg_consume_cpg_produces_byte_identical_outputs(tmp_p
         bytes_b = (run_b / summary_b["artifacts"][artifact_key]).read_bytes()
         assert bytes_b == bytes_a
 
+
+def test_dispositions_exclude_third_party_internal_fanout_and_preserve_boundary_callees() -> None:
+    from appsec_review.review.dispositions import SourceDispositions
+
+    dispositions = SourceDispositions(vendored=("third_party/**",), test=("tests/**",))
+    fp_file = {
+        "path": "src/packet_handler.cpp",
+        "language": "cpp",
+        "functions": [
+            {
+                "function_id": "fn:handle_packet",
+                "name": "handle_packet",
+                "qualified_name": "handle_packet",
+                "start_line": 1,
+                "end_line": 20,
+                "parameters": ["buf", "len"],
+            },
+            {
+                "function_id": "fn:parse_payload",
+                "name": "parse_payload",
+                "qualified_name": "parse_payload",
+                "start_line": 22,
+                "end_line": 40,
+                "parameters": ["buf", "len"],
+            },
+        ],
+        "cfg_nodes": [
+            {
+                "node_id": "blk:1",
+                "function_id": "fn:handle_packet",
+                "function_name": "handle_packet",
+                "block_kind": "statement",
+                "start_line": 5,
+                "end_line": 10,
+                "calls": ["parse_payload", "cJSON_Parse"],
+            },
+            {
+                "node_id": "blk:2",
+                "function_id": "fn:parse_payload",
+                "function_name": "parse_payload",
+                "block_kind": "statement",
+                "start_line": 25,
+                "end_line": 30,
+                "calls": ["memcpy"],
+            },
+        ],
+        "cfg_edges": [],
+    }
+    # Build a dense vendored call fan-out that would exhaust MAX_PATH_STATES (1024) if traversed internally.
+    tp_functions = [
+        {
+            "function_id": "tp:cjson",
+            "name": "cJSON_Parse",
+            "qualified_name": "cJSON_Parse",
+            "start_line": 10,
+            "end_line": 30,
+            "parameters": ["value"],
+        }
+    ]
+    tp_cfg_nodes = [
+        {
+            "node_id": "tp:blk:cjson",
+            "function_id": "tp:cjson",
+            "function_name": "cJSON_Parse",
+            "block_kind": "statement",
+            "start_line": 12,
+            "end_line": 20,
+            "calls": ["tp_hub_0", "memcpy"],
+        }
+    ]
+    for idx in range(45):
+        next_calls = [f"tp_leaf_{idx}_{j}" for j in range(30)] + (["tp_hub_" + str(idx + 1)] if idx + 1 < 45 else [])
+        tp_functions.append({
+            "function_id": f"tp:hub:{idx}",
+            "name": f"tp_hub_{idx}",
+            "qualified_name": f"tp_hub_{idx}",
+            "start_line": 100 + idx * 5,
+            "end_line": 104 + idx * 5,
+            "parameters": ["x"],
+        })
+        tp_cfg_nodes.append({
+            "node_id": f"tp:blk:hub:{idx}",
+            "function_id": f"tp:hub:{idx}",
+            "function_name": f"tp_hub_{idx}",
+            "block_kind": "statement",
+            "start_line": 101 + idx * 5,
+            "end_line": 103 + idx * 5,
+            "calls": next_calls,
+        })
+        for j in range(30):
+            tp_functions.append({
+                "function_id": f"tp:leaf:{idx}:{j}",
+                "name": f"tp_leaf_{idx}_{j}",
+                "qualified_name": f"tp_leaf_{idx}_{j}",
+                "start_line": 500 + idx * 40 + j,
+                "end_line": 500 + idx * 40 + j,
+                "parameters": ["x"],
+            })
+            tp_cfg_nodes.append({
+                "node_id": f"tp:blk:leaf:{idx}:{j}",
+                "function_id": f"tp:leaf:{idx}:{j}",
+                "function_name": f"tp_leaf_{idx}_{j}",
+                "block_kind": "statement",
+                "start_line": 500 + idx * 40 + j,
+                "end_line": 500 + idx * 40 + j,
+                "calls": ["memcpy"],
+            })
+
+    tp_file = {
+        "path": "third_party/cjson/cJSON.c",
+        "language": "cpp",
+        "functions": tp_functions,
+        "cfg_nodes": tp_cfg_nodes,
+        "cfg_edges": [],
+    }
+    routes = [
+        {
+            "kind": "entrypoint_inventory",
+            "route": "/packet",
+            "handler_name": "handle_packet",
+            "path": "src/packet_handler.cpp",
+            "start_line": 1,
+            "language": "cpp",
+        },
+        # Non-ingress review_signal must NOT become a framework_route entrypoint.
+        {
+            "kind": "review_signal",
+            "category": "sink",
+            "name": "parse_payload",
+            "path": "src/packet_handler.cpp",
+            "start_line": 22,
+            "language": "cpp",
+        },
+    ]
+
+    cpg = synthesize_alternate_cpg(
+        tree_sitter_files=[fp_file, tp_file],
+        route_entrypoints=routes,
+        run_id="2026-12-05-0001",
+        target_snapshot=SNAPSHOT,
+        dispositions=dispositions,
+    )
+    assert cpg["traversal"]["cuts"] == {}
+    assert cpg["traversal"]["gaps"] == []
+    assert not any("work_limit" in g or "frontier_limit" in g for g in cpg["gaps"])
+    assert not any("third_party/" in g for g in cpg["gaps"])
+
+    tp_nodes = [n for n in cpg["nodes"] if str(n.get("path") or "").startswith("third_party/")]
+    assert len(tp_nodes) == 1
+    assert tp_nodes[0]["node_kind"] == "function"
+    assert tp_nodes[0]["name"] == "cJSON_Parse"
+    assert tp_nodes[0]["is_entrypoint"] is False
+
+    parse_fn = next(n for n in cpg["nodes"] if n["node_kind"] == "function" and n["name"] == "parse_payload")
+    assert parse_fn["is_entrypoint"] is False
+
+    sink_paths = [p for p in cpg["paths"] if "memcpy" in p["sink_name"]]
+    assert len(sink_paths) == 1
+    boundary_paths = find_interprocedural_paths(cpg, sink="cJSON_Parse", language="cpp", dispositions=dispositions)
+    assert len(boundary_paths) == 1
+    assert boundary_paths[0]["sink_name"] == "cJSON_Parse"
+
+
+def test_block_scoped_semantic_fusion_and_multilanguage_path_budgets() -> None:
+    caller_sym = "asr:symbol:" + ("1" * 64)
+    callee_sym = "asr:symbol:" + ("2" * 64)
+    call_fact = "asr:call_site:" + ("3" * 64)
+    sink_fact = "asr:sink_site:" + ("4" * 64)
+    sha = "b" * 64
+    entry_loc = {
+        "path": "app/service.py", "file_sha256": sha,
+        "start_line": 1, "end_line": 20, "start_byte": 0, "end_byte": 100,
+        "start_column": 1, "end_column": 10,
+    }
+    helper_loc = {
+        "path": "app/service.py", "file_sha256": sha,
+        "start_line": 22, "end_line": 35, "start_byte": 110, "end_byte": 200,
+        "start_column": 1, "end_column": 10,
+    }
+
+    py_file = {
+        "path": "app/service.py",
+        "language": "python",
+        "functions": [
+            {
+                "function_id": "py:entry", "name": "handle_req", "qualified_name": "handle_req",
+                "start_line": 1, "end_line": 20, "location": entry_loc,
+            },
+            {
+                "function_id": "py:helper", "name": "run_fetch", "qualified_name": "run_fetch",
+                "start_line": 22, "end_line": 35, "location": helper_loc,
+            },
+        ],
+        "cfg_nodes": [
+            {
+                "node_id": "py:blk:1",
+                "function_id": "py:entry",
+                "function_name": "handle_req",
+                "block_kind": "statement",
+                "start_line": 8,
+                "end_line": 15,
+                "calls": ["run_fetch"],
+            },
+            {
+                "node_id": "py:blk:2",
+                "function_id": "py:helper",
+                "function_name": "run_fetch",
+                "block_kind": "statement",
+                "start_line": 24,
+                "end_line": 32,
+                "calls": ["fetch"],
+            },
+        ],
+        "cfg_edges": [],
+    }
+    cpp_file = {
+        "path": "src/main.cpp",
+        "language": "cpp",
+        "functions": [
+            {"function_id": "cpp:main", "name": "main", "qualified_name": "main", "start_line": 1, "end_line": 12},
+        ],
+        "cfg_nodes": [
+            {
+                "node_id": "cpp:blk:1",
+                "function_id": "cpp:main",
+                "function_name": "main",
+                "block_kind": "statement",
+                "start_line": 3,
+                "end_line": 8,
+                "calls": ["system"],
+            },
+        ],
+        "cfg_edges": [],
+    }
+    codeql_facts = [
+        {
+            "identity": caller_sym,
+            "kind": "symbol",
+            "name": "handle_req",
+            "location": entry_loc,
+            "payload": {"kind": "function", "scope": {"language": "python"}},
+        },
+        {
+            "identity": callee_sym,
+            "kind": "symbol",
+            "name": "run_fetch",
+            "location": helper_loc,
+            "payload": {"kind": "function", "scope": {"language": "python"}},
+        },
+        {
+            "identity": call_fact,
+            "kind": "call_site",
+            "name": "run_fetch",
+            "location": {"path": "app/service.py", "file_sha256": sha, "start_line": 12, "end_line": 12, "start_byte": 40, "end_byte": 52},
+            "payload": {
+                "exact": True,
+                "admissibility": {"direct_eligible": True},
+                "producer": {"name": "codeql-export"},
+                "scope": {"language": "python"},
+                "result": {
+                    "caller": {"symbol": caller_sym},
+                    "callee": {"symbol": callee_sym, "display": "run_fetch"},
+                },
+            },
+        },
+        {
+            "identity": sink_fact,
+            "kind": "sink_site",
+            "name": "fetch [server_side_request]",
+            "location": {"path": "app/service.py", "file_sha256": sha, "start_line": 28, "end_line": 28, "start_byte": 140, "end_byte": 160},
+            "payload": {
+                "exact": True,
+                "admissibility": {"direct_eligible": True},
+                "producer": {"name": "codeql-export"},
+                "scope": {"language": "python"},
+                "result": {"sink_class": "server_side_request", "callee": "fetch"},
+            },
+        },
+    ]
+
+    cpg = synthesize_alternate_cpg(
+        tree_sitter_files=[py_file, cpp_file],
+        codeql_facts=codeql_facts,
+        route_entrypoints=[{
+            "kind": "entrypoint_inventory",
+            "route": "/fetch",
+            "handler_name": "handle_req",
+            "path": "app/service.py",
+            "start_line": 1,
+            "language": "python",
+        }],
+        run_id="2026-12-05-0001",
+        target_snapshot=SNAPSHOT,
+    )
+    py_calls = [e for e in cpg["edges"] if e["edge_kind"] == "CALLS" and e["language"] == "python"]
+    assert len(py_calls) == 1
+    assert py_calls[0]["resolution_tier"] == "hybrid_fused"
+    py_sinks = [n for n in cpg["nodes"] if n["node_kind"] == "sink" and n["language"] == "python"]
+    assert len(py_sinks) == 1
+    assert py_sinks[0]["name"] == "fetch [server_side_request]"
+    assert {p["language"] for p in cpg["paths"]} == {"cpp", "python"}
