@@ -34,6 +34,11 @@ whether one applies depends on the issue's prerequisite conditions and accepted 
 A reference path is neither a job result nor a mitigation verdict. Review cells gain no tool
 permission, and a missing mapping does not change the job's coverage or assessment status.
 
+![ASVS audit logging: two project judgments lead to different CWEs; only supported upstream links continue to CAPEC and ATT&CK.](../assets/control-crosswalk.svg)
+
+Match the observed issue to the specific failure mode before following its CWE. An absent event
+(CWE-778) does not inherit the CAPEC or ATT&CK references of a malformed event (CWE-117).
+
 <!-- generated:begin job=job_owasp_control_assessment -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract

@@ -24,6 +24,12 @@ The typed input contract admits `job_code_graph_index/alternate_cpg_index`
 shard bytes; availability alone grants no read permission. Missing graph coverage remains a gap,
 not evidence of safety. This closes the downstream declaration omission tracked by T-5080.
 
+**Blue-team interpretation.** An operator can use the [ASVS crosswalk](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference)
+to identify candidate attack scenarios for an issue's CWE. As the [audit logging example](../assets/control-crosswalk.svg)
+shows, a neighboring failure mode may lead to a different scenario or none at all. A catalog
+path is not an input grant or a claim predicate: blue and verifier cells still need admitted
+target evidence for applicability, reachability and mitigation. They do not call operator MCP.
+
 <!-- generated:begin job=job_inference_security_review -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
