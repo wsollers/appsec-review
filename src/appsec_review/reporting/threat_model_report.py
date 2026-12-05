@@ -1,8 +1,8 @@
 """Deterministic Threat Model Report builder and multi-format renderers.
 
 Pairs generated Data-Flow Diagrams (overall system and per-functional-piece views) from
-``job_threat_model_generation`` with structured STRIDE candidate threat issue tables:
-``("Finding ID", "STRIDE CAT", "Control name", "Description of issue")``.
+``job_threat_model_generation`` with structured STRIDE candidate threat issue tables
+and threat-scoped control assessments. Boundary observations are a separate DFD view.
 
 Every threat entry remains a bounded candidate review question (``THREATS_ARE_QUESTIONS = True``),
 never a confirmed security defect. Missing or unassessed coverage is surfaced explicitly as a
@@ -46,16 +46,23 @@ from appsec_review.reporting.model import (
 )
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.storage import atomic_bytes
-from appsec_review.threat_model.contract import Limits
+from appsec_review.threat_model.contract import (
+    THREAT_MODEL_SCHEMA,
+    ControlAssessment,
+    ControlAssessmentState,
+    ExpectedControl,
+    Limits,
+)
 from appsec_review.threat_model.layout import LayoutGraph, layout_dfd
 
-RENDERER_ID = "appsec-review-threat-model-report/1"
+RENDERER_ID = "appsec-review-threat-model-report/2"
+LEGACY_MODEL_SCHEMA = "appsec-review/generated-threat-model/1"
 SOURCE_DATE_EPOCH = 0
 
 ISSUE_TABLE_HEADERS: tuple[str, str, str, str] = (
     "Finding ID",
     "STRIDE CAT",
-    "Control name",
+    "Expected controls",
     "Description of issue",
 )
 ISSUE_TABLE_WIDTHS: tuple[float, float, float, float] = (0.19, 0.14, 0.22, 0.45)
@@ -204,7 +211,7 @@ def _clean_locator(raw_loc: Any) -> str:
     if not txt:
         return ""
     # Strip trailing @<file_sha256> and #b<start>-<end> byte span for concise human-readable display.
-    head = txt.split("@", 1)[0].split("#", 1)[0]
+    head = re.sub(r"(?:#b\d+-\d+)?@[a-f0-9]{64}$", "", txt)
     return sanitize_report_text(head, code=True, max_len=120)
 
 
@@ -239,20 +246,6 @@ def _flow_boundary_controls_list(flow: Mapping[str, Any]) -> list[Mapping[str, A
     attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
     raw = attrs.get("boundary_controls") or flow.get("boundary_controls") or ()
     return [c for c in raw if isinstance(c, Mapping)]
-
-
-def _flow_boundary_controls_map(dfd_doc: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
-    by_flow: dict[str, list[Mapping[str, Any]]] = {}
-    for flow in dfd_doc.get("flows") or ():
-        if not isinstance(flow, Mapping):
-            continue
-        fid = _text(flow.get("id"))
-        if not fid:
-            continue
-        controls = _flow_boundary_controls_list(flow)
-        if controls:
-            by_flow[fid] = controls
-    return by_flow
 
 
 def _subject_names_map(dfd_doc: Mapping[str, Any]) -> dict[str, str]:
@@ -293,65 +286,63 @@ def _primary_subject_id(threat: Mapping[str, Any]) -> str:
     return ""
 
 
-def _resolve_control_name(
-    threat: Mapping[str, Any],
-    flow_controls_by_id: Mapping[str, Sequence[Mapping[str, Any]]],
-) -> str:
-    mitigation = threat.get("mitigation") if isinstance(threat.get("mitigation"), Mapping) else {}
-    state = _text(mitigation.get("state")) or "unknown"
-    parts: list[str] = []
+def _control_details(
+    threat: Mapping[str, Any], model_schema: str, locators: Mapping[str, str],
+) -> dict[str, Any]:
+    mitigation = threat["mitigation"]
+    mitigation_refs = {item["ref"] for item in mitigation["evidence"]}
 
-    for ctrl in (threat.get("related_controls") or mitigation.get("related_controls") or ()):
-        if isinstance(ctrl, Mapping):
-            cid = _text(ctrl.get("control_id") or ctrl.get("name") or ctrl.get("title"))
-            cstatus = _text(ctrl.get("status") or ctrl.get("state"))
-            label = f"{cid} ({cstatus})" if (cid and cstatus) else cid
-            cid_txt = sanitize_report_text(label, max_len=72)
-        else:
-            cid_txt = sanitize_report_text(ctrl, max_len=64)
-        if cid_txt and cid_txt not in parts:
-            parts.append(cid_txt)
+    def citations(refs: Sequence[str]) -> list[dict[str, str]]:
+        result = []
+        for ref in refs:
+            if ref not in mitigation_refs or ref not in locators:
+                raise ValueError(f"{threat['id']}: unresolved threat-specific mitigation citation {ref}")
+            result.append({"ref": ref, "locator": locators[ref]})
+        return result
 
-    candidate_flows = list(threat.get("flow_ids") or ())
-    subj = _primary_subject_id(threat)
-    if subj and subj not in candidate_flows:
-        candidate_flows.append(subj)
-    for fid in candidate_flows:
-        for bc in flow_controls_by_id.get(_text(fid), ()):
-            bc_label = sanitize_report_text(
-                bc.get("control_id") or bc.get("name") or bc.get("guard_fact") or bc.get("summary"),
-                max_len=64,
-            )
-            bc_state = _text(bc.get("status") or bc.get("state"))
-            entry = f"{bc_label} ({bc_state})" if (bc_label and bc_state) else bc_label
-            if entry and entry not in parts:
-                parts.append(entry)
+    if model_schema == LEGACY_MODEL_SCHEMA:
+        labels = []
+        for control in threat.get("related_controls") or ():
+            label = _text(control.get("control_id") or control.get("name") or control.get("title"))
+            state = _text(control.get("status") or control.get("state"))
+            if label:
+                labels.append(sanitize_report_text(f"{label} ({state})" if state else label, max_len=180))
+        return {"legacy_mitigation": {
+            "state": sanitize_report_text(mitigation["state"]),
+            "related_controls": labels,
+            "citations": citations(sorted(mitigation_refs)),
+        }}
 
-    guard_fact = sanitize_report_text(mitigation.get("guard_fact"), max_len=72)
-    if guard_fact and guard_fact not in parts:
-        parts.append(guard_fact)
-
-    if parts:
-        joined = "; ".join(parts[:3])
-        if len(parts) > 3:
-            joined += f" (+{len(parts) - 3})"
-        return sanitize_report_text(joined, max_len=140)
-
-    obligations = [sanitize_report_text(ob, max_len=40) for ob in (threat.get("obligations") or ()) if _text(ob)]
-    if obligations:
-        return sanitize_report_text(f"None observed ({', '.join(obligations[:2])})", max_len=140)
-    return f"None observed ({state})"
+    assessments = []
+    for record in threat["control_assessments"]:
+        expected = record["expected"]
+        assessment = ControlAssessment(**{
+            **record,
+            "expected": ExpectedControl(**expected) if expected is not None else None,
+            "state": ControlAssessmentState(record["state"]),
+            "evidence_refs": tuple(record["evidence_refs"]),
+        })
+        assessments.append({
+            "expected": {**expected, "release": sanitize_report_text(expected["release"])} if expected else None,
+            "unmapped_reason": sanitize_report_text(assessment.unmapped_reason) if assessment.unmapped_reason else None,
+            "state": assessment.state.value,
+            "established": sanitize_report_text(assessment.established) if assessment.established else None,
+            "citations": citations(assessment.evidence_refs),
+            "missing_fact": sanitize_report_text(assessment.missing_fact),
+            "supplier_role": sanitize_report_text(assessment.supplier_role),
+        })
+    return {"control_assessments": assessments}
 
 
 def _threat_stride(item: Mapping[str, Any]) -> str:
     return _text(item.get("stride") or item.get("category"))
 
 
-def _sort_threats(threats: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def _sort_threats(threats: Sequence[Mapping[str, Any]], *, legacy: bool) -> list[Mapping[str, Any]]:
     def _key(item: Mapping[str, Any]) -> tuple[int, int, int, str]:
         prio_rank = PRIORITY_ORDER.get(_text(item.get("priority")), (9, "P?"))[0]
         mit = item.get("mitigation") if isinstance(item.get("mitigation"), Mapping) else {}
-        mit_rank = MITIGATION_ORDER.get(_text(mit.get("state")), 9)
+        mit_rank = MITIGATION_ORDER.get(_text(mit.get("state")), 9) if legacy else 0
         cat_rank = STRIDE_ORDER.get(_threat_stride(item), 9)
         return (prio_rank, mit_rank, cat_rank, _text(item.get("id")))
 
@@ -365,11 +356,14 @@ def _build_issue_entries(
     threats: Sequence[Mapping[str, Any]],
     *,
     dfd_doc: Mapping[str, Any],
+    model_schema: str,
     evidence_doc: Mapping[str, Any],
     max_threats: int,
     finding_ids: Mapping[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], Truncation | None, dict[str, str]]:
-    ordered = _sort_threats(threats)
+    if model_schema not in (THREAT_MODEL_SCHEMA, LEGACY_MODEL_SCHEMA):
+        raise ValueError(f"unsupported generated threat model schema: {model_schema!r}")
+    ordered = _sort_threats(threats, legacy=model_schema == LEGACY_MODEL_SCHEMA)
     resolved_ids: dict[str, str] = dict(finding_ids or {})
     next_seq = len(resolved_ids) + 1
     for item in ordered:
@@ -379,7 +373,6 @@ def _build_issue_entries(
             next_seq += 1
 
     locators = _evidence_locator_map(evidence_doc)
-    flow_controls = _flow_boundary_controls_map(dfd_doc)
     subject_names = _subject_names_map(dfd_doc)
 
     truncation: Truncation | None = None
@@ -403,10 +396,6 @@ def _build_issue_entries(
             ("?", sanitize_report_text(cat_raw or "unknown", max_len=32)),
         )
         prio_tag = PRIORITY_ORDER.get(_text(threat.get("priority")), (9, "P4"))[1]
-        mit = threat.get("mitigation") if isinstance(threat.get("mitigation"), Mapping) else {}
-        mit_state = sanitize_report_text(mit.get("state") or "unknown", max_len=32)
-        control_name = _resolve_control_name(threat, flow_controls)
-
         title = sanitize_report_text(threat.get("title"), max_len=140)
         question = sanitize_report_text(threat.get("question"), max_len=200)
         subject_id = _primary_subject_id(threat)
@@ -423,7 +412,7 @@ def _build_issue_entries(
                 primary_loc = locators[ev_key]
                 break
 
-        desc_parts = [f"[{prio_tag} | {mit_state}]"]
+        desc_parts = [f"[{prio_tag}]"]
         if title:
             desc_parts.append(f"{title}:")
         if question:
@@ -431,7 +420,7 @@ def _build_issue_entries(
         elif subject_disp:
             desc_parts.append(f"Subject: {subject_disp}.")
         if primary_loc:
-            desc_parts.append(f"({primary_loc})")
+            desc_parts.append(f"(Question source: {primary_loc})")
         if raw_tid:
             desc_parts.append(f"[{sanitize_report_text(raw_tid, code=True, max_len=40)}]")
         description = sanitize_report_text(" ".join(desc_parts), max_len=360)
@@ -443,8 +432,8 @@ def _build_issue_entries(
                 "stride_category": cat_raw or "unknown",
                 "stride_display": stride_display,
                 "priority": _text(threat.get("priority")) or "priority_4_background",
-                "mitigation_state": mit_state,
-                "control_name": control_name,
+                "threat_id": raw_tid,
+                **_control_details(threat, model_schema, locators),
                 "subject": subject_id,
                 "subject_display": subject_disp,
                 "primary_locator": primary_loc,
@@ -452,6 +441,56 @@ def _build_issue_entries(
             }
         )
     return entries, truncation, resolved_ids
+
+
+def _expected_summary(row: Mapping[str, Any]) -> str:
+    if "legacy_mitigation" in row:
+        return "Not assessed (legacy model)"
+    if not row["control_assessments"]:
+        return "No scoped assessment recorded"
+    labels = list(dict.fromkeys(
+        a["expected"]["requirement_id"] if a["expected"] else "No supported exact ASVS mapping"
+        for a in row["control_assessments"]
+    ))
+    return ", ".join(labels[:3]) + (f" (+{len(labels) - 3} more; see details)" if len(labels) > 3 else "")
+
+
+def _assessment_fields(row: Mapping[str, Any]) -> list[tuple[str, tuple[Field, ...]]]:
+    def cited(items: Sequence[Mapping[str, str]]) -> list[Field]:
+        return [Field("Citation", f"{item['ref']} — {item['locator']}") for item in items]
+
+    finding = row["finding_id"]
+    if "legacy_mitigation" in row:
+        legacy = row["legacy_mitigation"]
+        return [(f"{finding} — Legacy recorded mitigation", (
+            Field("Recorded state", legacy["state"]),
+            *(Field("Recorded related control", label) for label in legacy["related_controls"]),
+            *cited(legacy["citations"]),
+            Field("Scope", "Historical record; no threat-specific control assessment was recorded."),
+        ))]
+
+    details = []
+    for item in row["control_assessments"]:
+        expected = item["expected"]
+        if expected is None:
+            title = f"{finding} — No supported exact ASVS mapping"
+            mapping = (Field("Mapping gap", item["unmapped_reason"]),)
+        else:
+            title = f"{finding} — Expected control {expected['requirement_id']}"
+            mapping = (
+                Field("Failure mode", expected["failure_mode"]),
+                Field("Crosswalk release", expected["release"]),
+                Field("Release SHA-256", expected["release_sha256"], mono=True),
+            )
+        details.append((title, (
+            *mapping,
+            Field("Assessment", item["state"].replace("_", " ").capitalize()),
+            Field("Established", item["established"] or "Nothing established by threat-specific evidence."),
+            *cited(item["citations"]),
+            Field("Missing fact", item["missing_fact"]),
+            Field("Who can supply it", item["supplier_role"]),
+        )))
+    return details
 
 
 def _issue_table_boxes(
@@ -487,7 +526,7 @@ def _issue_table_boxes(
             (
                 Cell(text=str(row["finding_id"]), mono=True),
                 Cell(text=str(row["stride_display"])),
-                Cell(text=str(row["control_name"])),
+                Cell(text=_expected_summary(row)),
                 Cell(text=str(row["description"])),
             )
             for row in chunk
@@ -509,12 +548,15 @@ def _issue_table_boxes(
                 ),
             )
         )
+        for row in chunk:
+            for title, fields in _assessment_fields(row):
+                boxes.append(Box(kind=BoxKind.VERIFICATION, title=title, items=(Fields(rows=fields),)))
     return boxes
 
 
-def _boundary_controls_box(dfd_doc: Mapping[str, Any], table_page_rows: int) -> list[Box]:
+def _boundary_observations(dfd_doc: Mapping[str, Any]) -> list[dict[str, str]]:
     names = _subject_names_map(dfd_doc)
-    crossing_rows: list[tuple[Cell, Cell, Cell, Cell]] = []
+    observations = []
     for flow in sorted(
         (f for f in (dfd_doc.get("flows") or ()) if isinstance(f, Mapping) and f.get("crosses")),
         key=lambda item: _text(item.get("id")),
@@ -532,41 +574,51 @@ def _boundary_controls_box(dfd_doc: Mapping[str, Any], table_page_rows: int) -> 
             if _text(bid)
         )
         controls = _flow_boundary_controls_list(flow)
-        if controls:
-            ctrl_summary = "; ".join(
-                f"{sanitize_report_text(c.get('control_id') or c.get('name') or c.get('guard_fact') or c.get('summary'), max_len=48)} "
-                f"[{sanitize_report_text(c.get('status') or c.get('state') or 'unknown', max_len=24)}]"
-                for c in controls[:3]
-            )
-        else:
-            attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
-            gs = attrs.get("guard_summary") if isinstance(attrs.get("guard_summary"), Mapping) else {}
-            if gs:
-                ctrl_summary = (
-                    f"Guards: {gs.get('guarded_sites', 0)}/{gs.get('total_sites', 0)} sites "
-                    "[no mapped control]"
-                )
-            else:
-                ctrl_summary = "None observed [unmitigated/unverified]"
-        crossing_rows.append(
-            (
-                Cell(text=fid, mono=True),
-                Cell(text=route),
-                Cell(text=sanitize_report_text(crosses, max_len=96)),
-                Cell(text=sanitize_report_text(ctrl_summary, max_len=140)),
-            )
-        )
+        crossing = {"flow_id": fid, "route": route, "boundary": sanitize_report_text(crosses, max_len=160)}
+        for control in controls:
+            observations.append({
+                **crossing,
+                "label": sanitize_report_text(control.get("control_id") or control.get("name"), max_len=120),
+                "state": sanitize_report_text(control.get("state") or control.get("status"), max_len=64),
+                "summary": sanitize_report_text(control.get("summary") or control.get("guard_fact"), max_len=320),
+                "locator": _clean_locator(control.get("locator")),
+            })
+        attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
+        gs = attrs.get("guard_summary") if isinstance(attrs.get("guard_summary"), Mapping) else {}
+        if gs or not controls:
+            summary = (f"Guard observations at {gs.get('guarded_sites', 'unknown')}/"
+                       f"{gs.get('total_sites', 'unknown')} sites." if gs else "No boundary observation recorded.")
+            observations.append({**crossing, "label": "", "state": "", "summary": summary, "locator": ""})
+    return observations
+
+
+BOUNDARY_TITLE = "Other boundary observations"
+BOUNDARY_NOTE = "Crossing context only. These observations are not evidence for any threat-specific control."
+BOUNDARY_HEADERS = ("Flow ID", "Source -> Sink", "Trust boundary", "Recorded observation")
+
+
+def _boundary_cells(row: Mapping[str, str]) -> tuple[str, str, str, str]:
+    details = "; ".join(filter(None, (row["label"], row["summary"], row["state"], row["locator"])))
+    return row["flow_id"], row["route"], row["boundary"], details
+
+
+def _boundary_controls_box(observations: Sequence[Mapping[str, str]], table_page_rows: int) -> list[Box]:
+    crossing_rows = [
+        tuple(Cell(text=text, mono=(i == 0)) for i, text in enumerate(_boundary_cells(row)))
+        for row in observations
+    ]
 
     if not crossing_rows:
         return [
             Box(
                 kind=BoxKind.EVIDENCE,
-                title="Trust-Boundary Crossing Controls (0 crossings)",
+                title=f"{BOUNDARY_TITLE} (0 crossings)",
                 items=(Para("No trust-boundary crossing flows were observed in the generated DFD."),),
             )
         ]
 
-    page_size = max(1, int(table_page_rows))
+    # Long observation summaries wrap in the narrow fourth column; a PDF tabular cannot split.
+    page_size = max(1, min(4, table_page_rows))
     boxes: list[Box] = []
     total = len(crossing_rows)
     for start in range(0, total, page_size):
@@ -576,10 +628,11 @@ def _boundary_controls_box(dfd_doc: Mapping[str, Any], table_page_rows: int) -> 
         boxes.append(
             Box(
                 kind=BoxKind.EVIDENCE,
-                title=f"Trust-Boundary Crossing Controls ({label})",
+                title=f"{BOUNDARY_TITLE} ({label})",
+                meta=BOUNDARY_NOTE,
                 items=(
                     Table(
-                        headers=("Flow ID", "Source -> Sink", "Trust Boundary", "Observed Controls"),
+                        headers=BOUNDARY_HEADERS,
                         rows=chunk,
                         widths=(0.20, 0.30, 0.22, 0.28),
                     ),
@@ -689,6 +742,7 @@ def build_threat_model_report(
     sys_entries, sys_trunc, finding_ids = _build_issue_entries(
         sys_threats,
         dfd_doc=system_dfd,
+        model_schema=_text(system_threat_model.get("schema")),
         evidence_doc=system_evidence,
         max_threats=max_threats_per_section,
     )
@@ -741,8 +795,9 @@ def build_threat_model_report(
         ),
     ]
 
-    if include_boundary_controls:
-        blocks.extend(_boundary_controls_box(system_dfd, table_page_rows))
+    sys_observations = _boundary_observations(system_dfd) if include_boundary_controls else None
+    if sys_observations is not None:
+        blocks.extend(_boundary_controls_box(sys_observations, table_page_rows))
     if include_roles_and_assumptions:
         blocks.extend(_roles_and_assumptions_boxes(system_threat_model, system_result))
 
@@ -801,6 +856,7 @@ def build_threat_model_report(
             piece_entries, piece_trunc, finding_ids = _build_issue_entries(
                 piece_threats,
                 dfd_doc=piece.dfd,
+                model_schema=_text(piece.threat_model.get("schema")),
                 evidence_doc=piece.evidence,
                 max_threats=max_threats_per_section,
                 finding_ids=finding_ids,
@@ -859,6 +915,9 @@ def build_threat_model_report(
                     table_page_rows=table_page_rows,
                 )
             )
+            piece_observations = _boundary_observations(piece.dfd) if include_boundary_controls else None
+            if piece_observations is not None:
+                blocks.extend(_boundary_controls_box(piece_observations, table_page_rows))
 
             piece_sections_json.append(
                 {
@@ -872,6 +931,8 @@ def build_threat_model_report(
                     "flow_count": len(piece.dfd.get("flows") or ()),
                     "threat_count": len(piece_threats),
                     "truncated_threats": piece_trunc.omitted if piece_trunc else 0,
+                    "model_schema": piece.threat_model["schema"],
+                    "boundary_observations": piece_observations,
                     "issues": piece_entries,
                 }
             )
@@ -923,6 +984,8 @@ def build_threat_model_report(
             "title": "Overall System Threat Model",
             "diagram_svg_path": system_svg_rel if system_svg_rel in diagrams else None,
             "truncated_threats": sys_trunc.omitted if sys_trunc else 0,
+            "model_schema": system_threat_model["schema"],
+            "boundary_observations": sys_observations,
             "issues": sys_entries,
         },
         "pieces": piece_sections_json,
@@ -935,12 +998,14 @@ def build_threat_model_report(
 
 
 def _md_cell(value: Any) -> str:
-    text = sanitize_report_text(value, max_len=400)
-    return text.replace("|", r"\|").replace("\n", " ")
+    text = sanitize_report_text(value, max_len=640)
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", r"\|")
 
 
 def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
     """Render deterministic Markdown threat model report embedding SVGs and 4-column STRIDE tables."""
+    if payload.get("schema") != THREAT_MODEL_REPORT_SCHEMA:
+        raise ValueError("unsupported threat model report schema; use the original run's rendered report")
     lines: list[str] = [
         f"# STRIDE Threat Model Report — `{_md_cell(payload.get('run_id'))}`",
         "",
@@ -963,9 +1028,7 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
 
     def _append_section(
         heading: str,
-        svg_path: str | None,
-        issues: Sequence[Mapping[str, Any]],
-        truncated: int,
+        section: Mapping[str, Any],
         summary: str = "",
     ) -> None:
         lines.append(heading)
@@ -973,6 +1036,7 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
         if summary:
             lines.append(sanitize_report_text(summary, max_len=280))
             lines.append("")
+        svg_path = section["diagram_svg_path"]
         if svg_path:
             lines.append(f"![{_md_cell(heading.lstrip('# ').strip())}]({svg_path})")
             lines.append("")
@@ -980,6 +1044,18 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
             lines.append("_No SVG diagram available for this scope._")
             lines.append("")
 
+        observations = section["boundary_observations"]
+        if observations is not None:
+            lines.extend([f"**{BOUNDARY_TITLE}**", "", BOUNDARY_NOTE, ""])
+            if observations:
+                lines.extend(["| " + " | ".join(BOUNDARY_HEADERS) + " |", "| :--- | :--- | :--- | :--- |"])
+                for obs in observations:
+                    lines.append("| " + " | ".join(_md_cell(cell) for cell in _boundary_cells(obs)) + " |")
+            else:
+                lines.append("No trust-boundary crossing flows were observed in the generated DFD.")
+            lines.append("")
+
+        issues = section["issues"]
         if not issues:
             lines.append(
                 "_Zero candidate STRIDE threats enumerated for this scope "
@@ -988,26 +1064,30 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
             lines.append("")
             return
 
-        lines.append("| Finding ID | STRIDE CAT | Control name | Description of issue |")
+        lines.append("| " + " | ".join(ISSUE_TABLE_HEADERS) + " |")
         lines.append("| :--- | :--- | :--- | :--- |")
         for row in issues:
             lines.append(
                 f"| `{_md_cell(row.get('finding_id'))}` "
                 f"| {_md_cell(row.get('stride_display'))} "
-                f"| {_md_cell(row.get('control_name'))} "
+                f"| {_md_cell(_expected_summary(row))} "
                 f"| {_md_cell(row.get('description'))} |"
             )
+        truncated = section["truncated_threats"]
         if truncated > 0:
             lines.append("")
+            for row in issues:
+                for title, fields in _assessment_fields(row):
+                    lines.extend([f"**{_md_cell(title)}**", ""])
+                    lines.extend(f"- **{field.label}:** {_md_cell(field.value)}" for field in fields)
+                    lines.append("")
             lines.append(f"_Truncated {truncated} additional candidate threat row(s) per configured limit._")
         lines.append("")
 
     system_sec = payload.get("system") if isinstance(payload.get("system"), Mapping) else {}
     _append_section(
         "## Overall System Threat Model",
-        _text(system_sec.get("diagram_svg_path")) or None,
-        [r for r in (system_sec.get("issues") or ()) if isinstance(r, Mapping)],
-        int(system_sec.get("truncated_threats") or 0),
+        system_sec,
     )
 
     pieces = [p for p in (payload.get("pieces") or ()) if isinstance(p, Mapping)]
@@ -1017,9 +1097,7 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
         for piece in pieces:
             _append_section(
                 f"### Piece: {_md_cell(piece.get('name') or piece.get('slug'))}",
-                _text(piece.get("diagram_svg_path")) or None,
-                [r for r in (piece.get("issues") or ()) if isinstance(r, Mapping)],
-                int(piece.get("truncated_threats") or 0),
+                piece,
                 summary=f"[{piece.get('kind')}] {piece.get('summary') or piece.get('piece_id')}",
             )
 
