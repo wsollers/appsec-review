@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/inference-security-review/bounded-comparison-answer.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "question_id", "binding", "disposition", "assessment", "citations", "counterassessment", "countercitations", "missing"],
+  "properties": {
+    "schema": {"const": "appsec-review/bounded-comparison-answer/1"},
+    "question_id": {"type": "string", "minLength": 1},
+    "binding": {"type": "string", "minLength": 1},
+    "disposition": {"enum": ["property_supported", "mismatch_supported", "no_conclusion", "blocked"]},
+    "assessment": {"$ref": "#/$defs/summary"},
+    "citations": {"$ref": "#/$defs/citations"},
+    "counterassessment": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/summary"}]},
+    "countercitations": {"$ref": "#/$defs/citations"},
+    "missing": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["deciding_fact", "supplier"],
+          "properties": {
+            "deciding_fact": {"type": "string", "minLength": 1},
+            "supplier": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "summary": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S"},
+    "citations": {
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["evidence_id", "span", "line", "quote"],
+        "properties": {
+          "evidence_id": {"type": "string", "pattern": "^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$"},
+          "span": {"type": "integer", "minimum": 0},
+          "line": {"type": "integer", "minimum": 1},
+          "quote": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

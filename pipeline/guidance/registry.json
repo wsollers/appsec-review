@@ -448,6 +448,19 @@
       ],
       "tools": []
     },
+    "bounded_comparator": {
+      "responsibility": "Compare one approved property and countercase against only the supplied source excerpts.",
+      "path": "pipeline/prompt-fragments/roles/bounded_comparator.md",
+      "lens": "skeptical",
+      "output_schema": "bounded-comparison-answer",
+      "outputs": [],
+      "prohibited": [
+        "accept_claim", "assign_severity", "change_configuration", "execute_code", "propose_claim",
+        "read_target_guidance", "refute_claim", "request_unlisted_tool", "see_other_cell_output",
+        "set_claim_state", "widen_scope"
+      ],
+      "tools": []
+    },
     "hunt_planner": {
       "responsibility": "Partition one program's attack surface into hunting areas and divide the hunters' work and agent budget between them from a bounded brief; never a finding.",
       "path": "pipeline/prompt-fragments/roles/hunt_planner.md",
@@ -637,6 +650,9 @@
       },
       "lead_severity": {
         "path": "pipeline/guidance/tasks/inference-security-review/lead_severity.md"
+      },
+      "compare_approved_question": {
+        "path": "pipeline/guidance/tasks/inference-security-review/compare_approved_question.md"
       },
       "hunt_campaign_plan": {
         "path": "pipeline/guidance/tasks/inference-security-review/hunt_campaign_plan.md"
