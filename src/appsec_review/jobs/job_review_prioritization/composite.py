@@ -16,7 +16,7 @@ All upstream reads go strictly through ``.inputs`` (``accepted_upstream``) so pr
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import math
@@ -529,7 +529,7 @@ def _load_artifact_leads(run_root: Path, enabled: bool) -> tuple[str, list[dict[
 
 
 def _load_sca_reachability(
-    run_root: Path, enabled: bool,
+    run_root: Path, enabled: bool, *, is_first_party: Callable[[str | None], bool] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict[str, float], list[tuple[str, int, float]]]:
     if not enabled:
         return "DISABLED", [], {}, []
@@ -563,7 +563,16 @@ def _load_sca_reachability(
         if state not in {"symbol_reachable", "package_imported"}:
             continue
         base_factor = 1.0 if state == "symbol_reachable" else 0.55
-        call_sites = [cs for cs in (adv.get("call_sites") or ()) if isinstance(cs, Mapping)]
+        raw_call_sites = [cs for cs in (adv.get("call_sites") or ()) if isinstance(cs, Mapping)]
+        if is_first_party is not None:
+            call_sites = [
+                cs for cs in raw_call_sites
+                if is_first_party(_norm_path(cs.get("path")) or None)
+            ]
+            if raw_call_sites and not call_sites:
+                continue
+        else:
+            call_sites = raw_call_sites
         ffi_mechanisms = set(adv.get("ffi_mechanisms") or ())
         ffi_paths = {
             _norm_path(cs.get("path")) for cs in call_sites
@@ -777,6 +786,7 @@ def apply_composite_prioritization(
     semantic_doc: Mapping[str, Any],
     ranked_files: list[dict[str, Any]],
     ranked_functions: list[dict[str, Any]],
+    is_first_party: Callable[[str | None], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Apply engineering-signal modifiers, promote CI/artifact/SCA leads, and build the SAST-silence hunt queue."""
     cfg = CompositePrioritizationSettings.from_settings(settings)
@@ -788,7 +798,14 @@ def apply_composite_prioritization(
     pd_status, pd_files, pd_syms, pd_lines = _load_profile_data(run_root, cfg.enable_profile_data)
     ci_status, ci_leads = _load_ci_leads(run_root, cfg.enable_ci_configuration)
     art_status, art_leads = _load_artifact_leads(run_root, cfg.enable_artifact_security)
-    sca_status, sca_leads, sca_files, sca_sites = _load_sca_reachability(run_root, cfg.enable_dependency_intelligence)
+    sca_status, sca_leads, sca_files, sca_sites = _load_sca_reachability(
+        run_root, cfg.enable_dependency_intelligence, is_first_party=is_first_party,
+    )
+    if is_first_party is not None:
+        ranked_files = [item for item in ranked_files if is_first_party(_norm_path(item.get("path")) or None)]
+        ranked_functions = [item for item in ranked_functions if is_first_party(_norm_path(item.get("path")) or None)]
+        ci_leads = [lead for lead in ci_leads if is_first_party(lead.get("path"))]
+        art_leads = [lead for lead in art_leads if is_first_party(lead.get("path"))]
     sast_spans = _collect_sast_spans(run_root, semantic_doc, sources) if cfg.enable_sast_silence_hunt else {}
 
     boosted_units = 0

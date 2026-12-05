@@ -89,7 +89,14 @@ def _artifact_ref(run_root: Path, path: Path, value: Any | None = None) -> dict[
     }
 
 
-def _publish_handoff(run_root: Path, job_id: str, outputs: dict[str, Any], *, attempt_id: str = "att_0001") -> str:
+def _publish_handoff(
+    run_root: Path,
+    job_id: str,
+    outputs: dict[str, Any],
+    *,
+    attempt_id: str = "att_0001",
+    completion_status: str = "SUCCEEDED",
+) -> str:
     attempt = run_root / "data" / "jobs" / job_id / "attempts" / attempt_id
     attempt.mkdir(parents=True, exist_ok=True)
     handoff = attempt / "handoff.json"
@@ -97,6 +104,7 @@ def _publish_handoff(run_root: Path, job_id: str, outputs: dict[str, Any], *, at
         "status": "ACCEPTED",
         "job_id": job_id,
         "attempt_id": attempt_id,
+        "completion_status": completion_status,
         "outputs": outputs,
     })
     sha = file_sha256(handoff)
@@ -1540,5 +1548,67 @@ def test_graph_builder_and_heuristic_extractor_branches() -> None:
     } <= ts_rules
 
 
+@pytest.mark.parametrize(
+    "mode",
+    ["clean_exact", "history_gaps", "publication_gaps", "completed_with_gaps"],
+)
+def test_exact_binding_history_gaps_mark_history_hotspots_partial(tmp_path: Path, mode: str) -> None:
+    """Defect 2b regression: exact-bound history with gaps or COMPLETED_WITH_GAPS must not claim complete coverage."""
+    import sqlite3
 
+    run_root, target, snapshot, handoffs = _seed_upstream_run(
+        tmp_path,
+        golden_paths=("go/server/handler.go", "go/store/store.go"),
+    )
+    sig_ref = _artifact_ref(run_root, run_root / "fixture" / "hist-signals.json", {
+        "schema": "appsec-review/source-history-signals/2",
+        "files": {"go/server/handler.go": {"sii": {"score": 0.85}}},
+        "symbols": {},
+    })
+    repo_doc: dict[str, Any] = {
+        "binding": "exact",
+        "decision": "SUCCEEDED",
+        "ranking": {"signals": sig_ref},
+    }
+    hist_gaps = ["blame_bound_reached", "line_history_bound_reached"] if mode == "history_gaps" else []
+    hist_doc = _artifact_ref(run_root, run_root / "fixture" / "hist-exact.json", {
+        "schema": "appsec-review/source-history-analysis/2",
+        "decision": "SUCCEEDED",
+        "sources": {"repositories": [{"artifact": _artifact_ref(run_root, run_root / "fixture" / "repo.json", repo_doc)}]},
+        "gaps": hist_gaps,
+    })
+    pub_payload: dict[str, Any] = {"artifact": hist_doc}
+    if mode == "publication_gaps":
+        pub_payload["gaps"] = ["blame_bound_reached"]
+    handoffs["job_source_history_analysis"] = _publish_handoff(
+        run_root,
+        "job_source_history_analysis",
+        {"publish.publish_handoff": pub_payload},
+        completion_status="COMPLETED_WITH_GAPS" if mode == "completed_with_gaps" else "SUCCEEDED",
+    )
 
+    built = build_job()
+    ctx = _job_context(tmp_path, run_root, target, snapshot, handoffs)
+    result = built.execute(ctx)
+    ranking = read_json(run_root, result["outputs"]["prioritize.score"]["artifact"])
+    files_by_path = {f["path"]: f for f in ranking["files"]}
+    assert files_by_path["go/server/handler.go"]["features"]["history_hotspot"] == pytest.approx(0.85)
+
+    pub = result["outputs"]["publish.publish_handoff"]
+    _publish_handoff(run_root, JOB_ID, {"publish.publish_handoff": pub})
+    loaded = load_accepted_prioritization(run_root)
+    assert loaded is not None
+
+    sqlite_rel = result["outputs"]["publish.index_priority"]["index_identity"]["relative_path"]
+    with sqlite3.connect(run_root / sqlite_rel) as conn:
+        cov = {row[0]: (row[1], row[2]) for row in conn.execute("SELECT area, status, gap FROM coverage")}
+
+    if mode == "clean_exact":
+        assert ranking["history_status"] == "EXACT"
+        assert loaded["sources"]["history"] == "EXACT"
+        assert cov["history-hotspots"] == ("complete", "EXACT")
+    else:
+        assert ranking["history_status"] == "PARTIAL"
+        assert loaded["sources"]["history"] == "PARTIAL"
+        assert cov["history-hotspots"][0] == "partial"
+        assert cov["history-hotspots"][1]

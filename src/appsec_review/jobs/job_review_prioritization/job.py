@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import asdict
 import hashlib
+import json
 import math
 from pathlib import Path, PurePosixPath
 import re
@@ -35,12 +36,14 @@ from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_sw
 from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.jobs.delivery_scope import POLICY_IDENTITY, delivery_gap, scope_fields, source_in_scope
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
+from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY, SourceDispositions
 
 from . import scoring
 from .composite import (
     COMPOSITE_SCORE_IDENTITY,
     PRIORITIZATION_SIGNALS_SCHEMA,
     CompositePrioritizationSettings,
+    _completion_status,
     apply_composite_prioritization,
     score_normalization,
 )
@@ -177,12 +180,109 @@ def _settings(context) -> Mapping[str, Any]:
                 or any(not _number(v) or float(v) < 0 for v in composite_weights.values())):
             raise ValueError("review prioritization composite_weights are invalid")
     CompositePrioritizationSettings.from_settings(settings)
+    if settings.get("source_dispositions") is not None:
+        SourceDispositions.from_mapping(
+            settings["source_dispositions"], "review prioritization source_dispositions"
+        )
     reservation = settings.get("syntax_metrics_reservation")
     if not isinstance(reservation, Mapping) or set(reservation) != set(RESERVATION_SETTINGS) or any(
             type(reservation[key]) is not int or not low <= reservation[key] <= high
             for key, (low, high) in RESERVATION_SETTINGS.items()):
         raise ValueError("review prioritization syntax_metrics_reservation is invalid")
     return settings
+
+
+_VENDOR_DIR_SEGMENTS = frozenset({
+    "third_party", "third-party", "thirdparty",
+    "vendor", "vendors", "vendored",
+    "node_modules", "bower_components",
+    "external", "externals", "extern",
+})
+
+
+def _resolve_source_dispositions(run_root: Path, settings: Mapping[str, Any]) -> SourceDispositions | None:
+    if settings.get("source_dispositions") is not None:
+        return SourceDispositions.from_mapping(
+            settings["source_dispositions"], "review prioritization source_dispositions"
+        )
+    resolved_path = run_root / "data" / "configuration" / "resolved.json"
+    if resolved_path.is_file():
+        try:
+            resolved = json.loads(resolved_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            resolved = {}
+        jobs_cfg = resolved.get("jobs") if isinstance(resolved, Mapping) else None
+        if isinstance(jobs_cfg, Mapping):
+            for candidate_job in (JOB_ID, "job_inference_security_review"):
+                job_cfg = jobs_cfg.get(candidate_job)
+                job_settings = job_cfg.get("settings") if isinstance(job_cfg, Mapping) else None
+                raw = job_settings.get("source_dispositions") if isinstance(job_settings, Mapping) else None
+                if raw is not None:
+                    return SourceDispositions.from_mapping(
+                        raw, f"jobs.{candidate_job}.settings.source_dispositions"
+                    )
+    return None
+
+
+def _file_disposition(
+    path: str, file_record: Mapping[str, Any], dispositions: SourceDispositions | None,
+) -> str:
+    explicit = file_record.get("disposition")
+    if explicit in EXCLUDED_DISPOSITIONS:
+        return str(explicit)
+    if explicit == FIRST_PARTY:
+        return FIRST_PARTY
+    if file_record.get("vendored") is True:
+        return "vendored"
+    if file_record.get("sdk") is True:
+        return "sdk"
+    is_build_generated = (
+        file_record.get("source_domain") == "generated"
+        or bool(file_record.get("source_backing"))
+        or path.startswith("@generated/")
+    )
+    if is_build_generated:
+        if file_record.get("first_party") is False:
+            if file_record.get("test") is True:
+                return "test"
+            return "vendored"
+        return FIRST_PARTY
+    if file_record.get("first_party") is False:
+        if file_record.get("test") is True:
+            return "test"
+        if file_record.get("generated") is True:
+            return "generated"
+        return "vendored"
+    if file_record.get("first_party") is not True:
+        if file_record.get("test") is True or file_record.get("delivery_role") == "test":
+            return "test"
+    if dispositions is not None:
+        return dispositions.classify(path)
+    if file_record.get("first_party") is not True:
+        if file_record.get("metric_vendored") is True:
+            return "vendored"
+        if file_record.get("metric_test") is True:
+            return "test"
+        if file_record.get("vendored") is not False:
+            if any(seg.lower() in _VENDOR_DIR_SEGMENTS for seg in PurePosixPath(path).parts[:-1]):
+                return "vendored"
+    return FIRST_PARTY
+
+
+def _path_is_first_party(
+    path: str | None,
+    files: Mapping[str, Mapping[str, Any]],
+    dispositions: SourceDispositions | None,
+) -> bool:
+    if not path:
+        return True
+    if path in files:
+        return _file_disposition(path, files[path], dispositions) == FIRST_PARTY
+    if path.startswith("@generated/"):
+        return True
+    if dispositions is not None:
+        return dispositions.classify(path) == FIRST_PARTY
+    return not any(seg.lower() in _VENDOR_DIR_SEGMENTS for seg in PurePosixPath(path).parts[:-1])
 
 
 def _validate_score_contract(ranking: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
@@ -229,11 +329,32 @@ def _load_inputs(run_root: Path) -> dict[str, Any]:
     components = read_json(run_root, catalog["artifacts"]["component_discovery.catalog_components"])
     roots = sorted(((str(item.get("root") or "."), str(item["component_id"])) for item in components.get("components", ())),
                    key=lambda item: (-len(item[0]) if item[0] not in {"", "."} else 1, item[1]))
-    files = {str(item["path"]): {"sha256": item["sha256"], "size_bytes": int(item["size_bytes"]),
-                                 "language": item.get("language"), "generated": bool(item.get("generated")),
-                                 **scope_fields(item),
-                                 "component_id": _component(str(item["path"]), roots)}
-             for item in partition.get("files", ())}
+    metrics_by_path: dict[str, dict[str, bool]] = {}
+    for metric in partition.get("source_metrics", ()) or ():
+        if isinstance(metric, Mapping) and "path" in metric:
+            metric_flags = {
+                f"metric_{flag}": metric[flag]
+                for flag in ("vendored", "generated", "test")
+                if isinstance(metric.get(flag), bool)
+            }
+            metrics_by_path[str(metric["path"])] = metric_flags
+    files: dict[str, dict[str, Any]] = {}
+    for item in partition.get("files", ()):
+        fpath = str(item["path"])
+        defaults = metrics_by_path.get(fpath, {})
+        frecord: dict[str, Any] = {
+            **defaults,
+            "sha256": item["sha256"],
+            "size_bytes": int(item["size_bytes"]),
+            "language": item.get("language"),
+            "generated": bool(item.get("generated") or defaults.get("metric_generated", False)),
+            **scope_fields(item),
+            "component_id": _component(fpath, roots),
+        }
+        for explicit_key in ("vendored", "first_party", "test", "delivery_role", "disposition"):
+            if explicit_key in item:
+                frecord[explicit_key] = item[explicit_key]
+        files[fpath] = frecord
     for item in tree.get("generated_sources", ()):
         if not isinstance(item, Mapping) or not source_in_scope(item):
             raise ValueError("invalid generated source in accepted AST handoff")
@@ -463,6 +584,7 @@ def build_job() -> Job:
             shard_rows.append(disposition["artifact"])
         del tree
         path_gaps: list[tuple[str, str]] = []
+        dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
         unscored: Counter[str] = Counter()
         skipped: Counter[str] = Counter()
         candidates: list[str] = []
@@ -470,15 +592,21 @@ def build_job() -> Job:
         for path in sorted(files):
             value = files[path]
             language = value["language"]
-            grammar = SCORED_LANGUAGES.get(str(language))
-            if grammar is None:
-                if language is None:
-                    skipped["not_source"] += 1
-                else:
-                    unscored[str(language)] += 1
+            if language is None:
+                skipped["not_source"] += 1
                 continue
             if not source_in_scope(value):
                 skipped["out_of_delivery_scope"] += 1
+                continue
+            file_disp = _file_disposition(path, value, dispositions)
+            if file_disp != FIRST_PARTY:
+                skipped[f"disposition:{file_disp}"] += 1
+                if path in excluded:
+                    path_gaps.append((path, excluded[path]))
+                continue
+            grammar = SCORED_LANGUAGES.get(str(language))
+            if grammar is None:
+                unscored[str(language)] += 1
                 continue
             if value["size_bytes"] > int(settings["max_file_bytes"]):
                 skipped["file_byte_bound"] += 1
@@ -618,13 +746,19 @@ def build_job() -> Job:
 
     def dependency_graph(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
+        dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
         files = catalog_files(unit)
         facts = syntax_doc(unit)["files"]
+        external_targets = {
+            path for path, value in files.items()
+            if _file_disposition(path, value, dispositions) != FIRST_PARTY
+        }
         builder = GraphBuilder({path: {"grammar": value["grammar"], "imports": value["imports"],
                                        "declarations": value["declarations"]} for path, value in facts.items()},
                                files, lambda path: _target_bytes(unit, path, files[path]["sha256"], files[path]),
                                min_confidence=float(settings["min_edge_confidence"]),
-                               max_records=int(settings["max_import_records"]))
+                               max_records=int(settings["max_import_records"]),
+                               external_targets=external_targets)
         graph = builder.build({path: value["component_id"] for path, value in files.items()})
         gaps: list[str] = []
         unresolved = {path: value for path, value in graph["files"].items()
@@ -700,11 +834,14 @@ def build_job() -> Job:
                         reasons.append(reason)
             return identity
 
+        dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
         signals = []
         for item in semgrep["signals"]:
             path = item["path"]
             if path not in files or (item.get("file_sha256") and item["file_sha256"] != files[path]["sha256"]):
                 gaps.append(f"{path}: semgrep_signal_not_bound_to_accepted_file")
+                continue
+            if _file_disposition(path, files[path], dispositions) != FIRST_PARTY:
                 continue
             item["file_sha256"] = files[path]["sha256"]
             item["function_id"] = owner(item, "semgrep", item["category"])
@@ -756,21 +893,42 @@ def build_job() -> Job:
         if not has_handoff(unit.job.run_root, "job_source_history_analysis"):
             return {"files": {}, "symbols": {}}, ["history_hotspots_unavailable: source history analysis has no accepted handoff"], "UNAVAILABLE"
         from appsec_review.jobs.job_source_history_analysis import load_accepted_history
+        handoff, _ = accepted_handoff(unit.job.run_root, "job_source_history_analysis")
+        publication = handoff.get("outputs", {}).get("publish.publish_handoff") or {}
+        upstream_status = _completion_status(handoff, publication)
         history = load_accepted_history(unit.job.run_root) or {}
         decision = str(history.get("decision"))
         repositories = history.get("sources", {}).get("repositories")
         histories = ([read_json(unit.job.run_root, source["artifact"]) for source in repositories]
                      if repositories is not None else [history])
         values: dict[str, dict[Any, float]] = {"files": {}, "symbols": {}}
-        gaps = [f"history: {gap}" for gap in history.get("gaps", ())][:20]
+        raw_gaps: list[str] = [str(gap) for gap in history.get("gaps", ()) or ()]
+        for pub_gap in publication.get("gaps", ()) or ():
+            text = str(pub_gap)
+            if text not in raw_gaps:
+                raw_gaps.append(text)
+        gaps = [gap if gap.startswith("history: ") else f"history: {gap}" for gap in raw_gaps]
         available = False
-        exact = bool(histories)
+        exact = (
+            bool(histories)
+            and upstream_status in {"SUCCEEDED", "COMPLETE", "COMPLETED"}
+            and history.get("decision") in {None, "SUCCEEDED"}
+        )
         for source in histories:
-            exact = exact and source.get("binding") == "exact"
+            for src_gap in source.get("gaps", ()) or ():
+                prefixed = str(src_gap) if str(src_gap).startswith("history: ") else f"history: {src_gap}"
+                if prefixed not in gaps:
+                    gaps.append(prefixed)
+            exact = (
+                exact
+                and source.get("binding") == "exact"
+                and source.get("decision") in {None, "SUCCEEDED"}
+            )
             signals_identity = source.get("ranking", {}).get("signals")
             if not signals_identity:
                 source_id = source.get("source", {}).get("source_id", ".")
                 gaps.append(f"history_hotspots_unavailable: {source_id} history decision {source.get('decision')}")
+                exact = False
                 continue
             available = True
             document = read_json(unit.job.run_root, signals_identity)
@@ -788,6 +946,10 @@ def build_job() -> Job:
                 values[scope].update(scores)
         if not available:
             return values, [*gaps, f"history_hotspots_unavailable: history decision {decision}"][:20], "UNAVAILABLE"
+        if gaps:
+            exact = False
+        elif not exact and upstream_status not in {"SUCCEEDED", "COMPLETE", "COMPLETED"}:
+            gaps.append(f"history: upstream status {upstream_status}")
         return values, bounded_gap_messages(gaps, 20), "EXACT" if exact else "PARTIAL"
 
     def score(unit: UnitContext) -> Mapping[str, Any]:
@@ -890,6 +1052,8 @@ def build_job() -> Job:
         population = str(settings["normalization_population"])
         ranked_files = scoring.rank(file_items, weights, scoring.FILE_FEATURES, population=population)
         ranked_functions = scoring.rank(function_items, weights, scoring.FUNCTION_FEATURES, population=population)
+        dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
+        files = catalog_files(unit)
         ranked_files, ranked_functions, signals_doc = apply_composite_prioritization(
             unit.job.run_root,
             target_snapshot=unit.job.source_fingerprint,
@@ -897,6 +1061,7 @@ def build_job() -> Job:
             semantic_doc=semantic,
             ranked_files=ranked_files,
             ranked_functions=ranked_functions,
+            is_first_party=lambda path: _path_is_first_party(path, files, dispositions),
         )
         attempt_root = getattr(unit.job, "attempt_root", unit.unit_root)
         signals_path = attempt_root / "artifacts" / "prioritization-signals.json"
@@ -965,6 +1130,7 @@ def build_job() -> Job:
             evidence_records[item["signal_id"]] = item
         for item in semantic["semantic_paths"]:
             evidence_records[item["signal_id"]] = item
+        dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
         fingerprint = index_fingerprint(
             name="priority", target_snapshot=snapshot,
             producer_artifacts=[
@@ -974,6 +1140,7 @@ def build_job() -> Job:
             tool_identity={"job": JOB_ID, "score": COMPOSITE_SCORE_IDENTITY, "rules": RULES_IDENTITY,
                            "routing": "priority-routing/1", "checkpoint": "priority-index-checkpoint/1",
                            "score_normalization": ranking["score_normalization"],
+                           "source_dispositions": dispositions.record(),
                            "config": hashlib.sha256(canonical_json(dict(settings))).hexdigest()},
             parser_identity="tree-sitter-accepted-shards", normalizer_identity=MAPPING_IDENTITY + "+" + POLICY_IDENTITY,
             mapping_identity=GRAPH_IDENTITY)
@@ -1170,6 +1337,9 @@ def build_job() -> Job:
                                                            -float(item["confidence"]), item["line"])):
             if edge["from"] not in selected_paths and edge["to"] not in selected_paths:
                 continue
+            if (not _path_is_first_party(edge["from"], files, dispositions)
+                    or not _path_is_first_party(edge["to"], files, dispositions)):
+                continue
             edge_key = (edge["from"], edge["to"])
             if edge_key in indexed_edges:
                 continue
@@ -1201,8 +1371,12 @@ def build_job() -> Job:
                              "partial" if codeql_status == "PARTIAL" else "unavailable",
                              "; ".join(semantic["codeql"].get("gaps", [])[:10]) or None)
         history_status = ranking_output["history_status"]
-        builder.add_coverage("history-hotspots", "complete" if history_status == "EXACT" else
-                             "partial" if history_status == "PARTIAL" else "unavailable",
+        history_coverage = (
+            "complete" if history_status == "EXACT" and not ranking_output["gaps"] else
+            "partial" if history_status in {"EXACT", "PARTIAL"} else
+            "unavailable"
+        )
+        builder.add_coverage("history-hotspots", history_coverage,
                              "; ".join(ranking_output["gaps"][:10]) or history_status)
         builder.add_coverage("prioritization", "partial" if gaps or upstream_gaps else "complete",
                              f"indexed {len(selected_files)} of {len(ranking['files'])} files and "

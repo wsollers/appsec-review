@@ -916,3 +916,244 @@ def test_publication_refuses_cached_ranking_with_different_score_contract(tmp_pa
         with pytest.raises(ValueError, match="ranking score contract"):
             unit.handler(SimpleNamespace(job=ctx, unit_id=unit_id,
                                          unit_root=ctx.attempt_root / unit_id, output=outputs.__getitem__))
+
+
+def test_non_first_party_dispositions_excluded_from_prioritization_and_sast_silence_hunt(tmp_path: Path) -> None:
+    """Defect 2a regression: vendored/third_party and test files must not enter prioritization or SAST-silence hunt."""
+    import sqlite3
+
+    runs_dir = tmp_path / "runs"
+    run_id = "2026-12-05-0001"
+    run_root = runs_dir / run_id
+    target = tmp_path / "target"
+    target.mkdir(parents=True, exist_ok=True)
+
+    # Map GOLDEN AST fixtures onto first-party, vendored third_party/*, and *_test.cpp paths.
+    mapped_sources = [
+        ("native/src/image.cpp", "native/src/image.cpp", "C++"),
+        ("go/server/handler.go", "go/server/handler.go", "Go"),
+        ("go/store/store.go", "go/store/store.go", "Go"),
+        ("native/src/codec.c", "third_party/bzip2/blocksort.c", "C"),
+        ("native/src/codec.h", "third_party/bzip2/codec.h", "C"),
+        ("native/src/image.cpp", "native/src/image_test.cpp", "C++"),
+    ]
+    catalog_files: list[dict[str, Any]] = []
+    source_metrics: list[dict[str, Any]] = []
+    ast_rows: list[dict[str, Any]] = []
+    for golden_rel, dst_rel, lang in mapped_sources:
+        dst = target / dst_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TARGET / golden_rel, dst)
+        sha = file_sha256(dst)
+        # Omit explicit first_party/vendored on catalog_files to exercise SourceDispositions + source_metrics list.
+        catalog_files.append({
+            "path": dst_rel,
+            "sha256": sha,
+            "size_bytes": dst.stat().st_size,
+            "language": lang,
+            "delivery_role": "production",
+        })
+        source_metrics.append({
+            "path": dst_rel,
+            "vendored": dst_rel.startswith("third_party/"),
+            "test": dst_rel.endswith("_test.cpp"),
+            "generated": False,
+        })
+        rec = GOLDEN["files"][golden_rel]
+        for node in rec["nodes"]:
+            ast_rows.append({
+                "schema": "appsec-review/tree-sitter-ast-node/1",
+                "path": dst_rel,
+                "file_sha256": sha,
+                "grammar_native_type": node["type"],
+                "field": node["field"],
+                "named": node["named"],
+                "error": node["error"],
+                "missing": node["missing"],
+                "location": {
+                    "producer_location": {"grammar": rec["grammar"], "ordinal_path": node["ordinal_path"]},
+                    "start_byte": node["start_byte"],
+                    "end_byte": node["end_byte"],
+                    "start_line": node["start_point"][0] + 1,
+                    "end_line": node["end_point"][0] + 1,
+                    "start_column": node["start_point"][1] + 1,
+                    "end_column": node["end_point"][1] + 1,
+                },
+            })
+
+    snapshot = hashlib.sha256(json.dumps(sorted(f["path"] for f in catalog_files)).encode()).hexdigest()
+    intake_ref = _artifact_ref(run_root, run_root / "fixture" / "intake.json", {
+        "schema": "appsec-review/review-intake/1",
+        "fingerprint": {"sha256": snapshot},
+    })
+    handoffs = {
+        "job_review_intake": _publish_handoff(run_root, "job_review_intake", {
+            "publish_intake.publish_handoff": {"artifact": intake_ref},
+        }),
+    }
+    part_ref = _artifact_ref(run_root, run_root / "fixture" / "partition.json", {
+        "files": catalog_files,
+        "source_metrics": source_metrics,
+    })
+    comp_ref = _artifact_ref(run_root, run_root / "fixture" / "components.json", {
+        "components": [{"component_id": "comp:root", "root": "."}],
+    })
+    cat_mf = run_root / "data" / "indices" / "manifests" / "catalog.json"
+    write_manifest(cat_mf, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=[])
+    cat_ref = _artifact_ref(run_root, run_root / "fixture" / "catalog.json", {
+        "schema": "appsec-review/target-catalog/1",
+        "source_fingerprint": snapshot,
+        "artifacts": {
+            "repository_discovery.partition_repository": part_ref,
+            "component_discovery.catalog_components": comp_ref,
+        },
+    })
+    handoffs["job_target_catalog"] = _publish_handoff(run_root, "job_target_catalog", {
+        "publish_catalog.publish_handoff": {"artifact": cat_ref, "index_manifest": _artifact_ref(run_root, cat_mf)},
+    })
+
+    shard_path = run_root / "data" / "treesitter" / "shards" / ("b" * 64 + ".jsonl")
+    shard_path.parent.mkdir(parents=True, exist_ok=True)
+    shard_path.write_text("\n".join(json.dumps(r) for r in ast_rows) + "\n", encoding="utf-8")
+    ts_ref = _artifact_ref(run_root, run_root / "fixture" / "tree-sitter.json", {
+        "schema": "appsec-review/tree-sitter-ast/1",
+        "target_snapshot": snapshot,
+        "dispositions": [{
+            "scope_id": "scope-main",
+            "language": "C++",
+            "terminal_status": "SUCCEEDED",
+            "artifact": _artifact_ref(run_root, shard_path),
+            "gaps": [],
+        }],
+        "generated_sources": [],
+    })
+    handoffs["job_tree_sitter_ast"] = _publish_handoff(run_root, "job_tree_sitter_ast", {
+        "acceptance.publish_handoff": {"artifact": ts_ref},
+    })
+
+    # Seed SAST evidence ONLY on go/server/handler.go so third_party/bzip2/blocksort.c is SAST-silent.
+    ev_corr = _artifact_ref(run_root, run_root / "data" / "fixture" / "corroborated.json", {
+        "schema": "appsec-review/corroborated-sast-evidence/1",
+        "target_fingerprint": snapshot,
+        "clusters": [{
+            "location": {"path": "go/server/handler.go", "start_line": 1, "end_line": 60},
+            "cwe_family": "CWE-89",
+            "corroborating_scanners": ["semgrep", "opengrep"],
+            "corroboration_count": 2,
+            "scanner_rule_ids": ["go.sqli"],
+        }],
+    })
+    ev_mf = run_root / "data" / "indices" / "manifests" / "evidence.json"
+    write_manifest(ev_mf, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=[])
+    ev_doc = _artifact_ref(run_root, run_root / "fixture" / "evidence.json", {
+        "schema": "appsec-review/evidence-collection-handoff/1",
+        "target_fingerprint": snapshot,
+        "dispositions": [{"tool_id": "tool-semgrep", "terminal_status": "SUCCEEDED"}],
+        "gaps": [],
+        "corroborated_sast_evidence": ev_corr,
+    })
+    handoffs["job_evidence_collection"] = _publish_handoff(run_root, "job_evidence_collection", {
+        "evidence_publication.publish_handoff": {
+            "artifact": ev_doc,
+            "corroborated_sast_evidence": ev_corr,
+            "index_manifest": _artifact_ref(run_root, ev_mf),
+        },
+    })
+
+    # Seed SCA reachability with mixed first-party + third_party call sites and a vendored-only advisory.
+    sca_ref = _artifact_ref(run_root, run_root / "fixture" / "sca-reachability.json", {
+        "schema": "appsec-review/sca-reachability/1",
+        "osv_matching_mode": "index",
+        "advisories": [
+            {
+                "advisory_id": "GHSA-firstparty-caller",
+                "package_name": "bzip2",
+                "ecosystem": "conan",
+                "severity": "high",
+                "reachability": "symbol_reachable",
+                "call_sites": [
+                    {"path": "third_party/bzip2/blocksort.c", "line": 10, "symbol": "BZ2_blockSort"},
+                    {"path": "native/src/image.cpp", "line": 14, "symbol": "xmlReadMemory"},
+                ],
+            },
+            {
+                "advisory_id": "GHSA-vendored-only",
+                "package_name": "bzip2-internal",
+                "ecosystem": "conan",
+                "severity": "critical",
+                "reachability": "symbol_reachable",
+                "call_sites": [
+                    {"path": "third_party/bzip2/blocksort.c", "line": 15, "symbol": "fallbackSort"},
+                ],
+            },
+        ],
+    })
+    handoffs["job_dependency_intelligence"] = _publish_handoff(run_root, "job_dependency_intelligence", {
+        "acceptance.publish_handoff": {"sca_reachability": sca_ref},
+    })
+
+    built = build_job()
+    ctx = _job_context(
+        tmp_path,
+        run_root,
+        target,
+        snapshot,
+        handoffs,
+        settings_override={"sast_silence_min_complexity": 1},
+    )
+    result = built.execute(ctx)
+
+    ranking = read_json(run_root, result["outputs"]["prioritize.score"]["artifact"])
+    signals_doc = read_json(run_root, result["outputs"]["publish.publish_handoff"]["prioritization_signals_artifact"])
+    graph_doc = read_json(run_root, result["outputs"]["extract.dependency_graph"]["artifact"])
+
+    ranked_file_paths = {item["path"] for item in ranking["files"]}
+    assert ranked_file_paths == {"native/src/image.cpp", "go/server/handler.go", "go/store/store.go"}
+    assert all(not item["path"].startswith("third_party/") and not item["path"].endswith("_test.cpp")
+               for item in ranking["functions"])
+    assert all(not item["path"].startswith("third_party/") and not item["path"].endswith("_test.cpp")
+               for item in signals_doc["hunt_queue"])
+    assert any(item["path"] in {"native/src/image.cpp", "go/store/store.go"} for item in signals_doc["hunt_queue"])
+
+    # Cross-boundary #include "codec.h" from native/src/image.cpp routes to external[...] without internal third_party edge.
+    image_graph = graph_doc["files"]["native/src/image.cpp"]
+    assert image_graph["external_dependency_count"] >= 1
+    assert image_graph["excluded_target_count"] == 0
+    assert any(imp.get("targets") == ["third_party/bzip2/codec.h"] for imp in image_graph["imports"])
+    assert all(not edge["to"].startswith("third_party/") for edge in graph_doc["edges"])
+
+    # First-party caller keeps SCA reachability boost & promoted lead; vendored-only call sites are excluded.
+    files_by_path = {item["path"]: item for item in ranking["files"]}
+    assert files_by_path["native/src/image.cpp"]["composite_modifiers"]["sca_reachability_boost"] > 0.0
+    assert [(lead["rule_id"], lead["path"]) for lead in signals_doc["promoted_leads"]] == [
+        ("GHSA-firstparty-caller", "native/src/image.cpp"),
+    ]
+
+    sqlite_rel = result["outputs"]["publish.index_priority"]["index_identity"]["relative_path"]
+    with sqlite3.connect(run_root / sqlite_rel) as conn:
+        for kind in ("priority_item", "review_context_file", "review_signal"):
+            rows = conn.execute("SELECT * FROM entities WHERE kind = ?", (kind,)).fetchall()
+            leaked = [row[0] for row in rows if "third_party" in json.dumps(row) or "_test.cpp" in json.dumps(row)]
+            assert not leaked, f"non-first-party leak in {kind}: {leaked}"
+
+    # Changing source_dispositions changes the priority index fingerprint deterministically.
+    override_ctx = _job_context(
+        tmp_path,
+        run_root,
+        target,
+        snapshot,
+        handoffs,
+        attempt_id="attempt_0002",
+        settings_override={
+            "sast_silence_min_complexity": 1,
+            "source_dispositions": {"vendored": ["third_party/**"], "test": []},
+        },
+    )
+    override_result = built.execute(override_ctx)
+    override_ranking = read_json(run_root, override_result["outputs"]["prioritize.score"]["artifact"])
+    assert "native/src/image_test.cpp" in {item["path"] for item in override_ranking["files"]}
+    assert "third_party/bzip2/blocksort.c" not in {item["path"] for item in override_ranking["files"]}
+    assert (
+        result["outputs"]["publish.index_priority"]["index_identity"]["fingerprint"]
+        != override_result["outputs"]["publish.index_priority"]["index_identity"]["fingerprint"]
+    )
