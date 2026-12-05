@@ -178,6 +178,12 @@ def select_review_procedures(*, role: str, task: str, binary_evidence: bool = Fa
     ``binary_evidence`` comes from the accepted retrieval manifest (a ``binary`` shard holds a
     configured binary), never from the model, and adds the binary-derived evidence procedure.
     """
+    if role in {"club_team_lead", "club_outside_in_reviewer", "club_inside_out_reviewer"}:
+        return ("independent-club-workflow",) + (("binary-evidence",) if binary_evidence else ())
+    if role == "club_blue_challenger":
+        return ("independent-club-workflow", "effective-control-verification") + (
+            ("binary-evidence",) if binary_evidence else ()
+        )
     stateful = ("stateful-invariant-analysis",) if (
         persona in {"business_logic_abuse", "authentication_session", "filesystem_resources"}
         and (role, task) in {
