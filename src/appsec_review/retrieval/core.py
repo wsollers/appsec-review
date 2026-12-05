@@ -20,8 +20,10 @@ import uuid
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.interchange import decode_handoff
+from appsec_review.identifiable_data import privacy_tag
 from appsec_review.observability import PipelineLog
 from appsec_review.observability.spans import count_work
+from appsec_review.retrieval import dfd_controls
 from appsec_review.retrieval._query_work import _QUERY, _QueryWork, connect_shard
 from appsec_review.retrieval.index import (
     INDEX_NAMES, MANIFEST_SCHEMA, IndexIdentity, IndexSelection, SelectedShardFacts, load_verified_manifest, write_manifest,
@@ -32,8 +34,8 @@ from appsec_review.retrieval.model import (
     sanitize_producer_data,
 )
 from appsec_review.retrieval.precomputed import FACT_SCHEMA, QUERY_SETS
+from appsec_review.retrieval.privacy import assignment_metadata
 from appsec_review.storage import RunStore, file_sha256
-from appsec_review.identifiable_data import privacy_tag
 
 if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, so it is loaded lazily
     from appsec_review.graph.contract import GraphSettings
@@ -707,7 +709,14 @@ class RetrievalCore:
     @staticmethod
     def _entity(row: sqlite3.Row, index: str) -> dict[str, Any]:
         raw = json.loads(row["payload_json"])
+        if (index == "tags" and row["kind"] == EntityKind.TAG_ASSIGNMENT.value
+                and (privacy_tag(row["name"]) or privacy_tag(raw.get("tag")))):
+            raw = assignment_metadata(raw)
         payload = RetrievalCore._safe_payload(raw)
+        if (index == "observations" and row["kind"] == EntityKind.DOCUMENT_RECORD.value
+                and raw.get("schema") == dfd_controls.SCHEMA and raw.get("view") == "assessment"
+                and isinstance(payload.get("expected"), dict)):
+            payload["expected"]["failure_mode"] = row["name"]
         if row["kind"] == EntityKind.TOOL_OBSERVATION.value:
             from .observations import observation_projection
             if "common" not in raw:
@@ -898,6 +907,7 @@ class RetrievalCore:
         "query_hotspots": ("priority",),
         "query_precomputed": ("precomputed",),
         "query_observations": ("observations",),
+        dfd_controls.QUERY: ("observations",),
         "query_dataset_inventory": ("inventory",),
         "query_build_security": ("build_security",),
         "query_threat_boundaries": ("precomputed",),
@@ -1920,6 +1930,42 @@ class RetrievalCore:
                             "suppressed", "suppression_status", "suppression_ids", "duplicate_of", "duplicate_method",
                             "component_id", "flow_ids")}
         return states, []
+
+    def query_dfd_controls(self, *, subject: str, view: str = "assessment", limit: int = 20,
+                           cursor: str | None = None) -> dict[str, Any]:
+        """Read generated assessment metadata or separate flow-only context for one exact DFD ID."""
+        dfd_controls.validate_lookup(subject, view)
+        if type(limit) is not int or not 1 <= limit <= min(100, self.limits.max_results):
+            raise ValueError("result limit exceeds bound")
+        if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096):
+            raise ValueError("invalid DFD control cursor")
+        params = {"subject": subject, "view": view, "limit": limit, "cursor": cursor}
+        offset = self._offset(cursor, self._request_hash(dfd_controls.QUERY, params))
+
+        def operation(deadline: float):
+            shard = next((s for s in self.indexes.get("observations", ())
+                          if s["shard_id"] == dfd_controls.SHARD
+                          and s["producer"].get("job") == dfd_controls.PRODUCER), None)
+            if not shard or shard["producer"].get("dfd_controls_schema") != dfd_controls.SCHEMA:
+                return [], ["accepted DFD control lookup projection is unavailable"], False, offset
+            with closing(self._database(shard, deadline)) as db:
+                rows = [self._entity(row, "observations") for row in db.execute("""
+                    SELECT e.* FROM search_fts JOIN entities e ON e.identity = search_fts.identity
+                    WHERE search_fts MATCH ? AND e.kind = 'document_record'
+                      AND json_extract(e.payload_json, '$.schema') = ?
+                      AND json_extract(e.payload_json, '$.view') = ?
+                      AND (e.native_id = ? OR EXISTS (
+                        SELECT 1 FROM json_each(e.payload_json, '$.flow_ids') WHERE value = ?))
+                    ORDER BY e.identity LIMIT ? OFFSET ?
+                """, (f'text:"{subject}"', dfd_controls.SCHEMA, view, subject, subject, limit + 1, offset))]
+            gaps = list(shard.get("gaps", ()))
+            if not rows:
+                gaps.append("no indexed DFD control records for this subject and view; not proof of absence")
+            for row in rows:
+                row["shard_id"] = dfd_controls.SHARD
+            return rows[:limit], gaps, len(rows) > limit, offset
+
+        return self._execute(dfd_controls.QUERY, params, operation)
 
     def query_observations(
         self, *, scanner: str | None = None, rule: str | None = None, severity: str | None = None,

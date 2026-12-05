@@ -15,9 +15,13 @@ SCOPED_GRAPH_TOOLS = frozenset({LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD
 
 
 class RetrievalMcpAdapter:
-    def __init__(self, core: RetrievalCore):
+    def __init__(self, core: RetrievalCore, *, operator: bool = False):
         self.core = core
-        self._tools = {item["name"] for item in TOOLS}
+        tools = TOOLS
+        if operator:
+            from appsec_review.mcp.operator_schema import ACCEPTED_OPERATOR_TOOLS
+            tools = (*tools, *ACCEPTED_OPERATOR_TOOLS)
+        self._tools = {item["name"]: item["inputSchema"] for item in tools}
 
     def call(self, name: str, arguments: Mapping[str, Any], *,
              graph_scopes: Iterable[str] | None = None) -> dict[str, Any]:
@@ -27,7 +31,7 @@ class RetrievalMcpAdapter:
             raise ValueError("unknown MCP retrieval tool")
         if not isinstance(arguments, Mapping):
             raise ValueError("tool arguments must be an object")
-        allowed = set(next(item for item in TOOLS if item["name"] == name)["inputSchema"]["properties"])
+        allowed = set(self._tools[name]["properties"])
         unknown = set(arguments) - allowed
         if unknown:
             raise ValueError(f"unknown tool arguments: {sorted(unknown)}")

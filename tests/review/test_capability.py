@@ -86,6 +86,7 @@ def test_authorized_request_is_normalized_to_granted_indexes_and_page_size() -> 
     ({"tool": "query_owasp_workbench", "parameters": {}}, "unknown_tool"),
     ({"tool": "lookup_control_crosswalk",
       "parameters": {"direction": "forward", "identifier": "V8.2.1"}}, "unknown_tool"),
+    ({"tool": "query_dfd_controls", "parameters": {"subject": "flow:" + "a" * 16}}, "unknown_tool"),
     ({"tool": "coverage", "parameters": {}}, "tool_not_granted"),
     ({"tool": "search", "parameters": {"query": "x", "sql": "select 1"}}, "forbidden_parameter"),
     ({"tool": "find", "parameters": {"path": "src/main.c"}}, "forbidden_parameter"),

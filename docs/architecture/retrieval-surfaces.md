@@ -48,6 +48,10 @@ accepted index shards (read-only, hash-verified)
   optional fixed Dagster query requires a trusted startup endpoint and checks the dispatch UUID's
   application tag. `lookup_control_crosswalk` reads the pinned ASVS reference release independently
   of the selected run; it supplies reference context, not a finding or mitigation verdict.
+  By contrast, `query_dfd_controls` calls Python `RetrievalCore.query_dfd_controls` on the
+  selected run's accepted `observations/threat-model-stride` shard. It pages threat assessments
+  and, separately, flow-only boundary context by exact DFD ID. These are generated document
+  records, not scanner observations. Neither tool is grantable to a review cell.
   The service never mutates a run, executes a plan, or exposes raw streams. These schemas
   live in `mcp/operator_schema.py`, not worker tool catalogs. See
   [`retrieval-mcp.md`](../operations/retrieval-mcp.md) for explicit client registration and limits.
@@ -89,8 +93,10 @@ For an identifiable-data search, use e.g.
 Check `privacy_state_counts`, not just node size; search separately for `data:upload-flow:photo`
 or `data:personal-flow:email` to locate supported paths. A result carries its category, basis,
 rule and citation coordinates, not document examples, metadata values, upload content or value
-hashes. `read_excerpt` on a privacy assignment/projection returns a metadata-only gap instead
-of adjacent source text. Normal, independently authorized source evidence access is unchanged;
+hashes. For these privacy categories, direct `tags` assignment lookups expose only structural
+metadata, even when an indexed citation carries extra fields. `read_excerpt` on a privacy
+assignment/projection returns a metadata-only gap instead of adjacent source text. Normal,
+independently authorized source evidence access is unchanged;
 these labels do not certify that a target repository itself contains no personal information.
 
 A review cell may request an indexed row **in-process** only through tools, indexes and

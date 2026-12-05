@@ -19,7 +19,7 @@ from typing import Any, Callable, Mapping
 from jsonschema import Draft202012Validator
 
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
-from appsec_review.mcp.operator_schema import OPERATOR_TOOLS
+from appsec_review.mcp.operator_schema import ACCEPTED_OPERATOR_TOOLS, OPERATOR_TOOLS
 from appsec_review.mcp.schema import TOOLS
 from appsec_review.observability import PipelineLog
 from appsec_review.observability.events import MAX_RECORD_BYTES
@@ -420,15 +420,18 @@ class OperatorMcpAdapter:
             return lookup_crosswalk(arguments["identifier"], direction=arguments["direction"],
                                     offset=int(arguments.get("offset", 0)), limit=int(arguments.get("limit", 10)))
         self._root()
-        if name in {tool["name"] for tool in OPERATOR_TOOLS}:
+        accepted_operator = any(tool["name"] == name for tool in ACCEPTED_OPERATOR_TOOLS)
+        if not accepted_operator and name in {tool["name"] for tool in OPERATOR_TOOLS}:
             return getattr(self, name)(**arguments)
         core = self._core()
         query = dict(arguments)
+        if accepted_operator and "limit" in query:
+            query["limit"] = int(query["limit"])  # JSON Schema admits integral JSON numbers.
         scope = self._scope(name, query)
         if "cursor" in query:
             query["cursor"] = self.cursors.decode(query["cursor"], scope)
         workbench_pin = self._workbench_pointer() if name == "query_owasp_workbench" else None
-        result = RetrievalMcpAdapter(core).call(name, query)
+        result = RetrievalMcpAdapter(core, operator=True).call(name, query)
         if name == "query_owasp_workbench" and result.get("manifest_identity") is not None:
             if workbench_pin is None or self._workbench_pointer() != workbench_pin:
                 raise RetrievalIntegrityError("accepted workbench pointer changed during read")
