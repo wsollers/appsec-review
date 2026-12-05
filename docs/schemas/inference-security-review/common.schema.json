@@ -175,7 +175,8 @@
         "completeness_reviewer",
         "lead_triager",
         "adjudication_judge",
-        "hunt_planner"
+        "hunt_planner",
+        "bounded_comparator"
       ]
     },
     "blue_task": {

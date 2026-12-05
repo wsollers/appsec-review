@@ -113,7 +113,11 @@ def validate_registry(registry: Mapping[str, Any]) -> dict[str, Any]:
                      f"role {name} {key} uses an unknown value")
         _require(isinstance(value["tools"], list) and len(value["tools"]) == len(set(value["tools"]))
                  and value["tools"] == sorted(value["tools"]), f"role {name} tools must be a sorted unique list")
+    comparison = Role.BOUNDED_COMPARATOR.value
+    has_comparison_task = "compare_approved_question" in registry.get("tasks", {}).get(REVIEW_JOB, {})
+    _require((comparison in roles) == has_comparison_task, "bounded comparison needs both its role and its task")
     missing_roles = sorted(member.value for member in Role
+                           if member.value != comparison or has_comparison_task
                            if set(roles.get(member.value, {})) != INFERENCE_ROLE_KEYS)
     _require(not missing_roles, f"inference roles are missing or incomplete: {', '.join(missing_roles)}")
     personas = registry.get("personas", {})
@@ -325,6 +329,27 @@ def compose_selected_bundle(repository_root: Path, *, job: str, role: str,
     _require(len(render_prompt(bundle).encode("utf-8")) <= 48 * 1024,
              "selected worker prompt exceeds its 48 KiB assembly bound")
     return bundle
+
+
+def compose_comparison_bundle(repository_root: Path) -> dict[str, Any]:
+    """The fixed comparison gets no persona, stack, procedures or general review protocol."""
+    role, task_id = Role.BOUNDED_COMPARATOR.value, "compare_approved_question"
+    registry = load_registry(repository_root)
+    record = registry["roles"].get(role)
+    _require(record is not None, "bounded comparison is not registered")
+    _require(record["tools"] == [] and record["outputs"] == [] and record["output_schema"] == "bounded-comparison-answer",
+             "bounded comparison role contract changed")
+    role_text = _read(repository_root, record["path"], role)
+    parse_role_text(role_text, role_id=role, tools=())
+    task_text = _read(repository_root, registry["tasks"][REVIEW_JOB][task_id]["path"], task_id)
+    task = parse_task(task_text, tools=load_tool_names(repository_root), expected_id=task_id)
+    _require(task.roles == (role,) and not task.requests_tools, "bounded comparison task must be final-only")
+    return compose_selected_bundle(repository_root, job="job_inference_security_review", role=role, sections=[
+        {"name": "role", "id": role, "text": role_text, "record": record, "source_sha256": text_sha256(role_text)},
+        {"name": "task", "id": task_id, "text": task_text, "source_sha256": task.sha256,
+         "response_schema": "appsec-review/bounded-comparison-answer/1", "citation_contract": "comparison_span"},
+        {"name": "receipt", "capability": {"granted_tools": [], "max_queries": 0, "max_turns": 1}},
+    ])
 
 
 def verify_bundle(bundle: Mapping[str, Any]) -> str:

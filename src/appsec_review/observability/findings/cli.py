@@ -186,6 +186,12 @@ def _decision_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bounded_club(args: argparse.Namespace) -> int:
+    from .bounded_club import inspect
+    print(json.dumps(inspect(args.run, args.question), sort_keys=True, indent=1))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="python -m appsec_review.observability.findings",
                                    description="Finding metrics: offline, derived, reported and never asserted.")
@@ -256,6 +262,10 @@ def parser() -> argparse.ArgumentParser:
     decisions.add_argument("--limit", type=int, help="bounded by accepted policy max_page_size")
     decisions.add_argument("--cursor", help="continuation from this exact accepted manifest and query")
     decisions.set_defaults(handler=_decision_audit)
+    club = commands.add_parser("bounded-club", help="inspect approved questions and human referrals; no dispatch")
+    club.add_argument("--run", type=Path, required=True, help="accepted run directory")
+    club.add_argument("--question", help="show one question, its evidence inventory, origins and outcome")
+    club.set_defaults(handler=_bounded_club)
     return root
 
 

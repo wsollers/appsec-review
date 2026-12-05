@@ -55,6 +55,8 @@
     "attack_chains": "review_products",
     "binary_evidence": "artifacts_and_binary",
     "binary_evidence_summary": "artifacts_and_binary",
+    "bounded_club_records": "review_products",
+    "bounded_club_report": "review_products",
     "binary_functions": "artifacts_and_binary",
     "binary_pseudo_c": "artifacts_and_binary",
     "binary_symbols": "symbols_and_calls",

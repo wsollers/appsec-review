@@ -445,6 +445,9 @@
     },
     "job_inference_security_review": {
       "unit": [
+        "tests/test_bounded_club_settings.py",
+        "tests/unit/job_inference_security_review/test_bounded_comparison.py",
+        "tests/unit/job_inference_security_review/test_bounded_club_publication.py",
         "tests/unit/job_inference_security_review/test_ordering_and_cardinality.py",
         "tests/unit/job_inference_security_review/test_chain_seed_guidance.py",
         "tests/review/test_attack_chain_job.py",

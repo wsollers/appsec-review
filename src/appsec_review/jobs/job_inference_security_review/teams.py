@@ -715,20 +715,21 @@ def _validator(ctx: ReviewContext, role: Role, *, claim_id: str | None = None, t
     return validate
 
 
-class _Guard:
-    """Reserve one physical dispatch atomically; the shared cell engine owns execution bounds."""
+class CellCallAccounting:
+    """Reserve and settle physical dispatches against the launched team's shared job budget."""
 
-    def __init__(self, ctx: ReviewContext, cell: _Cell, profile: ModelProfileSettings, *, capture: bool) -> None:
-        self.ctx, self.cell, self.profile, self.capture = ctx, cell, profile, capture
-        self.dispatches = 0
-        self.owner_id = f"{ctx.attempt_id}:{cell.cell_id}:{uuid4().hex}"
+    def __init__(self, ctx: ReviewContext, cell_id: str) -> None:
+        self.ctx = ctx
+        self.owner_id = f"{ctx.attempt_id}:{cell_id}:{uuid4().hex}"
         self.active_started = False
+        self.denial_reason: str | None = None
 
     def reserve(self, request: ModelRequest | ReviewModelRequest) -> str:
         from appsec_review.runtime import execution_safety as safety
         safety.check_running()
         if not getattr(self.ctx, "allow_new_calls", True):
-            raise CellBudgetExceeded("team_package_not_admitted")
+            self.denial_reason = "team_package_not_admitted"
+            raise CellBudgetExceeded(self.denial_reason)
         if not self.active_started and self.ctx.budget.snapshot().timing_mode == "active_v2":
             self.ctx.budget.resume_execution(self.owner_id)
             self.active_started = True
@@ -737,11 +738,20 @@ class _Guard:
             output_tokens=request.max_output_tokens,
             replay=os.environ.get(MODE_ENVIRONMENT) == "replay")
         if reservation is None:
-            raise CellBudgetExceeded(f"job budget exhausted ({self.ctx.budget.usage_exhausted()})")
+            ceiling = self.ctx.budget.usage_exhausted()
+            self.denial_reason = ceiling or "call_reservation_denied"
+            raise CellBudgetExceeded(f"job budget exhausted ({ceiling})")
         return reservation
 
     def settle(self, reservation: str, *, usage: Usage, dispatched: bool) -> None:
         self.ctx.budget.settle_call(reservation, usage=usage if dispatched else None, dispatched=dispatched)
+
+
+class _Guard(CellCallAccounting):
+    def __init__(self, ctx: ReviewContext, cell: _Cell, profile: ModelProfileSettings, *, capture: bool) -> None:
+        super().__init__(ctx, cell.cell_id)
+        self.cell, self.profile, self.capture = cell, profile, capture
+        self.dispatches = 0
 
     def dispatch(self, request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         if self.capture:

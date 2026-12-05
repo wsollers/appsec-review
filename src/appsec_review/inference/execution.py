@@ -241,6 +241,7 @@ class Execution:
         self.accounting = accounting
         self.execution_id = uuid4().hex
         self.receipts: list[CallReceipt] = []
+        self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
 
     def retry(self, attempt: int, error: BaseException | FailureCategory, policy: RetryPolicy) -> bool:
         if not policy.allows(attempt, error):
@@ -422,11 +423,11 @@ class Execution:
             if self.context is not None:
                 context = self.context
                 scope = _digest({"job_id": context.job_id, "attempt_id": context.attempt_id})
-                immutable_bytes(context.run_root,
+                self.receipt_refs.append(immutable_bytes(context.run_root,
                     f"data/inference-executions/{scope}/{self.execution_id}/{receipt.sequence:06d}.json",
                     canonical_json({**asdict(receipt), "run_id": context.run_id,
                                     "job_id": context.job_id, "attempt_id": context.attempt_id,
-                                    "step_id": context.step_id, "task_id": context.task_id}))
+                                    "step_id": context.step_id, "task_id": context.task_id})))
             if dispatched:
                 self._emit("MODEL_CALL_COMPLETED", fields, terminal_status=status,
                     duration_ms=receipt.elapsed_ms, error_class=receipt.error_class,

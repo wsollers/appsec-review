@@ -1,0 +1,183 @@
+"""Final-only comparison of one owner-approved question; no retrieval or claim publication."""
+from __future__ import annotations
+
+import os
+import re
+from typing import Any, Mapping
+
+from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle, render_prompt
+from appsec_review.inference import ModelOutputError, ReviewModelRequest
+from appsec_review.inference.errors import ExecutionLimit
+from appsec_review.inference.execution import CallContext, Execution
+from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.review.bounded_club import ClubQuestion
+from appsec_review.review.cells import CellBudgetExceeded
+from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.models import IntegrityError, Role
+from appsec_review.runtime import execution_safety as safety
+
+from .teams import CellCallAccounting, PackageWork, ReviewContext
+
+ROLE = Role.BOUNDED_COMPARATOR
+TASK = "compare_approved_question"
+SCHEMA = "appsec-review/bounded-comparison-answer/1"
+_ID = re.compile(r"asr:[a-z][a-z0-9_]*:[0-9a-f]{64}")
+_SPAN_FIELDS = {"path", "lines", "file_sha256", "text"}
+
+
+def _span(row: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(row, Mapping) or set(row) != _SPAN_FIELDS:
+        raise IntegrityError("expected only the approved source span fields")
+    path, digest, lines, text = (row[key] for key in ("path", "file_sha256", "lines", "text"))
+    if (not isinstance(path, str) or "\\" in path or re.match(r"^[A-Za-z]:", path)
+            or any(p in ("", ".", "..") for p in path.split("/"))
+            or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
+        raise IntegrityError("invalid approved source locator")
+    if isinstance(lines, str) and (match := re.fullmatch(r"([1-9][0-9]*)-([1-9][0-9]*)", lines)):
+        lines = [int(match[1]), int(match[2])]
+    if (not isinstance(lines, (tuple, list)) or len(lines) != 2
+            or any(type(n) is not int for n in lines) or not 1 <= lines[0] <= lines[1]):
+        raise IntegrityError("source span needs an inclusive line range")
+    if isinstance(text, str):
+        text = text.splitlines()
+    if (not isinstance(text, (tuple, list)) or len(text) != lines[1] - lines[0] + 1
+            or not all(isinstance(s, str) and "\n" not in s and "\r" not in s for s in text)):
+        raise IntegrityError("approved source text must contain exactly the disclosed lines")
+    for number, content in enumerate(text, lines[0]):
+        display = re.match(r"^([0-9]+)\| ", content)
+        if content.startswith("...| ") or (display and display[1] != str(number)):
+            raise IntegrityError("approved excerpt is elided or its displayed lines do not match the locator")
+    return {"path": path, "file_sha256": digest, "lines": list(lines), "text": list(text)}
+
+
+def _disclosure(question: ClubQuestion, evidence: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    ids = question.evidence_ids
+    if (question.approved is not True or not ids or any(not isinstance(i, str) or not _ID.fullmatch(i) for i in ids)
+            or len(set(ids)) != len(ids) or set(evidence) != set(ids)):
+        raise IntegrityError("comparison requires the exact approved evidence set")
+    rows = {}
+    for ref in sorted(ids):
+        record = evidence[ref]
+        spans = record["spans"] if isinstance(record, Mapping) and set(record) == {"spans"} else [record]
+        if not isinstance(spans, (list, tuple)) or not spans:
+            raise IntegrityError("approved evidence lacks its source spans")
+        rows[ref] = {"spans": [_span(span) for span in spans]}
+    return rows
+
+
+def _answer(ctx: ReviewContext, value: Mapping[str, Any], card: Mapping[str, str],
+            rows: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    if ctx.schemas.errors("bounded-comparison-answer", value):
+        raise ModelOutputError("invalid bounded comparison answer shape")
+    if any(value[key] != card[key] for key in ("binding", "question_id")):
+        raise ModelOutputError("comparison answer changed the question or binding")
+    cited_spans = set()
+    for citation in [*value["citations"], *value["countercitations"]]:
+        ref, i, line = (citation[key] for key in ("evidence_id", "span", "line"))
+        if ref not in rows or i >= len(rows[ref]["spans"]):
+            raise ModelOutputError("comparison cited an undisclosed source span")
+        span = rows[ref]["spans"][i]
+        first, last = span["lines"]
+        if not first <= line <= last:
+            raise ModelOutputError("comparison citation outside the disclosed lines")
+        source = span["text"][line - first].removeprefix(f"{line}| ").strip()
+        if not source or citation["quote"] != source:
+            raise ModelOutputError("comparison citation did not quote the disclosed source line")
+        cited_spans.add((ref, i))
+    cited = {ref for ref, _ in cited_spans}
+    disposition, counter = value["disposition"], value["counterassessment"]
+    if bool(counter) != bool(value["countercitations"]):
+        raise ModelOutputError("counterevidence and its assessment must be paired")
+    if disposition in {"property_supported", "mismatch_supported"} and (
+            not value["citations"] or not counter or len(cited_spans) != sum(len(r["spans"]) for r in rows.values())
+            or counter.strip().casefold() == value["assessment"].strip().casefold()):
+        raise ModelOutputError("decisive comparison requires grounded assessment of the fact and countercase")
+    if disposition == "no_conclusion" and not value["citations"]:
+        raise ModelOutputError("inconclusive comparison must cite the examined evidence")
+    missing = ({key: card[key] for key in ("deciding_fact", "supplier")} if disposition == "blocked" else None)
+    if value["missing"] != missing:
+        raise ModelOutputError("missing fact and supplier must match the approved blocked question")
+    for summary in (value["assessment"], counter or ""):
+        if set(re.findall(r"asr:[\w:-]+", summary)) - cited:
+            raise ModelOutputError("comparison narrative names uncited evidence")
+    return dict(value), sorted(cited)
+
+
+@safety.guarded("review.bounded_comparison")
+def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuestion,
+                     evidence: Mapping[str, Mapping[str, Any]]) -> dict:
+    """Caller admits the team/package and authenticates every publisher-sanitized excerpt.
+
+    The evidence hash covers the normalized projection in the request. A call receipt proves
+    invocation of the application transport, not provider delivery. A replay may carry a valid
+    answer without a new disclosure. Invalid answers and transport failures propagate to the job.
+    """
+    rows = _disclosure(question, evidence)
+    card = {key: getattr(question, key) for key in (
+        "question_id", "operation_id", "predicate", "binding", "deciding_fact", "countercase", "supplier")}
+    if not all(isinstance(v, str) and v.strip() for v in card.values()):
+        raise IntegrityError("comparison requires a complete approved question")
+    profile = ctx.profile(ROLE)
+    bundle = compose_comparison_bundle(ctx.repository_root)
+    pin = pin_bundle(ctx.run_root, bundle)["bundle_sha256"]
+    task = {"task": TASK, "question": {**card, "preconditions": list(question.preconditions)}, "evidence": rows,
+            "capability_limits": {"max_turns": 1, "max_queries": 0}}
+    cell_id = make_id("cell", 1, {"role": ROLE.value, "manifest": ctx.core.manifest_sha256,
+        "package_id": work.package_id, "package_sha256": work.sha256, "guidance_bundle": pin, "task": task,
+        "model": [profile.provider, profile.model, profile.reasoning],
+        "limits": [profile.max_input_tokens, profile.max_output_tokens, profile.timeout_seconds]})
+    request = ReviewModelRequest(
+        schema=SCHEMA, role=ROLE.value, persona="none", stack_profile="none", guidance_bundle_sha256=pin,
+        guidance_text=render_prompt(bundle), task_input=task, transcript=(), provider=profile.provider,
+        model=profile.model, reasoning=profile.reasoning, max_input_tokens=profile.max_input_tokens,
+        max_output_tokens=profile.max_output_tokens, cell_id=cell_id)
+    outcome = {"run_id": ctx.run_id, "attempt_id": ctx.attempt_id,
+               "role": ROLE.value, "cell_id": cell_id, "question_id": question.question_id,
+               "manifest_sha256": ctx.core.manifest_sha256, "package_id": work.package_id, "package_sha256": work.sha256,
+               "guidance_bundle_sha256": pin, "evidence_sha256": sha256_hex(rows), "receipt": None,
+               "execution": "not_dispatched", "reason": None, "answer": None, "prepared_evidence_ids": sorted(rows),
+               "application_dispatched": False, "dispatched_evidence_ids": [], "cited_evidence_ids": None,
+               "provider_receipt": None, "model_attention": None}
+    if not profile.enabled or not ctx.allow_new_calls:
+        return {**outcome, "reason": "model_profile_disabled" if not profile.enabled else "team_package_not_admitted"}
+    accounting = CellCallAccounting(ctx, cell_id)
+    context = CallContext(ctx.run_root, ctx.run_id, "job_inference_security_review", ctx.attempt_id,
+                          "publication", "compare_approved_questions", package_id=work.package_id, lane=work.lane.value)
+    execution = Execution(max_calls=1, timeout_seconds=profile.timeout_seconds, context=context,
+                          accounting=accounting, guidance_sha256=pin, max_request_bytes=profile.max_input_tokens * 4,
+                          max_response_bytes=profile.max_output_tokens * 8)
+    try:
+        result = execution.call(ctx.infer, request, timeout_seconds=profile.timeout_seconds)
+    except CellBudgetExceeded:
+        if not accounting.denial_reason:
+            raise
+        outcome["reason"] = accounting.denial_reason
+    except ExecutionLimit as exc:
+        if exc.code not in {"execution_deadline", "input_byte_bound", "model_token_cap"}:
+            raise
+        outcome["reason"] = exc.code
+        if execution.receipts[-1].dispatched:
+            outcome["execution"] = "exhausted"
+    else:
+        outcome["answer"], outcome["cited_evidence_ids"] = _answer(ctx, result.proposal, card, rows)
+        outcome["execution"] = "valid_final"
+    finally:
+        # The shared engine writes this immutable receipt even for a denied reservation or a failed call.
+        if execution.receipt_refs:
+            receipt = execution.receipts[-1]
+            ref = execution.receipt_refs[-1]
+            if accounting.active_started:
+                ctx.budget.pause_execution(accounting.owner_id, cessation_evidence=f"{ref['path']}#sha256={ref['sha256']}")
+            outcome["receipt"] = {**ref, "execution_id": receipt.execution_id, "invocation_id": receipt.invocation_id,
+                                  "request_sha256": receipt.request_sha256, "response_sha256": receipt.response_sha256,
+                                  "transport_invoked": receipt.dispatched, "usage_source": receipt.usage.source,
+                                  "requested_provider": receipt.requested_provider, "requested_model": receipt.requested_model,
+                                  "served_provider": receipt.served_provider, "served_model": receipt.served_model}
+            if (receipt.dispatched and receipt.usage.source != "replay"
+                    and os.environ.get(MODE_ENVIRONMENT) == "record" and receipt.response_sha256 is None):
+                # Record mode can replay a previously saved exception without a ModelResult.
+                outcome["application_dispatched"] = outcome["dispatched_evidence_ids"] = None
+            elif receipt.dispatched and receipt.usage.source != "replay":
+                outcome["application_dispatched"] = True
+                outcome["dispatched_evidence_ids"] = sorted(rows)
+    return outcome

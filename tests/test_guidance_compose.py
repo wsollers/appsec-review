@@ -279,11 +279,20 @@ def test_every_task_prompt_parses_and_fits_its_roles() -> None:
     assert {"variant", "sink_up", "entry_down", "control_gap", "persona_sweep", "blue_control",
             "blue_reachability", "blind_verifier", "lead_red_stack", "lead_red_preconditions",
             "lead_red_failure_modes", "adjudicate_claim", "lead_severity", "hunt_campaign_plan",
-            "chain_composer", "chain_refuter", "chain_weakest_link_verifier"} == set(tasks)
+            "chain_composer", "chain_refuter", "chain_weakest_link_verifier", "compare_approved_question"} == set(tasks)
     for task_id, record in tasks.items():
         task = parse_task((ROOT / record["path"]).read_text(), tools=TOOLS, expected_id=task_id)
         for role in task.roles:
             assert set(task.requests_tools) <= set(registry["roles"][role]["tools"])
+
+
+def test_previous_registry_needs_no_comparison_role_or_task() -> None:
+    registry = load_registry(ROOT)
+    del registry["roles"]["bounded_comparator"]
+    with pytest.raises(GuidanceError, match="both its role and its task"):
+        validate_registry(registry)
+    del registry["tasks"]["inference-security-review"]["compare_approved_question"]
+    validate_registry(registry)
 
 
 def test_registered_persona_and_stack_files_validate() -> None:

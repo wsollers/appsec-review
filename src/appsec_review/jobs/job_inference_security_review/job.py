@@ -6,7 +6,8 @@ Units, in dependency order: ``scope.accept_manifest``, ``scope.assemble_scope``,
 ``packages.assemble_lead_packages``, ``packages.assemble_hunt_packages``, ``lead_review.teams``,
 ``hunt_review.teams``, ``merge.claims``, ``adjudicate.apply_policy``, ``scoring.score_claims``,
 ``attack_chains.compose_candidates``, ``attack_chains.refute_edges``, ``attack_chains.verify_weakest_links``,
-``completeness.audit``, ``publication.publish_claim_ledger``, ``publication.publish_handoff``.
+``completeness.audit``, ``publication.publish_claim_ledger``, ``publication.compare_approved_questions``,
+``publication.publish_handoff``.
 The two lane units depend only on their own package unit, so Dagster runs them in parallel; actual
 model concurrency is the run-wide review-team semaphore. Ordinary failures become typed gaps and a
 ``DEGRADED`` handoff; only :class:`IntegrityError` fails a unit and blocks publication.
@@ -72,7 +73,7 @@ from appsec_review.runtime import Job, Unit, UnitExecutor
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
-from . import audit, chains, stages
+from . import audit, bounded_publication, chains, stages
 from .datasets import CONTRACT, DATASETS
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
@@ -86,7 +87,7 @@ TOPOLOGY = {"scope": ("accept_manifest", "assemble_scope"), "triage": ("lead_sev
             "adjudicate": ("apply_policy",), "scoring": ("score_claims",),
             "attack_chains": ("compose_candidates", "refute_edges", "verify_weakest_links"),
             "completeness": ("audit",),
-            "publication": ("publish_claim_ledger", "publish_handoff")}
+            "publication": ("publish_claim_ledger", "compare_approved_questions", "publish_handoff")}
 LEDGER_UNITS = ("lead_review.teams", "hunt_review.teams", "adjudicate.apply_policy", "scoring.score_claims",
                 "attack_chains.compose_candidates", "attack_chains.refute_edges",
                 "attack_chains.verify_weakest_links", "completeness.audit")
@@ -310,6 +311,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     # scope --------------------------------------------------------------------------------------
     def accept(unit: UnitContext) -> Mapping[str, Any]:
         scope = _scope(unit)
+        register = _settings(unit).bounded_club
+        if register is not None and register.target_snapshot != scope.target_snapshot:
+            raise IntegrityError("bounded club approval belongs to a different target snapshot")
         document = {"schema": "appsec-review/inference-review-accepted-scope/1", "run_id": scope.run_id,
                     "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,
                     "manifest_path": scope.manifest_path.relative_to(unit.job.run_root.resolve()).as_posix(),
@@ -892,6 +896,39 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "projection": _artifact(unit.job.run_root, unit.unit_root / "projection.json"),
                 "ledger_head_sha256": merged.head, "gaps": [], "terminal_status": "SUCCEEDED"}
 
+    def compare_approved_questions(unit: UnitContext) -> Mapping[str, Any]:
+        settings = _settings(unit)
+        register = settings.bounded_club
+        if register is None:
+            return {"enabled": False, "gaps": [], "terminal_status": "SKIPPED_POLICY"}
+        from .bounded_comparison import compare_question
+        scope = _scope(unit)
+        sets = {lane: _read(unit.job.run_root, unit.output(f"packages.assemble_{lane}_packages")["artifact"])
+                for lane in ("lead", "hunt")}
+        partitions = {q.partition_key for q in register.questions if q.approved}
+        works = [work for package_set in sets.values() for work in package_works(unit.job.run_root, {
+            "packages": bounded_publication.selected_records(unit.job.run_root, package_set, partitions)})]
+        ledger = unit.output("publication.publish_claim_ledger")
+        projection = _read(unit.job.run_root, ledger["projection"])
+        if projection["ledger_head_sha256"] != ledger["ledger_head_sha256"]:
+            raise IntegrityError("bounded club claim projection disagrees with the sealed ledger head")
+        ctx = review_context(
+            run_root=unit.job.run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
+            repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
+            manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,
+            packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
+        report, counts, members = bounded_publication.publish_club(
+            scope=scope, ctx=ctx, works=works, register=register,
+            root=unit.job.attempt_root / "artifacts" / "bounded-club", ledger_head=ledger["ledger_head_sha256"],
+            claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare_question)
+        gaps = (["bounded_club: unsettled questions or unmapped nominations; see the protected report"]
+                if counts["decided"] != counts["questions"] or counts["intake_statuses"].get("unmapped", 0) else [])
+        unit.job.events.write("INFERENCE_BOUNDED_CLUB_REVIEWED", questions=counts["questions"],
+                              nominations=counts["nominations"], decided=counts["decided"],
+                              referrals=counts["pending_human_referrals"])
+        return {"enabled": True, "artifact": report, "bounded_club_artifacts": members,
+                "gaps": gaps, "terminal_status": _status(gaps)}
+
     def publish_handoff(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
         schemas = SchemaSet(repo(unit) / SCHEMA_DIRECTORY)
@@ -958,6 +995,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         sast_terminal_ref = _write(unit, "sast-alert-accounting.json", sast_terminal_doc)
         hunt_scope_ref = unit.output("hunt_review.teams").get("hunt_scope_accounting")
         blue_summary_ref = unit.output("adjudicate.apply_policy").get("blue_adjudication_summary")
+        club_ref = None
+        club_gap = False
+        if settings.bounded_club is not None:
+            comparison = unit.output("publication.compare_approved_questions")
+            club_ref = comparison["artifact"]
+            report = _read(unit.job.run_root, club_ref)
+            if (report["schema"] != bounded_publication.REPORT_SCHEMA or report["ledger_head_sha256"] != projection.head
+                    or report["manifest_sha256"] != scope.manifest_sha256 or report["attempt_id"] != unit.job.attempt_root.name):
+                raise IntegrityError("bounded club report does not belong to the publishing review")
+            club_gap = bool(comparison["gaps"])
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,
@@ -971,11 +1018,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             attack_chain_manifest=chain_manifest,
             sast_alert_accounting=sast_terminal_ref,
             hunt_scope_accounting=hunt_scope_ref,
+            bounded_club_report=club_ref,
             blue_adjudication_summary=blue_summary_ref)
         artifact = _write(unit, "inference-review-handoff.json", handoff)
         gaps = [f"status {handoff['status']}"] if handoff["status"] != "COMPLETE" else []
         if accounting.review_incomplete:
             gaps.append("review_incomplete: no consumer may present this review as complete")
+        if club_gap:
+            gaps.append("bounded_club: unsettled questions or unmapped nominations; see the protected report")
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(
             handoff=artifact, ledger=ledger_out["ledger"], projection=ledger_out["projection"],
@@ -1007,7 +1057,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return {"schema": SCHEMA, "artifact": artifact, "status": handoff["status"],
                 "review_incomplete": accounting.review_incomplete, "ledger_head_sha256": projection.head,
                 "item_count": accounting.claims_total, "gaps": gaps,
-                "terminal_status": "SUCCEEDED" if handoff["status"] == "COMPLETE" and not audit_gap
+                "terminal_status": "SUCCEEDED" if handoff["status"] == "COMPLETE" and not audit_gap and not club_gap
                 else "COMPLETED_WITH_GAPS", **published_audit.unit_output()}
 
     units = (
@@ -1027,7 +1077,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         Unit("attack_chains.verify_weakest_links", chain_challenge("weakest_link_verifier"), ("attack_chains.refute_edges",)),
         Unit("completeness.audit", completeness, ("attack_chains.verify_weakest_links",)),
         Unit("publication.publish_claim_ledger", publish_ledger, ("completeness.audit",)),
-        Unit("publication.publish_handoff", publish_handoff, ("publication.publish_claim_ledger",)),
+        Unit("publication.compare_approved_questions", compare_approved_questions, ("publication.publish_claim_ledger",)),
+        Unit("publication.publish_handoff", publish_handoff, ("publication.compare_approved_questions",)),
     )
 
     def validate(context, _result) -> None:

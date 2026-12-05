@@ -843,6 +843,7 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
                   attack_chain_manifest: Mapping[str, Any] | None = None,
                   sast_alert_accounting: Mapping[str, Any] | None = None,
                   hunt_scope_accounting: Mapping[str, Any] | None = None,
+                  bounded_club_report: Mapping[str, Any] | None = None,
                   blue_adjudication_summary: Mapping[str, Any] | None = None) -> dict[str, Any]:
     if not accounting.exact:
         reasons = ", ".join(sorted({gap.reason for gap in accounting.violations}))
@@ -869,10 +870,12 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
         "possible_duplicates": [list(pair) for pair in possible],
         "poc_candidates": [dict(item) for item in poc_candidate_list],
         "attack_chain_manifest": dict(attack_chain_manifest) if attack_chain_manifest is not None else None,
+        # Unit receipts also have size_bytes; the closed public reference is just path and digest.
         **{name: {"path": ref["path"], "sha256": ref["sha256"]} for name, ref in (
             ("sast_alert_accounting", sast_alert_accounting),
             ("hunt_scope_accounting", hunt_scope_accounting),
             ("blue_adjudication_summary", blue_adjudication_summary),
+            ("bounded_club_report", bounded_club_report),
         ) if ref is not None},
     }
     errors = schemas.errors("handoff", handoff)

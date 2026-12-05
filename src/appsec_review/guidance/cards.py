@@ -31,6 +31,7 @@ CITATIONS = {
     "review": "Use cell-local labels such as S1/K1, or already admitted asr:<kind>:<sha256> identities. "
               "Never invent a label, path citation, or another cell's reference.",
     "allowed_evidence_ref": "evidence_refs contains exact strings from allowed_evidence_refs.",
+    "comparison_span": "Cite only exact evidence_id, span index, line and quote from the supplied excerpts.",
     "brief_id": "Reference files, functions and entry points only by the F, N and E ids of the supplied brief; "
                 "an id the brief does not list is refused. A plan orders hunting and establishes nothing.",
     "inventory_path_sha256": "need_evidence requests contain exactly path, sha256 and reason; copy the "
@@ -386,7 +387,15 @@ def request_card(request: Any) -> dict[str, Any]:
 
     if is_review:
         from .workers import REVIEW_DISPATCHED, WORKBENCH_DISPATCHED
-        if request.role in REVIEW_DISPATCHED and request.role not in {"lead_triager", "hunt_planner"}:
+        if request.role == "bounded_comparator":
+            if (request.schema != "appsec-review/bounded-comparison-answer/1" or request.transcript
+                    or request.repair_errors or set(task) != {"task", "question", "evidence", "capability_limits"}
+                    or task["task"] != "compare_approved_question"
+                    or task["capability_limits"] != {"max_queries": 0, "max_turns": 1}):
+                raise GuidanceError("bounded comparator requires one final-only source comparison")
+            citation = "comparison_span"
+            rows = [dataset("approved_source_excerpts", available=bool(task["evidence"]), authority="direct")]
+        elif request.role in REVIEW_DISPATCHED and request.role not in {"lead_triager", "hunt_planner"}:
             from appsec_review.review.capability import IN_PROCESS_TOOLS
             granted = set(capability.get("tools", ()))
             expected = {item["name"]: item for item in review_tool_catalog(sorted(granted))}

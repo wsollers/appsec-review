@@ -161,6 +161,34 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
+## roles bounded_comparator
+
+Jobs: `job_inference_security_review`.
+
+```json
+{
+  "lens": "skeptical",
+  "output_schema": "bounded-comparison-answer",
+  "outputs": [],
+  "path": "pipeline/prompt-fragments/roles/bounded_comparator.md",
+  "prohibited": [
+    "accept_claim",
+    "assign_severity",
+    "change_configuration",
+    "execute_code",
+    "propose_claim",
+    "read_target_guidance",
+    "refute_claim",
+    "request_unlisted_tool",
+    "see_other_cell_output",
+    "set_claim_state",
+    "widen_scope"
+  ],
+  "responsibility": "Compare one approved property and countercase against only the supplied source excerpts.",
+  "tools": []
+}
+```
+
 ## roles build_engineer_dotnet
 
 Jobs: `job_project_build`, `job_target_analysis_plan`.

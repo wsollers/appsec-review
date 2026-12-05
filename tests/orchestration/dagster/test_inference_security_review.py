@@ -36,7 +36,7 @@ from tests.fixtures.inference_review.fake_infer import NARRATIVES
 R1_UNITS = ("scope.accept_manifest", "scope.assemble_scope", "packages.plan_hunt_campaign", "packages.assemble_lead_packages",
             "packages.assemble_hunt_packages", "lead_review.teams", "hunt_review.teams", "merge.claims",
             "adjudicate.apply_policy", "scoring.score_claims", "completeness.audit",
-            "publication.publish_claim_ledger", "publication.publish_handoff")
+            "publication.publish_claim_ledger", "publication.compare_approved_questions", "publication.publish_handoff")
 SCHEMAS = ROOT / "docs" / "schemas" / "inference-security-review"
 
 

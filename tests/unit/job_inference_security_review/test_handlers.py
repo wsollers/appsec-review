@@ -55,6 +55,7 @@ LATE_UNITS = (
     "attack_chains.verify_weakest_links",
     "completeness.audit",
     "publication.publish_claim_ledger",
+    "publication.compare_approved_questions",
     "publication.publish_handoff",
 )
 

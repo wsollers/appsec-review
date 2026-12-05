@@ -539,6 +539,7 @@ def test_pool_mapping_is_job_aware() -> None:
     for task in ("compose_candidates", "refute_candidates", "verify_weakest_links"):
         assert _pool_for(f"attack_chains.{task}", JOB) == "inference_teams"
     assert _pool_for("publication.publish_claim_ledger", JOB) == "lifecycle"
+    assert _pool_for("publication.compare_approved_questions", JOB) == "inference_teams"
     assert _pool_for("publication.publish_handoff", JOB) == "lifecycle"
     for unit in ("scope.accept_manifest", "packages.assemble_hunt_packages", "merge.claims",
                  "adjudicate.apply_policy", "completeness.audit"):

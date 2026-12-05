@@ -22,6 +22,12 @@ For a no-claim hunt, use the protected [single-hunter activity query](finding-me
 on the accepted run. It resolves the assigned task and the evidence returned, dispatched and cited
 without running another review. Neither this projection nor its receipt links change a cell's grant.
 
+An optional owner-supplied `settings.bounded_club` register adds fixed-question comparisons
+after the discovery/claim ledger is sealed. The job pins a protected report and its intake,
+cards and outcomes. The report is not a finding or a new job: its proposed mismatches await
+human review. A stale approval, invalid comparison or broken artifact does not authorize another
+dispatch. [Configure and inspect the bounded club](inference-security-review.md#bounded-hunt-club).
+
 The typed input contract admits `job_code_graph_index/alternate_cpg_index`
 (`appsec-review/alternate-cpg/1`) as optional producer evidence. Reading its
 `analysis/alternate-cpg` shard still requires the exact admitted producer handoff and unchanged
@@ -47,23 +53,24 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `adjudicate` | `adjudicate.apply_policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L716) |
-| `attack_chains` | `attack_chains.compose_candidates` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L778) |
-| `attack_chains` | `attack_chains.refute_edges` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L797) |
-| `attack_chains` | `attack_chains.verify_weakest_links` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L797) |
-| `completeness` | `completeness.audit` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L837) |
-| `hunt_review` | `hunt_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L558) |
-| `lead_review` | `lead_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L558) |
-| `merge` | `merge.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L685) |
-| `packages` | `packages.assemble_hunt_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L447) |
-| `packages` | `packages.assemble_lead_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L447) |
-| `packages` | `packages.plan_hunt_campaign` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L385) |
-| `publication` | `publication.publish_claim_ledger` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L872) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L895) |
-| `scope` | `scope.accept_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L311) |
-| `scope` | `scope.assemble_scope` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L324) |
-| `scoring` | `scoring.score_claims` | 1 | `inference_score` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L740) |
-| `triage` | `triage.lead_severity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L337) |
+| `adjudicate` | `adjudicate.apply_policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L720) |
+| `attack_chains` | `attack_chains.compose_candidates` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L782) |
+| `attack_chains` | `attack_chains.refute_edges` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L801) |
+| `attack_chains` | `attack_chains.verify_weakest_links` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L801) |
+| `completeness` | `completeness.audit` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L841) |
+| `hunt_review` | `hunt_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L562) |
+| `lead_review` | `lead_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L562) |
+| `merge` | `merge.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L689) |
+| `packages` | `packages.assemble_hunt_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L451) |
+| `packages` | `packages.assemble_lead_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L451) |
+| `packages` | `packages.plan_hunt_campaign` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L389) |
+| `publication` | `publication.compare_approved_questions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L899) |
+| `publication` | `publication.publish_claim_ledger` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L876) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L932) |
+| `scope` | `scope.accept_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L312) |
+| `scope` | `scope.assemble_scope` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L328) |
+| `scoring` | `scoring.score_claims` | 1 | `inference_score` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L744) |
+| `triage` | `triage.lead_severity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L341) |
 
 ### Accepted input declarations
 
@@ -234,6 +241,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `accepted_scope` | `scope` | `appsec-review/inference-review-accepted-scope/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `attack_chains` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `bounded_club_records` | `publication` | `application/json` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `bounded_club_report` | `publication` | `appsec-review/bounded-club-report/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `claim_ledger` | `publication` | `appsec-review/ledger-event/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lead_triage` | `triage` | `application/json` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `review_audit_continuations` | `publication` | `application/x-ndjson` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -689,7 +698,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | `tests/acceptance/test_prompt_competence.py::test_live_prompt_competence`<br>`tests/acceptance/review_behavior/test_behavioral_review.py` |
 | integration | `tests/integration/job_inference_security_review/test_inference_security_review_jobrunner.py`<br>`tests/integration/review_behavior/test_package_join.py`<br>`tests/integration/test_review_consumer_acceptance.py` |
 | live | None declared |
-| unit | `tests/unit/job_inference_security_review/test_ordering_and_cardinality.py`<br>`tests/unit/job_inference_security_review/test_chain_seed_guidance.py`<br>`tests/review/test_attack_chain_job.py`<br>`tests/review/test_attack_chains.py`<br>`tests/review/test_bounded_cells.py`<br>`tests/review/test_discovery_competence.py`<br>`tests/review/test_execution_budget_wiring.py`<br>`tests/review/test_independence.py`<br>`tests/review/test_inference_review_schemas.py`<br>`tests/review/test_prompt_competence.py`<br>`tests/review/test_team_handler.py`<br>`tests/review/test_teams.py`<br>`tests/review/test_verifier_blindness.py`<br>`tests/test_inference_fixture_contracts.py`<br>`tests/test_inference_review_config.py`<br>`tests/test_review_guidance_execution.py`<br>`tests/unit/job_inference_security_review/test_contract.py::test_check_isolation_and_excluded_reject_evaluator_and_target_guidance`<br>`tests/unit/job_inference_security_review/test_contract.py::test_contract_datasets_topology_and_registry_parity`<br>`tests/unit/job_inference_security_review/test_contract.py::test_input_validator_rejects_mismatched_steps_tasks_and_untyped_settings`<br>`tests/unit/job_inference_security_review/test_contract.py::test_sources_index_names_and_package_works_tamper_guard`<br>`tests/unit/job_inference_security_review/test_contract.py::test_status_artifact_and_read_integrity_guards`<br>`tests/unit/job_inference_security_review/test_handlers.py`<br>`tests/unit/job_inference_security_review/test_judge_profiles.py`<br>`tests/unit/job_inference_security_review/test_t173_evidence_and_budgets.py`<br>`tests/unit/job_inference_security_review/test_stages_and_schemas.py`<br>`tests/unit/observability_findings/test_actionability_evidence.py`<br>`tests/unit/review/test_schema_set_messages.py`<br>`tests/unit/review_behavior/test_contract_and_view.py`<br>`tests/unit/review_behavior/test_coverage.py`<br>`tests/unit/review_behavior/test_handler_wiring.py`<br>`tests/unit/review_behavior/test_model_context.py`<br>`tests/unit/review_behavior/test_operations.py`<br>`tests/unit/review_behavior/test_publication_bindings.py`<br>`tests/unit/review_decision_audit_producer/test_adapter.py`<br>`tests/unit/review_decision_audit_producer/test_bounds.py`<br>`tests/unit/review_decision_audit_producer/test_capture.py`<br>`tests/unit/review_decision_audit_producer/test_integrity.py`<br>`tests/unit/review_decision_audit_producer/test_projection.py`<br>`tests/unit/review_decision_audit_producer/test_publication.py`<br>`tests/unit/review_decision_audit_producer/test_review_fixes.py`<br>`tests/unit/review_decision_audit_wiring/test_inference_handler.py`<br>`tests/unit/review_decision_audit_wiring/test_origin.py`<br>`tests/unit/review_obligations/test_pipeline_reconciliation.py`<br>`tests/unit/review_warrants/test_optin_wiring.py`<br>`tests/unit/review_warrants/test_pipeline_audit_wiring.py` |
+| unit | `tests/test_bounded_club_settings.py`<br>`tests/unit/job_inference_security_review/test_bounded_comparison.py`<br>`tests/unit/job_inference_security_review/test_bounded_club_publication.py`<br>`tests/unit/job_inference_security_review/test_ordering_and_cardinality.py`<br>`tests/unit/job_inference_security_review/test_chain_seed_guidance.py`<br>`tests/review/test_attack_chain_job.py`<br>`tests/review/test_attack_chains.py`<br>`tests/review/test_bounded_cells.py`<br>`tests/review/test_discovery_competence.py`<br>`tests/review/test_execution_budget_wiring.py`<br>`tests/review/test_independence.py`<br>`tests/review/test_inference_review_schemas.py`<br>`tests/review/test_prompt_competence.py`<br>`tests/review/test_team_handler.py`<br>`tests/review/test_teams.py`<br>`tests/review/test_verifier_blindness.py`<br>`tests/test_inference_fixture_contracts.py`<br>`tests/test_inference_review_config.py`<br>`tests/test_review_guidance_execution.py`<br>`tests/unit/job_inference_security_review/test_contract.py::test_check_isolation_and_excluded_reject_evaluator_and_target_guidance`<br>`tests/unit/job_inference_security_review/test_contract.py::test_contract_datasets_topology_and_registry_parity`<br>`tests/unit/job_inference_security_review/test_contract.py::test_input_validator_rejects_mismatched_steps_tasks_and_untyped_settings`<br>`tests/unit/job_inference_security_review/test_contract.py::test_sources_index_names_and_package_works_tamper_guard`<br>`tests/unit/job_inference_security_review/test_contract.py::test_status_artifact_and_read_integrity_guards`<br>`tests/unit/job_inference_security_review/test_handlers.py`<br>`tests/unit/job_inference_security_review/test_judge_profiles.py`<br>`tests/unit/job_inference_security_review/test_t173_evidence_and_budgets.py`<br>`tests/unit/job_inference_security_review/test_stages_and_schemas.py`<br>`tests/unit/observability_findings/test_actionability_evidence.py`<br>`tests/unit/review/test_schema_set_messages.py`<br>`tests/unit/review_behavior/test_contract_and_view.py`<br>`tests/unit/review_behavior/test_coverage.py`<br>`tests/unit/review_behavior/test_handler_wiring.py`<br>`tests/unit/review_behavior/test_model_context.py`<br>`tests/unit/review_behavior/test_operations.py`<br>`tests/unit/review_behavior/test_publication_bindings.py`<br>`tests/unit/review_decision_audit_producer/test_adapter.py`<br>`tests/unit/review_decision_audit_producer/test_bounds.py`<br>`tests/unit/review_decision_audit_producer/test_capture.py`<br>`tests/unit/review_decision_audit_producer/test_integrity.py`<br>`tests/unit/review_decision_audit_producer/test_projection.py`<br>`tests/unit/review_decision_audit_producer/test_publication.py`<br>`tests/unit/review_decision_audit_producer/test_review_fixes.py`<br>`tests/unit/review_decision_audit_wiring/test_inference_handler.py`<br>`tests/unit/review_decision_audit_wiring/test_origin.py`<br>`tests/unit/review_obligations/test_pipeline_reconciliation.py`<br>`tests/unit/review_warrants/test_optin_wiring.py`<br>`tests/unit/review_warrants/test_pipeline_audit_wiring.py` |
 
 ### Dagster placement
 
@@ -1500,50 +1509,58 @@ flowchart LR
   output_schema1["appsec-review/attack-chain-manifest/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["claim_ledger"]
-  output_schema2["appsec-review/ledger-event/1"]
+  output2["bounded_club_records"]
+  output_schema2["application/json"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lead_triage"]
-  output_schema3["application/json"]
+  output3["bounded_club_report"]
+  output_schema3["appsec-review/bounded-club-report/1"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["review_audit_continuations"]
-  output_schema4["application/x-ndjson"]
+  output4["claim_ledger"]
+  output_schema4["appsec-review/ledger-event/1"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["review_audit_metadata"]
-  output_schema5["appsec-review/review-audit-publication/1"]
+  output5["lead_triage"]
+  output_schema5["application/json"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["review_cells"]
-  output_schema6["appsec-review/cell-attempt-receipt/1"]
+  output6["review_audit_continuations"]
+  output_schema6["application/x-ndjson"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["review_decision_audit"]
-  output_schema7["appsec-review/review-audit-manifest/1"]
+  output7["review_audit_metadata"]
+  output_schema7["appsec-review/review-audit-publication/1"]
   job --> output7
   output7 -. schema .-> output_schema7
-  output8["review_decision_bases"]
-  output_schema8["appsec-review/decision-basis/1"]
+  output8["review_cells"]
+  output_schema8["appsec-review/cell-attempt-receipt/1"]
   job --> output8
   output8 -. schema .-> output_schema8
-  output9["review_decisions"]
-  output_schema9["appsec-review/review-decision/1"]
+  output9["review_decision_audit"]
+  output_schema9["appsec-review/review-audit-manifest/1"]
   job --> output9
   output9 -. schema .-> output_schema9
-  output10["review_packages"]
-  output_schema10["appsec-review/review-package/7"]
+  output10["review_decision_bases"]
+  output_schema10["appsec-review/decision-basis/1"]
   job --> output10
   output10 -. schema .-> output_schema10
-  output11["review_verification_coverage"]
-  output_schema11["appsec-review/verification-coverage/1"]
+  output11["review_decisions"]
+  output_schema11["appsec-review/review-decision/1"]
   job --> output11
   output11 -. schema .-> output_schema11
-  output12["scores_and_findings"]
-  output_schema12["appsec-review/finding-package/2"]
+  output12["review_packages"]
+  output_schema12["appsec-review/review-package/7"]
   job --> output12
   output12 -. schema .-> output_schema12
+  output13["review_verification_coverage"]
+  output_schema13["appsec-review/verification-coverage/1"]
+  job --> output13
+  output13 -. schema .-> output_schema13
+  output14["scores_and_findings"]
+  output_schema14["appsec-review/finding-package/2"]
+  job --> output14
+  output14 -. schema .-> output_schema14
 ```
 
 <!-- generated:end -->
