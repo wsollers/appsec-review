@@ -145,8 +145,10 @@ def _build_core(
 
 
 def test_route_key_normalization() -> None:
-    assert _route_key("/orders/:id/") == "/orders/{id}"
-    assert _route_key("/orders/{id}") == "/orders/{id}"
+    assert _route_key("/orders/:id/") == "/orders/{param}"
+    assert _route_key("/orders/{id}") == "/orders/{param}"
+    assert _route_key("/photos/<photo>") == "/photos/{param}"
+    assert _route_key("/api/photos/[a-f0-9]{32}") == "/api/photos/{param}"
     assert _route_key("/") == "/"
 
 
@@ -288,3 +290,178 @@ def test_verify_document_issue_ledger_rejects_corrupt_or_unreviewed_findings(tmp
     bad_findings_ref = put_bytes(core.run_root, canonical_json(bad_findings) + b"\n")
     with pytest.raises(ValueError, match="unreviewed document issues cannot be published as findings"):
         verify_document_issue_ledger(core, core.run_root / bad_findings_ref["path"])
+
+
+def test_multilang_cpp_raw_routes_python_methods_concrete_fallback_and_first_party_filtering(
+    tmp_path: Path,
+) -> None:
+    run_id = "2026-12-05-0017"
+    run_root = tmp_path / "runs" / run_id
+    target = tmp_path / "target"
+    target.mkdir(parents=True, exist_ok=True)
+    snapshot = "target-sha256:" + "e" * 64
+
+    doc_rel = "openapi.yaml"
+    doc_bytes = b"openapi: 3.0.3\npaths: {}\n"
+    (target / doc_rel).write_bytes(doc_bytes)
+    doc_sha = hashlib.sha256(doc_bytes).hexdigest()
+    doc_id = LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, snapshot, {"path": doc_rel})
+    doc_loc = SourceLocation(snapshot, doc_rel, doc_sha, 0, len(doc_bytes), 1, 2, 1, 1, {}, "exact", 1.0)
+
+    cpp_code = (
+        b'void register_routes(httplib::Server& server, httplib::Client& store, httplib::Client& issuer) {\n'
+        b'  server.Get(R"(/api/photos/[a-f0-9]{32}(/content)?)", handle_photo);\n'
+        b'  server.Get(R"(/api/saves/([A-Za-z0-9_-]{1,32}))", handle_get_save);\n'
+        b'  server.Post(R"delim(/api/camera/rig/([A-Za-z0-9][A-Za-z0-9._-]{0,63})/capture)delim", handle_capture);\n'
+        b'  store.Get(R"(/api/internal/store)", handle_client);\n'
+        b'  issuer.Post("/oidc/token", "{}");\n'
+        b'}\n'
+    )
+    py_code = (
+        b'@app.route("/oidc/link", methods=["GET", "POST"])\n'
+        b'def oidc_link():\n'
+        b'    return "ok"\n\n'
+        b'@app.get("/photos/<photo>")\n'
+        b'def get_photo(photo):\n'
+        b'    return photo\n'
+    )
+    files = [
+        ("app/src/gateway.cpp", cpp_code, "C++"),
+        ("services/oidc.py", py_code, "Python"),
+        ("third_party/httplib.h", b'server.Get(R"(/api/third_party_only)", tp);\n', "C++"),
+        ("vendor/router.ts", b"app.get('/api/vendor_only', vh);\n", "TypeScript"),
+        ("node_modules/pkg/index.js", b"app.get('/api/node_modules_only', nh);\n", "JavaScript"),
+        ("ext/generated_routes.ts", b"app.get('/api/generated_only', gh);\n", "TypeScript"),
+    ]
+
+    shards: list[IndexIdentity] = []
+
+    def add_shard(name: str, shard_id: str, entities: list[EntityRecord], producer: dict[str, str]) -> None:
+        fp = index_fingerprint(
+            name=name,
+            target_snapshot=snapshot,
+            producer_artifacts=[{"shard": shard_id}],
+            tool_identity={"job": producer["job"]},
+            parser_identity="u/1",
+            normalizer_identity="u/1",
+            mapping_identity="u/1",
+        )
+        s_path = run_root / "data" / "indices" / name / shard_id / f"{fp}.sqlite"
+        builder = IndexBuilder(s_path, name=name, fingerprint=fp, target_snapshot=snapshot, shard_id=shard_id)
+        for ent in entities:
+            builder.add_entity(ent)
+        builder.add_coverage(f"{name}:{shard_id}", "complete", None)
+        sha = builder.build()
+        shards.append(
+            IndexIdentity(
+                name,
+                "appsec-review/retrieval-index/2",
+                sha,
+                fp,
+                s_path.relative_to(run_root).as_posix(),
+                producer,
+                (),
+                shard_id,
+            )
+        )
+
+    src_entities: list[EntityRecord] = []
+    for rel, raw, lang in files:
+        p = target / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(raw)
+        sha = hashlib.sha256(raw).hexdigest()
+        sid = LogicalIdentity.derive(EntityKind.SOURCE_FILE, snapshot, {"path": rel})
+        loc = SourceLocation(snapshot, rel, sha, 0, max(1, len(raw)), 1, max(1, raw.count(b"\n")), 1, 1, {}, "exact", 1.0)
+        src_entities.append(EntityRecord(sid, rel, Path(rel).name, rel, {"language": lang}, loc))
+    add_shard("source", "source-files", src_entities, {"job": "job_target_catalog"})
+
+    disp_id = LogicalIdentity.derive(EntityKind.EVIDENCE_ARTIFACT, snapshot, {"source_disposition": "ext/generated_routes.ts"})
+    gen_raw = dict((rel, raw) for rel, raw, _ in files)["ext/generated_routes.ts"]
+    gen_loc = SourceLocation(
+        snapshot, "ext/generated_routes.ts", hashlib.sha256(gen_raw).hexdigest(), 0, len(gen_raw), 1, 1, 1, 1, {}, "exact", 1.0
+    )
+    add_shard(
+        "analysis",
+        "source-dispositions",
+        [
+            EntityRecord(
+                disp_id,
+                "disp-gen",
+                "ext/generated_routes.ts",
+                "generated",
+                {"record_type": "source_disposition", "disposition": "generated", "path": "ext/generated_routes.ts"},
+                gen_loc,
+            )
+        ],
+        {"job": "job_target_analysis_plan"},
+    )
+    add_shard(
+        "documents",
+        "docs",
+        [EntityRecord(doc_id, "d1", "openapi", "spec", {"authority": "declared"}, doc_loc)],
+        {"job": "job_document_analysis"},
+    )
+
+    route_keys = [
+        "GET /api/photos/{photo_id}",
+        "GET /api/photos/{photo_id}/content",
+        "POST /api/camera/rig/{rig_id}/capture",
+        "GET /api/saves/autosave_0",
+        "POST /oidc/link",
+        "GET /photos/{id}",
+        "GET /api/internal/store",
+        "GET /api/third_party_only",
+        "GET /api/vendor_only",
+        "GET /api/node_modules_only",
+        "GET /api/generated_only",
+    ]
+    fact_entities = []
+    for idx, rkey in enumerate(route_keys):
+        fid = LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {"qs": "document_context", "k": rkey})
+        fact_entities.append(
+            EntityRecord(
+                fid,
+                f"f-{idx}",
+                rkey,
+                rkey,
+                {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "document_context",
+                    "fact_type": "route_context",
+                    "subject_identity": doc_id.value,
+                    "gaps": [],
+                    "result": {
+                        "subject_type": "route",
+                        "key": rkey,
+                        "members": {"openapi": [doc_id.value]},
+                    },
+                },
+            )
+        )
+    add_shard("precomputed", "doc-ctx", fact_entities, {"job": "job_review_data_indexing", "query_set": "document_context"})
+
+    m_path = run_root / "data" / "indices" / "manifest.json"
+    write_manifest(m_path, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=shards)
+    core = RetrievalCore(run_root.parent, run_id, manifest_sha256=hashlib.sha256(m_path.read_bytes()).hexdigest(), manifest_path=m_path)
+    ledger = analyze_document_hunts(core, publish_review_packages(core))
+    by_subject = {cand["subject"]: cand for cand in ledger["candidates"]}
+
+    for mapped_key in (
+        "GET /api/photos/{photo_id}",
+        "GET /api/photos/{photo_id}/content",
+        "POST /api/camera/rig/{rig_id}/capture",
+        "GET /api/saves/autosave_0",
+        "POST /oidc/link",
+        "GET /photos/{id}",
+    ):
+        assert by_subject[f"route:{mapped_key}"]["mapping_status"] == "unique", mapped_key
+
+    for unmapped_key in (
+        "GET /api/internal/store",
+        "GET /api/third_party_only",
+        "GET /api/vendor_only",
+        "GET /api/node_modules_only",
+        "GET /api/generated_only",
+    ):
+        assert by_subject[f"route:{unmapped_key}"]["mapping_status"] == "unmapped", unmapped_key

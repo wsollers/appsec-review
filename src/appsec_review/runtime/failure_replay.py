@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from appsec_review.config import AppConfig
@@ -63,17 +64,37 @@ def failure_manifest(config: AppConfig, run_root: Path, job_id: str, attempt_id:
     if total > MAX_HASH_BYTES:
         raise ValueError("failure manifest hashing exceeds 32 MiB; inspect large artifacts separately")
     references = {path.relative_to(run_root).as_posix(): reference(run_root, path) for path in paths}
-    if handoff.exists():
-        document = read_document(handoff)
-        for item in document.get("artifacts", []):
-            if item["path"] not in references:
-                total += safe_path(run_root, item["path"]).stat().st_size
-                if total > MAX_HASH_BYTES:
-                    raise ValueError("failure manifest hashing exceeds 32 MiB; inspect large artifacts separately")
-            verify_reference(run_root, item)
-            references[item["path"]] = item
-            if len(references) > MAX_REFERENCES:
-                raise ValueError("failure manifest artifact count exceeds its bound")
+    if handoff.is_file() and not handoff.is_symlink():
+        try:
+            document = read_document(handoff)
+        except (OSError, ValueError):
+            document = None
+        if document is not None:
+            artifacts = document.get("artifacts", [])
+            if isinstance(artifacts, list):
+                for item in artifacts:
+                    if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
+                        continue
+                    if item["path"] not in references:
+                        try:
+                            artifact_path = safe_path(run_root, item["path"])
+                            if not artifact_path.is_file() or artifact_path.is_symlink():
+                                continue
+                            artifact_size = artifact_path.stat().st_size
+                        except (OSError, ValueError):
+                            continue
+                        total += artifact_size
+                        if total > MAX_HASH_BYTES:
+                            raise ValueError(
+                                "failure manifest hashing exceeds 32 MiB; inspect large artifacts separately"
+                            )
+                    try:
+                        verify_reference(run_root, item)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+                    references[item["path"]] = item
+                    if len(references) > MAX_REFERENCES:
+                        raise ValueError("failure manifest artifact count exceeds its bound")
     if len(references) > MAX_REFERENCES:
         raise ValueError("failure manifest artifact count exceeds its bound")
     release = load_release(config.runtime.repository_root)

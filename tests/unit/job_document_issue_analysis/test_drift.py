@@ -441,3 +441,150 @@ def test_review_comment_separated_annotations_keep_their_guard(path, text, guard
     handlers = {item["route"]: item for item in issues.extract_multilang_route_handlers(path, text)}
     assert handlers["/private"]["observed_guards"] == [guard]
     assert handlers["/public"]["observed_guards"] == []
+
+
+def test_openapi_local_json_pointer_refs_and_cpp_raw_routes_drift(tmp_path):
+    spec_yaml = b"""openapi: 3.0.3
+paths:
+  /api/photos/{photo_id}:
+    parameters:
+      - $ref: '#/components/parameters/PhotoIdAlias'
+    get:
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/OkResponse'
+    delete:
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/OkResponse'
+  /api/photos/{photo_id}/content:
+    parameters:
+      - $ref: '#/components/parameters/PhotoId'
+    get:
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/OkResponse'
+  /api/saves/{slot}:
+    post:
+      security: []
+      parameters:
+        - name: slot
+          in: path
+          required: true
+      requestBody:
+        $ref: '#/components/requestBodies/SaveBody'
+      responses:
+        '200':
+          $ref: '#/components/responses/OkResponse'
+  /api/camera/rig/{rig_id}/capture:
+    post:
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Rig~1Id~0Param'
+      responses:
+        '200':
+          $ref: '#/components/responses/OkResponse'
+components:
+  parameters:
+    PhotoId:
+      name: photo_id
+      in: path
+      required: true
+      schema:
+        type: string
+    PhotoIdAlias:
+      $ref: '#/components/parameters/PhotoId'
+    Rig/Id~Param:
+      name: rig_id
+      in: path
+      required: true
+  requestBodies:
+    SaveBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SavePayload'
+  schemas:
+    SavePayload:
+      type: object
+      properties:
+        blob:
+          type: string
+  responses:
+    OkResponse:
+      description: ok
+"""
+    cpp_code = (
+        b'void bind_routes(httplib::Server& server, httplib::Client& store) {\n'
+        b'  server.Get(R"(/api/photos/[a-f0-9]{32}(/content)?)", handle_get_photo);\n'
+        b'  server.Delete(R"(/api/photos/[a-f0-9]{32})", handle_del_photo);\n'
+        b'  server.Post(R"(/api/saves/([A-Za-z0-9_-]{1,32}))", handle_save);\n'
+        b'  server.Post(R"(/api/camera/rig/([A-Za-z0-9][A-Za-z0-9._-]{0,63})/capture)", handle_capture);\n'
+        b'  store.Get(R"(/api/outbound/store)", handle_outbound);\n'
+        b'}\n'
+    )
+    parse_gaps: list[str] = []
+    ops = issues._parse_openapi_spec_operations(
+        spec_yaml.decode("utf-8"),
+        "api/openapi.yaml",
+        "doc-fallback",
+        gaps=parse_gaps,
+    )
+    assert parse_gaps == []
+    by_op = {(op["method"], op["normalized_route"]): op for op in ops}
+    assert by_op[("GET", "/api/photos/{param}")]["required_parameters"] == ["photo_id"]
+    assert by_op[("GET", "/api/photos/{param}/content")]["required_parameters"] == ["photo_id"]
+    assert by_op[("POST", "/api/camera/rig/{param}/capture")]["required_parameters"] == ["rig_id"]
+
+    core, _, _ = _catalog_core(
+        tmp_path,
+        documents=[("api/openapi.yaml", "openapi", spec_yaml)],
+        sources=[
+            ("app/src/gateway.cpp", cpp_code, "C++"),
+            ("third_party/httplib.h", b'server.Get(R"(/api/third_party_only)", tp);\n', "C++"),
+        ],
+    )
+    report = issues.analyze_api_spec_drift(core)
+    assert report["specs_parsed"] == 1
+    assert len(ops) == 5
+    assert report["handlers_scanned"] == 5
+    assert not any("drift specification coverage:" in g for g in report["gaps"])
+    assert report["mismatches"] == []
+
+
+def test_openapi_invalid_external_missing_and_cyclic_refs_emit_gaps():
+    spec_yaml = """openapi: 3.0.3
+paths:
+  /items:
+    get:
+      parameters:
+        - $ref: 'common.yaml#/components/parameters/ExternalId'
+        - $ref: '#/components/parameters/DoesNotExist'
+        - $ref: '#/components/parameters/Bad~2Escape'
+        - $ref: '#/components/parameters/CycleA'
+      responses:
+        '200':
+          description: ok
+components:
+  parameters:
+    CycleA:
+      $ref: '#/components/parameters/CycleB'
+    CycleB:
+      $ref: '#/components/parameters/CycleA'
+"""
+    gaps: list[str] = []
+    ops = issues._parse_openapi_spec_operations(
+        spec_yaml,
+        "api/openapi.yaml",
+        "doc-fallback",
+        gaps=gaps,
+    )
+    assert len(ops) == 1
+    assert any("common.yaml#/components/parameters/ExternalId" in gap for gap in gaps)
+    assert any("#/components/parameters/DoesNotExist" in gap for gap in gaps)
+    assert any("#/components/parameters/Bad~2Escape" in gap for gap in gaps)
+    assert any("Cycle" in gap for gap in gaps)

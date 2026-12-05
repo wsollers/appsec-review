@@ -8,6 +8,7 @@ import heapq
 import inspect
 import json
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Mapping
 
 from jsonschema import Draft202012Validator
@@ -46,6 +47,30 @@ MAX_COMMENT_BYTES = 32_768
 MAX_PROSE_RECORDS = 40_000
 MAX_PROSE_BYTES = 32_768
 MAX_ISSUE_RECORDS = 40_000
+MAX_INLINE_RESULT_GAPS = 2_000
+
+
+def _candidate_gap_reason(gap: Mapping[str, Any]) -> str:
+    reason = str(gap.get("reason") or "")
+    if len(reason) == 64 and all(ch in "0123456789abcdef" for ch in reason):
+        producer = str(gap.get("producer") or "upstream")
+        state = str(gap.get("state") or "partial")
+        scope = str(gap.get("scope") or "default")
+        return f"{producer} coverage gap ({state}) in {scope}: {reason[:12]}"
+    return reason
+
+
+def _summarize_inline_gaps(raw_gaps: Iterable[str], *, limit: int = MAX_INLINE_RESULT_GAPS) -> list[str]:
+    unique = list(dict.fromkeys(gap for gap in raw_gaps if gap))
+    if len(unique) <= limit:
+        return unique
+    if limit <= 1:
+        return unique[:limit]
+    omitted = len(unique) - (limit - 1)
+    return [
+        *unique[: limit - 1],
+        f"document issue gaps summarized: {omitted} additional unique gap(s) recorded in ledger and drift artifacts",
+    ]
 
 _DOC_ISSUE_REQUIRED_KEYS = frozenset({"max_source_files", "max_source_file_bytes"})
 _DOC_ISSUE_ALLOWED_KEYS = frozenset(item.name for item in fields(DocumentIssueSettings))
@@ -189,7 +214,8 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
             {"kind": kind, "id": key}, name=f"document {kind}: {summary}", text=summary,
             result=result, basis="provisional document navigation only; independent adjudication required",
             upstream=sources, subject_identity=ids[0] if ids else None, subject_path=path,
-            status="partial", gaps=gaps, fact_type=f"document_{kind}"))
+            status="partial", gaps=_summarize_inline_gaps(gaps), fact_type=f"document_{kind}"))
+    derived.gaps = _summarize_inline_gaps(derived.gaps)
     derived.coverage.append(("document_navigation", "partial", "; ".join(derived.gaps[:20])[:1000]))
     published = publish_derived(
         unit.job.run_root, index="precomputed", shard_id="document-issues", job_id=JOB_ID,
@@ -376,12 +402,14 @@ def build_job() -> Job:
                 "mismatches": len(drift_report["mismatches"]),
             },
             "telemetry": drift_report["telemetry"],
-            "gaps": [
-                UNADJUDICATED_GAP,
-                *(gap["gap_id"] for candidate in ledger["candidates"] for gap in candidate["coverage_gaps"]),
-                *drift_report["gaps"],
-                *projection["gaps"][1:],
-            ],
+            "gaps": _summarize_inline_gaps(
+                (
+                    UNADJUDICATED_GAP,
+                    *(_candidate_gap_reason(gap) for candidate in ledger["candidates"] for gap in candidate["coverage_gaps"]),
+                    *drift_report["gaps"],
+                    *projection["gaps"][1:],
+                )
+            ),
             "terminal_status": "COMPLETED_WITH_GAPS",
         }
 
