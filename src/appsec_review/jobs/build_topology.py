@@ -89,12 +89,132 @@ def topology_identity(graph: Mapping[str, Any]) -> str:
     return _digest(payload)
 
 
+_CMAKE_TRUE_ATOMS = frozenset({"TRUE", "ON", "YES", "Y", "1", "UNIX", "LINUX"})
+_CMAKE_FALSE_ATOMS = frozenset({
+    "FALSE", "OFF", "NO", "N", "0",
+    "WIN32", "MSVC", "APPLE", "MINGW", "CYGWIN", "MSYS", "BORLAND", "WATCOM", "IOS", "ANDROID",
+})
+_CMAKE_NONSTRUCTURAL_MODULES = frozenset({
+    "CTest", "GNUInstallDirs", "CMakePackageConfigHelpers", "CMakePrintHelpers",
+    "CMakeDependentOption", "CheckIncludeFile", "CheckIncludeFileCXX", "CheckIncludeFiles",
+    "CheckFunctionExists", "CheckSymbolExists", "CheckCXXSymbolExists", "CheckLibraryExists",
+    "CheckCCompilerFlag", "CheckCXXCompilerFlag", "CheckCSourceCompiles", "CheckCXXSourceCompiles",
+    "CheckTypeSize", "CheckStructHasMember", "CheckIPOSupported", "GenerateExportHeader",
+    "TestBigEndian",
+})
+
+
+def _kleene_not(value: bool | None) -> bool | None:
+    return None if value is None else (not value)
+
+
+def _kleene_and(left: bool | None, right: bool | None) -> bool | None:
+    if left is False or right is False:
+        return False
+    if left is True and right is True:
+        return True
+    return None
+
+
+def _kleene_or(left: bool | None, right: bool | None) -> bool | None:
+    if left is True or right is True:
+        return True
+    if left is False and right is False:
+        return False
+    return None
+
+
+def _eval_cmake_condition(tokens: Sequence[str], *, ctest_included: bool) -> bool | None:
+    if not tokens:
+        return None
+    pos = 0
+
+    def parse_or() -> tuple[bool | None, bool]:
+        nonlocal pos
+        val, ok = parse_and()
+        if not ok:
+            return None, False
+        while pos < len(tokens) and tokens[pos].upper() == "OR":
+            pos += 1
+            rhs, ok = parse_and()
+            if not ok:
+                return None, False
+            val = _kleene_or(val, rhs)
+        return val, True
+
+    def parse_and() -> tuple[bool | None, bool]:
+        nonlocal pos
+        val, ok = parse_not()
+        if not ok:
+            return None, False
+        while pos < len(tokens) and tokens[pos].upper() == "AND":
+            pos += 1
+            rhs, ok = parse_not()
+            if not ok:
+                return None, False
+            val = _kleene_and(val, rhs)
+        return val, True
+
+    def parse_not() -> tuple[bool | None, bool]:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos].upper() == "NOT":
+            pos += 1
+            inner, ok = parse_not()
+            return (_kleene_not(inner), True) if ok else (None, False)
+        return parse_atom()
+
+    def parse_atom() -> tuple[bool | None, bool]:
+        nonlocal pos
+        if pos >= len(tokens):
+            return None, False
+        tok = tokens[pos]
+        upper = tok.upper()
+        if upper in {"AND", "OR", "NOT"}:
+            return None, False
+        pos += 1
+        if upper in _CMAKE_TRUE_ATOMS:
+            return True, True
+        if upper in _CMAKE_FALSE_ATOMS:
+            return False, True
+        if tok == "BUILD_TESTING" and ctest_included:
+            return True, True
+        return None, True
+
+    result, ok = parse_or()
+    if not ok or pos != len(tokens):
+        return None
+    return result
+
+
+def _is_cmake_nonstructural_include(args: Sequence[str]) -> bool:
+    if not args or args[0] not in _CMAKE_NONSTRUCTURAL_MODULES:
+        return False
+    index = 1
+    while index < len(args):
+        opt = args[index]
+        if opt in {"OPTIONAL", "NO_POLICY_SCOPE"}:
+            index += 1
+        elif opt == "RESULT_VARIABLE" and index + 1 < len(args):
+            index += 2
+        else:
+            return False
+    return True
+
+
 def _cmake_calls(document: Mapping[str, Any]):
-    """Read only flat literal calls; dynamic or conditional semantics remain unresolved."""
+    """Read literal calls and deterministic Linux platform conditionals; dynamic semantics remain unresolved."""
     text = str(document["content"])
-    depth = 0
+    frames: list[dict[str, Any]] = []
+    ctest_included = False
+    unmatched_control = False
     pattern = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)[ \t\r\n]*\(([^()]*)\)")
     offset = 0
+
+    def active_state() -> bool | None:
+        if unmatched_control:
+            return None
+        return frames[-1]["branch"] if frames else True
+
     while offset < len(text):
         trivia = re.match(r"(?:\s+|#[^\n]*(?:\n|$))*", text[offset:])
         if trivia is not None:
@@ -112,17 +232,82 @@ def _cmake_calls(document: Mapping[str, Any]):
                 document, "unparsed", text.count("\n", 0, offset) + 1, text[offset:].strip())
             return
         name, body = match.group(1).lower(), match.group(2)
-        if name in {"endif", "endforeach", "endwhile", "endfunction", "endmacro", "endblock"}:
-            depth = max(0, depth - 1)
+        ev = _evidence(document, name, text.count("\n", 0, match.start()) + 1, match.group(0).strip())
         try:
             tokens = shlex.split(body, comments=True, posix=True)
         except ValueError:
             tokens = []
-        literal = bool(tokens) and not re.search(r"[$;]|#\[\[", body) and depth == 0
-        yield name, tokens, literal, _evidence(
-            document, name, text.count("\n", 0, match.start()) + 1, match.group(0).strip())
-        if name in {"if", "foreach", "while", "function", "macro", "block"}:
-            depth += 1
+        has_dynamic = bool(re.search(r"[$;]|#\[\[", body))
+        if name == "if":
+            parent = active_state()
+            cond = None if has_dynamic else _eval_cmake_condition(tokens, ctest_included=ctest_included)
+            frames.append({
+                "kind": "if",
+                "parent": parent,
+                "branch": _kleene_and(parent, cond),
+                "seen": cond,
+            })
+            if parent is not False:
+                yield name, tokens, False, ev
+        elif name == "elseif":
+            if not frames or frames[-1]["kind"] != "if":
+                unmatched_control = True
+                yield name, tokens, False, ev
+            else:
+                frame = frames[-1]
+                cond = None if has_dynamic else _eval_cmake_condition(tokens, ctest_included=ctest_included)
+                frame["branch"] = _kleene_and(frame["parent"], _kleene_and(_kleene_not(frame["seen"]), cond))
+                frame["seen"] = _kleene_or(frame["seen"], cond)
+                if frame["parent"] is not False:
+                    yield name, tokens, False, ev
+        elif name == "else":
+            if not frames or frames[-1]["kind"] != "if":
+                unmatched_control = True
+                yield name, tokens, False, ev
+            else:
+                frame = frames[-1]
+                valid_else = not tokens and not has_dynamic
+                if valid_else:
+                    frame["branch"] = _kleene_and(frame["parent"], _kleene_not(frame["seen"]))
+                    frame["seen"] = True
+                else:
+                    frame["branch"] = False if (frame["parent"] is False or frame["seen"] is True) else None
+                    frame["seen"] = _kleene_or(frame["seen"], None)
+                if frame["parent"] is not False:
+                    yield name, tokens, False, ev
+        elif name == "endif":
+            if not frames or frames[-1]["kind"] != "if":
+                unmatched_control = True
+                yield name, tokens, False, ev
+            else:
+                frame = frames.pop()
+                if frame["parent"] is not False:
+                    yield name, tokens, False, ev
+        elif name in {"foreach", "while", "function", "macro", "block"}:
+            parent = active_state()
+            frames.append({
+                "kind": name,
+                "parent": parent,
+                "branch": False if parent is False else None,
+            })
+            if parent is not False:
+                yield name, tokens, False, ev
+        elif name in {"endforeach", "endwhile", "endfunction", "endmacro", "endblock"}:
+            expected = name[3:]
+            if not frames or frames[-1]["kind"] != expected:
+                unmatched_control = True
+                yield name, tokens, False, ev
+            else:
+                frame = frames.pop()
+                if frame["parent"] is not False:
+                    yield name, tokens, False, ev
+        else:
+            state = active_state()
+            if state is not False:
+                literal = bool(tokens) and not has_dynamic and state is True
+                if name == "include" and literal and tokens[0] == "CTest" and _is_cmake_nonstructural_include(tokens):
+                    ctest_included = True
+                yield name, tokens, literal, ev
         offset = match.end()
 
 
@@ -238,6 +423,8 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
                             "add_library", "add_executable", "add_custom_command", "add_custom_target", "include",
                             "unparsed"}:
                 continue
+            if name == "include" and literal and _is_cmake_nonstructural_include(args):
+                continue
             if not literal or name in {"add_custom_command", "add_custom_target", "include"}:
                 gap("unresolved_declaration", [uid],
                     f"{name}: dynamic, conditional, included or generator semantics require resolution", [evidence])
@@ -283,6 +470,7 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
         return False
 
     targets: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    owner_targets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     builtin_cmake_targets: list[tuple[str, str, str]] = []
     for uid, node in nodes.items():
         resolved_owner = owner(uid)
@@ -309,13 +497,16 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
                 variant["linkage"] = linkage or variant["linkage"]
             product = {"product_id": f"cmake:{args[0]}", "kind": "library" if name == "add_library" else "executable",
                        "interface": f"cmake-target:{args[0]}", "variant": variant}
-            nodes[resolved_owner]["products"].append(product)
+            local_decls = owner_targets.setdefault((resolved_owner, args[0]), [])
+            local_decls.append(product)
             nodes[resolved_owner]["evidence"] = _ordered([
                 *nodes[resolved_owner]["evidence"], evidence])
-            targets.setdefault(args[0], []).append((resolved_owner, product))
-    for name, values in targets.items():
-        if len(values) > 1:
-            gap("ambiguous_target", [uid for uid, _product in values],
+            if len(local_decls) == 1:
+                nodes[resolved_owner]["products"].append(product)
+                targets.setdefault(args[0], []).append((resolved_owner, product))
+    for (target_owner, name), local_decls in owner_targets.items():
+        if len(local_decls) > 1:
+            gap("ambiguous_target", [target_owner],
                 f"target has multiple owner/variant declarations: {name}")
     for uid in nodes:
         consumer = owner(uid)
@@ -326,8 +517,8 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
         for name, args, literal, evidence in calls[uid]:
             if name not in {"target_link_libraries", "add_dependencies"} or not literal or not consumer:
                 continue
-            consumers = targets.get(args[0], [])
-            if len(consumers) != 1 or consumers[0][0] != consumer:
+            local_consumers = owner_targets.get((consumer, args[0]), [])
+            if len(local_consumers) != 1:
                 gap("unresolved_consumer", [consumer], f"target consumer is unknown or ambiguous: {args[0]}",
                     [evidence])
                 continue
@@ -339,6 +530,14 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
                         gap("unresolved_variant", [consumer], "configuration-qualified link requires variant resolution",
                             [evidence])
                     continue
+                local_producers = owner_targets.get((consumer, target), [])
+                if len(local_producers) > 1:
+                    gap("ambiguous_producer", [consumer], f"target producer is ambiguous: {target}", [evidence])
+                    continue
+                if len(local_producers) == 1:
+                    if args[0] == target:
+                        raise ValueError(f"self build dependency: {consumer} ({target})")
+                    continue  # The owning build system schedules its own internal targets.
                 producers = targets.get(target, [])
                 if len(producers) != 1:
                     if producers:
@@ -353,10 +552,6 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
                             f"declared dependency is not a resolved in-repository target: {target}", [evidence])
                     continue
                 producer, product = producers[0]
-                if producer == consumer:
-                    if args[0] == target:
-                        raise ValueError(f"self build dependency: {producer} ({target})")
-                    continue  # The owning build system schedules its own internal targets.
                 edge = {"producer_build_unit_id": producer, "consumer_build_unit_id": consumer,
                         "kind": "requires_product" if name == "target_link_libraries" else "order_only",
                         "requirement": copy.deepcopy(product) if name == "target_link_libraries" else None,
@@ -1981,6 +2176,164 @@ def _resolve_topology(
     return index_build_topology(graph)
 
 
+_CMAKE_APT_DEV_ALIASES: dict[str, frozenset[str]] = {
+    "openssl": frozenset({"libssl-dev"}),
+    "zlib": frozenset({"zlib1g-dev"}),
+    "bzip2": frozenset({"libbz2-dev"}),
+    "lzma": frozenset({"liblzma-dev"}),
+    "liblzma": frozenset({"liblzma-dev"}),
+    "zstd": frozenset({"libzstd-dev"}),
+    "lz4": frozenset({"liblz4-dev"}),
+    "curl": frozenset({"libcurl4-openssl-dev", "libcurl4-gnutls-dev", "libcurl4-nss-dev"}),
+    "sqlite3": frozenset({"libsqlite3-dev"}),
+    "postgresql": frozenset({"libpq-dev"}),
+    "libpq": frozenset({"libpq-dev"}),
+    "protobuf": frozenset({"libprotobuf-dev"}),
+    "gtest": frozenset({"libgtest-dev"}),
+    "gmock": frozenset({"libgmock-dev"}),
+    "boost": frozenset({"libboost-all-dev", "libboost-dev"}),
+    "expat": frozenset({"libexpat1-dev"}),
+    "png": frozenset({"libpng-dev"}),
+    "jpeg": frozenset({"libjpeg-dev", "libjpeg-turbo8-dev", "libturbojpeg0-dev"}),
+    "pcre2": frozenset({"libpcre2-dev"}),
+    "xml2": frozenset({"libxml2-dev"}),
+    "libxml2": frozenset({"libxml2-dev"}),
+}
+_CMAKE_PKG_CHECK_KEYWORDS = frozenset({
+    "REQUIRED", "QUIET", "NO_CMAKE_PATH", "NO_CMAKE_ENVIRONMENT_PATH", "IMPORTED_TARGET", "GLOBAL",
+})
+
+
+def _apt_dev_matches_module(dev_pkgs: Sequence[str], module_name: str) -> bool:
+    raw_norm = re.sub(r"[^a-z0-9]", "", module_name.lower())
+    if not raw_norm:
+        return False
+    alias_pkgs = _CMAKE_APT_DEV_ALIASES.get(raw_norm, frozenset())
+    if alias_pkgs and any(pkg in alias_pkgs for pkg in dev_pkgs):
+        return True
+    mod_stem = raw_norm[3:] if raw_norm.startswith("lib") and len(raw_norm) > 3 else raw_norm
+    for pkg in dev_pkgs:
+        base = pkg[:-4]  # strip '-dev'
+        base_novers = re.sub(r"[-.]?[0-9]+(?:\.[0-9]+)*$", "", base)
+        stems: set[str] = set()
+        for candidate in (base, base_novers):
+            norm = re.sub(r"[^a-z0-9]", "", candidate)
+            if norm:
+                stems.add(norm)
+                if norm.startswith("lib") and len(norm) > 3:
+                    stems.add(norm[3:])
+        if raw_norm in stems or mod_stem in stems:
+            return True
+    return False
+
+
+def _cmake_decl_in_scope(decl_path: str, use_path: str, *, is_global: bool = False) -> bool:
+    if is_global:
+        return True
+    decl_dir = PurePosixPath(decl_path).parent
+    use_dir = PurePosixPath(use_path).parent
+    return use_dir == decl_dir or decl_dir in use_dir.parents
+
+
+def _is_cmake_external_satisfied(
+    requirement: Mapping[str, Any],
+    declarations: Sequence[Mapping[str, Any]],
+    dev_pkgs: Sequence[str],
+) -> bool:
+    if not dev_pkgs:
+        return False
+    interface = str(requirement.get("interface", ""))
+    if "::" not in interface:
+        return False
+    namespace, target_member = interface.split("::", 1)
+    if not namespace or not target_member or namespace == "Threads":
+        return False
+    evidence_paths = [
+        str(ev["path"]) for ev in requirement.get("evidence", ())
+        if isinstance(ev, Mapping) and isinstance(ev.get("path"), str)
+    ]
+    if not evidence_paths:
+        return False
+    if namespace == "PkgConfig":
+        has_pkgconfig = any(
+            fact["predicate"] == "cmake:find_package"
+            and isinstance(fact.get("value"), list)
+            and bool(fact["value"])
+            and fact["value"][0] == "PkgConfig"
+            and all(_cmake_decl_in_scope(str(fact["path"]), use_path) for use_path in evidence_paths)
+            for fact in declarations
+        )
+        if not has_pkgconfig:
+            return False
+        for fact in declarations:
+            if fact["predicate"] not in {"cmake:pkg_check_modules", "cmake:pkg_search_module"}:
+                continue
+            args = fact.get("value")
+            if not isinstance(args, list) or len(args) < 2 or args[0] != target_member:
+                continue
+            upper_args = {str(arg).upper() for arg in args[1:]}
+            if "IMPORTED_TARGET" not in upper_args:
+                continue
+            is_global = "GLOBAL" in upper_args
+            if not all(_cmake_decl_in_scope(str(fact["path"]), use_path, is_global=is_global)
+                       for use_path in evidence_paths):
+                continue
+            modules = [
+                re.split(r"[<>=]", str(arg), maxsplit=1)[0]
+                for arg in args[1:]
+                if str(arg).upper() not in _CMAKE_PKG_CHECK_KEYWORDS
+            ]
+            modules = [mod for mod in modules if mod]
+            if not modules:
+                continue
+            if fact["predicate"] == "cmake:pkg_check_modules":
+                if all(_apt_dev_matches_module(dev_pkgs, mod) for mod in modules):
+                    return True
+            elif any(_apt_dev_matches_module(dev_pkgs, mod) for mod in modules):
+                return True
+        return False
+    ns_norm = re.sub(r"[^a-z0-9]", "", namespace.lower())
+    if not ns_norm:
+        return False
+    for fact in declarations:
+        if fact["predicate"] != "cmake:find_package":
+            continue
+        args = fact.get("value")
+        if not isinstance(args, list) or not args:
+            continue
+        pkg_name = str(args[0])
+        if re.sub(r"[^a-z0-9]", "", pkg_name.lower()) != ns_norm:
+            continue
+        if not all(_cmake_decl_in_scope(str(fact["path"]), use_path) for use_path in evidence_paths):
+            continue
+        if _apt_dev_matches_module(dev_pkgs, pkg_name):
+            return True
+    return False
+
+
+def _unsatisfied_external_requirements(
+    external_reqs: Sequence[Mapping[str, Any]],
+    declarations: Sequence[Mapping[str, Any]],
+    recipe: Mapping[str, Any] | None,
+) -> list[Mapping[str, Any]]:
+    if not external_reqs or not isinstance(recipe, Mapping):
+        return list(external_reqs)
+    sys_pkgs = recipe.get("system_packages")
+    if not isinstance(sys_pkgs, Sequence) or isinstance(sys_pkgs, (str, bytes)):
+        return list(external_reqs)
+    dev_pkgs = [
+        str(pkg).strip().lower()
+        for pkg in sys_pkgs
+        if isinstance(pkg, str) and str(pkg).strip().lower().endswith("-dev")
+    ]
+    if not dev_pkgs:
+        return list(external_reqs)
+    return [
+        req for req in external_reqs
+        if not _is_cmake_external_satisfied(req, declarations, dev_pkgs)
+    ]
+
+
 def _refine_verified_topology(
     graph, units, *, policy=None, profiles=None, environment=None, releases=None,
     topology: BuildTopologyIndex | None = None,
@@ -2080,9 +2433,16 @@ def _refine_verified_topology(
                 continue
             if applicable is not False and relation["resolution"] != "resolved":
                 blockers.append("required_interface_unresolved:" + relation["relation_id"])
-        for requirement in external_by_consumer.get(uid, ()):
+        unit_external_reqs = external_by_consumer.get(uid, ())
+        unresolved_external = _unsatisfied_external_requirements(
+            unit_external_reqs, declarations, recipe
+        )
+        for requirement in unresolved_external:
             blockers.append("required_external_interface_unresolved:" + requirement["interface"])
+        all_external_satisfied = bool(unit_external_reqs) and not unresolved_external
         for gap_code in blocking_gaps_by_unit.get(uid, ()):
+            if gap_code == "external_requirement" and all_external_satisfied:
+                continue
             blockers.append("active_coverage_gap:" + gap_code)
         if binding:
             axes = selection["required_axes"]

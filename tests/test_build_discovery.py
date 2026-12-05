@@ -148,7 +148,9 @@ def test_own_make_authority_precedes_nested_context_without_widening_bounds(tmp_
         path.write_text(content, encoding="utf-8")
         files.append(_file(relative, content))
     unit = discover_build_units(files)[0]
-    package = descriptor_package(tmp_path, unit, files)
+    package = descriptor_package(
+        tmp_path, unit, files, max_files=24, max_file_bytes=65536, max_total_bytes=262144,
+    )
     assert any(document["path"] == "wrapper/Makefile" for document in package["documents"])
     assert package["bounds"] == {
         "max_files": 24, "max_file_bytes": 65536, "max_total_bytes": 262144,
@@ -1149,4 +1151,49 @@ def test_cmake_compiler_env_and_build_tool_cc_overrides_are_rejected_and_normali
         ["cmake", "--build", "build"],
         ["ninja", "-C", "build"],
     ]
+    assert validate_build_recipe(normalized, unit) == []
+
+
+@pytest.mark.parametrize(("configure_argv", "env", "expected_argv", "expected_env"), [
+    (
+        ["cmake", "-S", ".", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"],
+        {},
+        ["cmake", "-S", ".", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo"],
+        {},
+    ),
+    (
+        ["cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE:STRING=MinSizeRel"],
+        {"CMAKE_BUILD_TYPE": "Release", "VERBOSE": "1"},
+        ["cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE:STRING=RelWithDebInfo"],
+        {"CMAKE_BUILD_TYPE": "RelWithDebInfo", "VERBOSE": "1"},
+    ),
+    (
+        ["cmake", "-S", ".", "-B", "build", "-D", "CMAKE_BUILD_TYPE=Release"],
+        {},
+        ["cmake", "-S", ".", "-B", "build", "-D", "CMAKE_BUILD_TYPE=RelWithDebInfo"],
+        {},
+    ),
+    (
+        ["cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Debug"],
+        {"CMAKE_BUILD_TYPE": "Debug"},
+        ["cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Debug"],
+        {"CMAKE_BUILD_TYPE": "Debug"},
+    ),
+])
+def test_native_cmake_release_and_minsizerel_normalize_to_relwithdebinfo(
+    configure_argv: list[str],
+    env: dict[str, str],
+    expected_argv: list[str],
+    expected_env: dict[str, str],
+) -> None:
+    unit = discover_build_units([_file("native/CMakeLists.txt")])[0]
+    raw_recipe = {
+        **_recipe(unit),
+        "environment": dict(env),
+        "configure_commands": [list(configure_argv)],
+        "build_commands": [["cmake", "--build", "build"]],
+    }
+    normalized = normalize_build_recipe(raw_recipe, unit)
+    assert normalized["configure_commands"] == [expected_argv]
+    assert normalized["environment"] == expected_env
     assert validate_build_recipe(normalized, unit) == []

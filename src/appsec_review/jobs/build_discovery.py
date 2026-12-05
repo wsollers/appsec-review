@@ -142,6 +142,14 @@ _TOOLCHAIN_REDIRECT_ENV = frozenset({
 })
 _CMAKE_COMPILER_CACHE_VAR = re.compile(r"^-D\s*CMAKE_(?:C|CXX)_COMPILER(?::[A-Z]+)?=.*$")
 _CMAKE_BARE_COMPILER_CACHE_VAR = re.compile(r"^CMAKE_(?:C|CXX)_COMPILER(?::[A-Z]+)?=.*$")
+_CMAKE_STRIPPED_BUILD_TYPE_ARG = re.compile(
+    r"^(-D\s*CMAKE_BUILD_TYPE(?::[A-Za-z]+)?=)(?:release|minsizerel)$",
+    re.IGNORECASE,
+)
+_CMAKE_BARE_STRIPPED_BUILD_TYPE_ARG = re.compile(
+    r"^(CMAKE_BUILD_TYPE(?::[A-Za-z]+)?=)(?:release|minsizerel)$",
+    re.IGNORECASE,
+)
 _MAKE_COMPILER_VAR_ARG = re.compile(r"^(?:CC|CXX)=.*$")
 
 
@@ -189,6 +197,16 @@ def _strip_native_compiler_arg_overrides(argv: list[Any]) -> list[Any]:
             if arg == "-D" and index + 1 < len(argv) and _CMAKE_BARE_COMPILER_CACHE_VAR.fullmatch(argv[index + 1]):
                 index += 2
                 continue
+            if not after_passthrough and not is_build_invocation:
+                if build_type_match := _CMAKE_STRIPPED_BUILD_TYPE_ARG.fullmatch(arg):
+                    cleaned.append(f"{build_type_match.group(1)}RelWithDebInfo")
+                    index += 1
+                    continue
+                if (arg == "-D" and index + 1 < len(argv)
+                        and (bare_match := _CMAKE_BARE_STRIPPED_BUILD_TYPE_ARG.fullmatch(argv[index + 1]))):
+                    cleaned.extend(("-D", f"{bare_match.group(1)}RelWithDebInfo"))
+                    index += 2
+                    continue
             if (after_passthrough or is_build_invocation) and _MAKE_COMPILER_VAR_ARG.fullmatch(arg):
                 stripped_passthrough_var = True
                 index += 1
@@ -1903,6 +1921,9 @@ def normalize_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any] | 
             environment = dict(value["environment"])
             for compiler_key in _NATIVE_IMAGE_COMPILER_ENV:
                 environment.pop(compiler_key, None)
+            raw_build_type = environment.get("CMAKE_BUILD_TYPE")
+            if isinstance(raw_build_type, str) and raw_build_type.strip().lower() in {"release", "minsizerel"}:
+                environment["CMAKE_BUILD_TYPE"] = "RelWithDebInfo"
             value["environment"] = environment
         for field in ("configure_commands", "build_commands"):
             commands = value.get(field)
@@ -2074,7 +2095,10 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
         if not isinstance(commands, list) or len(commands) > 64:
             errors.append(f"{field} must be a bounded command list")
             continue
-        phase_cwd = recipe_execution_cwd(recipe, "configure" if field == "configure_commands" else "build")
+        try:
+            phase_cwd = recipe_execution_cwd(recipe, "configure" if field == "configure_commands" else "build")
+        except ValueError:
+            phase_cwd = root
         for index, argv in enumerate(commands):
             if (not isinstance(argv, list) or not argv or len(argv) > 512 or
                     any(not isinstance(arg, str) or "\0" in arg or len(arg) > 8192 for arg in argv)):
