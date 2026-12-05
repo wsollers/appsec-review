@@ -1060,7 +1060,8 @@ def evaluate_sca_reachability(
         else {"imports": [], "ffi_sites": [], "bound_calls": [], "source_hashes": {},
               "gaps": ["reachability_disabled"]}
     )
-    gaps.extend(str(gap) for gap in partition_gaps)
+    from .integration import format_gap_reason
+    gaps.extend(format_gap_reason(gap) for gap in partition_gaps)
     gaps.extend(target_index["gaps"])
     gaps.append("static_reachability_only: bounded static symbol use proves neither whole-program runtime "
                 "reachability nor code unreachability")

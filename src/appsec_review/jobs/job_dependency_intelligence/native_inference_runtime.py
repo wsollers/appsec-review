@@ -141,6 +141,13 @@ class NativeProposer:
             self.guidance_hashes.append(digest)
         return render_prompt(bundle), digest
 
+    def payload_byte_limit(self, stage: str) -> int:
+        envelope = (
+            len(canonical_json({"stage": stage, "payload": {}, "guidance_bundle_sha256": "0" * 64}))
+            - len(canonical_json({}))
+        )
+        return max(0, self.bounds.max_payload_bytes - envelope)
+
     def _request(self, stage: str, payload: Mapping[str, Any]) -> tuple[ModelRequest, str, str]:
         self._check_model()
         if stage not in STAGES:

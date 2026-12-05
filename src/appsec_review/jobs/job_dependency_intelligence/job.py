@@ -30,7 +30,8 @@ from .datasets import CONTRACT, DATASETS
 from .inference import ResolutionBudget, resolve_with_inference
 from .native_inference_integration import inference_bounds, run_native_inference
 from .integration import (
-    Converter, collect_inputs, native_bounds, publish_sbom, read_native_file, sbom_bounds,
+    Converter, collect_inputs, format_gap_reason, native_bounds,
+    normalize_upstream_producer_gaps, publish_sbom, read_native_file, sbom_bounds,
     validate_publication,
 )
 from .native_advisories import (
@@ -345,7 +346,8 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
         return {**native_inputs, "declared": declared, "packages": packages,
                 "receipts": receipts,
                 "upstream_handoffs": upstream_handoffs,
-                "gaps": list(language.get("gaps", ())), "terminal_status": "SUCCEEDED"}
+                "gaps": normalize_upstream_producer_gaps(language.get("gaps", ()), unit_id=unit.unit_id),
+                "terminal_status": "SUCCEEDED"}
 
     def detect(unit: UnitContext) -> Mapping[str, Any]:
         from .discovery import discover_native_dependencies
@@ -524,7 +526,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                     builder.add_relation(RelationRecord(RelationKind.DERIVED_FROM, identity.value, target, True, 1.0,
                                                         payload={"match_basis": ADVISORY_MATCH_BASIS}))
         all_gaps: list[Any] = [*gaps, *result["gaps"], *component_gaps]
-        gap_texts = [gap if isinstance(gap, str) else str(gap.get("detail") or gap)[:4096] for gap in all_gaps]
+        gap_texts = [format_gap_reason(gap)[:4096] for gap in all_gaps]
         builder.add_coverage("native-advisory-lookup", "partial" if gap_texts else "complete",
                              gap_texts[0] if gap_texts else None)
         sha, _reused = builder.build_or_reuse()
@@ -564,7 +566,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             scanner_advisories=_evidence_advisories(unit.job.run_root),
             native_advisory_matches=native_matches,
             partition_files=loaded.get("native_files", ()),
-            partition_gaps=[str(gap) for gap in loaded.get("native_gaps", ())],
+            partition_gaps=[format_gap_reason(gap) for gap in loaded.get("native_gaps", ())],
             settings=sca_settings,
             osv_snapshot=osv_snapshot,
             external_input_selection=getattr(unit.job, "external_input_selection", None),
@@ -667,12 +669,12 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                     )
 
         builder.add_coverage("dependency-intelligence", "partial" if gaps else "complete",
-                             str(gaps[0])[:4096] if gaps else None)
+                             format_gap_reason(gaps[0])[:4096] if gaps else None)
         sha = builder.build()
         identity = IndexIdentity("inventory", "appsec-review/retrieval-index/2", sha, fingerprint,
                                  path.relative_to(unit.job.run_root).as_posix(),
                                  {"job": JOB_ID, "unit": unit.unit_id},
-                                 tuple(str(gap)[:4096] for gap in gaps), "dependency-intelligence")
+                                 tuple(format_gap_reason(gap)[:4096] for gap in gaps), "dependency-intelligence")
         manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / \
                         f"dependency-intelligence-{unit.job.attempt_id}.json"
         indexes = [identity]

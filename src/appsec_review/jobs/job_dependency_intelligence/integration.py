@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
@@ -51,6 +52,125 @@ def native_bounds(settings: Mapping[str, Any]) -> NativeBounds:
 def sbom_bounds(settings: Mapping[str, Any]) -> SbomBounds:
     return SbomBounds(settings["sbom_input_bytes"], settings["sbom_element_limit"],
                       settings["sbom_output_bytes"], settings["native_field_bytes"])
+
+
+def _parse_structured_gap(value: Any) -> Any:
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) <= 16384 and text.startswith("{") and text.endswith("}"):
+            for parser in (json.loads, ast.literal_eval):
+                try:
+                    parsed = parser(text)
+                except (ValueError, SyntaxError, TypeError, RecursionError):
+                    continue
+                if isinstance(parsed, Mapping):
+                    return parsed
+        return text
+    return value
+
+
+def format_gap_reason(value: Any, *, _depth: int = 0) -> str:
+    if _depth >= 8:
+        return str(value).strip()[:4096] or "unspecified gap"
+    parsed = _parse_structured_gap(value)
+    if isinstance(parsed, str):
+        return parsed or "unspecified gap"
+    if isinstance(parsed, Mapping):
+        if ("reason" in parsed or "detail" in parsed) and (
+            "code" in parsed or "schema" in parsed or "scope_id" in parsed or "producer_job_id" in parsed
+        ):
+            raw_reason = (
+                parsed.get("reason")
+                if parsed.get("reason") not in (None, "")
+                else parsed.get("detail")
+            )
+            reason_text = (
+                format_gap_reason(raw_reason, _depth=_depth + 1)
+                if raw_reason not in (None, "") else ""
+            )
+            scope_id = str(parsed.get("scope_id") or parsed.get("unit_id") or "").strip()
+            producer_job_id = str(parsed.get("producer_job_id") or "").strip()
+            code = str(parsed.get("code") or "").strip()
+            if scope_id and reason_text and not reason_text.startswith(f"{scope_id}:"):
+                reason_text = f"{scope_id}: {reason_text}"
+            elif scope_id and not reason_text:
+                reason_text = scope_id
+            if producer_job_id and reason_text and not reason_text.startswith(f"{producer_job_id}:"):
+                reason_text = f"{producer_job_id}: {reason_text}"
+            elif producer_job_id and not reason_text:
+                reason_text = producer_job_id
+            if code and code != "producer_reported_gap" and code not in reason_text:
+                reason_text = f"{code}: {reason_text}" if reason_text else code
+            return reason_text or "unspecified gap"
+        if "path" in parsed and "reason" in parsed:
+            path_text = str(parsed.get("path") or "").strip()
+            reason_text = format_gap_reason(parsed["reason"], _depth=_depth + 1)
+            base = (
+                f"{path_text}: {reason_text}"
+                if path_text and not reason_text.startswith(f"{path_text}:")
+                else reason_text
+            )
+            detail = parsed.get("detail")
+            if detail not in (None, ""):
+                detail_text = format_gap_reason(detail, _depth=_depth + 1)
+                if detail_text and detail_text != reason_text and detail_text not in base:
+                    base = f"{base} ({detail_text})"
+            return base or "unspecified gap"
+        if "detail" in parsed:
+            raw_detail = parsed.get("detail")
+            detail_text = (
+                format_gap_reason(raw_detail, _depth=_depth + 1)
+                if raw_detail not in (None, "") else ""
+            )
+            scope = str(
+                parsed.get("scope")
+                or parsed.get("dependency_id")
+                or parsed.get("scope_id")
+                or parsed.get("unit_id")
+                or ""
+            ).strip()
+            kind = str(parsed.get("kind") or "").strip()
+            text = detail_text
+            if scope and text and not text.startswith(f"{scope}:"):
+                text = f"{scope}: {text}"
+            elif scope and not text:
+                text = scope
+            if kind and kind not in {"upstream_partial", "sca_reachability_gap"} and kind not in text:
+                text = f"{kind}: {text}" if text else kind
+            return text or kind or "unspecified gap"
+        parts = [
+            f"{key}={format_gap_reason(val, _depth=_depth + 1)}"
+            for key, val in sorted(parsed.items())
+            if key not in {"schema", "gap_id", "evidence_refs", "evidence_ids"}
+            and val not in (None, "", [], (), {})
+        ]
+        return ", ".join(parts) or "unspecified gap"
+    return str(parsed).strip() or "unspecified gap"
+
+
+def normalize_upstream_producer_gaps(items: Iterable[Any], *, unit_id: str) -> list[dict[str, Any]]:
+    from appsec_review.interchange import GapCode, producer_gap
+
+    valid_codes = set(GapCode)
+    records: list[dict[str, Any]] = []
+    for item in items:
+        parsed = _parse_structured_gap(item)
+        code: str = GapCode.PRODUCER_REPORTED_GAP
+        scope_id: str | None = None
+        retryable = False
+        if isinstance(parsed, Mapping):
+            raw_code = parsed.get("code")
+            if isinstance(raw_code, str) and raw_code in valid_codes:
+                code = raw_code
+            raw_scope = parsed.get("scope_id") or parsed.get("scope") or parsed.get("path")
+            if isinstance(raw_scope, str) and raw_scope.strip():
+                scope_id = raw_scope.strip()
+            if isinstance(parsed.get("retryable"), bool):
+                retryable = parsed["retryable"]
+        records.append(producer_gap(
+            code, format_gap_reason(parsed), unit_id=unit_id, scope_id=scope_id, retryable=retryable,
+        ))
+    return records
 
 
 def gap(kind: str, scope: str, detail: str) -> dict[str, Any]:
@@ -256,7 +376,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         "sha256": item["sha256"], "size_bytes": item["size_bytes"],
         "upstream": partition_ref, "backing": None,
     } for item in partition_files]
-    inherited = [gap("upstream_partial", "target-catalog", str(item))
+    inherited = [gap("upstream_partial", "target-catalog", format_gap_reason(item))
                  for item in partition.get("gaps", ())]
     exclusions = partition.get("configured_exclusions", [])
     if exclusions:
@@ -413,9 +533,9 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
             **item, "root_id": "target", "domain": "target",
             "evidence_source": {"artifact": artifact_ref, "json_pointer": f"/target_artifacts/{index}"},
         })
-    inherited.extend(gap("upstream_partial", "language-build", str(item))
+    inherited.extend(gap("upstream_partial", "language-build", format_gap_reason(item))
                      for item in language.get("gaps", ()))
-    inherited.extend(gap("upstream_partial", "artifact-index", str(item))
+    inherited.extend(gap("upstream_partial", "artifact-index", format_gap_reason(item))
                      for item in artifact_document.get("gaps", ()))
     if artifacts:
         inherited.append(gap("artifact_inventory_not_merged", "artifact-index",
@@ -443,7 +563,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
             inputs.append(source)
         if envelope.get("exclusions_and_gaps"):
             inherited.append(gap("upstream_partial", "source-syft",
-                                 "; ".join(str(item) for item in envelope["exclusions_and_gaps"])[:4096]))
+                                 "; ".join(format_gap_reason(item) for item in envelope["exclusions_and_gaps"])[:4096]))
     if source is None:
         inherited.append(gap("input_missing", "source-syft",
                              "accepted source Syft inventory is unavailable; native-only publication"))
@@ -478,7 +598,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         "native_files": files, "native_invocations": commands, "native_artifacts": artifacts,
         "native_workspace_roots": workspace_roots, "native_input_identities": inputs,
         "native_gaps": inherited, "native_exclusions": exclusions,
-        "native_catalog_gaps": partition.get("gaps", []),
+        "native_catalog_gaps": [format_gap_reason(item) for item in partition.get("gaps", ())],
         "native_created": created.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "source_syft": source,
         "unity_inventory": unity_inventory, "unity_inventory_artifact": unity_ref,
