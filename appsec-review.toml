@@ -3057,7 +3057,7 @@ max_assignments = 500000
 vocabulary_path = "data/reference/taxonomy/vocabulary.json"
 vocabulary_sha256 = "037457eed799e2da09481cae5c2f6e36ea64a1bc9d9961390055b77a07162f64"
 capability_rules_path = "data/reference/taxonomy/capability-rules.json"
-capability_rules_sha256 = "b2ddb6c44a2739902913fb782f49896717486c2424caf5e1ca9699c572301579"
+capability_rules_sha256 = "55f0670ab8d186f4786f0ff2f8ba003c08f6ed7e38cbcaaacbf11397617b709a"
 crosswalk_path = "data/reference/taxonomy/crosswalk.json"
 crosswalk_sha256 = "714688499831def69533d98d798845fdee5a07899cc1c500a18d1e111c952879"
 

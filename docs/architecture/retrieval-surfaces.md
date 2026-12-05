@@ -82,6 +82,15 @@ as `subject` for its modeled modules and inherited behaviors. Follow an inherite
 query subject to retrieve supporting citations and any modeled flow references. The dedicated
 `query_threat_boundaries` tool still returns only boundary records, not all rows in that set.
 
+For an identifiable-data search, use e.g.
+`{"indexes":["precomputed"],"name":"behavior data:potential-upload:photo","limit":5}` with `find`.
+Check `privacy_state_counts`, not just node size; search separately for `data:upload-flow:photo`
+or `data:personal-flow:email` to locate supported paths. A result carries its category, basis,
+rule and citation coordinates, not document examples, metadata values, upload content or value
+hashes. `read_excerpt` on a privacy assignment/projection returns a metadata-only gap instead
+of adjacent source text. Normal, independently authorized source evidence access is unchanged;
+these labels do not certify that a target repository itself contains no personal information.
+
 A review cell may request an indexed row **in-process** only through tools, indexes and
 subjects permitted by its frozen capability or admitted read view, within page and byte
 limits. In the shipped role registry only `hypothesis_hunter` lists generic `query_precomputed`;

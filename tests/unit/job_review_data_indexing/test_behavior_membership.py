@@ -1,6 +1,8 @@
 """Published behavior observations, model membership and the bounded operator routes between them."""
 
 from dataclasses import asdict, replace
+import hashlib
+import json
 
 import pytest
 
@@ -184,6 +186,42 @@ def test_behavior_term_counts_are_qualified_when_the_assignment_input_is_bounded
     result = _build(tmp_path, shards, {"status": "unavailable"}, maximum=1)
     assert len(result.entities) == 1
     assert any("input bound reached; term counts are lower bounds" in gap for gap in result.gaps)
+
+
+def test_category_queries_separate_declared_uploads_from_paths_and_withhold_excerpts(tmp_path):
+    run = tmp_path / "2026-11-19-5174"
+    shards, refs, pii, op = _observations(run)
+    marker = "synthetic-fixture-never-index-this"
+    marker_hash = hashlib.sha256(marker.encode()).hexdigest()
+    category = "data:personal-flow:email"
+    primary, *rest = pii.payload["evidence"]
+    primary = {**primary, "value_binding": "same-expression", "sample": marker, "value_hash": marker_hash}
+    path = replace(pii, payload={**pii.payload, "tag": category, "evidence": [primary, *rest]})
+    decl = replace(op, payload={
+        **op.payload, "tag": "data:potential-upload:photo", "basis": "declared",
+        "evidence": [{**op.payload["evidence"][0], "behavior": {
+            **op.payload["evidence"][0]["behavior"], "operation": "possible-upload"}}],
+    })
+    tags = _shard(run, "tags", "categories", TAG_JOB, [path, decl])
+    state = {"status": "accepted", "handoff_sha256": "a" * 64, "dfd": {
+        "flows": [{"id": name, "evidence": [ref]} for name, ref in refs.items()]}}
+    input_shards = [*shards[:2], tags]
+    mcp = _operator(tmp_path, run, _build(run, input_shards, state), input_shards)
+    def named(name):
+        return mcp.call("find", {"name": name, "indexes": ["precomputed"]})["results"]
+
+    specific, = named(category)
+    assert specific["payload"]["result"]["privacy_state"] == "category_transit"
+    assert named("behavior " + category)[0]["payload"]["result"]["privacy_state_counts"] == {"category_transit": 1}
+    assert named("behavior data:potential-upload:photo")[0]["payload"]["result"]["privacy_state_counts"] == {
+        "potential_content": 1}
+    projected = mcp.call("query_precomputed", {"query_set": PRODUCT, "subject": specific["identity"]})
+    assert {row["payload"]["result"]["flow_id"] for row in projected["results"]
+            if row["payload"]["fact_type"] == "modeled_flow_reference"} == {"output", "matching"}
+    text = json.dumps([specific, projected])
+    assert marker not in text and marker_hash not in text
+    reply = mcp.call("read_excerpt", {"identity": specific["identity"]})
+    assert not reply["results"] and any("metadata, not source text" in gap for gap in reply["coverage_gaps"])
 
 
 def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_hits(tmp_path):

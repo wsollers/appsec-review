@@ -109,6 +109,14 @@ not supporting citations or inherited rows. Input and publication bounds surface
 gaps; membership and summaries are routing context, not independent evidence. See the
 [operator and review-cell query examples](retrieval-surfaces.md#reading-the-behavior-cloud).
 
+Identifiable-data terms use this same product and bounds. A `behavior_term` for
+`data:personal-field:email` separates distinct declaration subjects from observed-read subjects
+in `privacy_state_counts`. `data:potential-upload:photo` is potential content, not inferred
+EXIF. `data:personal-flow:*` and `data:upload-flow:*` must have a graph path identity;
+their supporting source and output are not extra hits. A member module may inherit these
+routing labels, but a non-flow privacy declaration/read is never joined as category transit
+to a DFD flow. The existing broad `data:pii-flow` remains separately addressable.
+
 This design-family overview includes implemented and planned inputs, not an exhaustive current
 dataset declaration list. The [generated inventory](../generated/inventory.json) and
 [availability matrix](../generated/matrix-bucket-availability.md) own that projection and its

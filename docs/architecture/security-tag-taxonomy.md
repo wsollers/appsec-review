@@ -649,13 +649,53 @@ unresolved dispatch or a matching method name on an unrelated type is not enough
 | `func:memory:allocate` | A supported allocation operation at its source site. A written call candidate is `declared`; an eligible allocation-size graph site is `invoked`. | A memory access or a pointer declaration does not demonstrate allocation. Allocation does not establish ownership. |
 | `func:memory:release` | A separately evidenced, supported memory-release call at its source site. | Allocation elsewhere is not evidence that the object is released (or leaked). |
 | `func:thread:synchronize` | One supported acquisition, unlock, wait or signal operation at its own site. The citation names the operation; wait and signal need not occur as a pair. | A thread declaration is not synchronization. A synchronization call does not establish thread safety. |
-| `data:pii` | In this slice, a catalog-resolved C/C++ `getenv`/`secure_getenv` return whose exact call span reads a literal key classified in the pinned rules (`GIT_AUTHOR_EMAIL` or `GIT_COMMITTER_EMAIL`). The subject is the read site. | A field named `email`, a dynamic key or an arbitrary environment read is not a classified value. The tag is about the kind of data requested, not its contents. |
-| `data:pii-flow` | An accepted complete, eligible CodeQL dataflow path starting at that classified return and ending at the exact operand of a supported file, network or log output in the same graph scope. The path is the subject; the path, source and sink are cited separately. | A field and an output in the same file, a DFD label, a truncated path, or a path with a recorded sanitizer is insufficient. A static path is not a runtime transfer or a finding. No personal values or path display strings are copied into the tag. |
+| `data:pii` | Broad classification; includes the original, resolved C/C++ `getenv`/`secure_getenv` reads of the Git author/committer email keys. | A field name in arbitrary text, a dynamic key or a generic environment read does not classify a value. |
+| `data:pii-flow` | Broad static path to a supported output. For the original environment classifications the legacy tag still describes a modeled dependence, not necessarily preservation of the original value. | A same-file match, a DFD label or a truncated path does not establish transit. Use a **category-specific** flow for a value-preserving claim. |
 
 Observation and selection are separate: a parser may observe an operation independently while
 its input was limited to a scanner-selected neighborhood. An unknown selection is not evidence
 of independence. Missing compilation, source mappings or eligible paths limit coverage; they
 are not negative observations.
+
+### Identifiable uploads and personal fields
+
+The editable catalog is `identifiable_data` in
+[`data/reference/taxonomy/capability-rules.json`](../../data/reference/taxonomy/capability-rules.json).
+Its schema is `appsec-review/identifiable-data-catalog/1`. `capability_rules_sha256` in
+`[jobs.job_security_tagging.settings.taxonomy]` pins the whole file, including categories,
+selectors and eligible `output_classes`. The separate vocabulary pin owns the tag grammar.
+A new ID or spelling for a supported selector needs only a catalog edit and an updated pin.
+Malformed entries, duplicate IDs, conflicting selectors and unknown selector kinds are refused.
+
+| Evidence | Searchable leaf | What the row counts |
+| --- | --- | --- |
+| Potential upload content | `data:potential-upload:photo` (also `document`, `archive`, `archive-member`) | A supported declared upload shape, or a bound upload read. Check `basis`: neither inspects the file. ZIP media establishes an archive, not its members; JPEG does not establish a face, GPS or EXIF. |
+| Declared personal category | `data:personal-field:email`, basis `declared` | A supported field/format in the input schema, not a runtime read. |
+| Observed read | `data:personal-field:email`, basis `invoked` | An accepted typed return/accessor at a resolved site. This is a static read, not a captured personal value. |
+| Supported output path | `data:personal-flow:email` or `data:upload-flow:photo` | A complete same-scope path from the classified return to the exact output operand with a supported value binding. For an upload this says the *potential* content is carried, not that it identifies anyone. |
+
+Personal categories include identifying EXIF GPS and device serials, explicit coordinates,
+personal account/customer identifiers, email, phone, postal address, payment accounts and
+personal transaction information. Exact selectors matter: `GPSLatitude` and `BodySerialNumber`
+are classified; arbitrary EXIF tags, a job `id`, a price and an opaque binary blob are not.
+These are potentially identifying **classes**, not a determination of an individual's identity.
+
+For example, add `"contactEmail"` to the existing email category's `selectors.field`. To
+create a category without changing Python, append a record such as
+`{"id":"loyalty-account","kind":"personal_field","selectors":{"field":["customerLoyaltyId"]}}`.
+Selectors are case-sensitive: `field`, `format`, `environment_key` select personal fields;
+`upload_field` and `media_type` select potential content. Pin the resulting bytes (`sha256sum
+data/reference/taxonomy/capability-rules.json`) before using the changed configuration.
+Never enter an actual email, coordinate, account number, payload or fingerprint as a selector.
+
+Category transit is deliberately narrower than taint reachability. Both endpoints must resolve;
+a recorded sanitizer, truncated steps, unavailable sanitizer evidence, a changed scope or wrong
+operand does not qualify. The supported value bindings are the identical expression and a plain
+local copy passed straight to the next output call. Transformations and other bindings remain
+unknown. The cloud counts distinct sites/paths by `privacy_state_counts` (`potential_content`,
+`declared_category`, `observed_read`, `category_transit`); don't add broad and category leaves as
+independent observations. Neither values, example text, uploaded bytes nor hashes of values are
+published by the classifier. File, rule, shard and snapshot digests identify evidence, not people.
 
 ## Rollup and rendering
 

@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .taxonomy import BASIS_RANK, Vocabulary
+from appsec_review.identifiable_data import CATEGORY_PREFIXES, category_state
 
 
 CLOUD_SCHEMA = "appsec-review/tag-cloud/1"
@@ -49,6 +50,7 @@ def build_cloud(vocabulary: Vocabulary, records: Iterable[Mapping[str, Any]]) ->
     functions: dict[str, set[str]] = defaultdict(set)
     flows: dict[str, set[str]] = defaultdict(set)
     origins: dict[str, dict[tuple[str, str], set[tuple]]] = defaultdict(lambda: defaultdict(set))
+    states: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     observations: dict[str, set[str]] = defaultdict(set)
     gaps: dict[str, set[tuple]] = defaultdict(set)
     rollup_gaps: set[str] = set()
@@ -66,6 +68,8 @@ def build_cloud(vocabulary: Vocabulary, records: Iterable[Mapping[str, Any]]) ->
         subjects[node_id].add(record["subject"]["logical_id"])
         components[node_id].add(_component_bucket(record["subject"]))
         subject = record["subject"]
+        if state := category_state(record["tag"], record["basis"]):
+            states[node_id][state].add(subject["logical_id"])
         if cid := subject.get("component_id"):
             owned[node_id].add(cid)
         if record["family"] == "gap":
@@ -96,12 +100,15 @@ def build_cloud(vocabulary: Vocabulary, records: Iterable[Mapping[str, Any]]) ->
         sites = observed_sites[node_id] | candidates[node_id]
         if flows[node_id]:
             size_basis, display_count = "flow_count", len(flows[node_id])
-        elif sites and node_id in vocabulary.namespaces[node["namespace"]].behavior_leaves:
+        elif sites and (node_id in vocabulary.namespaces[node["namespace"]].behavior_leaves
+                        or node_id.startswith(CATEGORY_PREFIXES)):
             size_basis, display_count = "site_count", len(sites)
         elif single_component or not owned[node_id]:
             size_basis, display_count = "subject_count", len(subjects[node_id])
         else:
             size_basis, display_count = "owned_component_count", len(owned[node_id])
+        if node_id in states:
+            node["privacy_state_counts"] = {key: len(ids) for key, ids in sorted(states[node_id].items())}
         result.append({**node, "fill": fill, "subject_count": len(subjects[node_id]),
                        "component_count": len(components[node_id]), "owned_component_count": len(owned[node_id]),
                        "site_count": len(sites),

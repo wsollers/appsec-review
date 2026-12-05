@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from appsec_review.indexing.derive import Derived, fact
 from appsec_review.indexing.store import ShardSet
+from appsec_review.identifiable_data import FLOW_PREFIXES, category_state
 from appsec_review.retrieval.model import EntityRecord, LogicalIdentity, RelationKind, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from appsec_review.indexing.products import ProductContext
 
 
-PROJECTION_RULE = "behavior-membership/1"
+PROJECTION_RULE = "behavior-membership/2"
 _ORIGINS = {"scanner_derived", "scanner_independent", "unknown"}
 _QUERY_SET = "threat_boundaries"
 
@@ -31,6 +32,7 @@ class _Term:
     paths: set[str] = field(default_factory=set)
     components: set[str] = field(default_factory=set)
     origins: dict[tuple[str, str], set[tuple]] = field(default_factory=lambda: defaultdict(set))
+    privacy_states: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
 
     def summary(self) -> dict[str, Any]:
         limit = 3
@@ -41,6 +43,8 @@ class _Term:
                 "example_limit": limit, "function_examples": nsmallest(limit, self.functions),
                 "graph_path_examples": nsmallest(limit, self.paths),
                 "component_examples": nsmallest(limit, self.components),
+                **({"privacy_state_counts": {state: len(ids) for state, ids in sorted(self.privacy_states.items())}}
+                   if self.privacy_states else {}),
                 "site_provenance": [{"evidence_origin": evidence, "selection_origin": selection,
                                      "site_count": len(sites)}
                                     for (evidence, selection), sites in sorted(self.origins.items())]}
@@ -175,7 +179,8 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
             path_id = (subject["logical_id"] if subject["kind"] == "dataflow_path" and cite["index"] == "graph"
                        and subject["logical_id"] == cite["ref"] and cite["ref"].startswith("asr:dataflow_path:")
                        else None)
-            if tag == "data:pii-flow" and not path_id:
+            flow_label = tag == "data:pii-flow" or tag.startswith(FLOW_PREFIXES)
+            if flow_label and not path_id:
                 derived.count("unresolved_behavior_observations")
                 continue
             origins = {k: annotation[k] if annotation.get(k) in _ORIGINS else "unknown"
@@ -200,7 +205,16 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                 term.components.add(component_id)
             term.origins[origins["evidence_origin"], origins["selection_origin"]].add(site_key)
             source_id = source_files.get((site.path, site.file_sha256))
+            state = category_state(tag, record["basis"])
+            privacy = {}
+            if state:
+                term.privacy_states[state].add(subject["logical_id"])
+                privacy = {"privacy_state": state, "category": tag.rsplit(":", 1)[1]}
+            if flow_label and primary.get("value_binding") in {
+                    "same-expression", "immediate-local-copy", "modeled-dependence"}:
+                privacy["value_binding"] = primary["value_binding"]
             observation = {"tag": tag, "basis": record["basis"], "operation": annotation["operation"],
+                           **privacy,
                            "origin_scope": "behavior_assignment",
                            **origins, "function_id": function_id, "component_id": component_id,
                            "graph_path_identity": path_id, "source_snapshot": site.target_snapshot,
@@ -235,7 +249,7 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                     continue
                 loc = _location(support, context.snapshot)
                 role = "supporting_evidence"
-                if tag == "data:pii-flow":
+                if flow_label:
                     if i == 1:
                         role = "classified_source"
                     elif (i == 2 and loc and _site_key(loc) == site_key and secondary["index"] == "graph" and
@@ -259,6 +273,8 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
             if members and site.path not in members:
                 derived.count("unmapped_behavior_observations")
             # A file, enclosing function, or supporting PII classification is not a DFD flow use.
+            if state and not flow_label:
+                continue
             addresses = []
             if LogicalIdentity.parse(cite["ref"]).kind.value in {
                     "dataflow_path", "source_span", "ast_node", "call_site", "sink_site", "entry_point", "tool_observation"}:
@@ -267,7 +283,7 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
             if output_sink:
                 addresses.append(((output_sink["index"], output_sink["shard_id"], output_sink["index_sha256"],
                                    output_sink["ref"]), "output_sink"))
-            if tag != "data:pii-flow":
+            if not flow_label:
                 addresses.append(((tag_pin["name"], tag_pin["shard_id"], tag_pin["sha256"], assignment), "assignment"))
             matches = {}
             for address, role in addresses:

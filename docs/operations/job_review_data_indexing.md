@@ -1256,6 +1256,25 @@ See the [handler](../../src/appsec_review/jobs/job_review_data_indexing/job.py),
    Build-provenance and history composition enforce the final fact bound after supplemental
    facts are merged, removing relations to omitted facts and retaining composition gaps.
 
+`precompute.threat_boundaries` also indexes the **behavior cloud** from accepted tagging shards.
+Use `find` in `precomputed` with `name:"behavior func:memory:release"` (or
+`name:"behavior func:thread:synchronize"`) for distinct site/function/path/component counts.
+The bare leaf name returns direct sites. A modeled subsystem can have no observed behavior, and
+an observed site outside the model remains searchable. Inherited module rows point back to
+direct observations rather than duplicating evidence.
+
+The same routes support `data:potential-upload:*`, `data:personal-field:*`, `data:personal-flow:*`
+and `data:upload-flow:*`. For example `find` with `name:"behavior data:personal-field:email"`
+returns separate declared/read counts. Resolve the **bare** `data:personal-flow:email` leaf
+and page `query_precomputed(query_set="threat_boundaries", subject=<observation identity>)`
+for the source and output citations. Only a shared pinned path/output citation links category
+transit to a DFD flow. A declaration or read is not transit, and archive/photo labels do not
+assert their contents. This job consumes the tagging job's
+[pinned catalog](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields);
+it does not reclassify values. Its privacy projections contain metadata and locations, not
+samples, uploaded bytes or value hashes. Missing DFD, graph, selector or input coverage
+remains a gap; operator and cell grants are unchanged.
+
 ### `fts`
 
 1. In `fts.image_validation`, collect this job's link and product shards.

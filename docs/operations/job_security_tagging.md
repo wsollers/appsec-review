@@ -911,6 +911,18 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
    families into reported gap tags. Merge duplicate assignment identities and enforce the
    assignment ceiling; overflow fails rather than silently dropping tags.
 
+For an upload/PII review, start with the catalog under `identifiable_data` in
+`data/reference/taxonomy/capability-rules.json`. Edit the category `id`, `kind` and exact
+`selectors`, then update the configured `capability_rules_sha256` pin. The
+[catalog fields and extension example](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields)
+cover photo, document and archive/member content, identifying EXIF/GPS, account/contact and
+financial categories. Preserve the Git email `environment_key` rules when adding selectors.
+An accepted schema may yield `data:potential-upload:photo` or a declared
+`data:personal-field:email` without compilation. Only a bound accessor is an observed read;
+only a complete value-preserving output path yields `data:personal-flow:email`. Missing
+inputs, unsupported bindings and caps limit coverage. No upload, field sample or value hash
+is an input to a search term or an output of the classifier.
+
 ### `collation`
 
 1. In `collation.collate_facets`, classify accepted source files under the resolved

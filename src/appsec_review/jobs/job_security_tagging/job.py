@@ -23,6 +23,7 @@ from .collation import collect_facets
 from .model_pass import run_model_pass
 from .operations import collect_behavior_facts, graph_selection_cards
 from .pii import collect_pii_flows
+from appsec_review.identifiable_data import CATEGORY_PREFIXES, SCHEMA as PRIVACY_SCHEMA, privacy_tag
 from .crosswalk import Crosswalk, evaluate, load_crosswalk
 from .producers import (
     TAG_INDEX, AcceptedIndexes, Scope, collect_coverage_gaps, collect_graph_facts, collect_observation_facts,
@@ -54,7 +55,8 @@ COLLATION_UNITS = (COLLATION, MODEL_PASS)
 FACET_SHARD = "facets"
 STANDING_GAPS = (
     "behavior coverage is limited to supported operations in admitted syntax and graph data; "
-    "PII output paths require a classified source and exact connected output operand",
+    "identifiable-data categories cover pinned selectors only; a declaration is not a read and a read "
+    "without a complete value binding cannot establish category transit",
     "upstream CWE->CAPEC->ATT&CK crosswalk is deferred until the MITRE feed is pinned into the run",
     "taint_path, iac_resource, k8s_object, and container_stage crosswalk scopes are not implemented",
 )
@@ -88,6 +90,8 @@ def _taxonomy(root: Path, settings: Mapping[str, Any]) -> tuple[Vocabulary, Capa
     vocabulary = load_vocabulary(root / taxonomy["vocabulary_path"], taxonomy["vocabulary_sha256"])
     rules = load_capability_rules(root / taxonomy["capability_rules_path"],
                                   taxonomy["capability_rules_sha256"], vocabulary)
+    if "personal-field" in vocabulary.namespaces["data"].parameterized and rules.privacy is None:
+        raise TaxonomyError("the pinned vocabulary requires an identifiable-data selector catalog")
     crosswalk = load_crosswalk(root / taxonomy["crosswalk_path"], taxonomy["crosswalk_sha256"], vocabulary)
     return vocabulary, rules, crosswalk
 
@@ -226,6 +230,7 @@ def _publish_shards(unit: UnitContext, records: list[dict[str, Any]], indexes: A
                                    shard_id=shard_id)
             local_subjects: dict[str, Mapping[str, Any]] = {}
             local_locations: dict[str, SourceLocation | None] = {}
+            privacy_subjects: set[str] = set()
             for record in members:
                 identity = LogicalIdentity.derive(EntityKind.TAG_ASSIGNMENT, snapshot,
                                                   {"assignment_id": record["assignment_id"]})
@@ -242,6 +247,8 @@ def _publish_shards(unit: UnitContext, records: list[dict[str, Any]], indexes: A
                     local_subjects[subject["logical_id"]] = subject
                     if subject["kind"] == "source_span":
                         local_locations[subject["logical_id"]] = _subject_location(record)
+                        if privacy_tag(record["tag"]):
+                            privacy_subjects.add(subject["logical_id"])
                 builder.add_relation(RelationRecord(RelationKind.OBSERVED_AT, identity.value,
                                                     subject["logical_id"], True, 1.0))
                 for source in record["derived_from"]:
@@ -256,7 +263,9 @@ def _publish_shards(unit: UnitContext, records: list[dict[str, Any]], indexes: A
                                                 subject.get("native_address") or logical_id,
                                                 subject.get("path") or subject["kind"],
                                                 f"{subject['kind']} {subject.get('path', '')}".strip(),
-                                                {"subject": dict(subject)}, local_locations.get(logical_id)))
+                                                {"subject": dict(subject), **({"privacy_metadata_only": True}
+                                                 if logical_id in privacy_subjects else {})},
+                                                local_locations.get(logical_id)))
             builder.add_coverage(f"tags:{shard_id}", "complete")
             sha256 = builder.build()
         shards.append(IndexIdentity(TAG_INDEX, INDEX_SCHEMA, sha256, fingerprint, _rel(unit.job.run_root, path),
@@ -273,7 +282,8 @@ def build_job(*, infer=None) -> Job:
                       "crosswalk_sha256": crosswalk.sha256}
         document = {"schema": "appsec-review/tag-taxonomy-identity/1", **identities,
                     "vocabulary_version": vocabulary.version, "namespaces": sorted(vocabulary.namespaces),
-                    "proposed_namespaces": proposed, "crosswalk_rule_count": len(crosswalk.rules)}
+                    "proposed_namespaces": proposed, "crosswalk_rule_count": len(crosswalk.rules),
+                    "identifiable_data_schema": PRIVACY_SCHEMA if rules.privacy else None}
         return {"identities": identities, "artifact": _write(unit, "taxonomy-identity.json", document),
                 "proposed_namespaces": proposed}
 
@@ -310,8 +320,13 @@ def build_job(*, infer=None) -> Job:
         behavior_records, behavior_gaps = collect_behavior_facts(
             indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards)
         flow_records, flow_gaps = collect_pii_flows(indexes, scope, vocabulary, rules, graph_records, limit)
-        return _assignment_set(unit, "source-facts", [*records, *graph_records, *behavior_records, *flow_records],
-                               sorted(set(gaps + graph_gaps + behavior_gaps + flow_gaps)))
+        from .privacy_declarations import collect_privacy_declarations
+        declarations, declaration_gaps = collect_privacy_declarations(
+            indexes, scope, vocabulary, rules, limit,
+            max_source_bytes=_collation_settings(unit.job.config.settings).max_source_bytes_per_file)
+        return _assignment_set(unit, "source-facts",
+                               [*records, *graph_records, *behavior_records, *flow_records, *declarations],
+                               sorted(set(gaps + graph_gaps + behavior_gaps + flow_gaps + declaration_gaps)))
 
     def observation_facts(unit: UnitContext) -> Mapping[str, Any]:
         vocabulary, rules, _ = _unit_taxonomy(unit)
@@ -401,13 +416,18 @@ def build_job(*, infer=None) -> Job:
         return _assignment_set(unit, "derived", derived, [])
 
     def validate_assignments(unit: UnitContext) -> Mapping[str, Any]:
-        vocabulary, _, _ = _unit_taxonomy(unit)
+        vocabulary, rules, _ = _unit_taxonomy(unit)
+        categories = ({category.tag(flow=flow) for category in rules.privacy.selectors.values()
+                       for flow in (False, True)} if rules.privacy else set())
         records = [record for unit_id in (*COLLECTORS, *COLLATION_UNITS, "crosswalk.apply_crosswalk")
                    for record in _read(unit, unit.output(unit_id)["artifact"])["assignments"]]
         merged = merge_assignments(records)
         known = {record["assignment_id"] for record in merged}
         for record in merged:
             validate_assignment(vocabulary, record)
+            if record["tag"].startswith(CATEGORY_PREFIXES) and (
+                    record["tag"] not in categories or record["producer"].get("version") != rules.sha256):
+                raise TaxonomyError("identifiable-data assignment is not bound to the pinned selector catalog")
             if record["basis"] == "derived":
                 for source in record["derived_from"]:
                     if source not in known:

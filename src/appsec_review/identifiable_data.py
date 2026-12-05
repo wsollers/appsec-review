@@ -3,11 +3,27 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 import re
+from types import MappingProxyType
 
 
 SCHEMA = "appsec-review/identifiable-data-catalog/1"
-CATEGORY_PREFIXES = ("data:personal-field:", "data:potential-upload:", "data:personal-flow:", "data:upload-flow:")
+INPUT_PREFIXES = ("data:personal-field:", "data:potential-upload:")
 FLOW_PREFIXES = ("data:personal-flow:", "data:upload-flow:")
+CATEGORY_PREFIXES = (*INPUT_PREFIXES, *FLOW_PREFIXES)
+
+
+def privacy_tag(tag: object) -> bool:
+    return isinstance(tag, str) and (tag in ("data:pii", "data:pii-flow") or tag.startswith(CATEGORY_PREFIXES))
+
+
+def category_state(tag: str, basis: str) -> str | None:
+    if tag.startswith(FLOW_PREFIXES):
+        return "category_transit"
+    if tag.startswith(INPUT_PREFIXES):
+        if basis == "invoked":
+            return "observed_read"
+        return "potential_content" if tag.startswith("data:potential-upload:") else "declared_category"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,4 +86,4 @@ def parse_privacy_catalog(value: object) -> PrivacyCatalog:
                         or (selector, entry) in selectors):
                     raise ValueError("invalid or ambiguous identifiable-data selector")
                 selectors[selector, entry] = cat
-    return PrivacyCatalog(selectors, frozenset(outputs))
+    return PrivacyCatalog(MappingProxyType(selectors), frozenset(outputs))

@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from appsec_review.storage import canonical_json, file_sha256
-from .privacy_catalog import CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, parse_privacy_catalog
+from appsec_review.identifiable_data import CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, parse_privacy_catalog
 
 
 VOCABULARY_SCHEMA = "appsec-review/tag-vocabulary/1"
@@ -507,6 +507,10 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
         if tag == "data:pii-flow" or tag.startswith(FLOW_PREFIXES):
             _require(subject["kind"] == "dataflow_path" and primary["ref"] == subject["logical_id"]
                      and basis == "invoked", "PII movement requires a specific supported flow")
+            if tag.startswith(FLOW_PREFIXES):
+                _require(primary.get("value_binding") in {"same-expression", "immediate-local-copy"}
+                         and len(evidence_values) >= 3,
+                         "category transit requires a supported value binding and both endpoint citations")
         else:
             _require(subject["kind"] in {"source_span", "symbol"} and basis in {"declared", "invoked"},
                      f"behavior requires a written or resolved operation: {tag}")
