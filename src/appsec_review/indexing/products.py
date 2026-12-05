@@ -41,6 +41,10 @@ _CWE = re.compile(r"(?i)\bcwe[-_/ ]?0*(\d{1,5})\b")
 _STALE_GAP = re.compile(r"^(?:[a-z]+_)?stale_feed:")
 
 
+from appsec_review.retrieval.observations import classify as classify_observation
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+
+
 @dataclass(frozen=True, slots=True)
 class ProductContext:
     run_root: Path
@@ -54,6 +58,8 @@ class ProductContext:
     # "index" decides inventory OSV matches against affected versions and ranges (osv_matching).
     osv_version_matching: str = "disabled"
     threat_model: Mapping[str, Any] = field(default_factory=dict)
+    source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
+    unit_statuses: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     @property
     def link_context(self) -> LinkContext:
@@ -1172,7 +1178,9 @@ def _build_reference_intelligence(context: ProductContext, selected: tuple[Mappi
 
 def _select_scanner_correlation(shards: ShardSet) -> tuple[Mapping[str, Any], ...]:
     return tuple(shard for shard in shards.select(index="observations")
-                 if not str(shard.get("shard_id")).startswith(("joern-", "ci_")))
+                 if not str(shard.get("shard_id")).startswith(("joern-", "ci_"))
+                 and str(shard.get("shard_id")) != "threat-model-stride"
+                 and str((shard.get("producer") or {}).get("job") or "") != "job_threat_model_generation")
 
 
 def _build_scanner_correlation(context: ProductContext, selected: tuple[Mapping[str, Any], ...]) -> Derived:
@@ -1183,13 +1191,20 @@ def _build_scanner_correlation(context: ProductContext, selected: tuple[Mapping[
     leads: dict[tuple[str, str, int], dict[str, Any]] = {}
     unlocated = ambiguous = 0
     for row in shards.entities(selected, kinds=("tool_observation",)):
+        payload = row["payload"]
+        if classify_observation(payload) != "source_sast":
+            derived.count("excluded_non_sast_observations")
+            continue
         location = row["location"]
         if location is None:
             unlocated += 1
             continue
+        disp = context.source_dispositions.classify(location["path"])
+        if context.source_dispositions.configured and disp != FIRST_PARTY:
+            derived.count(f"excluded_{disp}_observations")
+            continue
         if location["ambiguous"]:
             ambiguous += 1
-        payload = row["payload"]
         tool = str(payload.get("tool_id") or payload.get("tool") or payload.get("producer") or row["shard_id"])
         key = (location["path"], location["file_sha256"], int(location["start_line"]))
         lead = leads.setdefault(key, {"observations": [], "tools": set(), "rules": set(), "severities": set(),
@@ -1271,6 +1286,26 @@ def _build_ci_trust(context: ProductContext, selected: tuple[Mapping[str, Any], 
             workflow["tools"].add(str(row["payload"].get("tool_id") or row["shard_id"]))
             if _text(row["payload"].get("job")):
                 workflow["jobs"].add(row["payload"]["job"])
+    if not workflows:
+        ci_statuses = context.unit_statuses.get("job_ci_configuration_analysis") or {}
+        analysis_statuses = [status for unit_id, status in ci_statuses.items()
+                             if str(unit_id).startswith("ci_analysis.")]
+        coverage_rows = shards.coverage(ci_shards)
+        findings_complete = any(row["shard_id"] == "ci_findings" and row["status"] == "complete"
+                                for row in coverage_rows)
+        scanner_unrun = all(row["status"] == "unavailable" and not row["gap"]
+                            for row in coverage_rows if row["shard_id"] != "ci_findings")
+        ci_not_applicable = (
+            (bool(analysis_statuses) and all(s in {"NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED"}
+                                             for s in analysis_statuses))
+            or (findings_complete and scanner_unrun)
+        )
+        if ci_not_applicable:
+            derived.count("facts", 0)
+            derived.count("not_applicable", 1)
+            derived.coverage.append((name, "complete",
+                                     "not_applicable: target contains no CI workflow definitions"))
+            return derived
     deployments = sum(1 for _row in shards.entities(shards.select(index="history", prefix="change-context"),
                                                     kinds=("deployment_event",)))
     for path in sorted(workflows)[:context.max_facts]:
@@ -1706,10 +1741,22 @@ def _build_symbol_links(context: ProductContext, selected: tuple[Mapping[str, An
     for relation in shards.relations(selected, kinds=(RelationKind.CALLS.value, RelationKind.REFERENCES.value)):
         outgoing[relation["source_id"]][relation["kind"]] += 1
         incoming[relation["target_id"]][relation["kind"]] += 1
-    symbols = [row for row in shards.entities(selected, kinds=("symbol",)) if row["location"] is not None]
-    if not symbols:
+    all_symbols = [row for row in shards.entities(selected, kinds=("symbol",)) if row["location"] is not None]
+    if not all_symbols:
         return _finish(derived, name, unavailable="symbol links are unavailable: no accepted symbols with source "
                                                   "locations")
+    if context.source_dispositions.configured:
+        symbols = []
+        for row in all_symbols:
+            disp = context.source_dispositions.classify(row["location"]["path"])
+            if disp == FIRST_PARTY:
+                symbols.append(row)
+            else:
+                derived.count(f"excluded_{disp}_symbols")
+        if not symbols:
+            symbols = all_symbols
+    else:
+        symbols = all_symbols
     # Exactly linked symbols first, then ambiguous, then unlinked; stable by identity within each class.
     def rank(row: Mapping[str, Any]) -> tuple[int, str]:
         links = syntax.get(row["identity"], ())
@@ -1735,6 +1782,7 @@ def _build_symbol_links(context: ProductContext, selected: tuple[Mapping[str, An
                                "producer": row["payload"].get("producer") or "declaration-pattern",
                                "kind": row["payload"].get("kind"),
                                "language": row["payload"].get("language") or row["payload"].get("lang"),
+                               "source_disposition": context.source_dispositions.classify(location["path"]),
                                "mapping_method": location["mapping_method"]},
                     "definition": {"start_line": location["start_line"], "end_line": location["end_line"],
                                    "start_column": location["start_column"], "end_column": location["end_column"],
@@ -1888,6 +1936,11 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                         span = SourceSpan(match[1], match[6], int(match[2]), int(match[3]),
                                           int(match[4]) if match[4] else None, int(match[5]) if match[5] else None)
                     except ValueError:
+                        continue
+                    if context.source_dispositions.configured and (
+                        context.source_dispositions.classify(span.path) != FIRST_PARTY
+                    ):
+                        derived.count("excluded_non_first_party_boundary_sources")
                         continue
                     bucket["source_paths"].add(span.path)
                     source = sources_by_location.get((span.path, span.file_sha256))
@@ -2136,22 +2189,145 @@ def _build_document_context(context: ProductContext, selected: tuple[Mapping[str
     shards = context.shards
     rows = [row for row in shards.entities(selected, kinds=("document_record",))
             if row.get("payload", {}).get("record_type") == "target_document"]
-    routes: dict[tuple[str, str], dict[str, list[Mapping[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    def _is_route_param(segment: str) -> bool:
+        return bool(
+            segment == "{}"
+            or (segment.startswith("{") and segment.endswith("}") and len(segment) > 2)
+            or (segment.startswith(":") and len(segment) > 1)
+            or (segment.startswith("<") and segment.endswith(">") and len(segment) > 2)
+        )
+
+    def _parse_route(raw_route: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        clean = raw_route.split("?", 1)[0].split("#", 1)[0]
+        segs = tuple(part for part in clean.split("/") if part)
+        norm = tuple("{}" if _is_route_param(part) else part for part in segs)
+        return segs, norm
+
+    raw_route_rows: list[tuple[str, str, str, tuple[str, ...], tuple[str, ...], Mapping[str, Any]]] = []
+    explicit_prefixes: set[tuple[str, ...]] = set()
     boundaries: dict[str, dict[str, list[Mapping[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for row in rows:
         payload = row["payload"]
         fields = payload.get("fields") or {}
         kind, subtype = payload.get("document_kind"), payload.get("subtype")
-        if subtype in {"operation", "request", "rpc", "field"} and kind in {"openapi", "postman", "unit_test", "graphql", "protobuf"}:
+        if subtype in {"operation", "request", "rpc", "field"} and kind in {
+            "openapi", "postman", "unit_test", "graphql", "protobuf"
+        }:
             method, route = fields.get("method"), fields.get("route")
             if isinstance(method, str) and isinstance(route, str) and route.startswith("/"):
-                routes[(method, route)][str(kind)].append(row)
+                segs, norm = _parse_route(route)
+                raw_route_rows.append((str(kind), method.upper(), route, segs, norm, row))
+                if kind == "openapi":
+                    for pkey in ("server_prefix", "base_path", "server_base_path"):
+                        pval = fields.get(pkey)
+                        if isinstance(pval, str) and pval.startswith("/"):
+                            psegs, _ = _parse_route(pval)
+                            if psegs and not any(_is_route_param(s) for s in psegs):
+                                explicit_prefixes.add(psegs)
         elif kind == "dfd" and subtype == "boundary" and isinstance(fields.get("boundary_id"), str):
             boundaries[fields["boundary_id"]]["dfd"].append(row)
         elif kind == "threat_model" and subtype == "threat":
             for boundary in fields.get("boundaries", ()):
                 if isinstance(boundary, str):
                     boundaries[boundary]["threat_model"].append(row)
+
+    gateway_tokens = {"api", "rest", "v1", "v2", "v3", "v4"}
+    openapi_by_norm: dict[tuple[str, tuple[str, ...]], list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+    prefix_counts: dict[tuple[str, ...], int] = defaultdict(int)
+    openapi_op_count = 0
+    for kind, method, route, segs, norm, row in raw_route_rows:
+        if kind == "openapi":
+            openapi_op_count += 1
+            openapi_by_norm[(method, norm)].append((route, row))
+            for plen in (1, 2):
+                if len(segs) > plen and not any(_is_route_param(s) for s in segs[:plen]):
+                    cand_pref = segs[:plen]
+                    if all(tok.lower() in gateway_tokens for tok in cand_pref) or plen == 1:
+                        prefix_counts[cand_pref] += 1
+        elif segs and segs[0].lower() in gateway_tokens:
+            for plen in (1, 2):
+                if len(segs) > plen and all(tok.lower() in gateway_tokens for tok in segs[:plen]):
+                    prefix_counts.setdefault(segs[:plen], 0)
+
+    majority_threshold = max(2, (openapi_op_count + 1) // 2)
+    common_prefixes = sorted(
+        {
+            *explicit_prefixes,
+            *(
+                pref for pref, count in prefix_counts.items()
+                if all(tok.lower() in gateway_tokens for tok in pref)
+                or (len(pref) == 1 and count >= majority_threshold)
+            ),
+        },
+        key=lambda pref: (-prefix_counts.get(pref, 0), len(pref), pref),
+    )
+
+    canonical_route_for_norm: dict[tuple[str, tuple[str, ...]], str] = {
+        key: sorted({r for r, _ in items})[0]
+        for key, items in openapi_by_norm.items()
+    }
+    routes: dict[tuple[str, str], dict[str, list[Mapping[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for (method, norm), items in openapi_by_norm.items():
+        display_route = canonical_route_for_norm[(method, norm)]
+        for _, row in items:
+            routes[(method, display_route)]["openapi"].append(row)
+
+    def _candidate_norms(segs: tuple[str, ...], norm: tuple[str, ...]) -> list[tuple[int, tuple[str, ...]]]:
+        out: list[tuple[int, tuple[str, ...]]] = [(0, norm)]
+        for pref in common_prefixes:
+            plen = len(pref)
+            if segs[:plen] != pref:
+                out.append((plen, pref + norm))
+            elif len(norm) > plen:
+                out.append((0, norm[plen:]))
+        return out
+
+    def _match_openapi_key(method: str, segs: tuple[str, ...], norm: tuple[str, ...]) -> tuple[str, str] | None:
+        if (method, norm) in canonical_route_for_norm:
+            return (method, canonical_route_for_norm[(method, norm)])
+        cand_norms = _candidate_norms(segs, norm)
+        exact_hits = [
+            (method, canonical_route_for_norm[(method, cnorm)])
+            for _, cnorm in cand_norms[1:]
+            if (method, cnorm) in canonical_route_for_norm
+        ]
+        unique_exact = list(dict.fromkeys(exact_hits))
+        if len(unique_exact) == 1:
+            return unique_exact[0]
+        scored: dict[tuple[str, str], int] = {}
+        for added_plen, cand in cand_norms:
+            if ".well-known" in cand:
+                continue
+            for (omethod, onorm), disp_route in canonical_route_for_norm.items():
+                if omethod != method or len(onorm) != len(cand) or "{}" not in onorm:
+                    continue
+                if all(op == cp for op, cp in zip(onorm, cand) if op != "{}"):
+                    non_prefix_literals = sum(1 for op in onorm[added_plen:] if op != "{}")
+                    if non_prefix_literals < 1:
+                        continue
+                    literal_score = sum(1 for op in onorm if op != "{}")
+                    scored[(method, disp_route)] = max(scored.get((method, disp_route), -1), literal_score)
+        if scored:
+            best = max(scored.values())
+            winners = [target for target, sc in scored.items() if sc == best]
+            if len(winners) == 1 and best >= 1:
+                return winners[0]
+        return None
+
+    unmatched_routes: dict[tuple[str, tuple[str, ...]], list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
+    for kind, method, route, segs, norm, row in raw_route_rows:
+        if kind == "openapi":
+            continue
+        matched = _match_openapi_key(method, segs, norm)
+        if matched is not None:
+            routes[matched][kind].append(row)
+        else:
+            unmatched_routes[(method, norm)].append((route, kind, row))
+
+    for (method, _norm), items in unmatched_routes.items():
+        display_route = sorted({r for r, _, _ in items})[0]
+        for _, kind, row in items:
+            routes[(method, display_route)][kind].append(row)
 
     subjects: list[tuple[str, str, Mapping[str, list[Mapping[str, Any]]]]] = [
         ("route", f"{method} {route}", grouped) for (method, route), grouped in sorted(routes.items())

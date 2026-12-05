@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.retrieval.observations import (
     SEVERITY_ORDER, SEVERITY_RULE, classify, normalize_reported_severity, rule_of, scanner_of,
 )
@@ -116,11 +117,30 @@ def _match_suppressions(lead: Mapping[str, Any], by_path: Mapping[str, list[Mapp
 
 def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] | None,
                               dispositions: list[Mapping[str, Any]], settings: Mapping[str, Any],
-                              rule_version: str = RULE_VERSION, *, scanner_gaps: tuple[str, ...] = ()) -> Product:
+                              rule_version: str = RULE_VERSION, *, scanner_gaps: tuple[str, ...] = (),
+                              source_dispositions: SourceDispositions | Mapping[str, Any] | None = None) -> Product:
+    resolved_dispositions = (
+        source_dispositions
+        if isinstance(source_dispositions, SourceDispositions)
+        else SourceDispositions.from_mapping(
+            source_dispositions if source_dispositions is not None else settings.get("source_dispositions")
+        )
+    )
     product = Product("scanner_correlation", rule_version, complete_or_fail=True)
     for gap in scanner_gaps:
         product.partial(gap)
-    observation_shards = shards.select("observations")
+    observation_shards = [
+        shard for shard in shards.select("observations")
+        if not str(shard.get("shard_id", "")).startswith("ci_")
+        and str(shard.get("shard_id", "")) != "threat-model-stride"
+        and str((shard.get("producer") or {}).get("job") or "") != "job_threat_model_generation"
+    ]
+    if not observation_shards:
+        observation_shards = [
+            shard for shard in shards.select("observations")
+            if str(shard.get("shard_id", "")) != "threat-model-stride"
+            and str((shard.get("producer") or {}).get("job") or "") != "job_threat_model_generation"
+        ]
     product.use(observation_shards)
     priority_shards = shards.select("priority")
     product.use(priority_shards)
@@ -167,17 +187,23 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
                       {str(entry) for key, value in mapping.items() if "cwe" in key.lower() and isinstance(value, list)
                        for entry in value})
         path = location.get("source_path")
-        component = payload.get("component") or (files.get(path, {}).get("component_id") if path else None)
+        source_disposition = resolved_dispositions.classify(path) if isinstance(path, str) else FIRST_PARTY
+        in_review_scope = source_disposition == FIRST_PARTY
+        raw_component = payload.get("component") or (files.get(path, {}).get("component_id") if path else None)
+        component_id = str(raw_component or "unassigned") if in_review_scope else f"disposition:{source_disposition}"
         lead = {
             "observation_id": row.identity, "scanner": scanner_of(payload), "rule_id": rule_of(payload),
             "category": str(payload.get("category") or "source_sast"), "native_severity": severity["native"],
             "producer_normalized_severity": payload.get("severity"),
             "normalized_reported_severity": severity["value"], "severity_rule": SEVERITY_RULE,
             "severity_basis": severity["basis"], "cwe": cwes, "flow_ids": [], "location": location,
-            "component_id": str(component or "unassigned"), "shard_id": row.shard_id,
+            "component_id": component_id, "source_disposition": source_disposition,
+            "in_review_scope": in_review_scope, "shard_id": row.shard_id,
             "shard_sha256": row.shard_sha256, "language": payload.get("language") or (
                 files.get(path, {}).get("language") if path else None),
         }
+        if not in_review_scope and raw_component is not None:
+            lead["catalog_component_id"] = str(raw_component)
         if path is not None:
             lead["flow_ids"] = sorted(flows.get((lead["rule_id"], path, int(location["start_line"])), ()))
         status, matched = (_match_suppressions(lead, suppressions) if syntax is not None else ("unknown", []))
@@ -248,20 +274,30 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
         partitions = [ordered[offset:offset + partition_size] for offset in range(0, len(ordered), partition_size)]
         for number, chunk in enumerate(partitions):
             listed[kind].update(item["observation_id"] for item in chunk)
+            menu_disposition = (
+                str(component).split(":", 1)[1] if str(component).startswith("disposition:") else FIRST_PARTY
+            )
             product.facts.append(Fact(
                 "menu", f"{kind}:{component}:{number:05d}",
-                {"menu": kind, "component_id": component, "partition": number, "partition_count": len(partitions),
+                {"menu": kind, "component_id": component, "source_disposition": menu_disposition,
+                 "in_review_scope": menu_disposition == FIRST_PARTY,
+                 "partition": number, "partition_count": len(partitions),
                  "next_partition": f"{kind}:{component}:{number + 1:05d}" if number + 1 < len(partitions) else None,
                  "member_count": len(chunk), "menu_total": len(ordered),
                  "members": [{key: item[key] for key in (
                      "observation_id", "scanner", "rule_id", "normalized_reported_severity", "native_severity",
-                     "suppressed", "suppression_status", "duplicate_of")} for item in chunk]},
+                     "suppressed", "suppression_status", "duplicate_of", "source_disposition")} for item in chunk]},
                 "complete per-component lead menu; partitioned, never truncated",
                 None, None, tuple(item["observation_id"] for item in chunk)))
     missing = {kind: sorted(expected[kind] - listed[kind]) for kind in MENU_KINDS}
     accepted_sast = len(leads)
     counts = {"source_sast_observations": accepted_sast, "lead_facts": accepted_sast,
-              "high_critical": len(expected["high_critical"]), "unknown_severity": len(expected["unknown"]),
+              "first_party_lead_facts": sum(1 for lead in leads if lead["in_review_scope"]),
+              "high_critical": len(expected["high_critical"]),
+              "first_party_high_critical": sum(1 for lead in leads
+                                               if lead["observation_id"] in expected["high_critical"]
+                                               and lead["in_review_scope"]),
+              "unknown_severity": len(expected["unknown"]),
               "high_critical_suppressed": sum(1 for lead in leads if lead["observation_id"] in expected["high_critical"]
                                               and lead["suppressed"]),
               "high_critical_duplicates": sum(1 for lead in leads if lead["observation_id"] in expected["high_critical"]
@@ -270,6 +306,8 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
     for lead in leads:
         key = f"lead_language:{str(lead.get('language') or 'unknown').lower()}"
         counts[key] = counts.get(key, 0) + 1
+        disp_key = f"lead_disposition:{lead['source_disposition']}"
+        counts[disp_key] = counts.get(disp_key, 0) + 1
     product.counts = counts
     product.facts.append(Fact(
         "audit", "lead-membership",

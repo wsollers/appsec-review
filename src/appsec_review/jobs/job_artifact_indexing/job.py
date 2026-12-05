@@ -695,8 +695,11 @@ def _finish_shard(builder: IndexBuilder, path: Path) -> tuple[str, bool]:
                                                target_snapshot=builder.target_snapshot)
                     builder.attest_existing(digest)
                     count_work("shards_reused")
-                    return digest, True
-                return builder.build(), False
+                    result = digest, True
+                else:
+                    result = builder.build(), False
+                lock.unlink(missing_ok=True)
+                return result
             finally:
                 held.__exit__(None, None, None)
         except LockUnavailable:
