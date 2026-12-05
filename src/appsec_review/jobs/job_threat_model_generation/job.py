@@ -22,6 +22,7 @@ from typing import Any, Iterator, Mapping, Sequence
 from appsec_review.config.loader import ThreatModelSettings, parse_threat_model_settings
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.observability.spans import operation_span
+from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.runtime import Job, Unit, UnitExecutor
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.runtime.units import UnitContext
@@ -105,6 +106,38 @@ class ThreatModelGenerationFailed(RuntimeError):
 
 def _settings(context: Any) -> ThreatModelSettings:
     return parse_threat_model_settings(context.config.settings)
+
+
+def _dispositions(context: Any) -> SourceDispositions | None:
+    direct = context.config.settings.get("source_dispositions")
+    if isinstance(direct, Mapping) and direct:
+        try:
+            return SourceDispositions.from_mapping(direct)
+        except ValueError:
+            pass
+    try:
+        resolved_path = safe_path(context.run_root, "data/configuration/resolved.json")
+    except ValueError:
+        return None
+    if not resolved_path.is_file() or resolved_path.is_symlink():
+        return None
+    try:
+        resolved = json.loads(resolved_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    jobs_cfg = resolved.get("jobs") if isinstance(resolved, Mapping) else None
+    if not isinstance(jobs_cfg, Mapping):
+        return None
+    for job_name in ("job_threat_model_generation", "job_inference_security_review"):
+        job_block = jobs_cfg.get(job_name)
+        settings_block = job_block.get("settings") if isinstance(job_block, Mapping) else None
+        raw = settings_block.get("source_dispositions") if isinstance(settings_block, Mapping) else None
+        if isinstance(raw, Mapping) and raw:
+            try:
+                return SourceDispositions.from_mapping(raw)
+            except ValueError:
+                continue
+    return None
 
 
 def _reference(unit: UnitContext, expected: Mapping[str, str] | None = None) -> Reference:
@@ -353,13 +386,15 @@ def build_job() -> Job:
                                "records_read": sum(row.records_read for row in result.ledger)})
 
     def structure(unit: UnitContext) -> Mapping[str, Any]:
+        dispositions = _dispositions(unit.job)
         return facts(unit, "structure", lambda view, settings: run_structure(
-            view, settings.limits, unit_id=unit.unit_id))
+            view, settings.limits, unit_id=unit.unit_id, dispositions=dispositions))
 
     def interactions(unit: UnitContext) -> Mapping[str, Any]:
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
+        dispositions = _dispositions(unit.job)
         return facts(unit, "interactions", lambda view, settings: run_interactions(
-            view, reference, settings.limits, unit_id=unit.unit_id))
+            view, reference, settings.limits, unit_id=unit.unit_id, dispositions=dispositions))
 
     def declarations(unit: UnitContext) -> Mapping[str, Any]:
         reference = _reference(unit, unit.output(LOAD)["reference_data"])

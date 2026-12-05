@@ -97,15 +97,13 @@ def test_declared_executable_is_a_process_with_declared_basis_when_nothing_was_b
               _point("net_check", "test_program", "services/net/tests/check.c"), root="services/net"),
         _component("component:0001", "."), _component("component:0002", "services"),
         _component("component:0003", "services/netx"))
-    server, check = sorted(_facts(structure(view, Limits()), FactKind.PROCESS), key=lambda fact: fact.name,
-                           reverse=True)
+    (server,) = _facts(structure(view, Limits()), FactKind.PROCESS)
     assert (server.basis, server.evidence[0].basis, server.evidence[0].rule) == (
         Basis.DECLARED, Basis.DECLARED, "structure.declared_build_point")
     assert dict(server.attributes) == {
         "build_unit_id": UNIT, "artifact_path": None, "component_ids": ("component:0002",),
         "source_paths": ("services/net/src/io.c", "services/net/src/main.c"),
         "source_roots": ("services/net/",), "built": False}
-    assert check.attributes["test_only"] is True and check.attributes["built"] is False
 
 
 def test_declared_and_built_executable_of_one_unit_are_one_process_with_both_citations() -> None:
@@ -326,3 +324,53 @@ def test_evidence_without_withheld_values_reports_no_redaction_gap() -> None:
     result = structure(_populate(FakeEvidenceView()), Limits())
     assert _gaps(result, GapCode.PROVENANCE_UNAVAILABLE) == []
     assert all("record" not in fact.native_identity for fact in result.facts if fact.kind is not FactKind.LINK)
+
+
+def test_cmake_add_subdirectory_duplicates_dedupe_and_test_executables_are_excluded() -> None:
+    root_unit = _unit(
+        _point("smoke_server", "executable", "src/main.cpp", "src/protocol.cpp"),
+        _point("camera-api", "executable", "app/src/api.cpp"),
+        _point("studio-udp-server", "executable", "gameserver/src/udp_server.cpp"),
+        _point("intake", "static_library", "app/src/economy.cpp"),
+        _point("udp-protocol", "executable", "gameserver/src/udp_protocol_test.cpp"),
+        _point("save-crash-policy", "executable", "app/src/save_crash_test.cpp"),
+        unit="cmake-root",
+        root=".",
+    )
+    app_unit = _unit(
+        _point("camera-api", "executable", "app/src/api.cpp"),
+        _point("intake", "static_library", "app/src/economy.cpp"),
+        _point("save-crash-policy", "executable", "app/src/save_crash_test.cpp"),
+        unit="cmake-app",
+        root="app",
+    )
+    game_unit = _unit(
+        _point("studio-udp-server", "executable", "gameserver/src/udp_server.cpp"),
+        _point("udp-protocol", "executable", "gameserver/src/udp_protocol_test.cpp"),
+        unit="cmake-game",
+        root="gameserver",
+    )
+    built_camera = _artifact("build/app/camera-api", unit="cmake-root")
+    built_test = _artifact("build/gameserver/udp-protocol", unit="cmake-root")
+    view = FakeEvidenceView().add(
+        root_unit, app_unit, game_unit, built_camera, built_test, _component("component:0001", "."),
+    )
+
+    result = structure(view, Limits())
+    procs = {fact.name: fact for fact in _facts(result, FactKind.PROCESS)}
+    libs = {fact.name: fact for fact in _facts(result, FactKind.LIBRARY)}
+
+    assert len(_facts(result, FactKind.PROCESS)) == 3
+    assert set(procs) == {"smoke_server", "camera-api", "studio-udp-server"}
+    assert len(_facts(result, FactKind.LIBRARY)) == 1
+    assert set(libs) == {"intake"}
+
+    assert procs["camera-api"].attributes["build_unit_id"] == "cmake-app"
+    assert procs["camera-api"].attributes["source_roots"] == ("app/",)
+    assert procs["camera-api"].attributes["built"] is True
+    assert {ref.entity_id for ref in procs["camera-api"].evidence} == {
+        root_unit.entity_id, app_unit.entity_id, built_camera.entity_id,
+    }
+    assert procs["studio-udp-server"].attributes["build_unit_id"] == "cmake-game"
+    assert procs["studio-udp-server"].attributes["source_roots"] == ("gameserver/",)
+    assert libs["intake"].attributes["build_unit_id"] == "cmake-app"

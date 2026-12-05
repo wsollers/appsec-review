@@ -527,6 +527,42 @@ def _folds(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _Thing],
     return folds
 
 
+_NATIVE_EXTENSIONS = frozenset({
+    "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "ipp", "inl", "tpp",
+    "m", "mm", "s", "asm", "f", "f90", "rs", "zig",
+})
+_RUNTIME_FAMILY_BY_EXT: Mapping[str, str] = {
+    **{ext: "native" for ext in _NATIVE_EXTENSIONS},
+    "py": "python", "pyw": "python", "pyx": "python",
+    "js": "javascript", "jsx": "javascript", "mjs": "javascript", "cjs": "javascript",
+    "ts": "javascript", "tsx": "javascript", "vue": "javascript", "svelte": "javascript",
+    "java": "jvm", "kt": "jvm", "kts": "jvm", "scala": "jvm", "groovy": "jvm", "clj": "jvm",
+    "cs": "dotnet", "fs": "dotnet", "vb": "dotnet",
+    "go": "go",
+    "rb": "ruby", "erb": "ruby",
+    "php": "php", "phtml": "php",
+    "sh": "shell", "bash": "shell", "zsh": "shell", "ps1": "shell",
+}
+_SYNTHETIC_RUNTIME_LABELS: Mapping[str, str] = {
+    "python": "Python",
+    "javascript": "JavaScript",
+    "ruby": "Ruby",
+    "php": "PHP",
+    "shell": "Shell",
+}
+_SHARED_NATIVE_HEADER_DIRS = frozenset({"include", "inc", "headers"})
+
+
+def _runtime_family(path: str | None) -> str | None:
+    if not isinstance(path, str) or not path.strip():
+        return None
+    filename = path.strip().replace("\\", "/").rsplit("/", 1)[-1]
+    if "." not in filename:
+        return None
+    ext = filename.rsplit(".", 1)[-1].lower()
+    return _RUNTIME_FAMILY_BY_EXT.get(ext)
+
+
 class _Owners:
     """Rule 3: which processes own an interaction site."""
 
@@ -539,17 +575,55 @@ class _Owners:
         self._by_path: dict[str, set[tuple[str, bytes]]] = {}
         self._by_root: dict[str, set[tuple[str, bytes]]] = {}
         self._by_comp: dict[str, set[tuple[str, bytes]]] = {}
+        self._families: dict[tuple[str, bytes], frozenset[str]] = {}
+        self._top_dirs: dict[tuple[str, bytes], frozenset[str] | None] = {}
         self._non_primary = frozenset((FactKind.PROCESS.value, k) for k in non_primary_subsystems)
         for things in (processes, libraries):
             for key, thing in things.items():
                 candidate = (thing.kind.value, key)
                 self._reach[candidate] = folds[key] if thing.kind is FactKind.LIBRARY else frozenset((key,))
+                self._families[candidate] = frozenset(
+                    fam for p in thing.paths if (fam := _runtime_family(p)) is not None
+                )
+                self._top_dirs[candidate] = (
+                    None
+                    if not thing.paths
+                    else frozenset(p.split("/", 1)[0] for p in thing.paths if "/" in p)
+                )
                 comps = _fact_components(thing.facts)
                 for index, values in ((self._by_unit, thing.units), (self._by_path, thing.paths),
                                       (self._by_root, thing.roots), (self._by_comp, comps)):
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
+
+    def is_listed_path(self, path: str | None) -> bool:
+        return path is not None and path in self._by_path
+
+    def _compatible(
+        self,
+        candidates: Iterable[tuple[str, bytes]],
+        site_path: str | None,
+        *,
+        root: str | None = None,
+    ) -> set[tuple[str, bytes]]:
+        site_family = _runtime_family(site_path)
+        site_top = (site_path.split("/", 1)[0] if "/" in site_path else "") if site_path is not None else None
+        kept: set[tuple[str, bytes]] = set()
+        for candidate in candidates:
+            cand_families = self._families.get(candidate, frozenset())
+            if cand_families and site_family is not None and site_family not in cand_families:
+                continue
+            if root == "" and site_top is not None:
+                top_dirs = self._top_dirs.get(candidate)
+                if top_dirs is not None:
+                    if top_dirs:
+                        if site_top not in top_dirs and site_top not in _SHARED_NATIVE_HEADER_DIRS:
+                            continue
+                    elif site_top != "" and site_top not in _SHARED_NATIVE_HEADER_DIRS:
+                        continue
+            kept.add(candidate)
+        return kept
 
     def _narrow_primary(self, candidates: set[tuple[str, bytes]]) -> set[tuple[str, bytes]]:
         if not self._non_primary:
@@ -568,15 +642,92 @@ class _Owners:
             narrowed = matched & listing  # a unit with several artifacts: prefer those that list the file
             if narrowed:
                 return self._processes(narrowed), SOURCE_PATH
-            return self._processes(self._narrow_primary(matched)), BUILD_UNIT
+            compat_unit = self._compatible(matched, site.path)
+            if compat_unit:
+                return self._processes(self._narrow_primary(compat_unit)), BUILD_UNIT
         if listing:
             return self._processes(listing), SOURCE_PATH
-        if site.component_id is not None and site.component_id in self._by_comp:
-            return self._processes(self._narrow_primary(self._by_comp[site.component_id])), BUILD_UNIT
-        for root in self._roots if site.path is not None else ():  # longest first; "" matches every path, last
+        for root in self._roots if site.path is not None else ():  # longest first; "" matches only compatible roots
             if site.path.startswith(root):
-                return self._processes(self._narrow_primary(self._by_root[root])), SOURCE_ROOT
+                compat_root = self._compatible(self._by_root[root], site.path, root=root)
+                procs = self._processes(self._narrow_primary(compat_root))
+                if procs:
+                    return procs, SOURCE_ROOT
+        if site.component_id is not None and site.component_id in self._by_comp:
+            compat_comp = self._compatible(self._by_comp[site.component_id], site.path)
+            procs = self._processes(self._narrow_primary(compat_comp))
+            if len(procs) == 1:
+                return procs, SOURCE_ROOT
         return frozenset(), SOURCE_ROOT
+
+
+def _synthesize_scoped_runtime_processes(
+    processes: dict[bytes, _Thing],
+    libraries: Mapping[bytes, _Thing],
+    folds: Mapping[bytes, frozenset[bytes]],
+    non_primary_subsystems: frozenset[bytes],
+    sites: Sequence[_Site],
+    limit: int,
+) -> dict[bytes, _Thing]:
+    """Bind unowned script/web runtime sites to scoped directory/runtime synthetic processes."""
+    if not sites:
+        return processes
+    initial_owners = _Owners(processes, libraries, folds, non_primary_subsystems)
+    grouped: dict[tuple[str, str, bool], list[_Site]] = {}
+    for site in sites:
+        if site.path is None or initial_owners.is_listed_path(site.path):
+            continue
+        owned, _ = initial_owners.of(site)
+        if owned:
+            continue
+        family = _runtime_family(site.path)
+        if family not in _SYNTHETIC_RUNTIME_LABELS:
+            continue
+        norm = site.path.strip().replace("\\", "/").lstrip("./")
+        parts = [part for part in norm.split("/") if part]
+        if not parts:
+            continue
+        has_subdir = len(parts) >= 2
+        scope_dir = parts[0] if has_subdir else (parts[0].rsplit(".", 1)[0] or parts[0])
+        grouped.setdefault((scope_dir, family, has_subdir), []).append(site)
+    if not grouped:
+        return processes
+
+    out = dict(processes)
+    for (scope_dir, family, has_subdir), group_sites in sorted(grouped.items()):
+        native_id = ["process", "synthetic_runtime", family, scope_dir]
+        key = canonical(native_id)
+        if key in out:
+            continue
+        label = _SYNTHETIC_RUNTIME_LABELS[family]
+        proc_name = f"{scope_dir} ({label})"
+        mod_paths = tuple(sorted({s.path for s in group_sites if isinstance(s.path, str) and s.path}))
+        roots_tuple = (f"{scope_dir}/",) if has_subdir else ()
+        comp_ids = sorted({s.component_id for s in group_sites if isinstance(s.component_id, str) and s.component_id})
+        attrs: dict[str, Any] = {
+            "built": False,
+            "build_unit_id": None,
+            "artifact_path": None,
+            "source_paths": list(mod_paths),
+            "source_roots": list(roots_tuple),
+            "source_modules": list(mod_paths),
+            "synthetic_runtime": family,
+        }
+        if comp_ids:
+            attrs["component_ids"] = comp_ids
+        ev = bounded_evidence((item for s in group_sites for item in s.evidence), limit)
+        fact = Fact(FactKind.PROCESS, native_id, proc_name, Basis.DERIVED, ev, attrs)
+        out[key] = _Thing(
+            FactKind.PROCESS,
+            key,
+            native_id,
+            proc_name,
+            (fact,),
+            frozenset(),
+            frozenset(mod_paths),
+            frozenset(roots_tuple),
+        )
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -728,6 +879,9 @@ def _decompose_multi_module_processes(
 def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element:
     facts = thing.facts
     built = any(fact.attributes.get("built") is True for fact in facts)
+    synthetic_runtimes = sorted(
+        rt for fact in facts if isinstance(rt := fact.attributes.get("synthetic_runtime"), str) and rt
+    )
     attributes: dict[str, Any] = {
         "built": built,
         "build_unit_id": min(thing.units, default=None),
@@ -735,6 +889,8 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element
                              default=None),
         "libraries": tuple(sorted(set(libraries))),
     }
+    if synthetic_runtimes:
+        attributes["runtime"] = synthetic_runtimes[0]
     if any(fact.attributes.get("test_only") is True for fact in facts):
         attributes["test_only"] = True
     for extra_key in ("parent_process", "subsystem_role"):
@@ -748,8 +904,13 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element
     })
     if mod_paths:
         attributes["source_modules"] = tuple(mod_paths)
+    name_basis = (
+        NameBasis.DERIVED
+        if synthetic_runtimes
+        else (NameBasis.ARTIFACT_NAME if built else NameBasis.DECLARED_NAME)
+    )
     return Element(element_id("proc", thing.identity), ElementKind.PROCESS, thing.name,
-                   NameBasis.ARTIFACT_NAME if built else NameBasis.DECLARED_NAME,
+                   name_basis,
                    strongest(*(fact.basis for fact in facts)),
                    bounded_evidence((item for fact in facts for item in fact.evidence),
                                     limits.max_evidence_refs_per_element),
@@ -1493,6 +1654,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     raw_folds = _folds(raw_proc_things, libraries, facts)
     processes, folds, decomposed_groups, non_primary_subsystems = _decompose_multi_module_processes(
         raw_proc_things, libraries, raw_folds, sites, facts, limit,
+    )
+    processes = _synthesize_scoped_runtime_processes(
+        processes, libraries, folds, non_primary_subsystems, sites, limit,
     )
     owners = _Owners(processes, libraries, folds, non_primary_subsystems)
     unknowns: list[Unknown] = []

@@ -82,6 +82,7 @@ from typing import Any, Mapping
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.retrieval.model import EntityKind, RelationKind
+from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.threat_model.contract import (
     Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, LaneResult, Limits, canonical, cite,
     merge_evidence,
@@ -238,7 +239,42 @@ def _thing(things: dict[_Key, _Thing], kind: FactKind, scope: str, scope_id: str
                              _Thing(kind, scope, scope_id, REDACTED_NAME, record=record))
 
 
-def _declared(reader: _Reader, things: dict[_Key, _Thing], roots: dict[str, str], withheld: _Withheld) -> None:
+_DEFAULT_TEST_DISPOSITIONS = SourceDispositions.from_mapping({
+    "test": [
+        "test/**", "**/test/**", "tests/**", "**/tests/**", "spec/**", "**/spec/**",
+        "__tests__/**", "**/__tests__/**", "testdata/**", "**/testdata/**",
+        "test_*", "**/test_*", "*_test.*", "**/*_test.*", "*.test.*", "**/*.test.*",
+        "*.spec.*", "**/*.spec.*", "*Test.java", "**/*Test.java", "*Tests.cs", "**/*Tests.cs",
+    ],
+})
+
+
+def _is_test_source(path: str, dispositions: SourceDispositions | None) -> bool:
+    if dispositions is not None and dispositions.configured and dispositions.classify(path) == "test":
+        return True
+    return _DEFAULT_TEST_DISPOSITIONS.classify(path) == "test"
+
+
+@dataclass
+class _ExcludedTestTargets:
+    by_unit: set[tuple[str, str]] = field(default_factory=set)
+    test_names: set[str] = field(default_factory=set)
+    prod_names: set[str] = field(default_factory=set)
+
+    def excludes(self, unit: str | None, name: str) -> bool:
+        if unit is not None:
+            return (unit, name) in self.by_unit
+        return name in (self.test_names - self.prod_names)
+
+
+def _declared(
+    reader: _Reader,
+    things: dict[_Key, _Thing],
+    roots: dict[str, str],
+    withheld: _Withheld,
+    excluded: _ExcludedTestTargets,
+    dispositions: SourceDispositions | None,
+) -> None:
     for record in reader.query(BUILD_UNITS, EntityKind.BUILD_ACTION.value):
         unit = _text(record.payload.get("build_unit_id"))
         if unit is None:
@@ -255,20 +291,73 @@ def _declared(reader: _Reader, things: dict[_Key, _Thing], roots: dict[str, str]
             name = _native_name(kind, raw) if kind is not None and raw is not None else None
             if kind is None or name is None:
                 continue
-            withheld.count += marked
+            sources = point.get("sources")
+            point_sources: list[str] = []
+            source_withheld = 0
+            for source in sources if isinstance(sources, (list, tuple)) else ():
+                if source in INDEX_MARKERS:
+                    source_withheld += 1
+                elif (path := _relative(source)) is not None:
+                    point_sources.append(path)
+            is_test_target = point.get("kind") in TEST_POINT_KINDS or (
+                kind is FactKind.PROCESS
+                and bool(point_sources)
+                and all(_is_test_source(path, dispositions) for path in point_sources)
+            )
+            if kind is FactKind.PROCESS and is_test_target:
+                if not marked:
+                    excluded.by_unit.add((unit, name))
+                    excluded.test_names.add(name)
+                continue
+            if kind is FactKind.PROCESS and not marked:
+                excluded.prod_names.add(name)
+            withheld.count += marked + source_withheld
             thing = _thing(things, kind, "build_unit_id", unit, name,
                            f"{record.entity_id}#{index}" if marked else None)
             thing.evidence.append(cite(record, Basis.DECLARED, RULE_DECLARED))
-            thing.test_only = thing.test_only or point.get("kind") in TEST_POINT_KINDS
-            sources = point.get("sources")
-            for source in sources if isinstance(sources, (list, tuple)) else ():
-                if source in INDEX_MARKERS:
-                    withheld.count += 1
-                elif (path := _relative(source)) is not None:
-                    thing.sources.add(path)
+            thing.sources.update(point_sources)
 
 
-def _built(reader: _Reader, things: dict[_Key, _Thing], by_entity: dict[str, _Key], withheld: _Withheld) -> None:
+def _dedupe_subdirectory_build_points(
+    things: dict[_Key, _Thing],
+    roots: Mapping[str, str],
+) -> dict[tuple[str, str, str], _Key]:
+    """Collapse parent/add_subdirectory duplicate build_points with identical (kind, name, sources)."""
+    groups: dict[tuple[str, str, tuple[str, ...]], list[tuple[_Key, _Thing]]] = {}
+    for key, thing in list(things.items()):
+        if thing.scope == "build_unit_id" and thing.record is None and thing.sources and thing.scope_id in roots:
+            groups.setdefault((thing.kind.value, thing.name, tuple(sorted(thing.sources))), []).append((key, thing))
+    aliases: dict[tuple[str, str, str], _Key] = {}
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        deepest_root = max((roots[item[1].scope_id] for item in group), key=lambda r: (len(r), r))
+        if not all(deepest_root.startswith(roots[item[1].scope_id]) for item in group):
+            continue
+        winner_key, winner = min(
+            group,
+            key=lambda item: (-len(roots[item[1].scope_id]), roots[item[1].scope_id], item[1].scope_id),
+        )
+        for dup_key, dup in group:
+            if dup_key == winner_key:
+                continue
+            winner.evidence.extend(dup.evidence)
+            winner.artifact_paths.update(dup.artifact_paths)
+            winner.built = winner.built or dup.built
+            winner.test_only = winner.test_only or dup.test_only
+            del things[dup_key]
+            aliases[(dup.kind.value, dup.scope_id, dup.name)] = winner_key
+    return aliases
+
+
+def _built(
+    reader: _Reader,
+    things: dict[_Key, _Thing],
+    by_entity: dict[str, _Key],
+    withheld: _Withheld,
+    excluded: _ExcludedTestTargets,
+    aliases: Mapping[tuple[str, str, str], _Key],
+) -> None:
     for key in (ARTIFACT_CATALOG, BUILD_ACTIONS):
         for entity_kind, kind in _ARTIFACT_KINDS:
             for record in reader.query(key, entity_kind):
@@ -277,9 +366,16 @@ def _built(reader: _Reader, things: dict[_Key, _Thing], by_entity: dict[str, _Ke
                 if unit is None or name is None or record.payload.get("artifact_origin") == "target-intake":
                     continue
                 marked = _marked(path)
+                if kind is FactKind.PROCESS and not marked and excluded.excludes(unit, name):
+                    continue
                 withheld.count += marked
-                _observe(_thing(things, kind, "build_unit_id", unit, name, record.entity_id if marked else None),
-                         record, None if marked else path, by_entity)
+                alias_key = None if marked else aliases.get((kind.value, unit, name))
+                target = (
+                    things[alias_key]
+                    if alias_key is not None and alias_key in things
+                    else _thing(things, kind, "build_unit_id", unit, name, record.entity_id if marked else None)
+                )
+                _observe(target, record, None if marked else path, by_entity)
 
 
 def _observe(thing: _Thing, record: EvidenceRecord, path: str | None, by_entity: dict[str, _Key]) -> None:
@@ -291,7 +387,14 @@ def _observe(thing: _Thing, record: EvidenceRecord, path: str | None, by_entity:
                                    thing.name if thing.record is None else "\x00" + thing.record)
 
 
-def _compiled(reader: _Reader, things: dict[_Key, _Thing], by_entity: dict[str, _Key], withheld: _Withheld) -> None:
+def _compiled(
+    reader: _Reader,
+    things: dict[_Key, _Thing],
+    by_entity: dict[str, _Key],
+    withheld: _Withheld,
+    excluded: _ExcludedTestTargets,
+    aliases: Mapping[tuple[str, str, str], _Key],
+) -> None:
     """``cpp_build_graph`` artifacts: joined by unique name, else scoped to the producer's project."""
     established: dict[tuple[str, str], list[_Key]] = {}
     for key in sorted(things):
@@ -304,10 +407,17 @@ def _compiled(reader: _Reader, things: dict[_Key, _Thing], by_entity: dict[str, 
                 continue
             unit, project = _text(record.payload.get("build_unit_id")), _text(record.payload.get("project_id"))
             marked = _marked(path)
+            if kind is FactKind.PROCESS and not marked and excluded.excludes(unit, name):
+                continue
             identified = record.entity_id if marked else None  # a withheld name joins nothing by name
             matches = [] if marked else established.get((kind.value, name), [])
             if unit is not None:
-                thing = _thing(things, kind, "build_unit_id", unit, name, identified)
+                alias_key = None if marked else aliases.get((kind.value, unit, name))
+                thing = (
+                    things[alias_key]
+                    if alias_key is not None and alias_key in things
+                    else _thing(things, kind, "build_unit_id", unit, name, identified)
+                )
             elif len(matches) == 1:
                 thing = things[matches[0]]
             elif project is not None:
@@ -371,19 +481,34 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
                 merge_evidence(tuple(thing.evidence), limit=limits.max_evidence_refs_per_element), attributes)
 
 
-def structure(view: EvidenceView, limits: Limits, *, unit_id: str = "facts.structure") -> LaneResult:
+def structure(
+    view: EvidenceView,
+    limits: Limits,
+    *,
+    unit_id: str = "facts.structure",
+    dispositions: SourceDispositions | None = None,
+) -> LaneResult:
     """Process, library and link facts from the accepted build and artifact evidence in ``view``."""
     reader = _Reader(view, limits, unit_id)
     things: dict[_Key, _Thing] = {}
     roots: dict[str, str] = {}
     by_entity: dict[str, _Key] = {}
     withheld = _Withheld()
-    _declared(reader, things, roots, withheld)
-    _built(reader, things, by_entity, withheld)
-    _compiled(reader, things, by_entity, withheld)
+    excluded = _ExcludedTestTargets()
+    _declared(reader, things, roots, withheld, excluded, dispositions)
+    aliases = _dedupe_subdirectory_build_points(things, roots)
+    _built(reader, things, by_entity, withheld, excluded, aliases)
+    _compiled(reader, things, by_entity, withheld, excluded, aliases)
     relations = (reader.query(ARTIFACT_RELATIONSHIPS, RelationKind.LINKS_INTO.value),
                  reader.query(CPP_BUILD_GRAPH, RelationKind.LINKS_INTO.value))
     _compiled_sources(reader, things, by_entity, relations[1], withheld)
+    for key in [
+        k for k, thing in things.items()
+        if thing.kind is FactKind.PROCESS
+        and thing.sources
+        and all(_is_test_source(path, dispositions) for path in thing.sources)
+    ]:
+        del things[key]
     components = _component_ids(reader)
 
     link_evidence: dict[tuple[_Key, _Key], list[EvidenceRef]] = {}
@@ -392,7 +517,8 @@ def structure(view: EvidenceView, limits: Limits, *, unit_id: str = "facts.struc
         if ends is None:
             continue
         source, target = by_entity.get(ends[0]), by_entity.get(ends[1])
-        if source is not None and target is not None and source != target and source[0] == FactKind.LIBRARY.value:
+        if (source is not None and target is not None and source in things and target in things
+                and source != target and source[0] == FactKind.LIBRARY.value):
             link_evidence.setdefault((source, target), []).append(cite(record, Basis.DECLARED, RULE_LINK))
 
     gaps = [*reader.input_gaps, *reader.truncated]

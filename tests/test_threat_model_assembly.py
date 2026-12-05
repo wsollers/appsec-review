@@ -704,3 +704,56 @@ def test_new_collection_limits_emit_truncated_gaps() -> None:
         "assembly.max_roles",
         "assembly.max_assumptions",
     } <= scopes
+
+
+def test_multilang_unowned_script_and_web_sites_bind_to_scoped_processes_without_native_fanout() -> None:
+    from appsec_review.threat_model.threats import enumerate_threats
+
+    def native_proc(name: str, unit: str, root: str, *paths: str) -> Fact:
+        base = process(name, unit=unit, built=False, paths=paths, roots=(root,))
+        return Fact(
+            base.kind, base.native_identity, base.name, base.basis, base.evidence,
+            {**dict(base.attributes), "component_ids": ("component:0001",)},
+        )
+
+    def comp_site(interaction: Interaction, path: str, line: int) -> Fact:
+        base = site(interaction, path, line)
+        return Fact(
+            base.kind, base.native_identity, base.name, base.basis, base.evidence,
+            {**dict(base.attributes), "component_id": "component:0001"},
+        )
+
+    cpp_root = native_proc("smoke_server", "u-root", "", "src/main.cpp", "src/store.cpp")
+    cpp_app = native_proc("camera-api", "u-app", "app/", "app/src/api.cpp")
+    cpp_game = native_proc("studio-udp-server", "u-game", "gameserver/", "gameserver/src/udp_server.cpp")
+
+    cpp_site = comp_site(Interaction.NETWORK_RECEIVE, "src/main.cpp", 25)
+    py_storage = comp_site(Interaction.DATASTORE_QUERY, "storage/catalog.py", 918)
+    py_app = comp_site(Interaction.FILE_READ, "app/identity.py", 74)
+    js_web = comp_site(Interaction.SECRET_READ, "web/public/camera.js", 33)
+
+    assembly = built(cpp_root, cpp_app, cpp_game, cpp_site, py_storage, py_app, js_web)
+    procs_by_name = {el.name: el for el in assembly.elements if el.kind is ElementKind.PROCESS}
+
+    assert {"smoke_server", "camera-api", "studio-udp-server",
+            "storage (Python)", "app (Python)", "web (JavaScript)"} == set(procs_by_name)
+    for synth_name in ("storage (Python)", "app (Python)", "web (JavaScript)"):
+        assert procs_by_name[synth_name].basis is Basis.DERIVED
+        assert procs_by_name[synth_name].name_basis is NameBasis.DERIVED
+
+    elem_by_id = {el.id: el for el in assembly.elements}
+    flow_pairs = {
+        (elem_by_id[fl.source].name, elem_by_id[fl.target].name)
+        for fl in assembly.flows
+    }
+    assert ("storage (Python)", "Data store queried by storage (Python)") in flow_pairs
+    assert ("Secret store read by web (JavaScript)", "web (JavaScript)") in flow_pairs
+    assert ("File supplier", "app (Python)") in flow_pairs
+    # Native C++ processes never inherit unrelated Python/JS flows via component_id or root=""
+    for native_name in ("camera-api", "studio-udp-server"):
+        assert not any(native_name in pair for pair in flow_pairs)
+
+    threats, _ = enumerate_threats(assembly, reference(), LIMITS)
+    js_refs = {ref.ref for ref in js_web.evidence}
+    js_threats = [t for t in threats if any(item.ref in js_refs for item in t.evidence)]
+    assert js_threats and len({t.template_id for t in js_threats}) == len(js_threats)
