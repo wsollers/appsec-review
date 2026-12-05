@@ -1005,6 +1005,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     or report["manifest_sha256"] != scope.manifest_sha256 or report["attempt_id"] != unit.job.attempt_root.name):
                 raise IntegrityError("bounded club report does not belong to the publishing review")
             club_gap = bool(comparison["gaps"])
+        from . import independent_club_bridge
+        irc_verification = independent_club_bridge.verify_independent_club_propositions(
+            unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
+            infer=infer or _default_infer(), schemas=schemas, projection=projection)
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,
@@ -1020,12 +1024,24 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             hunt_scope_accounting=hunt_scope_ref,
             bounded_club_report=club_ref,
             blue_adjudication_summary=blue_summary_ref)
+        irc_gap = False
+        if irc_verification is not None:
+            handoff["independent_club_verification"] = {
+                "path": irc_verification.report_ref["path"],
+                "sha256": irc_verification.report_ref["sha256"],
+            }
+            schemas.validate("handoff", handoff)
+            irc_gap = bool(irc_verification.gaps)
+            unit.job.events.write("INFERENCE_INDEPENDENT_CLUB_VERIFIED", **irc_verification.counts,
+                                  gaps=len(irc_verification.gaps))
         artifact = _write(unit, "inference-review-handoff.json", handoff)
         gaps = [f"status {handoff['status']}"] if handoff["status"] != "COMPLETE" else []
         if accounting.review_incomplete:
             gaps.append("review_incomplete: no consumer may present this review as complete")
         if club_gap:
             gaps.append("bounded_club: unsettled questions or unmapped nominations; see the protected report")
+        if irc_gap:
+            gaps.append("independent_review_club: blind verification or upstream club reported coverage gaps")
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(
             handoff=artifact, ledger=ledger_out["ledger"], projection=ledger_out["projection"],
@@ -1057,8 +1073,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return {"schema": SCHEMA, "artifact": artifact, "status": handoff["status"],
                 "review_incomplete": accounting.review_incomplete, "ledger_head_sha256": projection.head,
                 "item_count": accounting.claims_total, "gaps": gaps,
-                "terminal_status": "SUCCEEDED" if handoff["status"] == "COMPLETE" and not audit_gap and not club_gap
-                else "COMPLETED_WITH_GAPS", **published_audit.unit_output()}
+                "terminal_status": "SUCCEEDED" if handoff["status"] == "COMPLETE" and not audit_gap and not club_gap and not irc_gap
+                else "COMPLETED_WITH_GAPS",
+                **({"independent_club_verification": irc_verification.report_ref}
+                   if irc_verification is not None else {}),
+                **published_audit.unit_output()}
 
     units = (
         Unit("scope.accept_manifest", accept),

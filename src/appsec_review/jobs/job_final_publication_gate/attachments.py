@@ -5,13 +5,28 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping
 
+import json
+
 from appsec_review.applicability import ProcessingDisposition as Disposition
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.interchange import decode_handoff
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
 from appsec_review.jobs import completion_contracts as contracts
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
+from appsec_review.jobs.job_independent_review_club.manager import CLUB_SCHEMA_DIRECTORY, ClubSchemaSet
+from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+    INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
+)
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.candidates import read_candidates
+from appsec_review.review.independent_club import (
+    BOARD_SCHEMA as CLUB_BOARD_SCHEMA,
+    COHORT_ACCOUNTING_SCHEMA as CLUB_ACCOUNTING_SCHEMA,
+    FOLLOWUP_LEDGER_SCHEMA as CLUB_FOLLOWUP_SCHEMA,
+    HANDOFF_SCHEMA as CLUB_SUMMARY_SCHEMA,
+    JOB_ID as CLUB_JOB_ID,
+    JOB_SCHEMA as CLUB_JOB_SCHEMA,
+)
 from appsec_review.review.models import IntegrityError
 
 PRODUCERS = {
@@ -373,9 +388,184 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
                                                    gaps=max(len(manifest["gaps"]), sum(
                                                        row["status"] == "insufficient_evidence" for row in rows)),
                                                    status_counts=status_counts)
+    irc_capability = _verify_independent_review_club(
+        run_root,
+        review,
+        source,
+        repository_root=repository_root,
+        enabled=enabled,
+        bindings=bindings,
+    )
     unique = {(row["path"], row["sha256"]) for row in bindings}
     return {"capabilities": capabilities, "attachments": attachments,
+            "independent_review_club": irc_capability,
             "bindings": [{"path": path, "sha256": digest} for path, digest in sorted(unique)]}
+
+
+def _club_pointer_ref(run_root: Path) -> dict[str, str] | None:
+    pointer_path = Path(run_root).resolve() / "data" / "jobs" / CLUB_JOB_ID / "latest.json"
+    if not pointer_path.is_file():
+        return None
+    if pointer_path.is_symlink():
+        raise IntegrityError(f"accepted {CLUB_JOB_ID} pointer is a symbolic link")
+    try:
+        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise IntegrityError(f"accepted {CLUB_JOB_ID} pointer is not JSON") from exc
+    require(
+        isinstance(pointer, Mapping)
+        and isinstance(pointer.get("handoff_path"), str)
+        and isinstance(pointer.get("handoff_sha256"), str),
+        f"accepted {CLUB_JOB_ID} pointer is malformed",
+    )
+    return {"path": str(pointer["handoff_path"]), "sha256": str(pointer["handoff_sha256"])}
+
+
+def _is_club_enabled(run_root: Path, enabled: Mapping[str, bool], verif_ref: Any) -> bool:
+    if "independent_review_club" in enabled:
+        return bool(enabled["independent_review_club"])
+    if verif_ref is not None:
+        return True
+    cfg_path = Path(run_root).resolve() / "data" / "configuration" / "resolved.json"
+    if cfg_path.is_file() and not cfg_path.is_symlink():
+        try:
+            cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except ValueError:
+            return False
+        jobs_map = cfg_doc.get("jobs") if isinstance(cfg_doc, Mapping) else None
+        if isinstance(jobs_map, Mapping):
+            job_entry = jobs_map.get(CLUB_JOB_ID)
+            if isinstance(job_entry, Mapping):
+                settings = job_entry.get("settings")
+                if isinstance(settings, Mapping):
+                    return bool(settings.get("enabled", False))
+    return False
+
+
+def _verify_club_summary_bundle(
+    run_root: Path,
+    review: Mapping[str, Any],
+    handoff_ref: Mapping[str, str],
+    *,
+    repository_root: Path,
+    bindings: list[dict[str, str]],
+) -> tuple[dict[str, str], Mapping[str, Any], Mapping[str, Any]]:
+    raw_envelope = read_bound_json(run_root, handoff_ref)
+    try:
+        envelope = decode_handoff(raw_envelope, run_id=str(review["run_id"]), job_id=CLUB_JOB_ID)
+    except ValueError as exc:
+        raise IntegrityError(f"accepted {CLUB_JOB_ID} handoff failed validation: {exc}") from exc
+    published = (envelope.get("outputs") or {}).get("publication.publish_handoff")
+    require(
+        isinstance(published, Mapping) and published.get("schema") == CLUB_JOB_SCHEMA,
+        f"unsupported {CLUB_JOB_ID} publication output",
+    )
+    summary_ref = reference(published["artifact"])
+    summary_doc = read_bound_json(run_root, summary_ref)
+    club_schemas = ClubSchemaSet(Path(repository_root).resolve() / CLUB_SCHEMA_DIRECTORY)
+    require(
+        not club_schemas.errors("handoff", summary_doc),
+        f"{CLUB_JOB_ID} summary does not satisfy its schema",
+    )
+    require(
+        summary_doc.get("schema") == CLUB_SUMMARY_SCHEMA
+        and summary_doc.get("run_id") == review["run_id"]
+        and summary_doc.get("accepted_manifest_sha256") == review["review"]["accepted_manifest_sha256"]
+        and summary_doc.get("sast_blind") is True,
+        f"{CLUB_JOB_ID} summary disagrees with accepted review manifest or SAST-blindness",
+    )
+    board_doc = read_bound_json(run_root, summary_doc["board"])
+    followup_doc = read_bound_json(run_root, summary_doc["followup_ledger"])
+    accounting_doc = read_bound_json(run_root, summary_doc["accounting"])
+    require(
+        board_doc.get("schema") == CLUB_BOARD_SCHEMA
+        and followup_doc.get("schema") == CLUB_FOLLOWUP_SCHEMA
+        and accounting_doc.get("schema") == CLUB_ACCOUNTING_SCHEMA
+        and accounting_doc.get("sast_blind") is True
+        and not accounting_doc.get("leaked_sast_fields"),
+        f"{CLUB_JOB_ID} bound artifacts failed schema or SAST-blind verification",
+    )
+    bind_tree(run_root, summary_doc, bindings)
+    bindings.extend((dict(handoff_ref), summary_ref))
+    return summary_ref, summary_doc, accounting_doc
+
+
+def _verify_independent_review_club(
+    run_root: Path,
+    review: Mapping[str, Any],
+    source: Mapping[str, Any],
+    *,
+    repository_root: Path,
+    enabled: Mapping[str, bool],
+    bindings: list[dict[str, str]],
+) -> dict[str, Any]:
+    verif_raw = source.get("independent_club_verification")
+    club_enabled = _is_club_enabled(run_root, enabled, verif_raw)
+    if verif_raw is not None:
+        verif_ref = reference(verif_raw)
+        verif_doc = read_bound_json(run_root, verif_ref)
+        require(
+            isinstance(verif_doc, Mapping)
+            and verif_doc.get("schema") == INDEPENDENT_CLUB_VERIFICATION_SCHEMA
+            and verif_doc.get("run_id") == review["run_id"]
+            and verif_doc.get("accepted_manifest_sha256") == review["review"]["accepted_manifest_sha256"]
+            and verif_doc.get("ledger_head_sha256") == review["review"]["ledger_head_sha256"]
+            and verif_doc.get("sast_blind") is True,
+            "independent_club_verification report disagrees with accepted review",
+        )
+        club_handoff_ref = reference(verif_doc["club_handoff"])
+        ptr_ref = _club_pointer_ref(run_root)
+        if ptr_ref is not None:
+            require(
+                ptr_ref == club_handoff_ref,
+                "accepted job_independent_review_club pointer differs from review verification binding",
+            )
+        summary_ref, summary_doc, _accounting_doc = _verify_club_summary_bundle(
+            run_root,
+            review,
+            club_handoff_ref,
+            repository_root=repository_root,
+            bindings=bindings,
+        )
+        require(
+            reference(verif_doc["club_summary"]) == summary_ref,
+            "independent_club_verification summary reference disagrees with club handoff",
+        )
+        bind_tree(run_root, verif_doc, bindings)
+        bindings.append(verif_ref)
+        gap_count = len(summary_doc.get("gap_ids", ())) + len(verif_doc.get("gaps", ()))
+        prop_count = int((verif_doc.get("counts") or {}).get("propositions_total", 0))
+        return capability(
+            True,
+            handoff=club_handoff_ref,
+            summary=summary_ref,
+            count=prop_count,
+            gaps=gap_count,
+        )
+
+    if not club_enabled:
+        return capability(False)
+
+    ptr_ref = _club_pointer_ref(run_root)
+    if ptr_ref is None:
+        return capability(True)
+
+    summary_ref, summary_doc, accounting_doc = _verify_club_summary_bundle(
+        run_root,
+        review,
+        ptr_ref,
+        repository_root=repository_root,
+        bindings=bindings,
+    )
+    prop_count = int(accounting_doc.get("verifier_handoffs_emitted", 0))
+    gap_count = len(summary_doc.get("gap_ids", ())) + (1 if prop_count > 0 else 0)
+    return capability(
+        True,
+        handoff=ptr_ref,
+        summary=summary_ref,
+        count=prop_count,
+        gaps=gap_count,
+    )
 
 
 def reverify_snapshot(run_root: Path, verified: Mapping[str, Any]) -> None:
@@ -392,3 +582,8 @@ def reverify_snapshot(run_root: Path, verified: Mapping[str, Any]) -> None:
             raise IntegrityError(f"accepted {job} changed during gate publication") from exc
         actual = None if current is None else {"path": current.path, "sha256": current.sha256}
         require(actual == ref, f"accepted {job} changed during gate publication")
+    irc_record = verified.get("independent_review_club")
+    if isinstance(irc_record, Mapping) and irc_record.get("enabled") and irc_record.get("handoff") is not None:
+        ptr_ref = _club_pointer_ref(run_root)
+        if ptr_ref is not None:
+            require(ptr_ref == irc_record["handoff"], f"accepted {CLUB_JOB_ID} changed during gate publication")

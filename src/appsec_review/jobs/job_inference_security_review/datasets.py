@@ -82,6 +82,12 @@ DATASETS = (
                          _A + "/artifacts/bounded-club/outcome-*.json"),
               reason="protected per-question records; worker conclusions are not target evidence",
               authority=EvidenceAuthority.PROVISIONAL),
+    protected("independent_club_verification", "publication", "inference_review",
+              "appsec-review/independent-club-verification/1",
+              "Blind independent_verifier and deterministic R5 adjudication records for SAST-blind Independent Review Club propositions.",
+              artifacts=(_A + "/artifacts/independent-club-verification/**",),
+              reason="protected blind-verifier receipts and cohort adjudication outcomes; never worker inputs",
+              authority=EvidenceAuthority.OPERATIONAL),
     protected("review_decision_audit", "publication", "inference_review",
               "appsec-review/review-audit-manifest/1",
               "Exact protected audit shard membership, source identities and population coverage.",
@@ -122,6 +128,7 @@ from appsec_review.runtime.contracts import (
 )
 
 from appsec_review.jobs.job_cbmc_analysis.datasets import DATASETS as CBMC_DATASETS
+from appsec_review.jobs.job_independent_review_club.datasets import DATASETS as CLUB_DATASETS
 from appsec_review.runtime.contracts import accepted_inputs
 
 CONTRACT = JobContract(
@@ -449,6 +456,10 @@ CONTRACT = JobContract(
                          authority=EvidenceAuthority.PROVISIONAL),
         *accepted_inputs("job_cbmc_analysis", CBMC_DATASETS,
                          output_kinds=("cbmc_results", "cbmc_coverage", "cbmc_summary")),
+        *accepted_inputs("job_independent_review_club", CLUB_DATASETS,
+                         availability=Availability.OPTIONAL, missing=MissingPolicy.GAP,
+                         output_kinds=("club_board_and_coverage", "verifier_handoffs",
+                                       "autonomous_followup_ledger", "club_accounting_and_metrics")),
     ),
     schedule_after=('job_document_issue_analysis',),
     dispatch=DispatchClass.REVIEW_GRAPH,
