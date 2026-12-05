@@ -50,8 +50,10 @@ accepted index shards (read-only, hash-verified)
   of the selected run; it supplies reference context, not a finding or mitigation verdict.
   By contrast, `query_dfd_controls` calls Python `RetrievalCore.query_dfd_controls` on the
   selected run's accepted `observations/threat-model-stride` shard. It pages threat assessments
-  and, separately, flow-only boundary context by exact DFD ID. These are generated document
-  records, not scanner observations. Neither tool is grantable to a review cell.
+  and, separately, flow-only boundary context by exact DFD ID. The producer puts these in an
+  operator-only table, not the shard's searchable entities or relations. Generic `search`,
+  `find`, and `query_observations` do not return the control records. Neither tool is grantable
+  to a review cell.
   The service never mutates a run, executes a plan, or exposes raw streams. These schemas
   live in `mcp/operator_schema.py`, not worker tool catalogs. See
   [`retrieval-mcp.md`](../operations/retrieval-mcp.md) for explicit client registration and limits.

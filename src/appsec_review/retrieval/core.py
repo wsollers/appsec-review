@@ -472,10 +472,16 @@ class RetrievalCore:
         self.view_identity = (selection.view_identity(self.manifest_sha256)
                               if selection is not None else self.manifest_sha256)
         grouped: dict[str, list[Mapping[str, Any]]] = {}
+        self._legacy_dfd_withheld = False
         for item in self.manifest["indexes"]:
             if selection is not None and not selection.includes(item):
                 continue
             if shard_filter is not None and not shard_filter(item):
+                continue
+            if (item["name"] == "observations" and item.get("shard_id") == dfd_controls.SHARD
+                    and item.get("producer", {}).get("dfd_controls_schema") == dfd_controls.LEGACY_SCHEMA):
+                # The pre-release projection mixed operator-only records into generic entities/FTS.
+                self._legacy_dfd_withheld = True
                 continue
             grouped.setdefault(str(item["name"]), []).append(item)
         self.indexes = _IndexGroups({name: ShardGroup(sorted(items, key=lambda item: str(item.get("shard_id", "default"))))
@@ -709,14 +715,10 @@ class RetrievalCore:
     @staticmethod
     def _entity(row: sqlite3.Row, index: str) -> dict[str, Any]:
         raw = json.loads(row["payload_json"])
-        if (index == "tags" and row["kind"] == EntityKind.TAG_ASSIGNMENT.value
-                and (privacy_tag(row["name"]) or privacy_tag(raw.get("tag")))):
-            raw = assignment_metadata(raw)
+        if index == "tags" and (raw.get("privacy_metadata_only") is True
+                                or privacy_tag(row["name"]) or privacy_tag(raw.get("tag"))):
+            raw = assignment_metadata(raw, subject_only=row["kind"] != EntityKind.TAG_ASSIGNMENT.value)
         payload = RetrievalCore._safe_payload(raw)
-        if (index == "observations" and row["kind"] == EntityKind.DOCUMENT_RECORD.value
-                and raw.get("schema") == dfd_controls.SCHEMA and raw.get("view") == "assessment"
-                and isinstance(payload.get("expected"), dict)):
-            payload["expected"]["failure_mode"] = row["name"]
         if row["kind"] == EntityKind.TOOL_OBSERVATION.value:
             from .observations import observation_projection
             if "common" not in raw:
@@ -727,6 +729,15 @@ class RetrievalCore:
             "identity": row["identity"], "kind": row["kind"], "native_id": row["native_id"],
             "name": row["name"], "payload": payload, "index": index,
         }
+        if index == "tags" and raw.get("privacy_metadata_only") is True:
+            if row["kind"] != EntityKind.TAG_ASSIGNMENT.value:
+                name = row["path"] if "path" in row.keys() and row["path"] else row["kind"]
+                value.update(native_id=row["identity"], name=name)
+            else:
+                assignment_id = raw.get("assignment_id")
+                value.update(name=raw["tag"] if privacy_tag(raw.get("tag")) else row["kind"],
+                             native_id=assignment_id if isinstance(assignment_id, str)
+                             and re.fullmatch(r"tag:[0-9a-f]{64}", assignment_id) else row["identity"])
         if "path" in row.keys() and row["path"] is not None:
             value["location"] = {key: row[key] for key in (
                 "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
@@ -800,6 +811,8 @@ class RetrievalCore:
                   truncated: bool = False, page_cursors: list[str] | None = None,
                   status: str = "ok") -> dict[str, Any]:
         unique_gaps = list(dict.fromkeys(str(item) for item in gaps))
+        if self._legacy_dfd_withheld:
+            unique_gaps.append("legacy DFD observation shard withheld; republish with isolated control lookup")
         gaps_truncated = len(unique_gaps) > 200
         if gaps_truncated:
             unique_gaps = [*unique_gaps[:199],
@@ -1949,20 +1962,17 @@ class RetrievalCore:
             if not shard or shard["producer"].get("dfd_controls_schema") != dfd_controls.SCHEMA:
                 return [], ["accepted DFD control lookup projection is unavailable"], False, offset
             with closing(self._database(shard, deadline)) as db:
-                rows = [self._entity(row, "observations") for row in db.execute("""
-                    SELECT e.* FROM search_fts JOIN entities e ON e.identity = search_fts.identity
-                    WHERE search_fts MATCH ? AND e.kind = 'document_record'
-                      AND json_extract(e.payload_json, '$.schema') = ?
-                      AND json_extract(e.payload_json, '$.view') = ?
-                      AND (e.native_id = ? OR EXISTS (
-                        SELECT 1 FROM json_each(e.payload_json, '$.flow_ids') WHERE value = ?))
-                    ORDER BY e.identity LIMIT ? OFFSET ?
-                """, (f'text:"{subject}"', dfd_controls.SCHEMA, view, subject, subject, limit + 1, offset))]
+                try:
+                    rows = dfd_controls.read_lookup(db, subject, view, limit + 1, offset)
+                except sqlite3.OperationalError as error:
+                    if str(error).startswith(("no such table", "no such column")):
+                        raise RetrievalIntegrityError("declared DFD control lookup table is unavailable") from error
+                    raise
             gaps = list(shard.get("gaps", ()))
             if not rows:
                 gaps.append("no indexed DFD control records for this subject and view; not proof of absence")
-            for row in rows:
-                row["shard_id"] = dfd_controls.SHARD
+            for row in rows[:limit]:
+                gaps.extend(row["payload"].get("guidance_gaps", ()))
             return rows[:limit], gaps, len(rows) > limit, offset
 
         return self._execute(dfd_controls.QUERY, params, operation)

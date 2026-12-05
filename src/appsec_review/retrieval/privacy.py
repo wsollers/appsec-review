@@ -15,12 +15,15 @@ def _items(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
-def assignment_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
+def assignment_metadata(record: Mapping[str, Any], *, subject_only: bool = False) -> dict[str, Any]:
+    subject = _fields(record.get("subject"), "kind logical_id component_id project_id")
+    if subject_only:
+        return {"privacy_metadata_only": True, "subject": subject}
     result = _fields(record, "schema assignment_id tag namespace family basis flow_role crosswalk_rule "
                              "confidence vocabulary_sha256 crosswalk_sha256")
     result["privacy_metadata_only"] = True
     result["producer"] = _fields(record.get("producer"), "name rule_id version")
-    result["subject"] = _fields(record.get("subject"), "kind logical_id component_id project_id")
+    result["subject"] = subject
     result["derived_from"] = [ref for ref in _items(record.get("derived_from"))
                               if isinstance(ref, str) and re.fullmatch(r"tag:[0-9a-f]{64}", ref)]
     result["evidence"] = []

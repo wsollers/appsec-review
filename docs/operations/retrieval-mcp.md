@@ -227,20 +227,25 @@ and take `payload.threat_id` or a member of `payload.flow_ids`. Pass the **DFD I
 {"name":"query_dfd_controls","arguments":{"subject":"flow:0000000000000002","view":"boundary_context","limit":10}}
 ```
 
-The default `assessment` view pages one document record per threat/control question; it
+The default `assessment` view pages one operator record per threat/control question; it
 does not infer flow membership from nearby files, components, or boundaries. `payload.expected`
 contains `release`, `release_sha256`, `requirement_id`, and `failure_mode`, or is `null` with an
 `unmapped_reason` when the question has no exact mapping. Each row carries the generator's
 `state` (`cannot_verify` or `partially_supported`), `established`, `evidence_refs`, `missing_fact`,
 and `supplier_role`. `ev:…` references identify citations in the generating attempt's `evidence.json`;
-they are not `asr:…` source identities. Free-text metadata remains subject to normal retrieval redaction.
+they are not `asr:…` source identities. Target-derived text stays redacted. Public supplier roles,
+template obligations and unmapped reasons that trigger redaction can be recovered only on exact
+agreement with the generating run's template and crosswalk file hashes, selected control and field
+digest. Otherwise the sensitive field stays redacted and `guidance_gaps` names the authoritative artifact.
 The separate `boundary_context` view requires a flow and returns only hint metadata and
 `context_evidence_refs`; it does not copy citation payloads or promote a hint to threat evidence.
 
 Pass `pagination.next_cursor` back with the same arguments for the next page (1–100 rows,
 default 20). An absent subject match, an older shard without the projection, or missing accepted
-coverage is a gap, not evidence that a control is absent. Neither view is a verified mitigation,
-a scanner lead, or a new cell permission.
+coverage is a gap, not evidence that a control is absent. The records live in a separate keyed
+table, not generic entities, FTS, or relations. A `dfdc:` record ID is not a `find`/`read_excerpt`
+identity. The pre-release `/1` shard that mixed controls with generic records is withheld until
+republished. Neither view is a verified mitigation, a scanner lead, or a new cell permission.
 
 `lookup_control_crosswalk` reads the pinned ASVS reference release, not the selected run.
 It needs no scanner observation, target data, or accepted index. For example, these `tools/call`
