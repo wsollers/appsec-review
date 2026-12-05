@@ -221,17 +221,284 @@ def _checkov_args(executable: str, selection: Applicability) -> tuple[str, ...]:
     )
 
 
-def _safe_catalog_file(catalog: ScanCatalog, relative: str, *, limit: int) -> bytes | None:
-    if catalog.target_root is None:
+def _safe_target_file(target_root: Path | None, relative: str, *, limit: int) -> bytes | None:
+    if target_root is None:
         return None
     pure = PurePosixPath(relative)
-    if pure.is_absolute() or ".." in pure.parts:
+    if pure.is_absolute() or ".." in pure.parts or pure == PurePosixPath("."):
         return None
-    candidate = (catalog.target_root / pure).resolve()
-    root = catalog.target_root.resolve()
+    candidate = (target_root / pure).resolve()
+    root = target_root.resolve()
     if root not in candidate.parents or not candidate.is_file() or candidate.stat().st_size > limit:
         return None
     return candidate.read_bytes()
+
+
+def _safe_catalog_file(catalog: ScanCatalog, relative: str, *, limit: int) -> bytes | None:
+    return _safe_target_file(catalog.target_root, relative, limit=limit)
+
+
+_CPP_SOURCE_SUFFIXES = frozenset({".cc", ".cpp", ".cxx"})
+_CPP_HEADER_SUFFIXES = frozenset({".hh", ".hpp", ".hxx", ".h++", ".ipp", ".tpp", ".txx", ".ixx"})
+_CPP_NON_H_SUFFIXES = frozenset({".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx"})
+_CPP_HEADER_INSPECT_LIMIT = 512 * 1024
+_CPP_EDITOR_MODE_RE = re.compile(r"-\*-\s*(?:mode:\s*)?c\+\+\s*-\*-|\b(?:ft|filetype)=cpp\b", re.IGNORECASE)
+_COMMENT_OR_STRING_RE = re.compile(
+    r"""(?P<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)""",
+    re.VERBOSE,
+)
+_STRING_LITERAL_RE = re.compile(r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')""")
+_DIRECTIVE_RE = re.compile(r"^\s*#\s*([A-Za-z_]\w*)\b(.*)$")
+_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
+_EXTERN_C_RE = re.compile(r'\bextern\s+"C(?:\+\+)?"')
+_POS_CPP_ATOM_RE = re.compile(
+    r"^(?:defined\s*(?:\(\s*__cplusplus\s*\)|\s+__cplusplus)|__cplusplus(?:\s*(?:>=|>|==|!=)\s*0*[1-9]\w*)?)$"
+)
+_NEG_CPP_ATOM_RE = re.compile(
+    r"^!\s*(?:defined\s*(?:\(\s*__cplusplus\s*\)|\s+__cplusplus)|__cplusplus)$"
+)
+_CPP_CODE_SYNTAX_RE = re.compile(
+    r"""
+    [A-Za-z_]\w*\s*::\s*(?:~?[A-Za-z_]\w*|operator\b)
+    | (?:^|[^\w])::\s*(?:new|delete|operator)\b
+    | \bnamespace\s+(?:[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*(?:=\s*[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*;)?)?(?:\{|$)
+    | \busing\s+(?:namespace\b|[A-Za-z_]\w*\s*=)
+    | \btemplate\s*<
+    | \benum\s+(?:class|struct)\b
+    | \bclass\s+[A-Za-z_]\w*(?:\s+final)?\s*(?:[:{]|;\s*$)
+    | \b(?:consteval|constinit|constexpr|nullptr|noexcept|decltype|const_cast|static_cast|reinterpret_cast|dynamic_cast|co_await|co_return|co_yield)\b
+    | (?:^|[;{}])\s*(?:public|private|protected)\s*:
+    | \b(?:virtual|explicit)\s+(?:inline\s+|constexpr\s+|const\s+|unsigned\s+|signed\s+|struct\s+|~)*[A-Za-z_~]
+    | \bfriend\s+(?:class|struct)\b
+    | \boperator\s*(?:new|delete|\(\)|\[\]|->|<<|>>|[+\-*/%^&|~!=<>]=?)\s*\(
+    """,
+    re.VERBOSE | re.MULTILINE,
+)
+
+
+def _split_top_level_op(expr: str, op: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    idx = 0
+    length = len(expr)
+    while idx < length:
+        ch = expr[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif depth == 0 and expr.startswith(op, idx):
+            parts.append(expr[start:idx])
+            idx += len(op)
+            start = idx
+            continue
+        idx += 1
+    parts.append(expr[start:])
+    return parts
+
+
+def _unwrap_outer_parens(expr: str) -> str:
+    trimmed = expr.strip()
+    while trimmed.startswith("(") and trimmed.endswith(")"):
+        depth = 0
+        wraps_all = True
+        for idx, ch in enumerate(trimmed):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx != len(trimmed) - 1:
+                    wraps_all = False
+                    break
+        if not wraps_all or depth != 0:
+            break
+        trimmed = trimmed[1:-1].strip()
+    return trimmed
+
+
+def _cond_requires_cplusplus(expr: str) -> bool:
+    disjuncts = [item.strip() for item in _split_top_level_op(expr, "||") if item.strip()]
+    if not disjuncts:
+        return False
+    for disjunct in disjuncts:
+        conjuncts = [_unwrap_outer_parens(item) for item in _split_top_level_op(_unwrap_outer_parens(disjunct), "&&")]
+        if not any(_POS_CPP_ATOM_RE.match(item) for item in conjuncts):
+            return False
+    return True
+
+
+def _cond_forbids_cplusplus(expr: str) -> bool:
+    return bool(_NEG_CPP_ATOM_RE.match(_unwrap_outer_parens(expr)))
+
+
+def _inspect_h_header(payload: bytes) -> tuple[bool, bool, tuple[str, ...]]:
+    """Return ``(is_cpp_only, has_cplusplus_guard, active_h_includes)`` for a ``.h`` file."""
+    text = payload.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    if _CPP_EDITOR_MODE_RE.search(text[:256]):
+        return True, False, ()
+    stripped = _COMMENT_OR_STRING_RE.sub(
+        lambda m: m.group("string") if m.group("string") is not None else ("\n" * m.group(0).count("\n") or " "),
+        text,
+    )
+    logical = re.sub(r"\\\n", " ", stripped)
+    has_cplusplus_guard = False
+    # Stack entries: (parent_active_in_c, branch_active_in_c, negated_cplusplus_branch)
+    stack: list[tuple[bool, bool, bool]] = []
+    includes: list[str] = []
+    code_lines: list[str] = []
+    for line in logical.split("\n"):
+        active = stack[-1][1] if stack else True
+        directive = _DIRECTIVE_RE.match(line)
+        if directive is not None:
+            kind, rest = directive.group(1), directive.group(2).strip()
+            if "__cplusplus" in rest and kind in {"ifdef", "ifndef", "if", "elif"}:
+                has_cplusplus_guard = True
+            if kind == "ifdef":
+                req = bool(rest) and rest.split()[0] == "__cplusplus"
+                stack.append((active, active and not req, False))
+            elif kind == "ifndef":
+                neg = bool(rest) and rest.split()[0] == "__cplusplus"
+                stack.append((active, active, neg))
+            elif kind == "if":
+                stack.append((active, active and not _cond_requires_cplusplus(rest), _cond_forbids_cplusplus(rest)))
+            elif kind == "elif" and stack:
+                parent_active, _, _ = stack[-1]
+                stack[-1] = (
+                    parent_active,
+                    parent_active and not _cond_requires_cplusplus(rest),
+                    _cond_forbids_cplusplus(rest),
+                )
+            elif kind == "else" and stack:
+                parent_active, _, neg = stack[-1]
+                stack[-1] = (parent_active, False if neg else parent_active, False)
+            elif kind == "endif" and stack:
+                stack.pop()
+            elif kind == "error" and active and stack and stack[-1][2]:
+                return True, has_cplusplus_guard, ()
+            elif kind == "include" and active:
+                inc_match = _INCLUDE_RE.match(line)
+                if inc_match is not None:
+                    bracket, inc = inc_match.group(1), inc_match.group(2).strip()
+                    inc_pure = PurePosixPath(inc)
+                    if bracket == "<" and "." not in inc_pure.name:
+                        return True, has_cplusplus_guard, ()
+                    if inc_pure.suffix.lower() in _CPP_HEADER_SUFFIXES:
+                        return True, has_cplusplus_guard, ()
+                    if inc_pure.suffix.lower() == ".h":
+                        includes.append(inc)
+            continue
+        if not active:
+            continue
+        if _EXTERN_C_RE.search(line):
+            return True, has_cplusplus_guard, ()
+        code_lines.append(_STRING_LITERAL_RE.sub('""', line))
+    if _CPP_CODE_SYNTAX_RE.search("\n".join(code_lines)):
+        return True, has_cplusplus_guard, ()
+    return False, has_cplusplus_guard, tuple(includes)
+
+
+def partition_cppcheck_sources(
+    paths: Iterable[str],
+    target_root: Path | None = None,
+    *,
+    known_cpp_headers: Iterable[str] = (),
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Partition source-mode Cppcheck inputs into ``(c_files, cpp_files, cpp_headers)``.
+
+    Cppcheck defaults ``.h`` files to C unless ``--language=c++`` is passed, while ``--language=c++``
+    forces every file in that invocation to parse as C++ (polluting ``.c`` translation units and
+    C headers). Classifying ``.h`` headers lets Cppcheck scan C inputs in C mode and C++ ``.h``
+    headers with ``--language=c++``.
+    """
+    ordered = tuple(paths)
+    c_tu = {path for path in ordered if PurePosixPath(path).suffix.lower() == ".c"}
+    cpp_non_h = {path for path in ordered if PurePosixPath(path).suffix.lower() in _CPP_NON_H_SUFFIXES}
+    h_files = [path for path in ordered if PurePosixPath(path).suffix.lower() == ".h"]
+    if not h_files:
+        return (
+            tuple(path for path in ordered if path in c_tu),
+            tuple(path for path in ordered if path not in c_tu),
+            (),
+        )
+    h_set = set(h_files)
+    c_stems = {(PurePosixPath(path).parent, PurePosixPath(path).stem) for path in c_tu}
+    cpp_stems = {
+        (PurePosixPath(path).parent, PurePosixPath(path).stem)
+        for path in ordered
+        if PurePosixPath(path).suffix.lower() in _CPP_SOURCE_SUFFIXES
+    }
+    cpp_h: set[str] = {path for path in known_cpp_headers if path in h_set}
+    c_paired_h: set[str] = set()
+    dual_guarded_h: set[str] = set()
+    includes_by_h: dict[str, tuple[str, ...]] = {}
+    for header in h_files:
+        pure = PurePosixPath(header)
+        key = (pure.parent, pure.stem)
+        paired_cpp = key in cpp_stems and key not in c_stems
+        paired_c = key in c_stems and key not in cpp_stems
+        payload = _safe_target_file(target_root, header, limit=_CPP_HEADER_INSPECT_LIMIT)
+        if payload is not None:
+            is_cpp, has_guard, incs = _inspect_h_header(payload)
+            includes_by_h[header] = incs
+            if has_guard:
+                dual_guarded_h.add(header)
+            if is_cpp or paired_cpp:
+                cpp_h.add(header)
+            elif paired_c:
+                c_paired_h.add(header)
+        elif paired_cpp:
+            cpp_h.add(header)
+        elif paired_c:
+            c_paired_h.add(header)
+
+    changed = True
+    while changed:
+        changed = False
+        for header in h_files:
+            if header in cpp_h:
+                continue
+            parent_posix = PurePosixPath(header).parent.as_posix()
+            for inc in includes_by_h.get(header, ()):
+                rel = posixpath.normpath(posixpath.join(parent_posix, inc))
+                inc_parts = PurePosixPath(inc).parts
+                if rel in h_set:
+                    candidates = [rel]
+                elif inc in h_set:
+                    candidates = [inc]
+                else:
+                    candidates = [
+                        cand for cand in h_files
+                        if len(PurePosixPath(cand).parts) >= len(inc_parts)
+                        and PurePosixPath(cand).parts[-len(inc_parts):] == inc_parts
+                    ]
+                if candidates and all(cand in cpp_h for cand in candidates):
+                    cpp_h.add(header)
+                    changed = True
+                    break
+
+    for header in h_files:
+        if header in cpp_h or header in c_paired_h or header in dual_guarded_h:
+            continue
+        ancestor = PurePosixPath(header).parent
+        while True:
+            anc_parts = ancestor.parts
+            is_root = ancestor == PurePosixPath(".")
+            has_c = any(is_root or PurePosixPath(p).parts[:len(anc_parts)] == anc_parts for p in c_tu)
+            has_cpp = any(is_root or PurePosixPath(p).parts[:len(anc_parts)] == anc_parts for p in cpp_non_h | cpp_h)
+            if has_c or has_cpp:
+                if has_cpp and not has_c:
+                    cpp_h.add(header)
+                break
+            if is_root:
+                break
+            ancestor = ancestor.parent
+
+    cpp_headers = tuple(path for path in ordered if path in cpp_h)
+    cpp_set = cpp_non_h | cpp_h
+    c_files = tuple(path for path in ordered if path not in cpp_set)
+    cpp_files = tuple(path for path in ordered if path in cpp_set)
+    return c_files, cpp_files, cpp_headers
 
 
 def _cppcheck(catalog: ScanCatalog) -> Applicability:
@@ -264,6 +531,11 @@ def _cppcheck(catalog: ScanCatalog) -> Applicability:
         mode = "defensible source mode"
         coverage = "cpp_source_without_build_context"
         gaps.append("build flags, include paths, and macros are unavailable; Cppcheck source-mode coverage is incomplete")
+        c_files, _cpp_files, cpp_headers = partition_cppcheck_sources(files, catalog.target_root)
+        if cpp_headers:
+            families["cpp_headers"] = cpp_headers
+            if not c_files:
+                families["language"] = ("c++",)
     return Applicability(True, f"catalog contains {len(files)} C/C++ input(s); using {mode}", files,
                          coverage, tuple(gaps), MappingProxyType(families))
 
@@ -274,10 +546,11 @@ CPPCHECK_FIXED_ARGS = ("-j", "2", "--inline-suppr", "--xml", "--xml-version=2", 
 
 
 def _cppcheck_args(executable: str, selection: Applicability, profile: CppcheckProfile) -> tuple[str, ...]:
-    common = (executable, *profile.argv_fragment, *CPPCHECK_FIXED_ARGS)
     if selection.families.get("compile_database"):
-        return (*common, "--project=/inputs/compile_commands.json")
-    return (*common, *(_target(path) for path in selection.files))
+        return (executable, *profile.argv_fragment, *CPPCHECK_FIXED_ARGS, "--project=/inputs/compile_commands.json")
+    language = ("--language=c++",) if selection.families.get("language") == ("c++",) else ()
+    return (executable, *profile.argv_fragment, *language, *CPPCHECK_FIXED_ARGS,
+            *(_target(path) for path in selection.files))
 
 
 def _pmd(catalog: ScanCatalog) -> Applicability:

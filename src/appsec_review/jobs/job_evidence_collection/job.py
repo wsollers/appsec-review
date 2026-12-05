@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import time
+from types import MappingProxyType
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -27,6 +28,7 @@ from appsec_review.jobs.job_evidence_collection.adapters import (
     ToolAdapter,
     adapter_registry,
     checkov_unreported_inputs,
+    partition_cppcheck_sources,
     semgrep_rule_languages,
     semgrep_unscanned_inputs,
 )
@@ -572,28 +574,60 @@ def osv_project_groups(paths: Iterable[str],
 
 def _plan_invocations(adapter: ToolAdapter, catalog: ScanCatalog, selection: Applicability,
                       mounts: tuple[Mount, ...], max_lockfiles: int,
-                      max_cppcheck_files: int = 160) -> list[_Invocation]:
-    """One launch for most tools; bounded chunks for osv-scanner projects and large Cppcheck source trees.
+                      max_cppcheck_files: int = 160,
+                      *, target_root: Path | None = None) -> list[_Invocation]:
+    """One launch for most tools; bounded chunks for osv-scanner projects and Cppcheck source trees.
 
     osv-scanner's offline mode loads each mounted ecosystem database whole, so each launch mounts
     only the databases its own lockfiles need, and one project's failure loses only that project.
-    Cppcheck source-mode invocations without a compile database split large C/C++ file sets into
-    bounded chunks so each container finishes well within the uniform 600s scanner timeout.
+    Cppcheck source-mode invocations without a compile database separate C inputs from C++ inputs
+    whenever C++ ``.h`` headers require ``--language=c++``, and split large file sets into bounded
+    chunks so each container finishes well within the uniform 600s scanner timeout.
     """
-    if (adapter.tool_id == "tool-cppcheck"
-            and not selection.families.get("compile_database")
-            and len(selection.files) > max_cppcheck_files):
-        chunks = [selection.files[index:index + max_cppcheck_files]
-                  for index in range(0, len(selection.files), max_cppcheck_files)]
+    if adapter.tool_id == "tool-cppcheck" and not selection.families.get("compile_database") and selection.files:
+        c_files, cpp_files, cpp_headers = partition_cppcheck_sources(
+            selection.files,
+            target_root if target_root is not None else catalog.target_root,
+            known_cpp_headers=selection.families.get("cpp_headers", ()),
+        )
+        base_families = {key: value for key, value in selection.families.items() if key != "language"}
+        if not cpp_headers:
+            language_passes: list[tuple[tuple[str, ...], Mapping[str, tuple[str, ...]]]] = [
+                (selection.files, MappingProxyType(base_families)),
+            ]
+        elif not c_files:
+            language_passes = [
+                (cpp_files, MappingProxyType({**base_families, "cpp_headers": cpp_headers, "language": ("c++",)})),
+            ]
+        else:
+            c_families = {key: value for key, value in base_families.items() if key != "cpp_headers"}
+            cpp_families = {**base_families, "cpp_headers": cpp_headers, "language": ("c++",)}
+            language_passes = [
+                (c_files, MappingProxyType(c_families)),
+                (cpp_files, MappingProxyType(cpp_families)),
+            ]
+        chunk_specs = [
+            (group[index:index + max_cppcheck_files], families)
+            for group, families in language_passes
+            if group
+            for index in range(0, len(group), max_cppcheck_files)
+        ]
+        if len(chunk_specs) == 1:
+            chunk, families = chunk_specs[0]
+            return [_Invocation(
+                Applicability(selection.applicable, selection.reason, chunk,
+                              selection.coverage_kind, selection.gaps, families),
+                mounts,
+            )]
         return [
             _Invocation(
                 Applicability(True, selection.reason, chunk, selection.coverage_kind,
-                              selection.gaps, selection.families),
+                              selection.gaps, families),
                 mounts,
                 chunk_index=number,
-                subject=f" for source chunk {number}/{len(chunks)} ({len(chunk)} file(s))",
+                subject=f" for source chunk {number}/{len(chunk_specs)} ({len(chunk)} file(s))",
             )
-            for number, chunk in enumerate(chunks, start=1)
+            for number, (chunk, families) in enumerate(chunk_specs, start=1)
         ]
     if adapter.tool_id != "tool-osv-scanner":
         return [_Invocation(selection, mounts)]
@@ -942,7 +976,7 @@ def _merge_cppcheck_outputs(unit: UnitContext, outcomes: list[_InvocationOutcome
                 errors_elem.append(copy.deepcopy(err))
     if cppcheck_elem is not None:
         merged_root.insert(0, cppcheck_elem)
-    destination = unit.unit_root / "cppcheck-merged.xml"
+    destination = unit.unit_root / "scratch" / "cppcheck-merged.xml"
     payload = b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(merged_root, encoding="utf-8") + b"\n"
     atomic_bytes(destination, payload)
     return destination
@@ -1043,6 +1077,7 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         adapter, catalog, selection, mounts,
         settings.osv_max_lockfiles_per_invocation,
         settings.cppcheck_max_files_per_invocation,
+        target_root=catalog.target_root or unit.job.target_root,
     )
     input_identities = _extra_identity(mounts)
     memory = settings.osv_memory if adapter.tool_id == "tool-osv-scanner" else None
