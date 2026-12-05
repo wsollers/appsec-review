@@ -11,9 +11,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from typing import Any
+
+from appsec_review.jobs.job_tree_sitter_ast.model import SUPPORTED_LANGUAGES
 
 
 ATTRIBUTION_IDENTITY = "appsec-review/change-context-attribution/1"
@@ -27,6 +29,42 @@ _NAME_TYPES = frozenset({"identifier", "field_identifier", "qualified_identifier
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_:.~<>$-]")
 _BLAME_HEADER = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64}) (\d+) (\d+)(?: \d+)?")
 _HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
+SUPPORTED_CALLABLE_LANGUAGES = SUPPORTED_LANGUAGES
+_C_FAMILY_LANGUAGES = frozenset({"C", "C++", "C/C++"})
+_PREPROC_GUARDS = frozenset({"preproc_ifdef", "preproc_if"})
+_LINKAGE_GUARD_TYPES = frozenset({"preproc_ifdef", "preproc_if", "linkage_specification", "declaration_list"})
+_NON_CALLABLE_LANGUAGES = frozenset({
+    "Markdown", "YAML", "JSON", "TOML", "XML", "HTML", "CSS", "SQL", "HCL",
+    "Terraform", "CMake", "Dockerfile", "Make", "Protobuf", "GraphQL", "Text", "INI",
+})
+_SUPPORTED_CALLABLE_EXTENSIONS = frozenset({
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx",
+    ".py", ".js", ".ts", ".tsx", ".java", ".kt", ".go", ".rs",
+    ".cs", ".rb", ".php", ".sh", ".ps1",
+})
+_UNSUPPORTED_CALLABLE_EXTENSIONS = frozenset({
+    ".swift", ".scala", ".jsx", ".mjs", ".cjs", ".m", ".mm",
+    ".ipp", ".inl", ".tpp", ".txx", ".s", ".asm", ".nasm",
+    ".dart", ".lua", ".groovy", ".fs", ".vb", ".ex", ".exs",
+    ".erl", ".hs", ".ml", ".pl", ".pm",
+})
+
+
+def callable_span_support(path: str, entry: Mapping[str, Any]) -> str:
+    """Classify whether Tree-sitter callable spans are ``supported``, ``unsupported``, or ``not_applicable``."""
+    if "language" in entry and entry["language"] is not None:
+        language = str(entry["language"])
+        if language in SUPPORTED_CALLABLE_LANGUAGES:
+            return "supported"
+        if language in _NON_CALLABLE_LANGUAGES:
+            return "not_applicable"
+        return "unsupported"
+    suffix = PurePosixPath(path).suffix.lower()
+    if "language" not in entry and suffix in _SUPPORTED_CALLABLE_EXTENSIONS:
+        return "supported"
+    if suffix in _UNSUPPORTED_CALLABLE_EXTENSIONS:
+        return "unsupported"
+    return "not_applicable"
 
 
 def parse_blame_lines(data: bytes) -> list[tuple[str, str]]:
@@ -70,9 +108,44 @@ def parse_old_hunks(data: bytes) -> list[tuple[int, int]]:
 class _FileAstState:
     has_root: bool = False
     root_has_error: bool = False
-    diagnostic_ordinals: set[tuple[int, ...]] = field(default_factory=set)
+    root_language: str | None = None
+    diagnostics: dict[tuple[int, ...], tuple[bool, bool, str | None]] = field(default_factory=dict)
+    linkage_guards: dict[tuple[int, ...], tuple[str, int, int]] = field(default_factory=dict)
     functions: dict[tuple[int, ...], dict[str, Any]] = field(default_factory=dict)
     name_nodes: dict[tuple[int, ...], dict[str, Any]] = field(default_factory=dict)
+
+
+def _benign_extern_c_guards_structure(state: _FileAstState) -> bool:
+    """Check CST structure for Tree-sitter's split ``#ifdef __cplusplus extern \"C\"`` ``#endif`` synthesis."""
+    if state.root_language not in _C_FAMILY_LANGUAGES or not state.diagnostics:
+        return False
+    for ordinal, (is_error, is_missing, kind) in state.diagnostics.items():
+        if is_error or not is_missing or kind != "#endif" or len(ordinal) < 4:
+            return False
+        if any(ordinal[:len(fn_ord)] == fn_ord for fn_ord in state.functions):
+            return False
+        inner = state.linkage_guards.get(ordinal[:-1])
+        decl = state.linkage_guards.get(ordinal[:-2])
+        linkage = state.linkage_guards.get(ordinal[:-3])
+        outer = state.linkage_guards.get(ordinal[:-4])
+        if (
+            inner is None or inner[0] not in _PREPROC_GUARDS
+            or decl is None or decl[0] != "declaration_list"
+            or linkage is None or linkage[0] != "linkage_specification"
+            or outer is None or outer[0] not in _PREPROC_GUARDS
+        ):
+            return False
+    return True
+
+
+def _benign_extern_c_guards_bytes(state: _FileAstState, data: bytes) -> bool:
+    for ordinal in state.diagnostics:
+        inner = state.linkage_guards[ordinal[:-1]]
+        linkage = state.linkage_guards[ordinal[:-3]]
+        outer = state.linkage_guards[ordinal[:-4]]
+        if b"__cplusplus" not in data[outer[1]:linkage[1]] or b"__cplusplus" not in data[inner[1]:inner[2]]:
+            return False
+    return True
 
 
 def _function_name(
@@ -152,14 +225,28 @@ def function_spans(records: Iterable[bytes], wanted: Mapping[str, str], target_r
         if state is None:
             state = _FileAstState()
             by_path[path] = state
+        node_type = record.get("grammar_native_type")
         if ordinal == ():
             state.has_root = True
             state.root_has_error = bool(record.get("has_error"))
+            state.root_language = str(record["language"]) if record.get("language") is not None else None
         if record.get("error") or record.get("missing"):
-            state.diagnostic_ordinals.add(ordinal)
+            state.diagnostics[ordinal] = (
+                bool(record.get("error")),
+                bool(record.get("missing")),
+                str(node_type) if node_type is not None else None,
+            )
         else:
-            state.diagnostic_ordinals.discard(ordinal)
-        node_type = record.get("grammar_native_type")
+            state.diagnostics.pop(ordinal, None)
+        if node_type in _LINKAGE_GUARD_TYPES:
+            guard_loc = record["location"]
+            state.linkage_guards[ordinal] = (
+                str(node_type),
+                int(guard_loc.get("start_byte", 0)),
+                int(guard_loc.get("end_byte", 0)),
+            )
+        else:
+            state.linkage_guards.pop(ordinal, None)
         if node_type in FUNCTION_TYPES:
             state.functions[ordinal] = {
                 "identity": record["identity"],
@@ -190,10 +277,17 @@ def function_spans(records: Iterable[bytes], wanted: Mapping[str, str], target_r
         if state is None or not state.has_root:
             unreliable[path] = "function_spans_unavailable"
             continue
-        if state.root_has_error or state.diagnostic_ordinals:
-            unreliable[path] = "function_parse_diagnostics"
-            continue
-        data = (root / path).read_bytes()
+        data: bytes | None = None
+        if state.root_has_error or state.diagnostics:
+            if not _benign_extern_c_guards_structure(state):
+                unreliable[path] = "function_parse_diagnostics"
+                continue
+            data = (root / path).read_bytes()
+            if not _benign_extern_c_guards_bytes(state, data):
+                unreliable[path] = "function_parse_diagnostics"
+                continue
+        if data is None:
+            data = (root / path).read_bytes()
         children_by_parent: dict[tuple[int, ...], list[tuple[int, ...]]] = {}
         for key in sorted(state.name_nodes):
             if key:
