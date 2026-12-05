@@ -338,6 +338,56 @@ def _validate(context, _result) -> None:
             raise ValueError(f"review-data-indexing task configuration mismatch: {step}")
 
 
+def _fts_catalog(unit: UnitContext) -> Any:
+    """Load the container catalog honoring runtime host-pins / expected_image_ids."""
+    from dataclasses import replace as _replace
+    from types import MappingProxyType as _MP
+    from appsec_review.container_runtime import load_catalog
+
+    run_root = getattr(unit.job, "run_root", None)
+    resolved_doc: Mapping[str, Any] = {}
+    if isinstance(run_root, Path):
+        try:
+            resolved_doc = _resolved_document(run_root, getattr(unit.job, "resolved_config_sha256", None))
+        except (OSError, ValueError, KeyError):
+            resolved_doc = {}
+    job_cfg = getattr(unit.job, "config", None)
+    if not resolved_doc and isinstance(job_cfg, Mapping):
+        resolved_doc = job_cfg
+    catalog = None
+    if isinstance(resolved_doc.get("configuration_host_pins"), Mapping):
+        try:
+            catalog = load_catalog(unit.job.repository_root, resolved_config=resolved_doc)
+            if fts_worker.TOOL_ID in catalog.tools and catalog.tool(fts_worker.TOOL_ID).expected_image_id:
+                return catalog
+        except (TypeError, ValueError):
+            catalog = None
+    if catalog is None:
+        catalog = load_catalog(unit.job.repository_root)
+    expected_ids: Any = (
+        (resolved_doc.get("images") or {}).get("expected_image_ids")
+        if isinstance(resolved_doc.get("images"), Mapping)
+        else None
+    )
+    if not isinstance(expected_ids, Mapping) and isinstance(job_cfg, Mapping):
+        raw_images = job_cfg.get("images")
+        if isinstance(raw_images, Mapping):
+            expected_ids = raw_images.get("expected_image_ids")
+    if not isinstance(expected_ids, Mapping) and job_cfg is not None:
+        expected_ids = getattr(job_cfg, "expected_image_ids", None)
+        if not isinstance(expected_ids, Mapping):
+            imgs_attr = getattr(job_cfg, "images", None)
+            expected_ids = getattr(imgs_attr, "expected_image_ids", None)
+    if isinstance(expected_ids, Mapping) and hasattr(catalog, "tools") and fts_worker.TOOL_ID in catalog.tools:
+        tool = catalog.tool(fts_worker.TOOL_ID)
+        pinned = expected_ids.get(tool.tag) or expected_ids.get(fts_worker.TOOL_ID)
+        if isinstance(pinned, str) and pinned and tool.expected_image_id is None:
+            tools = dict(catalog.tools)
+            tools[fts_worker.TOOL_ID] = _replace(tool, expected_image_id=pinned)
+            catalog = _replace(catalog, tools=_MP(tools))
+    return catalog
+
+
 def build_job(*, providers: Providers = registry_providers,
               executor_factory: Callable[[UnitContext], Any] | None = None) -> Job:
     def settings_of(unit: UnitContext) -> Mapping[str, Any]:
@@ -388,6 +438,15 @@ def build_job(*, providers: Providers = registry_providers,
                           int(settings_of(unit)["feed_max_age_days"]),
                           max_age_overrides={str(key): int(value) for key, value in dict(
                               settings_of(unit).get("feed_max_age_days_overrides") or {}).items()})
+        from appsec_review.review.dispositions import SourceDispositions
+        raw_dispositions = settings_of(unit).get("source_dispositions")
+        if raw_dispositions is None:
+            for owner in ("job_inference_security_review", "job_tree_sitter_ast", "job_code_graph_index"):
+                candidate_sd = ((resolved_jobs.get(owner) or {}).get("settings") or {}).get("source_dispositions")
+                if isinstance(candidate_sd, Mapping):
+                    raw_dispositions = candidate_sd
+                    break
+        resolved_source_dispositions = SourceDispositions.from_mapping(raw_dispositions)
         mismatch = sorted(set(job_ids) ^ set(job_steps))
         document = {
             "schema": "appsec-review/review-data-indexing-inputs/2", "target_snapshot": manifest["target_snapshot"],
@@ -409,6 +468,9 @@ def build_job(*, providers: Providers = registry_providers,
                                            disabled="job_sanitizer_build" in disabled),
             "unit_statuses": {job_id: _unit_statuses(run_root, value) for job_id, value in handoffs.items()
                               if value is not None},
+            "source_dispositions": (
+                resolved_source_dispositions.record() if resolved_source_dispositions.configured else None
+            ),
         }
         path = unit.unit_root / "accepted-inputs.json"
         atomic_json(path, document)
@@ -450,13 +512,20 @@ def build_job(*, providers: Providers = registry_providers,
             store = ShardSet(run_root, [*view.shards, *link_identities.values()])
             osv_version_matching = osv_matching.parse_mode(
                 settings.get("osv_version_matching", "disabled"), f"jobs.{JOB_ID}.settings.osv_version_matching")
+            from appsec_review.review.dispositions import SourceDispositions
+            raw_sd = settings.get("source_dispositions")
+            if raw_sd is None and isinstance(document.get("source_dispositions"), Mapping):
+                raw_sd = {k: v for k, v in document["source_dispositions"].items() if k != "rule"}
+            source_dispositions = SourceDispositions.from_mapping(raw_sd)
+            unit_statuses = document.get("unit_statuses") or {}
             tm_doc = document.get("threat_model") or {}
             context = products.ProductContext(
                 run_root, snapshot, store, {family: link_identities[family] for family in rule.links
                                             if family in link_identities},
                 {feed: document["feeds"].get(feed, {"status": "unavailable", "reason": "feed is not configured"})
                  for feed in rule.feeds}, document["owasp"] if rule.owasp else {}, max_facts, version,
-                osv_version_matching, threat_model=tm_doc if rule.threat_model else {})
+                osv_version_matching, threat_model=tm_doc if rule.threat_model else {},
+                source_dispositions=source_dispositions, unit_statuses=unit_statuses)
             selected = rule.select(store)
             inputs: dict[str, Any] = {
                 "shards": ShardSet.identities(selected), "max_facts": max_facts,
@@ -475,6 +544,18 @@ def build_job(*, providers: Providers = registry_providers,
             if query_set == "dependency_advisories" and osv_version_matching != "disabled":
                 # Only a non-default mode enters the reuse identity, so default checkpoints keep theirs.
                 inputs["osv_version_matching"] = {"mode": osv_version_matching, "matcher": osv_matching.SCHEMA}
+            if source_dispositions.configured and query_set in {
+                "scanner_correlation", "symbol_links", "threat_boundaries"
+            }:
+                inputs["source_dispositions"] = source_dispositions.record()
+            if query_set == "ci_trust":
+                ci_units = dict(unit_statuses.get("job_ci_configuration_analysis") or {})
+                if ci_units and all(
+                    s in {"NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED"}
+                    for uid, s in ci_units.items()
+                    if str(uid).startswith("ci_analysis.")
+                ):
+                    inputs["ci_not_applicable"] = True
             build: Callable[[], Derived]
             if query_set == "scanner_correlation":
                 syntax, syntax_reference = None, None
@@ -495,7 +576,8 @@ def build_job(*, providers: Providers = registry_providers,
                               scanner_gaps=scanner_gaps,
                               menu_partition_size=int(settings["menu_partition_size"]))
                 build = lambda: to_derived(build_scanner_correlation(
-                    view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps), snapshot, max_facts)
+                    view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
+                    source_dispositions=source_dispositions), snapshot, max_facts)
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])
                 inputs["composition_rule"] = "final-fact-budget/1"
@@ -536,7 +618,7 @@ def build_job(*, providers: Providers = registry_providers,
         return handler
     def image_validation(unit: UnitContext) -> Mapping[str, Any]:
         """Rebuild this job's published shard text with the pinned FTS5 image and cross-check it."""
-        from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
+        from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest
         settings = settings_of(unit)
         run_root = unit.job.run_root
         mode = str(settings["fts_image_validation"])
@@ -545,7 +627,7 @@ def build_job(*, providers: Providers = registry_providers,
         expected, catalog_gap = None, None
         if mode != "disabled":
             try:
-                expected = load_catalog(unit.job.repository_root).tool(fts_worker.TOOL_ID).expected_image_id
+                expected = _fts_catalog(unit).tool(fts_worker.TOOL_ID).expected_image_id
             except (KeyError, ValueError, OSError) as exc:
                 catalog_gap = f"{fts_worker.TOOL_ID} is not an enabled catalog image: {exc}"
             if expected is None and catalog_gap is None:
@@ -555,7 +637,7 @@ def build_job(*, providers: Providers = registry_providers,
             if catalog_gap is not None:
                 raise RuntimeError(catalog_gap)
             return executor_factory(unit) if executor_factory else ContainerExecutor(
-                load_catalog(unit.job.repository_root), run_root)
+                _fts_catalog(unit), run_root)
 
         receipt = fts_worker.validate_shards(
             run_root, run_root / "data" / "indexing" / "fts" / unit.job.attempt_id, shards, mode=mode,

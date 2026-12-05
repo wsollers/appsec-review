@@ -121,9 +121,12 @@ def _build_representation(context: LinkContext, selected: tuple[Mapping[str, Any
     derived = _Links(context.max_links)
     shards = ShardSet(context.shards.run_root, selected)
     sources, source_paths = catalog_sources(context)
+    catalog_shards = shards.select(index="artifacts", prefix="catalog-")
+    catalog_artifacts = 0
     canonical: dict[tuple[str, str, str], str] = {}
     by_content: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for row in shards.entities(shards.select(index="artifacts", prefix="catalog-"), kinds=ARTIFACT_KINDS):
+    for row in shards.entities(catalog_shards, kinds=ARTIFACT_KINDS):
+        catalog_artifacts += 1
         payload = row["payload"]
         unit, path, sha = _text(payload.get("build_unit_id")), _text(payload.get("workspace_path")), \
             _text(payload.get("sha256"))
@@ -131,10 +134,15 @@ def _build_representation(context: LinkContext, selected: tuple[Mapping[str, Any
             by_content[(unit, sha)].append(row["identity"])
             if path:
                 canonical[(unit, path, sha)] = row["identity"]
-    if not canonical and not by_content:
+    derived.count("catalog_artifacts", catalog_artifacts)
+    if not catalog_shards:
         derived.gap("artifact catalog shards are unavailable; no artifact representation was linked")
-    stale = unmapped_sources = ambiguous_artifacts = unmatched_artifacts = 0
+    elif not canonical and not by_content:
+        derived.count("non_build_unit_catalog_artifacts", catalog_artifacts)
+    stale = unmapped_sources = ambiguous_artifacts = unmatched_artifacts = language_build_rows = 0
     for row in shards.entities(shards.select(index="build")):
+        if row["job"] == "job_language_build":
+            language_build_rows += 1
         payload, shard_id, kind = row["payload"], row["shard_id"], row["kind"]
         if row["job"] == "job_cpp_compiled_analysis" and kind == "source_file":
             path, sha = row["native_id"], _text(payload.get("sha256"))
@@ -193,10 +201,12 @@ def _build_representation(context: LinkContext, selected: tuple[Mapping[str, Any
                     "artifacts by content hash only")
     if unmatched_artifacts:
         derived.gap(f"{unmatched_artifacts} build artifact representation(s) have no catalogued artifact identity")
-    derived.gap("source-to-build-action mapping is unavailable outside C/C++ compile databases: captured "
-                "file-access inventories are protected and not normalized")
-    derived.coverage.append(("representation-links", "partial",
-                             "; ".join(derived.gaps[:5])))
+    if language_build_rows:
+        derived.gap("source-to-build-action mapping is unavailable outside C/C++ compile databases: captured "
+                    "file-access inventories are protected and not normalized")
+    status = "unavailable" if not catalog_shards and not derived.relations else ("partial" if derived.gaps else "complete")
+    derived.coverage.append(("representation-links", status,
+                             "; ".join(derived.gaps[:5]) or None))
     return derived.finish()
 
 

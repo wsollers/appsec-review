@@ -98,10 +98,15 @@ def native_severity_of(payload: Mapping[str, Any]) -> str:
 
 def classify(payload: Mapping[str, Any]) -> str:
     """Observation class; CodeQL results are source-SAST leads by producer identity."""
+    scanner = scanner_of(payload)
+    if (scanner == "threat-model-stride"
+            or payload.get("schema") == "appsec-review/threat-model-observation/1"
+            or str(payload.get("producer") or "").strip().lower() == "threat-model"):
+        return "other"
     common = common_of(payload)
     if common is not None:
         return common.observation_class
-    if scanner_of(payload) == "codeql":
+    if scanner == "codeql":
         return "source_sast"
     return _CLASS_BY_CATEGORY.get(str(payload.get("category") or "").lower(), "other")
 

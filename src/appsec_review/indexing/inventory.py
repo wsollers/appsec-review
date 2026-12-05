@@ -165,7 +165,8 @@ def runtime_claims(job_steps: Mapping[str, Sequence[str]], *,
         ("run_telemetry", "execution_receipts", "appsec-review/telemetry-event/1",
          "Run-wide structured log, metrics, locks and orchestration receipts.",
          ("data/logs/**", "data/telemetry/**", "data/orchestration/**",
-          "data/resume.lock", "data/publication.lock"),
+          "data/resume.lock", "data/publication.lock",
+          "data/indices/*.sqlite.lock", "data/indices/**/*.sqlite.lock"),
          "operational telemetry, not review evidence; durations and statuses are inventory metadata", "internal",
          "artifact_only"),
         ("model_guidance", "configuration", "appsec-review/guidance-bundle/1",
@@ -761,7 +762,10 @@ def _build_inventory(inputs: InventoryInputs) -> dict[str, Any]:
     if tree.unaccounted_count:
         for path in tree.unaccounted:
             violate("unaccounted_file", RUNTIME, path, "run-owned file is not claimed by any dataset declaration")
-    unreferenced = sorted(path for path in tree.shard_files if path not in claimed_shard_paths)
+    unreferenced = sorted(
+        path for path in tree.shard_files
+        if path not in claimed_shard_paths and not path.endswith(".sqlite.lock")
+    )
     if unreferenced:
         warn("unreferenced_index_files", RUNTIME, "data/indices",
              f"{len(unreferenced)} index file(s) are outside the accepted set (superseded attempts, locks or "

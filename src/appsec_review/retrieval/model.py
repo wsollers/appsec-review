@@ -229,6 +229,60 @@ class RelationRecord:
 
 _SECRET_SEGMENTS = frozenset({"authorization", "password", "passwd", "secret", "secrets", "token", "credential",
                               "credentials"})
+_EXACT_SECRET_KEYS = frozenset({
+    "password", "passwd", "pwd", "secret", "secrets", "token",
+    "api_key", "apikey", "api_token", "auth_token", "access_token",
+    "refresh_token", "id_token", "session_token", "bearer_token",
+    "client_secret", "signing_secret", "shared_secret", "webhook_secret",
+    "private_key", "secret_key", "access_key", "access_key_id", "secret_access_key",
+    "credential", "credentials", "authorization", "auth_header", "connection_string",
+})
+_BENIGN_SECRET_KEYS = frozenset({
+    "ordered_tokens", "page_token", "next_page_token", "continuation_token", "sync_token",
+    "cursor_token", "cancel_token", "cancellation_token", "token_count", "token_type", "secret_count",
+})
+_SECRET_KEY_SUFFIXES = (
+    "_password", "_passwd", "_pwd", "_secret", "_secrets", "_token",
+    "_api_key", "_apikey", "_private_key", "_secret_key", "_access_key",
+    "_credential", "_credentials", "_authorization", "_auth_header", "_connection_string",
+)
+_CLI_SECRET_FLAG = re.compile(
+    r"(?i)^--?(?:[a-z0-9]+[-_])*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|"
+    r"auth[-_]?token|access[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key|"
+    r"secret[-_]?key|access[-_]?key|credential|credentials|authorization|auth[-_]?header)$"
+)
+_CLI_SECRET_ASSIGN = re.compile(
+    r"(?i)^(--?(?:[a-z0-9]+[-_])*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|"
+    r"auth[-_]?token|access[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key|"
+    r"secret[-_]?key|access[-_]?key|credential|credentials|authorization|auth[-_]?header)|"
+    r"[A-Za-z_][A-Za-z0-9_]*?(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|APIKEY|"
+    r"PRIVATE[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL|CREDENTIALS|AUTHORIZATION))=(.+)$",
+    re.DOTALL,
+)
+_SECRET_VALUE_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|(?i:\bAuthorization\s*:\s*(?:Bearer|Basic|Token|Digest|AWS4-HMAC-SHA256|Negotiate)\s+\S+)"
+    r"|(?i:\b(?:x-api-key|api-key)\s*:\s*\S{8,})"
+    r"|(?i:\bBearer\s+[A-Za-z0-9._~+/=-]{16,})"
+    r"|[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"
+    r"|\b(?:sk_live_[0-9a-zA-Z]{12,}|sk_test_[0-9a-zA-Z]{12,}|rk_live_[0-9a-zA-Z]{12,}"
+    r"|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|glpat-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{16,}"
+    r"|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b"
+    r"|(?i:(?:^|[\s,;({\[])(?:--?)?(?:[a-z0-9_.-]*?(?:password|passwd|pwd|api[_-]?key|apikey|"
+    r"client[_-]?secret|signing[_-]?secret|webhook[_-]?secret|access[_-]?token|refresh[_-]?token|"
+    r"auth[_-]?token|bearer[_-]?token|private[_-]?key|secret[_-]?key|access[_-]?key|connection[_-]?string)"
+    r"|secret|token)\s*(?:=\s*(?:['\"][^'\"\r\n]{4,}['\"]|(?!<redacted>)[^\s,;)'\"}\]]{6,})"
+    r"|:\s*['\"][^'\"\r\n]{4,}['\"]))"
+)
+
+
+def _is_secret_key(name: str) -> bool:
+    norm = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    if not norm or norm in _BENIGN_SECRET_KEYS:
+        return False
+    return norm in _EXACT_SECRET_KEYS or norm.endswith(_SECRET_KEY_SUFFIXES)
 _RUN_ARTIFACT_PATH = re.compile(
     r"data/(?:jobs/[a-z][a-z0-9_]*/attempts/attempt_[0-9]+/[A-Za-z0-9_./-]+|"
     r"(?:shared|indices)/[A-Za-z0-9_./-]+)"
@@ -257,7 +311,6 @@ def _is_run_artifact_descriptor(value: Any) -> bool:
 
 def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
     """Bound and redact compile/link/tool metadata before indexing or returning it."""
-    secret = re.compile(r"(?i)(authorization|password|passwd|secret|token|api[_-]?key|credential)")
     if depth > 6:
         return "<truncated>"
     if isinstance(value, Mapping):
@@ -271,12 +324,14 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
             if name in {"artifact", "evidence_artifact", "normalized_artifact"} and _is_run_artifact_descriptor(child):
                 result[name] = dict(child)
                 continue
-            # Key names are matched by whole segments so a structural key such as ``ordered_tokens``
-            # survives while ``GITHUB_TOKEN`` or ``api_key`` still redacts its value.
-            segments = {part.lower() for part in re.split(r"[^A-Za-z0-9]+", name) if part}
-            joined = re.sub(r"[^a-z0-9]", "", name.lower())
-            sensitive = bool(segments & _SECRET_SEGMENTS) or "apikey" in joined or "privatekey" in joined
-            result[name] = "<redacted>" if sensitive else sanitize_producer_data(child, depth=depth + 1)
+            if child is None or isinstance(child, (bool, int, float)):
+                result[name] = child
+            elif isinstance(child, (Mapping, list, tuple)):
+                result[name] = sanitize_producer_data(child, depth=depth + 1)
+            elif _is_secret_key(name):
+                result[name] = "<redacted>"
+            else:
+                result[name] = sanitize_producer_data(child, depth=depth + 1)
         return result
     if isinstance(value, (list, tuple)):
         result = []
@@ -287,21 +342,23 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
                 result.append("<redacted>" if redact_next else sanitize_producer_data(child, depth=depth + 1))
                 redact_next = False
                 continue
-            text = str(child)
             if redact_next:
                 result.append("<redacted>")
                 redact_next = False
-            elif secret.search(text):
-                if "=" in text:
-                    result.append(text.split("=", 1)[0] + "=<redacted>")
-                else:
-                    result.append(text[:64])
+                continue
+            if isinstance(child, str):
+                if _CLI_SECRET_FLAG.match(child):
+                    result.append(child[:64])
                     redact_next = True
-            else:
-                result.append(sanitize_producer_data(child, depth=depth + 1))
+                    continue
+                assigned = _CLI_SECRET_ASSIGN.match(child)
+                if assigned is not None:
+                    result.append(assigned.group(1)[:128] + "=<redacted>")
+                    continue
+            result.append(sanitize_producer_data(child, depth=depth + 1))
         return result
     if isinstance(value, str):
-        return "<redacted>" if secret.search(value) else value[:8192]
+        return "<redacted>" if _SECRET_VALUE_RE.search(value) else value[:8192]
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value)[:8192]
