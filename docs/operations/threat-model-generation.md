@@ -93,6 +93,11 @@ Written-name calls are restricted to catalogued languages and capped by `max_cal
   `context_only` observations on a crossing (including dependency and component signals)
   do not enter its operation citations, control assessment or priority.
 
+Use the [Python or operator MCP lookup](retrieval-mcp.md#manual-interoperability-validation)
+`query_dfd_controls` to inspect those records on the accepted `observations/threat-model-stride`
+shard. Use the DFD threat or flow ID for the `assessment` view; `boundary_context` accepts a
+flow ID only. An empty page or a named supplier is not evidence that the control is present.
+
 For example, `receive-operation-permission` expects `V8.2.1 / FM-AUTHZ-ABSENT`. A guard
 elsewhere in the receiver's directory and an advisory on one of its dependencies leave that
 assessment `cannot_verify`. Ask the protocol authorization maintainer for the sender-to-action

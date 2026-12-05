@@ -40,6 +40,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -53,6 +54,10 @@ from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import (
     Admissibility, CellRecord, CellStatus, EvidenceRelation, Lane, Predicate, RelationKind, Role,
 )
+from appsec_review.review.team_contracts import (
+    BLUE_ADJUDICATION_SUMMARY_SCHEMA, HUNT_SCOPE_ACCOUNTING_SCHEMA, SAST_ALERT_ACCOUNTING_SCHEMA,
+)
+from appsec_review.storage.shared import safe_path
 
 SCHEMA = "appsec-review/smoke-score/1"
 SCHEMA_PATH = "docs/schemas/smoke-score.schema.json"
@@ -480,6 +485,27 @@ class RunData:
         return self._observations
 
     # job handoffs ----------------------------------------------------------------------------------
+    def _pinned_document(self, reference: object, name: str) -> Mapping[str, Any]:
+        if not isinstance(reference, Mapping) or not isinstance(reference.get("path"), str):
+            raise SmokeScoreError(f"{name}: malformed artifact reference")
+        try:
+            path = safe_path(self.run_dir, reference["path"])
+            if not path.is_file():
+                raise ValueError("not a regular run-owned file")
+            with path.open("rb") as stream:
+                data = stream.read(MAX_JSON_BYTES + 1)
+            if len(data) > MAX_JSON_BYTES:
+                raise ValueError("exceeds JSON read bound")
+            if hashlib.sha256(data).hexdigest() != reference.get("sha256"):
+                raise ValueError("SHA-256 mismatch")
+            document = json.loads(data)
+            if not isinstance(document, dict):
+                raise ValueError("expected a JSON object")
+        except (ValueError, OSError) as exc:
+            raise SmokeScoreError(f"{name}: {reference['path']}: {exc}") from exc
+        self.seen(path)
+        return document
+
     def job_ids(self) -> list[str]:
         jobs = self.data / "jobs"
         return sorted(path.name for path in jobs.iterdir() if path.is_dir()) if jobs.is_dir() else []
@@ -489,15 +515,20 @@ class RunData:
         if job_id in self._handoffs:
             return self._handoffs[job_id]
         result = None
-        latest = self.read_json(self.data / "jobs" / job_id / "latest.json", f"{job_id} latest pointer") \
-            if (self.data / "jobs" / job_id / "latest.json").is_file() else None
-        if isinstance(latest, Mapping) and isinstance(latest.get("handoff_path"), str):
-            path = self.run_dir / latest["handoff_path"]
-            handoff = self.read_json(path, f"{job_id} handoff")
-            if isinstance(handoff, Mapping):
-                if latest.get("handoff_sha256") and _sha256(path) != latest["handoff_sha256"]:
-                    self.gap(f"{job_id}: handoff does not hash to latest.json")
-                result = (path, handoff)
+        pointer = self.data / "jobs" / job_id / "latest.json"
+        if pointer.exists() or pointer.is_symlink():
+            if pointer.is_symlink():
+                raise SmokeScoreError(f"{job_id}: latest pointer is a symbolic link")
+            latest = self.read_json(pointer, f"{job_id} latest pointer")
+            if not isinstance(latest, Mapping) or not isinstance(latest.get("handoff_path"), str):
+                raise SmokeScoreError(f"{job_id}: latest pointer is malformed")
+            handoff = self._pinned_document({"path": latest["handoff_path"], "sha256": latest.get("handoff_sha256")},
+                                           f"{job_id} handoff")
+            if (handoff.get("job_id") != job_id or handoff.get("status") != "ACCEPTED"
+                    or handoff.get("attempt_id") != latest.get("attempt_id")
+                    or handoff.get("run_id", self.run_id) != self.run_id):
+                raise SmokeScoreError(f"{job_id}: handoff does not match the accepted run and attempt")
+            result = (self.run_dir / latest["handoff_path"], handoff)
         self._handoffs[job_id] = result
         return result
 
@@ -611,20 +642,45 @@ class RunData:
         found = self.attempt_json(REVIEW_JOB, "steps/merge/tasks/*/merge.json", "merged claims")
         return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
 
+    @cached_property
+    def _published_review(self) -> Mapping[str, Any] | None:
+        accepted = self.handoff(REVIEW_JOB)
+        if accepted is None:
+            return None
+        outputs = accepted[1].get("outputs")
+        if not isinstance(outputs, Mapping):
+            raise SmokeScoreError("accepted review has no unit outputs")
+        publication = outputs.get("publication.publish_handoff")
+        if publication is None:
+            return None
+        if not isinstance(publication, Mapping):
+            raise SmokeScoreError("accepted review has malformed publication output")
+        if "artifact" not in publication:
+            return None
+        review = self._pinned_document(publication["artifact"], "published inference review")
+        if review.get("run_id") != self.run_id:
+            raise SmokeScoreError("published inference review belongs to a different run")
+        return review
+
+    def _team_accounting(self, name: str, schema: str) -> Mapping[str, Any] | None:
+        review = self._published_review
+        if review is None or review.get(name) is None:
+            return None
+        if review.get("schema") != "appsec-review/inference-review-handoff/3":
+            raise SmokeScoreError(f"{name}: unsupported inference review handoff")
+        document = self._pinned_document(review[name], name)
+        if document.get("schema") != schema:
+            raise SmokeScoreError(f"{name}: expected {schema}")
+        return document
+
     def sast_alert_accounting(self) -> Mapping[str, Any] | None:
-        found = self.attempt_json(REVIEW_JOB, "steps/packages/tasks/*/sast-alert-accounting.json",
-                                  "sast alert accounting")
-        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+        return self._team_accounting("sast_alert_accounting", SAST_ALERT_ACCOUNTING_SCHEMA)
 
     def hunt_scope_accounting(self) -> Mapping[str, Any] | None:
-        found = self.attempt_json(REVIEW_JOB, "steps/hunt_review/tasks/*/hunt-scope-accounting.json",
-                                  "hunt scope accounting")
-        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+        return self._team_accounting("hunt_scope_accounting", HUNT_SCOPE_ACCOUNTING_SCHEMA)
 
     def blue_adjudication_summary(self) -> Mapping[str, Any] | None:
-        found = self.attempt_json(REVIEW_JOB, "steps/adjudicate/tasks/*/blue-adjudication-summary.json",
-                                  "blue adjudication summary")
-        return found[-1][1] if found and isinstance(found[-1][1], Mapping) else None
+        return self._team_accounting("blue_adjudication_summary", BLUE_ADJUDICATION_SUMMARY_SCHEMA)
 
     def adjudications_document(self) -> Mapping[str, Any] | None:
         found = self.attempt_json(REVIEW_JOB, "steps/adjudicate/tasks/*/adjudications.json",

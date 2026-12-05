@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from appsec_review.jobs.job_inference_security_review import stages, teams
+from appsec_review.jobs.job_inference_security_review.job import _artifact
 from appsec_review.jobs.job_inference_security_review.schemas import schema_set
 from appsec_review.review import hunt_plan, ship_block
 from appsec_review.review.accounting import exact_accounting
@@ -34,7 +35,7 @@ from appsec_review.review.models import (
 from appsec_review.review.package_view import PackageView, audit_scanner_blind_leakage
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.units import ReviewUnit, Signal, rank_units
-from appsec_review.storage import atomic_bytes, canonical_json, file_sha256
+from appsec_review.storage import atomic_bytes, canonical_json
 from tests.unit.job_inference_security_review.test_t173_evidence_and_budgets import (
     evidence_core,  # noqa: F401
     review_context,  # noqa: F401
@@ -371,9 +372,9 @@ def test_cross_lane_dedup_blue_summary_and_handoff_plan2_artifacts(review_contex
         ship_block_policy_sha256="4" * 64,
         verification=ctx.settings.verifier_distinctness(),
         attack_chain_manifest={"path": "chains.json", "sha256": "6" * 64},
-        sast_alert_accounting={"path": "sast-alert-accounting.json", "sha256": file_sha256(sast_path)},
-        hunt_scope_accounting={"path": "hunt-scope-accounting.json", "sha256": file_sha256(hunt_path)},
-        blue_adjudication_summary={"path": "blue-adjudication-summary.json", "sha256": file_sha256(blue_path)},
+        sast_alert_accounting=_artifact(tmp_path, sast_path),
+        hunt_scope_accounting=_artifact(tmp_path, hunt_path),
+        blue_adjudication_summary=_artifact(tmp_path, blue_path),
     )
     assert handoff["sast_alert_accounting"]["path"] == "sast-alert-accounting.json"
     assert handoff["hunt_scope_accounting"]["path"] == "hunt-scope-accounting.json"

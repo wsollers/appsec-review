@@ -7,6 +7,8 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+import pytest
+
 from appsec_review.reporting import smoke_score
 from appsec_review.reporting.smoke_effectiveness import build_smoke_effectiveness
 from appsec_review.reporting.smoke_score import (
@@ -94,13 +96,15 @@ def _shard(path: Path, rows: list[tuple[Any, ...]], coverage: tuple[tuple[str, s
     con.close()
 
 
-def _handoff(run: Path, job: str, outputs: dict[str, str], *, steps: tuple[str, ...] = ("load", "publish")) -> Path:
+def _handoff(run: Path, job: str, outputs: dict[str, str], *, steps: tuple[str, ...] = ("load", "publish"),
+             publication_ref: dict[str, str] | None = None) -> Path:
     attempt = run / "data" / "jobs" / job / "attempts" / ATTEMPT
     outcomes = {"schema": "appsec-review/job-outcomes/1", "job_id": job, "attempt_id": ATTEMPT, "gaps": []}
     outcomes_ref = _write(attempt / "outcomes.json", outcomes)
     outcomes_ref["path"] = f"data/jobs/{job}/attempts/{ATTEMPT}/outcomes.json"
-    handoff = {
+    handoff: dict[str, Any] = {
         "schema": "appsec-review/job-handoff/2",
+        "run_id": run.name,
         "job_id": job,
         "attempt_id": ATTEMPT,
         "status": "ACCEPTED",
@@ -112,6 +116,8 @@ def _handoff(run: Path, job: str, outputs: dict[str, str], *, steps: tuple[str, 
         "outcomes": outcomes_ref,
         "outputs": {unit: {"terminal_status": status} for unit, status in outputs.items()},
     }
+    if publication_ref is not None:
+        handoff["outputs"]["publication.publish_handoff"]["artifact"] = publication_ref
     ref = _write(attempt / "handoff.json", handoff)
     _write(
         run / "data" / "jobs" / job / "latest.json",
@@ -378,12 +384,7 @@ def _build_plan2_run(
         },
     )
 
-    rev_attempt = _handoff(
-        run,
-        REVIEW,
-        {"packages.assemble_lead_packages": "SUCCEEDED", "publication.publish_handoff": "SUCCEEDED"},
-        steps=("packages", "publication"),
-    )
+    rev_attempt = data / "jobs" / REVIEW / "attempts" / ATTEMPT
     assembly = rev_attempt / "steps" / "packages" / "tasks" / "assemble_lead_packages" / "assembly"
     hunt_source_ids = [src_id["src/cmd.c"], src_id["src/auth.c"], src_id["src/query.c"]]
     unit_doc = {"schema": "appsec-review/package-unit-context/2", "unit_key": "src", "scope": {"component_id": "component:0001", "source_ids": hunt_source_ids}}
@@ -585,9 +586,19 @@ def _build_plan2_run(
             {"schema": "appsec-review/finding-package/2", "finding_package_id": fp_id, "claim_id": c["claim_id"], "state": "confirmed"},
         )
 
+    publish_dir = rev_attempt / "steps" / "publication" / "tasks" / "publish_handoff"
+    review: dict[str, Any] = {"schema": "appsec-review/inference-review-handoff/3", "run_id": run_id}
+
+    def write_ref(path: Path, value: Any) -> dict[str, str]:
+        return {"path": path.relative_to(run).as_posix(), "sha256": _write(path, value)["sha256"]}
+
     if include_plan2_artifacts:
         _write(
             rev_attempt / "steps" / "packages" / "tasks" / "assemble_lead_packages" / "sast-alert-accounting.json",
+            {"schema": "appsec-review/sast-alert-accounting/1", "all_eligible_complete": False},
+        )
+        review["sast_alert_accounting"] = write_ref(
+            publish_dir / "sast-alert-accounting.json",
             {
                 "schema": "appsec-review/sast-alert-accounting/1",
                 "eligible_total": len(lead_ids_tp_both) + 1,
@@ -604,7 +615,7 @@ def _build_plan2_run(
                 "excluded_out_of_scope": [],
             },
         )
-        _write(
+        review["hunt_scope_accounting"] = write_ref(
             rev_attempt / "steps" / "hunt_review" / "tasks" / "teams" / "hunt-scope-accounting.json",
             {
                 "schema": "appsec-review/hunt-scope-accounting/1",
@@ -680,7 +691,7 @@ def _build_plan2_run(
                     },
                 ]
             )
-        _write(
+        review["blue_adjudication_summary"] = write_ref(
             rev_attempt / "steps" / "adjudicate" / "tasks" / "apply_policy" / "blue-adjudication-summary.json",
             {
                 "schema": "appsec-review/blue-adjudication-summary/1",
@@ -697,6 +708,9 @@ def _build_plan2_run(
             },
         )
 
+    _handoff(run, REVIEW, {"packages.assemble_lead_packages": "SUCCEEDED", "publication.publish_handoff": "SUCCEEDED"},
+             steps=("packages", "publication"),
+             publication_ref=write_ref(publish_dir / "inference-review-handoff.json", review))
     _handoff(run, smoke_score.DOSSIER_JOB, {"dossiers.create": "SUCCEEDED"}, steps=("dossiers",))
     gate_attempt = _handoff(run, smoke_score.GATE_JOB, {"acceptance.publish_handoff": "SUCCEEDED"}, steps=("acceptance",))
     _write(
@@ -741,6 +755,14 @@ def _build_plan2_run(
         },
     )
     return run
+
+
+def test_changed_terminal_accounting_rejects_grade_instead_of_using_draft(tmp_path: Path) -> None:
+    run = _build_plan2_run(tmp_path, "2026-12-10-0009")
+    terminal = run / "data" / "jobs" / REVIEW / "attempts" / ATTEMPT / "steps/publication/tasks/publish_handoff"
+    _write(terminal / "sast-alert-accounting.json", {"schema": "appsec-review/sast-alert-accounting/1"})
+    with pytest.raises(smoke_score.SmokeScoreError, match="sast_alert_accounting: .*SHA-256 mismatch"):
+        smoke_score.RunData(run).sast_alert_accounting()
 
 
 def test_offline_accounting_ceilings_lifted_and_schema_valid(tmp_path: Path) -> None:

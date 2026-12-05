@@ -99,6 +99,20 @@ refuted or insufficient, so "none available" is explained. See
 independence/outcomes/gaps/durations. Read [completion metrics](metrics.md) as attempted work,
 not accepted chain evidence; source/seed/model prose never enters these event payloads.
 
+## Following a published result
+
+The direct CLI and Dagster's `wave1_review` select enabled jobs from the same registry and
+contract-derived graph. Registration establishes where a producer *can* run, not that it ran
+or that its output reached a particular worker. Start with the frozen profile, then follow the
+accepted handoff, the specific reference or shard, and (for evidence use) its citation.
+
+| Operator question | Source of the answer |
+| --- | --- |
+| Which behaviors and identifiable-data categories were observed? | [Accepted tags and precomputed behavior summaries](job_review_data_indexing.md). Structural metadata and counts are routing context, not samples or control decisions. |
+| What control was expected on this flow, and what remains unknown? | [DFD assessments](threat-model-generation.md#roles-assumptions-stride-and-subsystem-pieces) name evidence or a missing fact and its supplier. The [ASVS crosswalk](job_owasp_control_assessment.md#blue-team-reference-lookup) describes the pinned catalog, not a target result. |
+| What did a particular cell receive or cite? | The [protected activity timeline](finding-metrics.md#following-one-hunter) follows an accepted cell. A grant is not a lookup, and a returned row is not necessarily dispatched or cited. |
+| How were the lanes graded? | The [keyed scorecard](smoke-scorecard.md#separated-team-grading-multi-origin-attribution-and-marginal-comparison) uses published accounting; the answer key is not a review input. The scanner-blind setting defaults to false and a unit assignment alone does not establish independence. |
+
 ## Model selection and upgrade
 
 The checked-in models are the `dev` profile. Real reviews select a production profile with larger

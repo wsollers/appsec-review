@@ -199,18 +199,22 @@ discovery and attribution in `smoke_score.py`, `smoke_scorecard.py`, and `smoke_
 credit **every** lane in `origin_lanes` (`unique_to_hunt`, `overlap_with_lead`, `unique_to_lead`,
 `both_lanes`) while overall claim precision and recall stay deduplicated by `claim_id`.
 
-When keyed scoring runs, `keyed.team_grades` scores the three separated review responsibilities:
+When keyed scoring runs, `keyed.team_grades` scores the three separated review responsibilities.
+The scorer follows the accepted review's `publication.publish_handoff.artifact`, then each
+accounting record's `path` and `sha256`. A changed record is an error, not a missing or zero
+grade. A same-named file elsewhere in the attempt does not replace a published record.
 
-- **`sast_triage`**: reads optional `steps/packages/tasks/*/sast-alert-accounting.json`
-  (`artifact_present`, `eligible_alerts_total`, `accounted_alerts_total`, `unaccounted_alerts_total`,
-  `accounting_complete`, `by_disposition`) and computes planted SAST lead retention
+- **`sast_triage`**: reads `sast_alert_accounting` from the final publication, not the provisional
+  accounting written during package assembly. It reports
+  `artifact_present`, `eligible_alerts_total`, `accounted_alerts_total`, `unaccounted_alerts_total`,
+  `accounting_complete` and `by_disposition`, and computes planted SAST lead retention
   (`true_defect_retention_rate`) and negative-lead filtering (`false_lead_filtering_rate`).
-- **`independent_review`**: reads optional `steps/hunt_review/tasks/*/hunt-scope-accounting.json`
+- **`independent_review`**: reads the published `hunt_scope_accounting` reference
   (`cohort`, `scanner_blind`, `leaked_scanner_fields`, unit counts) and computes `scoped_recall`
   over positive code items in assigned hunt scope alongside `unique_to_hunt`, `overlap_with_lead`,
   and `unique_to_lead`.
 - **`blue_adjudication`**: grades distinct exposed `claim_id`s mapped to planted items from
-  `steps/adjudicate/tasks/*/blue-adjudication-summary.json` when published, or directly from
+  the `blue_adjudication_summary` reference when published, or directly from
   `projection.json` relations, Blue cells, and `adjudications.json` via `classify_blue_claim`.
   Negative controls with zero proposed claims (`negative_items_without_claims`) are **never**
   counted as Blue refutations, passive non-Blue non-reports (`insufficient_evidence` without an

@@ -29,6 +29,12 @@ classification and graph context route work; they do not prove control outcomes.
 precedes review data indexing, package assembly, hunting, red/blue review and independent
 verification. Prioritization and tagging do not depend on OWASP.
 
+The workbench builds its `tag_cloud` from accepted `tag_assignments` in the `tags`
+index. It counts distinct subjects; it does not import the tagging job's `tag-cloud.json`
+artifact. For identifiable-data categories, a bounded retrieval returns structural
+metadata and citations, not field values or upload samples. Neither that projection nor
+a cloud count establishes whether a control passed or failed.
+
 With the collation pass (T-5008, [design](../architecture/collation-pass.md)) the workbench no
 longer classifies components itself: it reads the component's `target:*` class and facet tags
 from the accepted `tags` index, derives the component roles from them (the control side's roles come

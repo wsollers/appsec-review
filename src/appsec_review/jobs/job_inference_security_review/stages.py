@@ -869,21 +869,11 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
         "possible_duplicates": [list(pair) for pair in possible],
         "poc_candidates": [dict(item) for item in poc_candidate_list],
         "attack_chain_manifest": dict(attack_chain_manifest) if attack_chain_manifest is not None else None,
-        **(
-            {"sast_alert_accounting": dict(sast_alert_accounting)}
-            if sast_alert_accounting is not None
-            else {}
-        ),
-        **(
-            {"hunt_scope_accounting": dict(hunt_scope_accounting)}
-            if hunt_scope_accounting is not None
-            else {}
-        ),
-        **(
-            {"blue_adjudication_summary": dict(blue_adjudication_summary)}
-            if blue_adjudication_summary is not None
-            else {}
-        ),
+        **{name: {"path": ref["path"], "sha256": ref["sha256"]} for name, ref in (
+            ("sast_alert_accounting", sast_alert_accounting),
+            ("hunt_scope_accounting", hunt_scope_accounting),
+            ("blue_adjudication_summary", blue_adjudication_summary),
+        ) if ref is not None},
     }
     errors = schemas.errors("handoff", handoff)
     if errors:
