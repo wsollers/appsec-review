@@ -12,6 +12,8 @@ service or reads a target:
 * ``crash-ingest`` parse operator-exported crash files into a content-addressed ``crash-evidence/1``
 * ``audit-sample`` draw the reproducible sample of removed leads for human labelling
 * ``decision-audit`` query one accepted protected audit using closed, bounded operator templates
+* ``bounded-club``   inspect approved questions and human referrals; no dispatch
+* ``independent-club`` inspect accepted SAST-blind independent review club artifacts; no dispatch
 
 Exit status: 0 on success, 2 for an unusable input (named on stderr). A figure that cannot be
 computed is printed as ``n/a`` with its reason; it never changes the exit status.
@@ -192,6 +194,20 @@ def _bounded_club(args: argparse.Namespace) -> int:
     return 0
 
 
+def _independent_club(args: argparse.Namespace) -> int:
+    from .independent_club import inspect
+    result = inspect(
+        args.run,
+        team_id=args.team,
+        area_id=args.area,
+        proposition_id=args.proposition,
+        include_timeline=bool(args.timeline),
+        limit=args.limit,
+    )
+    print(json.dumps(result, sort_keys=True, indent=1))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="python -m appsec_review.observability.findings",
                                    description="Finding metrics: offline, derived, reported and never asserted.")
@@ -266,6 +282,18 @@ def parser() -> argparse.ArgumentParser:
     club.add_argument("--run", type=Path, required=True, help="accepted run directory")
     club.add_argument("--question", help="show one question, its evidence inventory, origins and outcome")
     club.set_defaults(handler=_bounded_club)
+
+    ind_club = commands.add_parser(
+        "independent-club",
+        help="inspect accepted SAST-blind independent review club artifacts; no dispatch",
+    )
+    ind_club.add_argument("--run", type=Path, required=True, help="accepted run directory")
+    ind_club.add_argument("--team", default=None, help="filter to one opaque team ID")
+    ind_club.add_argument("--area", default=None, help="filter to one board area ID")
+    ind_club.add_argument("--proposition", default=None, help="filter to one neutral proposition ID")
+    ind_club.add_argument("--timeline", action="store_true", help="include bounded sanitized timeline events")
+    ind_club.add_argument("--limit", type=int, default=100, help="maximum timeline events when --timeline is set")
+    ind_club.set_defaults(handler=_independent_club)
     return root
 
 

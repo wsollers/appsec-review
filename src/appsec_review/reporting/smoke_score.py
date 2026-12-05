@@ -54,6 +54,18 @@ from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import (
     Admissibility, CellRecord, CellStatus, EvidenceRelation, Lane, Predicate, RelationKind, Role,
 )
+from appsec_review.review.independent_club import (
+    BOARD_SCHEMA as INDEPENDENT_CLUB_BOARD_SCHEMA,
+    COHORT_ACCOUNTING_SCHEMA as INDEPENDENT_CLUB_ACCOUNTING_SCHEMA,
+    HANDOFF_SCHEMA as INDEPENDENT_CLUB_HANDOFF_SCHEMA,
+    JOB_ID as INDEPENDENT_CLUB_JOB,
+    PROPOSITION_HANDOFF_SCHEMA as INDEPENDENT_CLUB_PROPOSITION_HANDOFF_SCHEMA,
+    AssignmentLifecycle,
+    BlueChallengeDisposition,
+    FailureLayer,
+    FollowupResolution,
+    InboxDeliveryState,
+)
 from appsec_review.review.team_contracts import (
     BLUE_ADJUDICATION_SUMMARY_SCHEMA, HUNT_SCOPE_ACCOUNTING_SCHEMA, SAST_ALERT_ACCOUNTING_SCHEMA,
 )
@@ -236,6 +248,7 @@ class RunData:
         self._handoffs: dict[str, tuple[Path, Mapping[str, Any]] | None] = {}
         self._red_cells: dict[str, list[dict[str, Any]]] | None = None
         self._blue_cells: list[dict[str, Any]] | None = None
+        self._independent_club_handoff_doc: Mapping[str, Any] | None | bool = False
 
     # recording -----------------------------------------------------------------------------------
     def gap(self, message: str) -> None:
@@ -681,6 +694,113 @@ class RunData:
 
     def blue_adjudication_summary(self) -> Mapping[str, Any] | None:
         return self._team_accounting("blue_adjudication_summary", BLUE_ADJUDICATION_SUMMARY_SCHEMA)
+
+    def _verify_handoff_member(self, job_id: str, reference: object, name: str) -> None:
+        accepted = self.handoff(job_id)
+        if accepted is None:
+            return
+        artifacts = accepted[1].get("artifacts")
+        if not isinstance(artifacts, list):
+            return
+        if not isinstance(reference, Mapping) or not isinstance(reference.get("path"), str):
+            raise SmokeScoreError(f"{name}: malformed artifact reference")
+        if not any(
+            isinstance(entry, Mapping)
+            and entry.get("path") == reference["path"]
+            and entry.get("sha256") == reference.get("sha256")
+            for entry in artifacts
+        ):
+            raise SmokeScoreError(f"{name}: {reference['path']} absent from accepted artifact set")
+
+    def independent_club_handoff(self) -> Mapping[str, Any] | None:
+        """Hash-verified ``independent-review-club-handoff/1`` summary, or ``None`` when unpublished."""
+        if self._independent_club_handoff_doc is not False:
+            return self._independent_club_handoff_doc  # type: ignore[return-value]
+        accepted = self.handoff(INDEPENDENT_CLUB_JOB)
+        if accepted is None:
+            self._independent_club_handoff_doc = None
+            return None
+        outputs = accepted[1].get("outputs")
+        if not isinstance(outputs, Mapping):
+            raise SmokeScoreError("accepted independent review club has no unit outputs")
+        publication = outputs.get("publication.publish_handoff")
+        if publication is None:
+            self._independent_club_handoff_doc = None
+            return None
+        if not isinstance(publication, Mapping):
+            raise SmokeScoreError("accepted independent review club has malformed publication output")
+        if "artifact" not in publication or publication["artifact"] is None:
+            self._independent_club_handoff_doc = None
+            return None
+        self._verify_handoff_member(
+            INDEPENDENT_CLUB_JOB,
+            publication["artifact"],
+            "published independent review club",
+        )
+        document = self._pinned_document(publication["artifact"], "published independent review club")
+        if document.get("schema") != INDEPENDENT_CLUB_HANDOFF_SCHEMA:
+            raise SmokeScoreError(
+                f"published independent review club: expected {INDEPENDENT_CLUB_HANDOFF_SCHEMA}"
+            )
+        if document.get("run_id") != self.run_id:
+            raise SmokeScoreError("published independent review club belongs to a different run")
+        if "attempt_id" in document and document.get("attempt_id") != accepted[1].get("attempt_id"):
+            raise SmokeScoreError("published independent review club attempt mismatch")
+        self._independent_club_handoff_doc = document
+        return document
+
+    def _independent_club_document(self, field_name: str, schema: str) -> Mapping[str, Any] | None:
+        handoff_doc = self.independent_club_handoff()
+        if handoff_doc is None or handoff_doc.get(field_name) is None:
+            return None
+        ref = handoff_doc[field_name]
+        self._verify_handoff_member(INDEPENDENT_CLUB_JOB, ref, f"independent_club.{field_name}")
+        document = self._pinned_document(ref, f"independent_club.{field_name}")
+        if document.get("schema") != schema:
+            raise SmokeScoreError(f"independent_club.{field_name}: expected {schema}")
+        if "run_id" in document and document.get("run_id") != self.run_id:
+            raise SmokeScoreError(f"independent_club.{field_name}: belongs to a different run")
+        return document
+
+    def independent_club_accounting(self) -> Mapping[str, Any] | None:
+        """Hash-verified ``independent-club-accounting/1`` document, or ``None`` when unpublished."""
+        return self._independent_club_document("accounting", INDEPENDENT_CLUB_ACCOUNTING_SCHEMA)
+
+    def independent_club_verifier_handoffs(self) -> Mapping[str, Any] | None:
+        """Hash-verified ``independent-club-verifier-handoff/1`` document, or ``None`` when unpublished."""
+        return self._independent_club_document("verifier_handoffs", INDEPENDENT_CLUB_PROPOSITION_HANDOFF_SCHEMA)
+
+    def independent_club_board(self) -> Mapping[str, Any] | None:
+        """Hash-verified ``independent-club-board/1`` document, or ``None`` when unpublished."""
+        return self._independent_club_document("board", INDEPENDENT_CLUB_BOARD_SCHEMA)
+
+    def independent_club_verification_downstream(self) -> Mapping[str, Any] | None:
+        review = self._published_review
+        if review is None or review.get("independent_club_verification") is None:
+            return None
+        ref = review["independent_club_verification"]
+        self._verify_handoff_member(REVIEW_JOB, ref, "independent_club_verification")
+        document = self._pinned_document(ref, "independent_club_verification")
+        if "run_id" in document and document.get("run_id") != self.run_id:
+            raise SmokeScoreError("independent_club_verification: belongs to a different run")
+        return document
+
+    def independent_club_summary(self, *, keyed: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+        """Deterministic cohort telemetry and efficacy summary for ``job_independent_review_club``."""
+        handoff_doc = self.independent_club_handoff()
+        acct = self.independent_club_accounting()
+        if handoff_doc is None or acct is None:
+            return None
+        vh_doc = self.independent_club_verifier_handoffs()
+        board_doc = self.independent_club_board()
+        return _compute_independent_club_summary(
+            self,
+            handoff_doc=handoff_doc,
+            acct=acct,
+            vh_doc=vh_doc,
+            board_doc=board_doc,
+            keyed=keyed,
+        )
 
     def adjudications_document(self) -> Mapping[str, Any] | None:
         found = self.attempt_json(REVIEW_JOB, "steps/adjudicate/tasks/*/adjudications.json",
@@ -1723,7 +1843,8 @@ def score_run(run_dir: Path, answer_key: Mapping[str, Any] | None = None, *, key
                       "version": _string(answer_key.get("version")),
                       "chains": len(answer_key["chains"]) if isinstance(answer_key.get("chains"), list) else 0,
                       "path": str(key_path) if key_path is not None else None}
-    document = {
+    club_summary = run.independent_club_summary(keyed=keyed)
+    document: dict[str, Any] = {
         "schema": SCHEMA, "run_id": run.run_id,
         "authority": "a measurement of the run's published records; never evidence about the target",
         "answer_key": key_record,
@@ -1732,6 +1853,8 @@ def score_run(run_dir: Path, answer_key: Mapping[str, Any] | None = None, *, key
         "jobs": jobs, "model_calls": model_calls(run), "keyed": keyed,
         "evidence_paths": sorted(run.evidence), "gaps": sorted(run.gaps),
     }
+    if _schema_allows_root_property("independent_review_club"):
+        document["independent_review_club"] = club_summary
     validate_document(document)
     return document
 
@@ -1787,6 +1910,8 @@ def _claim_origin_lanes(
             lanes.add("hunt")
         elif pid.startswith("finding_lead"):
             lanes.add("lead")
+        elif pid.startswith(("independent_club", "club_")):
+            lanes.add("independent_review_club")
     if not lanes and _string(claim.get("lane")):
         lanes.add(str(claim["lane"]))
     return sorted(lanes)
@@ -2507,6 +2632,411 @@ def compare_smoke_scores(
     }
 
 
+def _opt_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return int(value)
+
+
+def _int_map(raw: Any, canonical_keys: Sequence[str] = ()) -> dict[str, int] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[str, int] = {key: 0 for key in canonical_keys}
+    for k, v in raw.items():
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            out[str(k)] = int(v)
+    return dict(sorted(out.items())) if not canonical_keys else {
+        **{k: out[k] for k in canonical_keys},
+        **{k: out[k] for k in sorted(out) if k not in canonical_keys},
+    }
+
+
+def _extract_club_propositions(vh_doc: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    if not isinstance(vh_doc, Mapping):
+        return []
+    for key in ("propositions", "handoffs", "records", "items"):
+        val = vh_doc.get(key)
+        if isinstance(val, list):
+            return [item for item in val if isinstance(item, Mapping)]
+    return []
+
+
+def _compute_independent_club_summary(
+    run: RunData,
+    *,
+    handoff_doc: Mapping[str, Any],
+    acct: Mapping[str, Any],
+    vh_doc: Mapping[str, Any] | None,
+    board_doc: Mapping[str, Any] | None,
+    keyed: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    teams_configured = _opt_int(acct.get("teams_configured"))
+    logical_participants_total = _opt_int(acct.get("logical_participants_total"))
+    max_concurrent_inflight_observed = _opt_int(acct.get("max_concurrent_inflight_observed"))
+    club_deadline_seconds = _opt_int(acct.get("club_deadline_seconds"))
+    club_elapsed_ms = _opt_int(acct.get("club_elapsed_ms"))
+    deadline_expired = acct.get("deadline_expired") if isinstance(acct.get("deadline_expired"), bool) else None
+
+    sast_blind = acct.get("sast_blind") if isinstance(acct.get("sast_blind"), bool) else None
+    raw_leaked = acct.get("leaked_sast_fields")
+    leaked_sast_fields: list[str] | None = (
+        sorted({str(x) for x in raw_leaked if _string(x)}) if isinstance(raw_leaked, (list, tuple)) else None
+    )
+    sast_blind_verified = (
+        bool(sast_blind is True and leaked_sast_fields == [])
+        if (sast_blind is not None and leaked_sast_fields is not None)
+        else None
+    )
+
+    eligible_components_total = _opt_int(acct.get("eligible_components_total"))
+    untagged_total = _opt_int(acct.get("untagged_first_party_components_total"))
+    withheld_non_blind_components = _opt_int(acct.get("withheld_non_blind_components"))
+    areas_available = _opt_int(acct.get("areas_available"))
+    areas_claimed = _opt_int(acct.get("areas_claimed"))
+    areas_closed = _opt_int(acct.get("areas_closed"))
+    areas_uncovered = _opt_int(acct.get("areas_uncovered"))
+    area_claim_collisions = _opt_int(acct.get("area_claim_collisions"))
+
+    board_denom = areas_available if areas_available is not None else eligible_components_total
+    if areas_closed is not None and board_denom is not None:
+        board_ratio = _ratio(areas_closed, board_denom)
+        board_reason = "zero_available_areas" if board_denom == 0 else None
+    else:
+        board_ratio = None
+        board_reason = "board_counts_unavailable"
+    claimed_ratio = (
+        _ratio(areas_claimed, board_denom)
+        if (areas_claimed is not None and board_denom is not None)
+        else None
+    )
+
+    untagged_claimed = _opt_int(acct.get("untagged_first_party_claimed"))
+    untagged_closed = _opt_int(acct.get("untagged_first_party_closed"))
+    if isinstance(board_doc, Mapping):
+        board_rows = None
+        for bkey in ("items", "areas", "records"):
+            if isinstance(board_doc.get(bkey), list):
+                board_rows = [item for item in board_doc[bkey] if isinstance(item, Mapping)]
+                break
+        if board_rows is not None:
+            untagged_rows = [item for item in board_rows if item.get("untagged_first_party") is True]
+            if untagged_total is None:
+                untagged_total = len(untagged_rows)
+            untagged_claimed = sum(
+                1
+                for item in untagged_rows
+                if item.get("state") in ("assigned", "closed") or bool(_string(item.get("claimed_by_team")))
+            )
+            untagged_closed = sum(1 for item in untagged_rows if item.get("state") == "closed")
+
+    if untagged_closed is not None and untagged_total is not None:
+        untagged_ratio = _ratio(untagged_closed, untagged_total)
+        untagged_reason = "zero_untagged_first_party_components" if untagged_total == 0 else None
+    else:
+        untagged_ratio = None
+        untagged_reason = "untagged_coverage_unavailable"
+
+    lifecycle_order = tuple(item.value for item in AssignmentLifecycle)
+    lifecycle_map = _int_map(acct.get("assignments_by_lifecycle"), lifecycle_order)
+    assignments_total = sum(lifecycle_map.values()) if lifecycle_map is not None else None
+    deduplicated_resubmissions = _opt_int(acct.get("deduplicated_resubmissions"))
+    expired_post_deadline_skips = _opt_int(acct.get("expired_post_deadline_skips"))
+    no_claim_teams = _opt_int(acct.get("no_claim_teams"))
+
+    failure_layer_keys = tuple(item.value for item in FailureLayer if item is not FailureLayer.NONE)
+    failures_map = _int_map(acct.get("failures_by_layer"), failure_layer_keys)
+    failures_total = (
+        sum(failures_map.get(k, 0) for k in failure_layer_keys) if failures_map is not None else None
+    )
+
+    sealed_outside_in = _opt_int(acct.get("sealed_outside_in_count"))
+    sealed_inside_out = _opt_int(acct.get("sealed_inside_out_count"))
+    sealed_total = (
+        sealed_outside_in + sealed_inside_out
+        if (sealed_outside_in is not None and sealed_inside_out is not None)
+        else None
+    )
+
+    indep_facts = _opt_int(acct.get("independent_facts_count"))
+    collab_facts = _opt_int(acct.get("collaborative_facts_count"))
+    facts_total = (
+        indep_facts + collab_facts if (indep_facts is not None and collab_facts is not None) else None
+    )
+
+    inbox_keys = tuple(item.value for item in InboxDeliveryState)
+    team_inbox = _int_map(acct.get("team_inbox_counts"), inbox_keys)
+    cross_team_inbox = _int_map(acct.get("cross_team_inbox_counts"), inbox_keys)
+    recipient_access_denials = _opt_int(acct.get("recipient_access_denials"))
+
+    blue_keys = tuple(item.value for item in BlueChallengeDisposition)
+    blue_disp = _int_map(acct.get("blue_dispositions"), blue_keys)
+    propositions_emitted = _opt_int(acct.get("propositions_emitted"))
+    propositions_disputed = _opt_int(acct.get("propositions_disputed_by_blue"))
+    zero_prop_blue_skips = _opt_int(acct.get("zero_proposition_blue_skips"))
+    lead_blue_disagreements = _opt_int(acct.get("lead_blue_disagreements_preserved"))
+
+    followup_keys = tuple(item.value for item in FollowupResolution)
+    followups_map = _int_map(acct.get("autonomous_followups_by_resolution"), followup_keys)
+    if followups_map is not None:
+        depth1_dispatched = followups_map.get("dispatched_depth1", 0)
+        depth1_settled = followups_map.get("settled", 0)
+        unresolved_missing = followups_map.get("unresolved_missing_evidence", 0)
+        denied_total = (
+            followups_map.get("denied_depth_limit", 0)
+            + followups_map.get("denied_expired", 0)
+            + followups_map.get("denied_out_of_scope", 0)
+        )
+        unresolved_gaps_total: int | None = unresolved_missing + denied_total
+    else:
+        depth1_dispatched = None
+        depth1_settled = None
+        unresolved_missing = None
+        denied_total = None
+        unresolved_gaps_total = None
+
+    verifier_handoffs_emitted = _opt_int(acct.get("verifier_handoffs_emitted"))
+    propositions = _extract_club_propositions(vh_doc)
+    verifier_propositions_count = len(propositions) if vh_doc is not None else None
+    missing_sources = _int_map(acct.get("missing_sources_by_kind"))
+
+    # Downstream claim & keyed attribution
+    club_claim_ids: set[str] = {
+        str(p["claim_id"]) for p in propositions if _string(p.get("claim_id"))
+    }
+    club_prop_ids: set[str] = {
+        str(p["proposition_id"]) for p in propositions if _string(p.get("proposition_id"))
+    }
+    ds_ver = run.independent_club_verification_downstream()
+    if isinstance(ds_ver, Mapping):
+        for rkey in ("propositions", "outcomes", "records", "items", "claims"):
+            rval = ds_ver.get(rkey)
+            if isinstance(rval, list):
+                for entry in rval:
+                    if isinstance(entry, Mapping):
+                        for ckey in ("claim_id", "merged_claim_id", "final_claim_id"):
+                            if _string(entry.get(ckey)):
+                                club_claim_ids.add(str(entry[ckey]))
+
+    projection = run.projection()
+    merge = run.merge_document()
+    assembly = run.assembly()
+    report = run.final_report()
+    reported_claims: set[str] = set()
+    if isinstance(report, Mapping):
+        for finding in report.get("findings", ()):
+            if isinstance(finding, Mapping) and _string(finding.get("claim_id")):
+                reported_claims.add(str(finding["claim_id"]))
+
+    package_lanes: dict[str, str] = {}
+    for pkg in (assembly or {}).get("packages", ()):
+        if isinstance(pkg, Mapping) and _string(pkg.get("package_id")) and _string(pkg.get("lane")):
+            package_lanes[str(pkg["package_id"])] = str(pkg["lane"])
+
+    club_lanes_markers = {"independent_review_club", "independent_club", "club"}
+    claim_has_club: dict[str, bool] = {}
+    claim_has_lead_or_hunt: dict[str, bool] = {}
+
+    if isinstance(projection, Mapping) and isinstance(projection.get("claims"), list):
+        for claim in projection["claims"]:
+            if not isinstance(claim, Mapping) or not _string(claim.get("claim_id")):
+                continue
+            cid = str(claim["claim_id"])
+            pkgs = _claim_proposal_packages(claim, merge)
+            lanes = set(_claim_origin_lanes(claim, merge, package_lanes, pkgs))
+            subs = claim.get("origin_submissions") if isinstance(claim.get("origin_submissions"), list) else ()
+            from_prop = any(
+                isinstance(s, Mapping) and _string(s.get("proposition_id")) in club_prop_ids
+                for s in subs
+            )
+            has_club = bool(cid in club_claim_ids or (lanes & club_lanes_markers) or from_prop)
+            has_lh = bool("lead" in lanes or "hunt" in lanes)
+            claim_has_club[cid] = has_club
+            claim_has_lead_or_hunt[cid] = has_lh
+
+    unique_to_club: int | None = None
+    overlap_with_lh: int | None = None
+    discovered_by_club: int | None = None
+    confirmed_by_club: int | None = None
+    attribution_basis = "unavailable"
+    attribution_available = False
+
+    if isinstance(keyed, Mapping) and isinstance(keyed.get("items"), list):
+        attribution_available = True
+        attribution_basis = "keyed_true_positives"
+        report_avail = bool((keyed.get("metrics") or {}).get("report_available"))
+        tp_rows = [
+            r for r in keyed["items"]
+            if isinstance(r, Mapping) and r.get("class") == "true_positive_code"
+        ]
+        discovered_by_club = 0
+        confirmed_by_club = 0
+        unique_to_club = 0
+        overlap_with_lh = 0
+        for r in tp_rows:
+            r_claims = [c for c in r.get("claims", ()) if isinstance(c, Mapping) and _string(c.get("claim_id"))]
+            if any(
+                claim_has_club.get(str(c["claim_id"]), False)
+                or bool(set(c.get("origin_lanes") or ()) & club_lanes_markers)
+                or str(c["claim_id"]) in club_claim_ids
+                for c in r_claims
+            ):
+                discovered_by_club += 1
+            if r.get("stage") not in CONFIRMED_STAGES:
+                continue
+            conf_ids = _confirmed_claim_ids_for_row(r, reported_claims, report_avail)
+            row_club = False
+            row_lh = False
+            for c in r_claims:
+                cid = str(c["claim_id"])
+                if cid not in conf_ids:
+                    continue
+                c_lanes = set(str(ln) for ln in (c.get("origin_lanes") or ()) if _string(ln))
+                if claim_has_club.get(cid, False) or bool(c_lanes & club_lanes_markers) or cid in club_claim_ids:
+                    row_club = True
+                if claim_has_lead_or_hunt.get(cid, False) or "lead" in c_lanes or "hunt" in c_lanes:
+                    row_lh = True
+            if row_club:
+                confirmed_by_club += 1
+                if row_lh:
+                    overlap_with_lh += 1
+                else:
+                    unique_to_club += 1
+    elif isinstance(projection, Mapping) and isinstance(projection.get("claims"), list):
+        attribution_available = True
+        attribution_basis = "confirmed_claims"
+        discovered_by_club = 0
+        confirmed_by_club = 0
+        unique_to_club = 0
+        overlap_with_lh = 0
+        for claim in projection["claims"]:
+            if not isinstance(claim, Mapping) or not _string(claim.get("claim_id")):
+                continue
+            if claim.get("state") == "duplicate":
+                continue
+            cid = str(claim["claim_id"])
+            if not claim_has_club.get(cid, False):
+                continue
+            discovered_by_club += 1
+            is_conf = (cid in reported_claims) if report is not None else (claim.get("state") == "confirmed")
+            if is_conf:
+                confirmed_by_club += 1
+                if claim_has_lead_or_hunt.get(cid, False):
+                    overlap_with_lh += 1
+                else:
+                    unique_to_club += 1
+
+    return {
+        "available": True,
+        "run_id": run.run_id,
+        "attempt_id": _string(acct.get("attempt_id")) or _string(handoff_doc.get("attempt_id")),
+        "cohort": _string(acct.get("cohort")) or "independent_review_club",
+        "teams_configured": teams_configured,
+        "logical_participants_total": logical_participants_total,
+        "max_concurrent_inflight_observed": max_concurrent_inflight_observed,
+        "club_deadline_seconds": club_deadline_seconds,
+        "club_elapsed_ms": club_elapsed_ms,
+        "deadline_expired": deadline_expired,
+        "sast_blind": sast_blind,
+        "leaked_sast_fields": leaked_sast_fields,
+        "sast_blind_verified": sast_blind_verified,
+        "board_coverage": {
+            "numerator": areas_closed,
+            "denominator": board_denom,
+            "ratio": board_ratio,
+            "reason": board_reason,
+            "claimed_numerator": areas_claimed,
+            "claimed_ratio": claimed_ratio,
+            "eligible_components_total": eligible_components_total,
+            "withheld_non_blind_components": withheld_non_blind_components,
+            "areas_available": areas_available,
+            "areas_claimed": areas_claimed,
+            "areas_closed": areas_closed,
+            "areas_uncovered": areas_uncovered,
+            "area_claim_collisions": area_claim_collisions,
+        },
+        "untagged_first_party_coverage": {
+            "total": untagged_total,
+            "claimed": untagged_claimed,
+            "closed": untagged_closed,
+            "numerator": untagged_closed,
+            "denominator": untagged_total,
+            "ratio": untagged_ratio,
+            "reason": untagged_reason,
+        },
+        "area_claim_collisions": area_claim_collisions,
+        "assignments_by_lifecycle": lifecycle_map,
+        "assignments_total": assignments_total,
+        "deduplicated_resubmissions": deduplicated_resubmissions,
+        "expired_post_deadline_skips": expired_post_deadline_skips,
+        "no_claim_teams": no_claim_teams,
+        "failures_by_layer": failures_map,
+        "failures_total": failures_total,
+        "sealed_observations": {
+            "outside_in": sealed_outside_in,
+            "inside_out": sealed_inside_out,
+            "total": sealed_total,
+        },
+        "fact_origins": {
+            "independent": indep_facts,
+            "collaborative": collab_facts,
+            "total": facts_total,
+        },
+        "inbox_delivery": {
+            "team_inbox": team_inbox,
+            "cross_team_inbox": cross_team_inbox,
+            "recipient_access_denials": recipient_access_denials,
+        },
+        "blue_challenges": {
+            "propositions_emitted": propositions_emitted,
+            "propositions_disputed_by_blue": propositions_disputed,
+            "dispositions": blue_disp,
+            "zero_proposition_blue_skips": zero_prop_blue_skips,
+            "lead_blue_disagreements_preserved": lead_blue_disagreements,
+        },
+        "autonomous_followups": {
+            "by_resolution": followups_map,
+            "depth1_dispatched": depth1_dispatched,
+            "depth1_settled": depth1_settled,
+            "unresolved_missing_evidence": unresolved_missing,
+            "denied_total": denied_total,
+            "unresolved_gaps_total": unresolved_gaps_total,
+        },
+        "verifier_handoffs_emitted": verifier_handoffs_emitted,
+        "verifier_propositions_count": verifier_propositions_count,
+        "missing_sources_by_kind": missing_sources,
+        "downstream_attribution": {
+            "available": attribution_available,
+            "basis": attribution_basis,
+            "unique_to_independent_club": unique_to_club,
+            "overlap_with_lead_or_hunt": overlap_with_lh,
+            "discovered_by_independent_club": discovered_by_club,
+            "confirmed_by_independent_club": confirmed_by_club,
+        },
+        "unique_to_independent_club": unique_to_club,
+        "overlap_with_lead_or_hunt": overlap_with_lh,
+    }
+
+
+def independent_club_summary_for_run(
+    run_dir: Path,
+    *,
+    score: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Read-only helper returning the hash-verified ``independent_club_summary`` for ``run_dir``."""
+    run_path = Path(run_dir)
+    if not (run_path / "data").is_dir():
+        return None
+    keyed = score.get("keyed") if isinstance(score, Mapping) and isinstance(score.get("keyed"), Mapping) else None
+    return RunData(run_path).independent_club_summary(keyed=keyed)
+
+
+def _schema_allows_root_property(prop_name: str) -> bool:
+    from appsec_review.application_paths import application_asset
+    schema = json.loads(application_asset(SCHEMA_PATH).read_text(encoding="utf-8"))
+    props = schema.get("properties")
+    return isinstance(props, Mapping) and prop_name in props
+
+
 def validate_document(document: Mapping[str, Any]) -> None:
     """Check the document against ``docs/schemas/smoke-score.schema.json`` (closed)."""
     from jsonschema import Draft202012Validator
@@ -2519,7 +3049,7 @@ def validate_document(document: Mapping[str, Any]) -> None:
         raise SmokeScoreError(f"smoke score violates its schema at {where}: {first.message}")
 
 
-def render_summary(document: Mapping[str, Any]) -> str:
+def render_summary(document: Mapping[str, Any], *, independent_club: Mapping[str, Any] | None = None) -> str:
     """One screen of text: checks, jobs, model calls and, with a key, the per-item table and metrics."""
     lines = [f"Smoke score ({document['schema']}) run {document['run_id']}",
              f"checks: " + ", ".join(f"{key}={value}" for key, value in sorted(document["check_counts"].items()))]
@@ -2595,6 +3125,38 @@ def render_summary(document: Mapping[str, Any]) -> str:
                 f"refute_rate={ba['decisive_refutation_rate']} "
                 f"true_exposed={ba['distinct_true_claims_exposed']} over_refuted={ba['over_refuted_true_claims']}"
             )
+    club_doc = (
+        independent_club
+        if isinstance(independent_club, Mapping)
+        else (
+            document.get("independent_review_club")
+            if isinstance(document.get("independent_review_club"), Mapping)
+            else None
+        )
+    )
+    if isinstance(club_doc, Mapping) and club_doc.get("available") is not False:
+        bc = club_doc.get("board_coverage") if isinstance(club_doc.get("board_coverage"), Mapping) else {}
+        uc = (
+            club_doc.get("untagged_first_party_coverage")
+            if isinstance(club_doc.get("untagged_first_party_coverage"), Mapping)
+            else {}
+        )
+        bl = club_doc.get("blue_challenges") if isinstance(club_doc.get("blue_challenges"), Mapping) else {}
+        bdisp = bl.get("dispositions") if isinstance(bl.get("dispositions"), Mapping) else {}
+        fu = club_doc.get("autonomous_followups") if isinstance(club_doc.get("autonomous_followups"), Mapping) else {}
+        lines.append(
+            f"independent_review_club: cohort={club_doc.get('cohort')} "
+            f"sast_blind={club_doc.get('sast_blind')} "
+            f"board={bc.get('numerator')}/{bc.get('denominator')} ({bc.get('ratio')}) "
+            f"untagged={uc.get('numerator')}/{uc.get('denominator')} "
+            f"collisions={club_doc.get('area_claim_collisions')} "
+            f"handoffs={club_doc.get('verifier_handoffs_emitted')} "
+            f"blue_contradicts={bdisp.get('contradicts')} narrows={bdisp.get('narrows')} "
+            f"unresolved={bdisp.get('unresolved')} zero_prop_skips={bl.get('zero_proposition_blue_skips')} "
+            f"followups_settled={fu.get('depth1_settled')} unresolved_gaps={fu.get('unresolved_gaps_total')} "
+            f"unique={club_doc.get('unique_to_independent_club')} "
+            f"overlap={club_doc.get('overlap_with_lead_or_hunt')}"
+        )
     lines.append(f"reader gaps: {len(document['gaps'])}; evidence paths read: {len(document['evidence_paths'])}")
     for gap in document["gaps"][:3]:
         lines.append(f"  - {gap}")
@@ -2631,10 +3193,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         key = load_answer_key(Path(arguments.answer_key)) if arguments.answer_key else None
         document = score_run(run_dir, key, key_path=Path(arguments.answer_key) if arguments.answer_key else None)
+        club_summary = independent_club_summary_for_run(run_dir, score=document)
     except SmokeScoreError as exc:
         print(f"smoke-score: {exc}", file=sys.stderr)
         return 2
-    summary = render_summary(document)
+    summary = render_summary(document, independent_club=club_summary)
     json_path, text_path = write_outputs(run_dir, document, summary)
     if not arguments.quiet:
         print(summary, end="")
@@ -2643,7 +3206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if render and key is None:
         print("smoke-score: --pdf needs the answer key; no scorecard written", file=sys.stderr)
     elif render:
-        receipt = smoke_scorecard.render_scorecard(run_dir, document)
+        receipt = smoke_scorecard.render_scorecard(run_dir, document, independent_club=club_summary)
         if not arguments.quiet:
             print(smoke_scorecard.receipt_line(receipt, run_dir))
     if arguments.compare:
@@ -2656,7 +3219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["AXES", "AXIS_IDS", "MAX_CITING_LINES", "MAX_ITEM_MATCHES", "MAX_OFFENDERS", "SCHEMA", "STAGES",
-           "RunData", "SmokeScoreError", "axis_metrics", "axis_of", "compare_smoke_scores",
-           "keyed_scoring", "load_answer_key", "main", "primary_sites", "render_summary", "score_run", "stage_of",
-           "validate_document", "write_outputs"]
+__all__ = ["AXES", "AXIS_IDS", "INDEPENDENT_CLUB_JOB", "MAX_CITING_LINES", "MAX_ITEM_MATCHES", "MAX_OFFENDERS",
+           "SCHEMA", "STAGES", "RunData", "SmokeScoreError", "axis_metrics", "axis_of", "compare_smoke_scores",
+           "independent_club_summary_for_run", "keyed_scoring", "load_answer_key", "main", "primary_sites",
+           "render_summary", "score_run", "stage_of", "validate_document", "write_outputs"]

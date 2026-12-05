@@ -37,6 +37,11 @@ from appsec_review.reporting.smoke_effectiveness import (
 )
 from appsec_review.reporting.text import clean
 from appsec_review.reporting.tokens import BoxKind, Limits
+from appsec_review.review.independent_club import (
+    COHORT_ACCOUNTING_SCHEMA as INDEPENDENT_CLUB_ACCOUNTING_SCHEMA,
+    HANDOFF_SCHEMA as INDEPENDENT_CLUB_HANDOFF_SCHEMA,
+    JOB_ID as INDEPENDENT_CLUB_JOB,
+)
 from appsec_review.storage import atomic_bytes, canonical_json
 
 LIMITS = Limits(text_chars=1200, value_chars=220, rows=128, ids=32)
@@ -70,6 +75,10 @@ CORE_INFERENCE_ROLES: tuple[str, ...] = (
     "adjudication_judge",
     "hunt_planner",
     "lead_triager",
+    "club_team_lead",
+    "club_outside_in_reviewer",
+    "club_inside_out_reviewer",
+    "club_blue_challenger",
 )
 
 DISPLAY_ROLE_ORDER: tuple[tuple[str, str], ...] = (
@@ -80,6 +89,10 @@ DISPLAY_ROLE_ORDER: tuple[tuple[str, str], ...] = (
     ("job_inference_security_review", "blue_team_refuter"),
     ("job_inference_security_review", "independent_verifier"),
     ("job_inference_security_review", "adjudication_judge"),
+    ("job_independent_review_club", "club_team_lead"),
+    ("job_independent_review_club", "club_outside_in_reviewer"),
+    ("job_independent_review_club", "club_inside_out_reviewer"),
+    ("job_independent_review_club", "club_blue_challenger"),
     ("job_owasp_control_assessment", "control_assessor"),
     ("job_owasp_control_assessment", "independent_reviewer"),
     ("job_poc_generation", "poc_writer"),
@@ -89,6 +102,8 @@ DISPLAY_ROLE_ORDER: tuple[tuple[str, str], ...] = (
     ("job_dependency_intelligence", "native_dependency_resolver"),
 )
 
+_CORE_INFERENCE_JOBS = frozenset({"job_inference_security_review", INDEPENDENT_CLUB_JOB})
+
 
 def _read_bounded_json(path: Path) -> Any | None:
     try:
@@ -97,6 +112,134 @@ def _read_bounded_json(path: Path) -> Any | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _read_verified_json(run_root: Path, rel_path: Any, expected_sha256: Any) -> Mapping[str, Any] | None:
+    if not isinstance(rel_path, str) or not rel_path or not isinstance(expected_sha256, str) or not expected_sha256:
+        return None
+    root = run_root.resolve()
+    candidate = root / rel_path
+    try:
+        if candidate.is_symlink():
+            return None
+        resolved = candidate.resolve()
+        if root not in resolved.parents or not resolved.is_file() or resolved.stat().st_size > _MAX_JSON_BYTES:
+            return None
+        raw = resolved.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            return None
+        doc = json.loads(raw.decode("utf-8"))
+        return doc if isinstance(doc, Mapping) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _extract_independent_club_accounting(run_root: Path) -> dict[str, Any] | None:
+    """Hash-verified deployment-profile metadata from ``job_independent_review_club`` accounting when published."""
+    latest = _read_bounded_json(run_root / "data" / "jobs" / INDEPENDENT_CLUB_JOB / "latest.json")
+    if not isinstance(latest, Mapping):
+        return None
+    handoff = _read_verified_json(run_root, latest.get("handoff_path"), latest.get("handoff_sha256"))
+    if (
+        handoff is None
+        or handoff.get("job_id") != INDEPENDENT_CLUB_JOB
+        or handoff.get("status") != "ACCEPTED"
+        or handoff.get("attempt_id") != latest.get("attempt_id")
+        or handoff.get("run_id", run_root.name) != run_root.name
+    ):
+        return None
+    artifacts = handoff.get("artifacts")
+    pinned = (
+        {
+            str(entry["path"]): str(entry["sha256"])
+            for entry in artifacts
+            if isinstance(entry, Mapping) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha256"), str)
+        }
+        if isinstance(artifacts, list)
+        else None
+    )
+    outputs = handoff.get("outputs") if isinstance(handoff.get("outputs"), Mapping) else {}
+    pub_unit = outputs.get("publication.publish_handoff") if isinstance(outputs, Mapping) else None
+    pub_ref = pub_unit.get("artifact") if isinstance(pub_unit, Mapping) else None
+    if not isinstance(pub_ref, Mapping):
+        return None
+    if pinned is not None and pinned.get(str(pub_ref.get("path"))) != pub_ref.get("sha256"):
+        return None
+    published = _read_verified_json(run_root, pub_ref.get("path"), pub_ref.get("sha256"))
+    if (
+        published is None
+        or published.get("schema") != INDEPENDENT_CLUB_HANDOFF_SCHEMA
+        or published.get("run_id") != run_root.name
+    ):
+        return None
+    acct_ref = published.get("accounting")
+    if not isinstance(acct_ref, Mapping):
+        return None
+    if pinned is not None and pinned.get(str(acct_ref.get("path"))) != acct_ref.get("sha256"):
+        return None
+    acct = _read_verified_json(run_root, acct_ref.get("path"), acct_ref.get("sha256"))
+    if (
+        acct is None
+        or acct.get("schema") != INDEPENDENT_CLUB_ACCOUNTING_SCHEMA
+        or acct.get("run_id") != run_root.name
+    ):
+        return None
+
+    def _int_opt(val: Any) -> int | None:
+        return int(val) if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else None
+
+    teams = _int_opt(acct.get("teams_configured"))
+    participants = _int_opt(acct.get("logical_participants_total"))
+    deadline_s = _int_opt(acct.get("club_deadline_seconds"))
+    inflight = _int_opt(acct.get("max_concurrent_inflight_observed"))
+    elapsed_ms = _int_opt(acct.get("club_elapsed_ms"))
+    expired = acct.get("deadline_expired") if isinstance(acct.get("deadline_expired"), bool) else None
+    sast_blind = acct.get("sast_blind") if isinstance(acct.get("sast_blind"), bool) else None
+    props = _int_opt(acct.get("propositions_emitted"))
+    vh = _int_opt(acct.get("verifier_handoffs_emitted"))
+    label = _club_deployment_tag(teams, participants, deadline_s)
+
+    return {
+        "available": True,
+        "cohort": str(acct.get("cohort") or "independent_review_club"),
+        "teams_configured": teams,
+        "logical_participants_total": participants,
+        "club_deadline_seconds": deadline_s,
+        "max_concurrent_inflight_observed": inflight,
+        "club_elapsed_ms": elapsed_ms,
+        "deadline_expired": expired,
+        "sast_blind": sast_blind,
+        "propositions_emitted": props,
+        "verifier_handoffs_emitted": vh,
+        "deployment_profile_label": label,
+    }
+
+
+def _club_deployment_tuple(
+    club_meta: Mapping[str, Any] | None,
+) -> tuple[int | None, int | None, int | None] | None:
+    if not isinstance(club_meta, Mapping) or club_meta.get("available") is False:
+        return None
+    teams = club_meta.get("teams_configured")
+    parts = club_meta.get("logical_participants_total")
+    deadline = club_meta.get("club_deadline_seconds")
+    t_val = int(teams) if isinstance(teams, int) and not isinstance(teams, bool) else None
+    p_val = int(parts) if isinstance(parts, int) and not isinstance(parts, bool) else None
+    d_val = int(deadline) if isinstance(deadline, int) and not isinstance(deadline, bool) else None
+    if t_val is None and p_val is None and d_val is None:
+        return None
+    return (t_val, p_val, d_val)
+
+
+def _club_deployment_tag(
+    teams: int | None,
+    participants: int | None,
+    deadline_seconds: int | None,
+) -> str:
+    t_txt = f"{teams}t" if teams is not None else "?t"
+    p_txt = f"{participants}p" if participants is not None else "?p"
+    d_txt = f"{deadline_seconds}s" if deadline_seconds is not None else "?s"
+    return f"{t_txt}/{p_txt}/{d_txt}"
 
 
 def _percentile(sorted_vals: Sequence[int], pct: float) -> int | None:
@@ -579,7 +722,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
             all_latencies.append(lat)
             if status == "SUCCEEDED":
                 succeeded_latencies.append(lat)
-            if job_id == "job_inference_security_review":
+            if job_id in _CORE_INFERENCE_JOBS:
                 inf_all_latencies.append(lat)
                 if status == "SUCCEEDED":
                     inf_succeeded_latencies.append(lat)
@@ -657,14 +800,14 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
     core_succ_p50s = [
         (row["role"], int(row["succeeded_latency"]["p50_ms"]))
         for row in by_role_rows
-        if row["job_id"] == "job_inference_security_review"
+        if row["job_id"] in _CORE_INFERENCE_JOBS
         and row["role"] in CORE_INFERENCE_ROLES
         and isinstance(row["succeeded_latency"]["p50_ms"], int)
     ]
     core_role_p50s: list[tuple[str, int]] = core_succ_p50s or [
         (row["role"], int(row["all_latency"]["p50_ms"]))
         for row in by_role_rows
-        if row["job_id"] == "job_inference_security_review"
+        if row["job_id"] in _CORE_INFERENCE_JOBS
         and row["role"] in CORE_INFERENCE_ROLES
         and isinstance(row["all_latency"]["p50_ms"], int)
     ]
@@ -718,6 +861,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         return int(span) if isinstance(span, int) and not isinstance(span, bool) else None
 
     inf_wall = _accepted_or_span_job_wall_ms("job_inference_security_review")
+    club_wall = _accepted_or_span_job_wall_ms(INDEPENDENT_CLUB_JOB)
     owasp_wall = _accepted_or_span_job_wall_ms("job_owasp_control_assessment")
     qual_wall_parts = [
         w
@@ -725,6 +869,12 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         if (w := _accepted_or_span_job_wall_ms(k)) is not None
     ]
     qual_wall = sum(qual_wall_parts) if qual_wall_parts else None
+    club_acct = _extract_independent_club_accounting(run)
+    concurrency_meta = dict(cfg_meta["concurrency"])
+    if club_acct is not None:
+        concurrency_meta["club_teams_configured"] = club_acct["teams_configured"]
+        concurrency_meta["club_logical_participants_total"] = club_acct["logical_participants_total"]
+        concurrency_meta["club_deadline_seconds"] = club_acct["club_deadline_seconds"]
 
     return {
         "schema": TELEMETRY_RECORD_SCHEMA,
@@ -737,7 +887,8 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         "primary_reasoning": cfg_meta["primary_reasoning"],
         "configured_model_slots": cfg_meta["configured_model_slots"],
         "uniform_model_profile": cfg_meta["uniform_model_profile"],
-        "concurrency": cfg_meta["concurrency"],
+        "concurrency": concurrency_meta,
+        "independent_review_club": club_acct,
         "configured_caps": cfg_meta["configured_caps"],
         "call_outcomes": {
             "total_calls": total_calls,
@@ -774,6 +925,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         "wall_time": {
             "run_wall_time_ms": wall_time_ms,
             "inference_security_review_wall_ms": inf_wall,
+            "independent_review_club_wall_ms": club_wall,
             "owasp_control_assessment_wall_ms": owasp_wall,
             "remediation_and_poc_wall_ms": qual_wall,
         },
@@ -838,6 +990,7 @@ def load_or_extract_run_model_telemetry(
             "dagster_max_concurrent": None,
             "dagster_pools": {},
         },
+        "independent_review_club": None,
         "configured_caps": {
             "inference_default": {
                 "max_input_tokens": None,
@@ -891,6 +1044,7 @@ def load_or_extract_run_model_telemetry(
         "wall_time": {
             "run_wall_time_ms": None,
             "inference_security_review_wall_ms": None,
+            "independent_review_club_wall_ms": None,
             "owasp_control_assessment_wall_ms": None,
             "remediation_and_poc_wall_ms": None,
         },
@@ -921,6 +1075,18 @@ def summarize_run_model_telemetry(record: Mapping[str, Any]) -> dict[str, Any]:
         "inference_role_p50_range_ms": spd.get("inference_role_p50_range_ms"),
         "inference_wall_ms": wt.get("inference_security_review_wall_ms"),
         "owasp_wall_ms": wt.get("owasp_control_assessment_wall_ms"),
+        **(
+            {
+                "independent_review_club": {
+                    "teams_configured": record["independent_review_club"].get("teams_configured"),
+                    "logical_participants_total": record["independent_review_club"].get("logical_participants_total"),
+                    "club_deadline_seconds": record["independent_review_club"].get("club_deadline_seconds"),
+                    "deployment_profile_label": record["independent_review_club"].get("deployment_profile_label"),
+                }
+            }
+            if isinstance(record.get("independent_review_club"), Mapping)
+            else {}
+        ),
     }
 
 
@@ -931,12 +1097,22 @@ def _mean_float(vals: Sequence[int | float | None], digits: int = 2) -> float | 
     return round(sum(clean_vals) / len(clean_vals), digits)
 
 
-def _group_label(provider: str | None, model: str | None, reasoning: str | None) -> tuple[str, str]:
+def _group_label(
+    provider: str | None,
+    model: str | None,
+    reasoning: str | None,
+    club_deployment: tuple[int | None, int | None, int | None] | None = None,
+) -> tuple[str, str]:
     prov = provider or "unknown"
     mod = model or "unknown"
     reas = reasoning or "default"
     group_id = f"{prov}/{mod}@{reas}"
     display = f"{mod} ({reas})" if reasoning else mod
+    if club_deployment is not None:
+        tag = _club_deployment_tag(*club_deployment)
+        slug = tag.replace("/", "-")
+        group_id = f"{group_id}[club:{slug}]"
+        display = f"{display} [club {tag}]"
     return group_id, display
 
 
@@ -998,7 +1174,7 @@ def _pool_latencies_from_runs(
                 if st == "SUCCEEDED":
                     succ_lats.append(lat)
                     role_succ_lats[(jid, rl)].append(lat)
-                if jid == "job_inference_security_review":
+                if jid in _CORE_INFERENCE_JOBS:
                     inf_all_lats.append(lat)
                     if st == "SUCCEEDED":
                         inf_succ_lats.append(lat)
@@ -1041,14 +1217,14 @@ def _pool_latencies_from_runs(
     pooled_succ_p50s = [
         (row["role"], int(row["succeeded_latency"]["p50_ms"]))
         for row in pooled_roles
-        if row["job_id"] == "job_inference_security_review"
+        if row["job_id"] in _CORE_INFERENCE_JOBS
         and row["role"] in CORE_INFERENCE_ROLES
         and isinstance(row["succeeded_latency"]["p50_ms"], int)
     ]
     core_p50s: list[tuple[str, int]] = pooled_succ_p50s or [
         (row["role"], int(row["all_latency"]["p50_ms"]))
         for row in pooled_roles
-        if row["job_id"] == "job_inference_security_review"
+        if row["job_id"] in _CORE_INFERENCE_JOBS
         and row["role"] in CORE_INFERENCE_ROLES
         and isinstance(row["all_latency"]["p50_ms"], int)
     ]
@@ -1190,20 +1366,32 @@ def build_model_comparison_report(
             }
         )
 
-    grouped_runs: dict[tuple[str | None, str | None, str | None], list[dict[str, Any]]] = defaultdict(list)
+    GroupKey = tuple[
+        str | None,
+        str | None,
+        str | None,
+        tuple[int | None, int | None, int | None] | None,
+    ]
+    grouped_runs: dict[GroupKey, list[dict[str, Any]]] = defaultdict(list)
     for row in per_run_records:
         trec = row["telemetry"]
-        key = (
+        key: GroupKey = (
             trec.get("primary_provider"),
             trec.get("primary_model"),
             trec.get("primary_reasoning"),
+            _club_deployment_tuple(trec.get("independent_review_club")),
         )
         grouped_runs[key].append(row)
 
     has_named_model = any(k[1] is not None for k in grouped_runs)
     ordered_keys = sorted(
         (k for k in grouped_runs if (k[1] is not None or not has_named_model)),
-        key=lambda k: (str(k[0] or "zzz"), str(k[1] or "zzz"), str(k[2] or "")),
+        key=lambda k: (
+            str(k[0] or "zzz"),
+            str(k[1] or "zzz"),
+            str(k[2] or ""),
+            "" if k[3] is None else _club_deployment_tag(*k[3]),
+        ),
     )
 
     latest_revision: str | None = None
@@ -1215,8 +1403,8 @@ def build_model_comparison_report(
 
     model_groups: list[dict[str, Any]] = []
     for key in ordered_keys:
-        prov, mod, reas = key
-        group_id, display_label = _group_label(prov, mod, reas)
+        prov, mod, reas, club_deploy = key
+        group_id, display_label = _group_label(prov, mod, reas, club_deploy)
         g_rows = grouped_runs[key]
         pub_g_rows = [r for r in g_rows if r["stage"] == "published"]
         g_run_ids = [str(r["run_id"]) for r in g_rows]
@@ -1341,7 +1529,48 @@ def build_model_comparison_report(
                     "hunting_agents_observed": hunt_agents_obs,
                     "inference_max_input_tokens_observed": max_in_obs,
                     "inference_timeout_seconds_observed": timeout_obs,
+                    **(
+                        {
+                            "club_teams_configured": club_deploy[0],
+                            "club_logical_participants_total": club_deploy[1],
+                            "club_deadline_seconds": club_deploy[2],
+                        }
+                        if club_deploy is not None
+                        else {}
+                    ),
                 },
+                "independent_review_club": (
+                    {
+                        "available": True,
+                        "teams_configured": club_deploy[0],
+                        "logical_participants_total": club_deploy[1],
+                        "club_deadline_seconds": club_deploy[2],
+                        "deployment_profile_label": _club_deployment_tag(*club_deploy),
+                        "mean_club_elapsed_ms": _mean_float(
+                            [
+                                (r["telemetry"].get("independent_review_club") or {}).get("club_elapsed_ms")
+                                for r in g_rows
+                            ],
+                            digits=1,
+                        ),
+                        "mean_propositions_emitted": _mean_float(
+                            [
+                                (r["telemetry"].get("independent_review_club") or {}).get("propositions_emitted")
+                                for r in g_rows
+                            ],
+                            digits=2,
+                        ),
+                        "mean_verifier_handoffs_emitted": _mean_float(
+                            [
+                                (r["telemetry"].get("independent_review_club") or {}).get("verifier_handoffs_emitted")
+                                for r in g_rows
+                            ],
+                            digits=2,
+                        ),
+                    }
+                    if club_deploy is not None
+                    else None
+                ),
                 "call_outcomes": {
                     "total_calls": tot_calls,
                     "completed_calls": comp_calls,
@@ -1623,11 +1852,20 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
             if mult == 1.0
             else (f"`{mult:.1f}x` slower per turn vs `{fastest_lbl}`" if isinstance(mult, (int, float)) else "n/a")
         )
+        irc_meta = g.get("independent_review_club") if isinstance(g.get("independent_review_club"), Mapping) else None
+        irc_clause = (
+            f"club deployment `teams_configured={irc_meta.get('teams_configured')}, "
+            f"logical_participants_total={irc_meta.get('logical_participants_total')}, "
+            f"club_deadline_seconds={irc_meta.get('club_deadline_seconds')}`, "
+            if irc_meta is not None
+            else ""
+        )
         lines.append(
             f"- **`{g['display_label']}` (`{_fmt_int_list(g.get('profiles_observed', ()))}`):** "
             f"core inference role `p50` **`{_fmt_role_range(rng)}`/turn** "
             f"(pooled inference succeeded `p50` `{_fmt_s(spd.get('representative_turn_p50_ms'))}`, {mult_txt}), "
             f"`review_teams=[{_fmt_int_list(conc.get('review_teams_observed', ()))}]`, "
+            f"{irc_clause}"
             f"`{outc.get('succeeded_calls', 0)}/{outc.get('completed_calls', 0)}` succeeded calls "
             f"(timeout rate `{_fmt_pct(outc.get('timeout_rate'))}`, cyber-filter rejections `{outc.get('cyber_filter_rejections', 0)}`)."
         )
@@ -1704,7 +1942,12 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
         inf_succ = spd.get("inference_succeeded_calls") or {}
         succ = spd.get("succeeded_calls") or {}
         turn_p50 = inf_succ.get("p50_ms") if inf_succ.get("p50_ms") is not None else succ.get("p50_ms")
-        _, mod_disp = _group_label(t.get("primary_provider"), t.get("primary_model"), t.get("primary_reasoning"))
+        _, mod_disp = _group_label(
+            t.get("primary_provider"),
+            t.get("primary_model"),
+            t.get("primary_reasoning"),
+            _club_deployment_tuple(t.get("independent_review_club")),
+        )
         cap_to_ms = int(caps["timeout_seconds"]) * 1000 if isinstance(caps.get("timeout_seconds"), int) else None
         cap_txt = f"{_fmt_num(caps.get('max_input_tokens'))} / {_fmt_s(cap_to_ms)}"
         calls_txt = f"{outc.get('succeeded_calls', 0)} / {outc.get('timed_out_calls', 0)} / {outc.get('failed_calls', 0)}"
@@ -1823,10 +2066,18 @@ def build_model_comparison_document(
         conc = g.get("concurrency") or {}
         mult = spd.get("relative_turn_speed_vs_fastest")
         mult_txt = f"{mult:.1f}x vs fastest" if isinstance(mult, (int, float)) else "n/a"
+        irc_g = g.get("independent_review_club") if isinstance(g.get("independent_review_club"), Mapping) else None
+        irc_note = (
+            f", club_profile=({irc_g.get('teams_configured')} teams, "
+            f"{irc_g.get('logical_participants_total')} participants, "
+            f"{irc_g.get('club_deadline_seconds')}s deadline)"
+            if irc_g is not None
+            else ""
+        )
         note_parts.append(
             f"{clean(str(g['display_label']))}: role p50 {_fmt_role_range(spd.get('inference_role_p50_range_ms'))}/turn "
             f"(p50 {_fmt_s(spd.get('representative_turn_p50_ms'))}, {mult_txt}), "
-            f"review_teams=[{_fmt_int_list(conc.get('review_teams_observed', ()))}]."
+            f"review_teams=[{_fmt_int_list(conc.get('review_teams_observed', ()))}]{irc_note}."
         )
 
     blocks: list[Any] = [
@@ -1989,6 +2240,9 @@ def build_model_comparison_document(
                                         (r.get("telemetry") or {}).get("primary_provider"),
                                         (r.get("telemetry") or {}).get("primary_model"),
                                         (r.get("telemetry") or {}).get("primary_reasoning"),
+                                        _club_deployment_tuple(
+                                            (r.get("telemetry") or {}).get("independent_review_club")
+                                        ),
                                     )[1],
                                     _fmt_num(((r.get("telemetry") or {}).get("concurrency") or {}).get("review_teams")),
                                     (
