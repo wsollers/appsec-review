@@ -10161,7 +10161,7 @@
       ],
       "job_enabled": true,
       "mcp_tools": {
-        "basis": "query_dfd_controls; query_observations; find/search index=observations; query_precomputed query_set=scanner_correlation",
+        "basis": "query_dfd_controls (operator table); STRIDE candidates: query_observations, find/search index=observations, query_precomputed query_set=scanner_correlation",
         "gaps": [],
         "state": "declared",
         "values": [

@@ -7,8 +7,8 @@ from dataclasses import replace
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits, Mitigation, MitigationState, Origin, Stride,
-    ThreatPriority, ThreatState, canonical, cite, element_id,
+    Basis, ControlAssessmentState, Fact, FactKind, Interaction, Limits, Mitigation, MitigationState, Origin,
+    ThreatState, canonical, cite, element_id,
 )
 from appsec_review.threat_model.documents import build_documents, plain
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats
@@ -16,7 +16,7 @@ from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.declarations import extract_declarations
 from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
-from tests.test_threat_model_assembly import LIMITS, built, hint_fact, pid, process, reference, site
+from tests.test_threat_model_assembly import LIMITS, built, hint_fact, process, reference, site
 from tests.threat_model_support import FakeEvidenceView, record, span
 
 
