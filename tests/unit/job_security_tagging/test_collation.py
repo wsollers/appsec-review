@@ -338,6 +338,41 @@ def test_collation_settings_inherit_or_match_the_review_dispositions() -> None:
     assert parse_collation_settings(None).source_dispositions.classify("third_party/a.c") == "first_party"
 
 
+def test_openapi_operations_coalesce_component_mechanism_http_and_bound_evidence() -> None:
+    vocabulary, rules, _ = taxonomy()
+    doc_rows = [
+        Row(
+            LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, SNAPSHOT, {"op": idx}).value,
+            "document_record", f"op:{idx}", f"GET /api/v1/items/{idx}",
+            {"document_kind": "openapi", "subtype": "operation"},
+            {"path": "openapi.yaml", "file_sha256": "a" * 64, "start_line": idx + 1,
+             "end_line": idx + 4, "target_snapshot": SNAPSHOT},
+        )
+        for idx in range(80)
+    ]
+    src, _ = source_row("src/server.cpp", "int serve(void) { return 0; }\n", "C++")
+    indexes_fwd = CannedIndexes(
+        groups=[(shard("source", "default"), [src]), (shard("documents", "default"), doc_rows)],
+        data={"src/server.cpp": b"int serve(void) { return 0; }\n"},
+    )
+    indexes_rev = CannedIndexes(
+        groups=[(shard("source", "default"), [src]), (shard("documents", "default"), list(reversed(doc_rows)))],
+        data={"src/server.cpp": b"int serve(void) { return 0; }\n"},
+    )
+    first_records, _, first_doc = collect_facets(indexes_fwd, scope(), vocabulary, rules, settings(), [], LIMIT)
+    second_records, _, second_doc = collect_facets(indexes_rev, scope(), vocabulary, rules, settings(), [], LIMIT)
+    assert first_records == second_records and first_doc == second_doc
+    comp_http = [
+        record for record in first_records
+        if record["subject"]["kind"] == "component" and record["tag"] == "mechanism:http"
+    ]
+    assert len(comp_http) == 1
+    assert len(comp_http[0]["evidence"]) == 16
+    comp_all = [record for record in first_records if record["subject"]["kind"] == "component"]
+    assert len(comp_all) < 10
+
+
+
 def test_central_configuration_resolves_the_dispositions_into_the_tagging_job() -> None:
     from appsec_review.config import load_config
     config = load_config(ROOT / "appsec-review.toml")

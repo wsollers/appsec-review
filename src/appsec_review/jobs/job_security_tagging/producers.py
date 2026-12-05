@@ -29,6 +29,7 @@ from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import LOCATION_SCHEMA
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
 
@@ -42,7 +43,9 @@ from .taxonomy import (
 TAG_INDEX = "tags"
 REQUIRED_INDEXES = ("source", "observations", "components")
 _SEVERITIES = {"critical", "high", "medium", "low"}
-_NON_FINDING_CATEGORIES = {"software_inventory"}
+_NON_FINDING_CATEGORIES = {"software_inventory", "tool_diagnostic"}
+_REVIEW_SIGNAL_MARKER = "appsec-review.review-signal."
+_ADVISORY_ID_RE = re.compile(r"^(?:CVE|GHSA|OSV|PYSEC|RUSTSEC|GO|DSA|USN|ALAS|RHSA)-", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,17 +164,31 @@ class Scope:
     target_snapshot: str
     project: Mapping[str, Any]
     components: tuple[Mapping[str, Any], ...]
+    dispositions: SourceDispositions = SourceDispositions()
 
     def ownership(self, path: str | None) -> Ownership:
         return resolve_ownership(path, self.components)
 
     def subjects(self, kind: str, logical_id: str, path: str | None = None, **extra: Any) -> list[dict[str, Any]]:
         """Return one subject per component the path resolves to, or one unassigned subject."""
+        disposition = self.dispositions.classify(path)
+        if path is not None and disposition != FIRST_PARTY:
+            base: dict[str, Any] = {
+                "kind": kind,
+                "logical_id": logical_id,
+                "component_id": None,
+                "project_id": self.project["logical_id"],
+                "component_ownership": "unowned",
+                "component_ownership_basis": f"source-disposition:{disposition}",
+                "path": path,
+            }
+            base.update({key: item for key, item in extra.items() if item is not None})
+            return [base]
         decision = self.ownership(path)
-        base: dict[str, Any] = {"kind": kind, "logical_id": logical_id, "component_id": None,
-                                "project_id": self.project["logical_id"],
-                                "component_ownership": decision.status,
-                                "component_ownership_basis": decision.basis}
+        base = {"kind": kind, "logical_id": logical_id, "component_id": None,
+                "project_id": self.project["logical_id"],
+                "component_ownership": decision.status,
+                "component_ownership_basis": decision.basis}
         if decision.status in {"shared", "ambiguous"}:
             base["component_candidates"] = list(decision.candidates)
         if path:
@@ -242,8 +259,10 @@ def _path_tags(rules: CapabilityRules, path: str) -> list[tuple[str, str]]:
 
 def collect_source_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                          rules: CapabilityRules, limit: int, *,
-                         enable_swift: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
+                         enable_swift: bool = False,
+                         dispositions: SourceDispositions | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Declared language and configuration-file facts from the cataloged source inventory."""
+    active_dispositions = scope.dispositions if dispositions is None else dispositions
     records: list[dict[str, Any]] = []
     gaps: list[str] = []
     for identity in indexes.shards("source"):
@@ -254,6 +273,8 @@ def collect_source_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voc
             if row.location is None:
                 continue
             path = row.location["path"]
+            if active_dispositions.classify(path) != FIRST_PARTY:
+                continue
             if not enable_swift and (is_swift_path(path) or is_swift_language(row.payload.get("language"))):
                 gaps.append(SWIFT_KNOWN_GAP)
                 continue
@@ -366,12 +387,14 @@ def _site_subjects(scope: Scope, location: SourceLocation) -> list[dict[str, Any
 def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
                         rules: CapabilityRules, limit: int, *,
                         enable_swift: bool = False,
-                        selection_cards: SelectionCards | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+                        selection_cards: SelectionCards | None = None,
+                        dispositions: SourceDispositions | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Observed operations only: no vulnerability, control-satisfaction or deployment inference.
 
     The existing per-shard entity bound also bounds graph reads. Source verification holds only
     one bounded file at a time; immutable graph references retain their original producer/scope.
     """
+    active_dispositions = scope.dispositions if dispositions is None else dispositions
     records: list[dict[str, Any]] = []
     reads: list[ReadSite] = []
     unsupported_selector = False
@@ -437,6 +460,8 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             detail = ("source location belongs to another snapshot" if isinstance(row.location, Mapping)
                       and row.location.get("target_snapshot") != scope.target_snapshot else "invalid graph site")
             gap("malformed_fact", detail)
+            continue
+        if active_dispositions.classify(location.path) != FIRST_PARTY:
             continue
         eligibility = row.payload["admissibility"]
         for note in row.payload["gaps"]:
@@ -551,28 +576,124 @@ def _producer_matches(patterns: tuple[str, ...], key: str) -> bool:
                for pattern in patterns)
 
 
+def _parse_cwe_candidate(value: Any, *, allow_bare_int: bool = False) -> list[str]:
+    if isinstance(value, bool) or value is None:
+        return []
+    if isinstance(value, int):
+        tag = normalize_cwe(f"CWE-{value}") if value > 0 else None
+        return [tag] if tag else []
+    if isinstance(value, Mapping):
+        return _parse_cwe_candidate(value.get("id") or value.get("cwe_id") or value.get("cwe"), allow_bare_int=True)
+    if isinstance(value, (list, tuple, set)):
+        found: list[str] = []
+        for item in value:
+            found.extend(_parse_cwe_candidate(item, allow_bare_int=allow_bare_int))
+        return found
+    if not isinstance(value, str):
+        return []
+    text = value.strip()
+    if not text:
+        return []
+    if allow_bare_int and text.isdigit() and int(text) > 0:
+        tag = normalize_cwe(f"CWE-{int(text)}")
+        return [tag] if tag else []
+    lowered = text.lower()
+    if lowered.startswith(("external/cwe/", "cwe")):
+        direct = normalize_cwe(text)
+        if direct is not None:
+            return [direct]
+        if re.match(r"(?i)^cwe-\d+\s*:", text):
+            prefixed = normalize_cwe(text.split(":", 1)[0])
+            if prefixed is not None:
+                return [prefixed]
+    return []
+
+
 def _sarif_cwe_tags(payload: Mapping[str, Any]) -> list[str]:
     tags: list[str] = []
     for container in (payload.get("rule"), payload):
         properties = container.get("properties") if isinstance(container, Mapping) else None
-        values = properties.get("tags") if isinstance(properties, Mapping) else None
-        for value in values if isinstance(values, list) else ():
-            tag = normalize_cwe(str(value)) if str(value).lower().startswith(("external/cwe/", "cwe")) else None
-            if tag is not None:
-                tags.append(tag)
+        if isinstance(properties, Mapping):
+            tags.extend(_parse_cwe_candidate(properties.get("tags")))
+            tags.extend(_parse_cwe_candidate(properties.get("cwe"), allow_bare_int=True))
+    rule_mapping = payload.get("rule_mapping")
+    if isinstance(rule_mapping, Mapping):
+        tags.extend(_parse_cwe_candidate(rule_mapping.get("cwe"), allow_bare_int=True))
+    tags.extend(_parse_cwe_candidate(payload.get("cwe_family"), allow_bare_int=True))
+    for key in ("cwe", "cwe_id", "cwe_ids", "cwes"):
+        tags.extend(_parse_cwe_candidate(payload.get(key), allow_bare_int=True))
+    advisory = payload.get("advisory")
+    if isinstance(advisory, Mapping):
+        tags.extend(_parse_cwe_candidate(advisory.get("cwes") or advisory.get("cwe"), allow_bare_int=True))
     return sorted(set(tags))
 
 
-def _extract(kind: str, row: Row, rule_id: str, rules: CapabilityRules) -> list[tuple[str, str, str]]:
+def _cert_tags(row: Row, rule_id: str) -> list[str]:
+    tags: list[str] = []
+    direct = normalize_cert(rule_id)
+    if direct is not None:
+        tags.append(direct)
+    if "cert" in rule_id.lower():
+        for part in re.split(r"[./:]+", rule_id):
+            candidate = normalize_cert(part)
+            if candidate is not None:
+                tags.append(candidate)
+    rule_mapping = row.payload.get("rule_mapping")
+    if isinstance(rule_mapping, Mapping):
+        for field_name in ("cert", "cert_also"):
+            raw = rule_mapping.get(field_name)
+            items = raw if isinstance(raw, (list, tuple, set)) else ([raw] if raw is not None else [])
+            for item in items:
+                if isinstance(item, str):
+                    candidate = normalize_cert(item)
+                    if candidate is not None:
+                        tags.append(candidate)
+    return sorted(set(tags))
+
+
+def _advisory_severity(payload: Mapping[str, Any]) -> str:
+    raw = payload.get("severity") or payload.get("native_severity")
+    if not raw and isinstance(payload.get("observation"), Mapping):
+        vuln = payload["observation"].get("vulnerability")
+        if isinstance(vuln, Mapping):
+            raw = vuln.get("severity")
+    severity = str(raw or "unknown").strip().lower()
+    if severity == "moderate":
+        severity = "medium"
+    return severity if severity in _SEVERITIES else "unknown"
+
+
+def _has_advisory_identifier(payload: Mapping[str, Any]) -> bool:
+    for field_name in ("advisory_id", "advisory", "cve", "cve_id"):
+        value = payload.get(field_name)
+        if isinstance(value, str) and _ADVISORY_ID_RE.match(value.strip()):
+            return True
+        if isinstance(value, Mapping):
+            adv_id = value.get("id") or value.get("advisory_id")
+            if isinstance(adv_id, str) and _ADVISORY_ID_RE.match(adv_id.strip()):
+                return True
+    return str(payload.get("category") or "") in {"vulnerability_matching", "sca"}
+
+
+def _extract(kind: str, row: Row, rule_id: str, rules: CapabilityRules,
+             producer: str = "") -> list[tuple[str, str, str]]:
     """Return ``(tag, basis, rule_id)`` triples produced by a named extractor."""
     if kind == "sarif-rule-cwe-tags":
         return [(tag, "reported", kind) for tag in _sarif_cwe_tags(row.payload)]
     if kind == "cert-rule-id":
-        tag = normalize_cert(rule_id)
-        return [(tag, "reported", kind)] if tag else []
+        return [(tag, "reported", kind) for tag in _cert_tags(row, rule_id)]
     if kind == "advisory-severity":
-        severity = str(row.payload.get("severity") or "unknown").lower()
-        return [(f"vuln:severity:{severity if severity in _SEVERITIES else 'unknown'}", "reported", kind)]
+        return [(f"vuln:severity:{_advisory_severity(row.payload)}", "reported", kind)]
+    if kind == "advisory-metadata":
+        if any(r["id"] == "advisory-match" and _producer_matches(tuple(r["producers"]), producer)
+               for r in rules.observation_rules):
+            return []
+        if not _has_advisory_identifier(row.payload):
+            return []
+        return [
+            ("cwe:1395", "reported", kind),
+            (f"vuln:severity:{_advisory_severity(row.payload)}", "reported", "advisory-severity"),
+        ]
     if kind == "package-capability":
         package = str(row.payload.get("package") or "").strip().lower()
         return [(tag, "declared", rule["id"]) for rule in rules.package_rules
@@ -581,8 +702,11 @@ def _extract(kind: str, row: Row, rule_id: str, rules: CapabilityRules) -> list[
 
 
 def collect_observation_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary,
-                              rules: CapabilityRules, limit: int) -> tuple[list[dict[str, Any]], list[str]]:
+                              rules: CapabilityRules, limit: int, *,
+                              dispositions: SourceDispositions | None = None
+                              ) -> tuple[list[dict[str, Any]], list[str]]:
     """Reported weakness, advisory, and CI capability tags from normalized tool observations."""
+    active_dispositions = scope.dispositions if dispositions is None else dispositions
     records: list[dict[str, Any]] = []
     gaps: list[str] = []
     for identity in indexes.shards("observations"):
@@ -590,6 +714,22 @@ def collect_observation_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary
         if truncated:
             gaps.append(f"observations/{identity.get('shard_id')}: observation bound {limit} reached")
         for row in rows:
+            category = str(row.payload.get("category") or "")
+            if (category == "tool_diagnostic"
+                    or row.payload.get("record_kind") == "scan_summary"
+                    or (row.payload.get("finding_capable") is False and category != "software_inventory")):
+                continue
+            identity_producer = identity.get("producer") if isinstance(identity.get("producer"), Mapping) else {}
+            is_dependency_advisory = (
+                category in {"software_inventory", "vulnerability_matching", "sca"}
+                or identity_producer.get("job") == "job_dependency_intelligence"
+                or _has_advisory_identifier(row.payload)
+            )
+            path = row.location["path"] if row.location else row.payload.get("path")
+            if (isinstance(path, str) and path
+                    and not is_dependency_advisory
+                    and active_dispositions.classify(path) != FIRST_PARTY):
+                continue
             key = producer_key(row, identity)
             rule_id = str(row.payload.get("native_rule_id") or row.payload.get("rule_id") or row.name)
             emitted: list[tuple[str, str, str]] = []
@@ -599,17 +739,17 @@ def collect_observation_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary
                 if rule.get("rule_ids") and rule_id not in rule["rule_ids"]:
                     continue
                 if rule.get("extract"):
-                    emitted.extend(_extract(rule["extract"], row, rule_id, rules))
+                    emitted.extend(_extract(rule["extract"], row, rule_id, rules, key))
                 emitted.extend((tag, "reported", rule["id"]) for tag in rule.get("emit", ()))
-            path = row.location["path"] if row.location else row.payload.get("path")
             ci_job = None
             if key.startswith("ci:") and row.payload.get("job") and row.location:
                 ci_job = {"path": row.location["path"], "job": str(row.payload["job"])}
             subjects = scope.subjects("tool_observation", row.identity, path if isinstance(path, str) else None)
             evidence = [_evidence(row, identity)]
-            category = str(row.payload.get("category") or "")
             finding_tags = [item for item in emitted if item[1] == "reported"]
-            if not finding_tags and category not in _NON_FINDING_CATEGORIES:
+            if (not finding_tags
+                    and category not in _NON_FINDING_CATEGORIES
+                    and _REVIEW_SIGNAL_MARKER not in rule_id):
                 emitted.append(("gap:crosswalk-unmapped", "reported", "unmapped-producer-rule"))
             for tag, basis, source_rule in sorted(set(emitted)):
                 producer = {"name": key, "rule_id": rule_id, "mapping_rule": source_rule,

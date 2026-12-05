@@ -31,6 +31,13 @@ MAPPINGS = (
     ("sink_site", "allocation_size", "func:exec:unmanaged-memory"),
     ("sink_site", "network_output", "func:net:raw-socket"),
     ("sink_site", "path_access", "func:fs:path-access"),
+    ("sink_site", "html_output", "func:net:http-response"),
+    ("sink_site", "header_injection", "func:net:http-header"),
+    ("sink_site", "server_side_request", "func:net:http-client"),
+    ("sink_site", "code_injection", "func:exec:dynamic-eval"),
+    ("sink_site", "deserialization", "func:data:deserialize-native"),
+    ("sink_site", "unsafe_reflection", "func:exec:dynamic-load"),
+    ("sink_site", "crypto_misuse", "func:crypto:primitive"),
 )
 NATIVE_CLASSES = {"memory_read", "memory_write", "allocation_size"}
 
@@ -65,10 +72,7 @@ def test_supported_mapping_preserves_exact_evidence(family, klass, tag):
 
 @pytest.mark.parametrize("klass,family", [
     ("new-producer-class", "sink_site"), ("local_user", "entry_point"), ("database", "entry_point"),
-    ("internal", "entry_point"), ("integer_conversion", "sink_site"), ("crypto_misuse", "sink_site"),
-    ("server_side_request", "sink_site"), ("code_injection", "sink_site"),
-    ("deserialization", "sink_site"), ("html_output", "sink_site"), ("header_injection", "sink_site"),
-    ("xpath_query", "sink_site"), ("unsafe_reflection", "sink_site"),
+    ("internal", "entry_point"), ("integer_conversion", "sink_site"), ("xpath_query", "sink_site"),
 ], ids=lambda value: value)
 def test_unsupported_classes_never_guess_a_stronger_operation(klass, family):
     indexes = CannedIndexes([fact(klass, family=family)])
@@ -76,6 +80,19 @@ def test_unsupported_classes_never_guess_a_stronger_operation(klass, family):
     assert not records
     assert len(gaps) == 1 and "graph-capability:unmapped_class:" in gaps[0]
     assert not indexes.source_reads
+
+
+def test_native_code_injection_maps_to_dynamic_load_and_dispositions_skip_vendored_sinks():
+    from appsec_review.review.dispositions import SourceDispositions
+
+    cpp_row = fact("code_injection", family="sink_site", language="cpp", path="src/plugin.cpp")
+    vendored_row = fact("html_output", family="sink_site", language="cpp", path="third_party/httplib.h")
+    vocabulary, pinned, _ = taxonomy()
+    sc = replace(scope(), dispositions=SourceDispositions(vendored=("**/third_party/**",)))
+    records, gaps = collect_graph_facts(CannedIndexes([cpp_row, vendored_row]), sc, vocabulary, pinned, 100)
+    assert not gaps
+    assert [record["tag"] for record in records] == ["func:exec:dynamic-load"]
+    assert records[0]["subject"]["path"] == "src/plugin.cpp"
 
 
 @pytest.mark.parametrize("case", ["unclassified-source", "unclassified-sink", "disagree", "partial",

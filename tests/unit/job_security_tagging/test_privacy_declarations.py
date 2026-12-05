@@ -126,7 +126,7 @@ def test_request_schema_is_not_a_route_response_example_reference_or_filename(tm
         "image/jpeg": {"example": "fixture.jpeg", "schema": {"type": "string"}},
         "application/json": {"schema": {"type": "object", "properties": {
             "email": {"$ref": "https://fixture.invalid/not-fetched", "type": "string"},
-            "deviceIdentifier": {"anyOf": [{"type": "string"}]},
+            "deviceIdentifier": {"not": {"type": "string"}},
             "productPrice": {"type": "number", "examples": [sample]},
             "jobId": {"type": "integer", "default": sample},
             "profilePhoto": {"type": "string"},
@@ -221,3 +221,86 @@ def test_operation_and_result_caps_limit_distinct_work(tmp_path):
     records, gaps = collect(indexed(tmp_path, json.dumps(doc).encode()), limit=1)
     assert len(records) == 1
     assert {"privacy-declaration:operation_bound", "privacy-declaration:assignment_bound"} <= set(gaps)
+
+
+def test_local_component_refs_compositions_and_untyped_schemas_resolve_without_gaps(tmp_path):
+    raw = """openapi: 3.0.3
+paths:
+  /telemetry:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/TelemetryBatchInput'
+                - $ref: '#/components/schemas/TelemetryEventInput'
+      responses:
+        '202':
+          description: accepted
+  /crash:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CrashReportSubmission'
+      responses:
+        '202':
+          description: accepted
+components:
+  schemas:
+    TelemetryEventInput:
+      type: object
+      properties:
+        deviceIdentifier:
+          type: string
+        contact:
+          allOf:
+            - type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+    TelemetryBatchInput:
+      type: object
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/TelemetryEventInput'
+    CrashReportSubmission:
+      type: object
+      properties:
+        breadcrumbs:
+          type: array
+          items: {}
+        latitude:
+          anyOf:
+            - type: number
+            - type: 'null'
+""".encode("utf-8")
+    records, gaps = collect(indexed(tmp_path, raw, filename="openapi.yaml"))
+    assert gaps == ["privacy-declaration:catalog_reports_gaps"]
+    tags = {record["tag"] for record in records}
+    assert {
+        "data:personal-field:device-id",
+        "data:personal-field:email",
+        "data:personal-field:gps-coordinate",
+    } <= tags
+    for record in records:
+        loc = record["evidence"][0]["location"]
+        token_bytes = raw[loc["start_byte"]:loc["end_byte"]]
+        assert token_bytes in {b"deviceIdentifier", b"email", b"latitude"}
+
+    # Cyclic local $ref fails closed with unsupported_reference rather than recursing infinitely.
+    cycle_doc = {
+        "openapi": "3.0.3",
+        "paths": {"/loop": post({"application/json": {"schema": {"$ref": "#/components/schemas/Loop"}}})},
+        "components": {"schemas": {"Loop": {"$ref": "#/components/schemas/Loop"}}},
+    }
+    cycle_dir = tmp_path / "cycle"
+    cycle_dir.mkdir()
+    cycle_records, cycle_gaps = collect(indexed(cycle_dir, json.dumps(cycle_doc).encode()))
+    assert cycle_records == []
+    assert "privacy-declaration:unsupported_reference" in cycle_gaps

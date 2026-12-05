@@ -23,6 +23,7 @@ from appsec_review.config.collation import CollationSettings
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind
 from appsec_review.review.dispositions import FIRST_PARTY
+from appsec_review.storage import canonical_json
 
 from .producers import AcceptedIndexes, Row, Scope, _evidence
 from .taxonomy import (
@@ -34,6 +35,8 @@ from .taxonomy import (
 COLLATION_SCHEMA = "appsec-review/collation-pass/1"
 PRODUCER = "collation"
 RULE_PREFIX = "collation:"
+_MAX_COMPONENT_EVIDENCE = 16
+_CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
 # Library kinds from catalog build points and language-build artifact projections.
 LIBRARY_KINDS = frozenset({"static_library", "shared_library", "object_library", "interface_library",
                            "module_library", "jar", "war", "ear"})
@@ -363,6 +366,7 @@ class _Collector:
         shards = self.indexes.shards("documents")
         eligible = {cid for file in self.files.values() for cid in file.component_ids}
         found = False
+        grouped: dict[tuple[str, str], dict[tuple[str, str], dict[str, Any]]] = defaultdict(dict)
         for identity in shards:
             rows, truncated = self.indexes.rows(identity, (EntityKind.DOCUMENT_RECORD.value,), self.limit)
             if truncated:
@@ -376,12 +380,19 @@ class _Collector:
                             and row.location.get("target_snapshot") != self.scope.target_snapshot)
                         or self.settings.source_dispositions.classify(path) != FIRST_PARTY):
                     continue
+                ev = {**_evidence(row, identity), "rule": "document-interface"}
+                ev_key = (str(ev["ref"]), str(ev["index_sha256"]))
                 for cid in self.scope.ownership(path).component_ids:
-                    subject = self.scope.component_subject(cid)
-                    if subject is not None and cid in eligible:
-                        self.component_records[cid].append(self._declared(
-                            tag, subject, "document-interface", [{**_evidence(row, identity), "rule": "document-interface"}],
-                            "high"))
+                    if cid in eligible and self.scope.component_subject(cid) is not None:
+                        grouped[(cid, tag)][ev_key] = ev
+        for (cid, tag), evidence_map in sorted(grouped.items()):
+            subject = self.scope.component_subject(cid)
+            if subject is None:
+                continue
+            bounded = [evidence_map[key] for key in sorted(evidence_map)[:_MAX_COMPONENT_EVIDENCE]]
+            self.component_records[cid].append(
+                self._declared(tag, subject, "document-interface", bounded, "high")
+            )
         self.sources["documents"] = "available" if found else "unavailable"
         if not found:
             self.gaps.append("collation:no_documents: no accepted target document (OpenAPI, protobuf, AsyncAPI, "
@@ -419,9 +430,10 @@ class _Collector:
             for tag in sorted(by_tag):
                 records.append(self._derived(tag, subject, "component-rollup", sorted(by_tag[tag])))
             self._apply_tag_rules(self.component_inputs.get(cid, []), [subject], records)
+            records[:] = _coalesce_component_records(self.vocabulary, records)
             self._apply_facet_rules(records, [subject])
             self._target_class(cid, subject, files, records, kinds.get(cid, set()))
-            self.component_records[cid] = merge_assignments(records)
+            self.component_records[cid] = merge_assignments(_coalesce_component_records(self.vocabulary, records))
             summaries.append({
                 "component_id": cid, "file_count": len(files),
                 "facets": sorted({r["tag"] for r in self.component_records[cid]
@@ -495,6 +507,70 @@ class _Collector:
             "components": components, "sources": dict(sorted(self.sources.items())),
             "gaps": sorted(set(self.gaps)),
         }
+
+
+def _coalesce_component_records(vocabulary: Vocabulary,
+                                records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse duplicate component-subject assignments by `(subject, tag, basis, producer/rule)`."""
+    passthrough: list[dict[str, Any]] = []
+    grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+    for record in records:
+        subject = record.get("subject") or {}
+        if subject.get("kind") != "component":
+            passthrough.append(record)
+            continue
+        producer = record.get("producer") or {}
+        key = (
+            subject.get("logical_id"),
+            subject.get("component_id"),
+            record["tag"],
+            record["basis"],
+            producer.get("name"),
+            producer.get("rule_id"),
+            record.get("flow_role"),
+            record.get("crosswalk_rule"),
+            record.get("crosswalk_sha256"),
+        )
+        grouped[key].append(record)
+    coalesced: list[dict[str, Any]] = list(passthrough)
+    for group in grouped.values():
+        first = group[0]
+        if len(group) == 1 and len(first.get("evidence", ())) <= _MAX_COMPONENT_EVIDENCE:
+            coalesced.append(first)
+            continue
+        evidence_by_key: dict[bytes, tuple[tuple[str, str, str], Mapping[str, Any]]] = {}
+        derived_ids: set[str] = set()
+        for item in group:
+            derived_ids.update(item.get("derived_from", ()))
+            for ev in item.get("evidence", ()):
+                encoded = canonical_json(ev)
+                sort_key = (
+                    str(ev.get("ref", "")),
+                    str(ev.get("index_sha256", "")),
+                    encoded.decode("utf-8"),
+                )
+                evidence_by_key[encoded] = (sort_key, ev)
+        bounded_evidence = [
+            ev for _, ev in sorted(evidence_by_key.values(), key=lambda pair: pair[0])[:_MAX_COMPONENT_EVIDENCE]
+        ]
+        confidence = max(
+            (str(item.get("confidence", "high")) for item in group),
+            key=lambda level: _CONFIDENCE_RANK.get(level, 0),
+        )
+        coalesced.append(assignment(
+            vocabulary=vocabulary,
+            tag=first["tag"],
+            basis=first["basis"],
+            subject=first["subject"],
+            producer=first["producer"],
+            evidence=bounded_evidence,
+            derived_from=sorted(derived_ids),
+            confidence=confidence,
+            flow_role=first.get("flow_role"),
+            crosswalk_rule=first.get("crosswalk_rule"),
+            crosswalk_sha256=first.get("crosswalk_sha256"),
+        ))
+    return coalesced
 
 
 def collect_facets(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary, rules: CapabilityRules,
