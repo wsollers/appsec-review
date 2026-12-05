@@ -680,13 +680,34 @@ personal transaction information. Exact selectors matter: `GPSLatitude` and `Bod
 are classified; arbitrary EXIF tags, a job `id`, a price and an opaque binary blob are not.
 These are potentially identifying **classes**, not a determination of an individual's identity.
 
-For example, add `"contactEmail"` to the existing email category's `selectors.field`. To
-create a category without changing Python, append a record such as
-`{"id":"loyalty-account","kind":"personal_field","selectors":{"field":["customerLoyaltyId"]}}`.
-Selectors are case-sensitive: `field`, `object_field`, `format`, `environment_key` select personal fields;
-`upload_field` and `media_type` select potential content. Pin the resulting bytes (`sha256sum
-data/reference/taxonomy/capability-rules.json`) before using the changed configuration.
-Never enter an actual email, coordinate, account number, payload or fingerprint as a selector.
+#### Choosing a catalog selector
+
+Edit `identifiable_data.categories` in the capability rules, not the tag cloud. Each record has
+an `id` (the stable suffix of the searchable tag), a `kind`, and a `selectors` object. Select
+the key by **where the spelling occurs**, not just what it looks like:
+
+| `kind` | `selectors` key | Example spelling | What can match |
+| --- | --- | --- | --- |
+| `personal_field` | `field` | `contactEmail` | A scalar request property or the literal key of a supported field accessor. |
+| `personal_field` | `object_field` | `billingAddress` | A named object in a request schema, not every string called “address”. |
+| `personal_field` | `format` | `email` | The `format` of a string schema, even if the property's name differs. |
+| `personal_field` | `environment_key` | `GIT_AUTHOR_EMAIL` | The literal key of a supported environment read, never its value. |
+| `potential_upload` | `upload_field` | `profilePhoto` | A named binary upload property or the literal key of a supported part accessor. |
+| `potential_upload` | `media_type` | `image/jpeg` | A request media type with a binary schema, not a filename or inspected image. |
+
+Append a spelling to an existing selector array to keep its tag identity. For example, add
+`"image/avif"` to `photo.selectors.media_type` to recognize another potential photo format;
+this does not assert GPS metadata or a transfer. Add a new record only for a new category.
+Its ID must start with a lowercase letter and contain only lowercase letters, digits or `-`
+(49 characters maximum). Each spelling is an exact, case-sensitive match and must be unique
+within its selector kind across the catalog. Wildcards and regular expressions are not supported.
+Never enter an actual email, coordinate, account number, payload or value hash.
+
+Follow the [job runbook](../operations/job_security_tagging.md#edit-the-pii-and-upload-catalog)
+to validate the JSON and update the pin. Adding a new *selector kind* or supporting a new
+accessor API needs collector code; a catalog edit alone cannot establish a new evidence source.
+
+#### Evidence required after a catalog edit
 
 **Working sources.** The declaration reader binds an accepted OpenAPI 3.0/3.1 JSON or YAML
 operation to exact tokens under `requestBody.content`. It supports inline `properties` and

@@ -890,6 +890,34 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 2. Record identities, namespace status and crosswalk count. Proposed/fixture namespaces do not
    acquire active or authoritative status merely by being loaded.
 
+#### Edit the PII and upload catalog
+
+1. Open [`data/reference/taxonomy/capability-rules.json`](../../data/reference/taxonomy/capability-rules.json)
+   and find `identifiable_data.categories`. For another spelling of a known field, **extend the
+   existing category**. For example, in the `email` record change only the `field` array to
+   `["email", "email_address", "emailAddress", "contactEmail"]`. Leave `format` and
+   `environment_key` intact. This keeps the tag `data:personal-field:email`.
+2. For a genuinely different category, **append a record** instead. For example,
+   `{"id":"loyalty-account","kind":"personal_field","selectors":{"field":["customerLoyaltyId"]}}`
+   adds `data:personal-field:loyalty-account`. Use the
+   [selector guide](../architecture/security-tag-taxonomy.md#choosing-a-catalog-selector) for
+   object fields, environment keys, file uploads and media types. Enter only names or types,
+   never a sample value. No change to `vocabulary.json` or Python is needed for these edits.
+3. From the repository root in Linux/WSL, validate the saved catalog with the job's parser,
+   then compute the digest of the **whole file**, not just the edited JSON object:
+
+   ```bash
+   rules=data/reference/taxonomy/capability-rules.json
+   PYTHONPATH=src .venv/bin/python -c 'import json, sys; from appsec_review.identifiable_data import parse_privacy_catalog; parse_privacy_catalog(json.load(open(sys.argv[1]))["identifiable_data"])' "$rules" &&
+     sha256sum "$rules"
+   ```
+
+4. Copy the 64-character digest into **`capability_rules_sha256`** under
+   `[jobs.job_security_tagging.settings.taxonomy]` in [`appsec-review.toml`](../../appsec-review.toml).
+   Leave `vocabulary_sha256` and `crosswalk_sha256` alone. Review and commit the JSON and TOML
+   together. A later edit, even whitespace, requires recomputing the digest. Do not edit a
+   run's frozen configuration, its tag cloud, or a downstream index to apply the change.
+
 ### `scope`
 
 1. In `scope.resolve_inputs`, verify the accepted index manifest and target fingerprint.
@@ -911,12 +939,8 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
    families into reported gap tags. Merge duplicate assignment identities and enforce the
    assignment ceiling; overflow fails rather than silently dropping tags.
 
-For an upload/PII review, start with the catalog under `identifiable_data` in
-`data/reference/taxonomy/capability-rules.json`. Edit the category `id`, `kind` and exact
-`selectors`, then update the configured `capability_rules_sha256` pin. The
-[catalog fields and extension example](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields)
-cover photo, document and archive/member content, identifying EXIF/GPS, account/contact and
-financial categories. Preserve the Git email `environment_key` rules when adding selectors.
+For an upload/PII review, use the [catalog editing procedure](#edit-the-pii-and-upload-catalog)
+to change which declarations and reads qualify.
 An accepted schema may yield `data:potential-upload:photo` or a declared
 `data:personal-field:email` without compilation. Declarations come from inline OpenAPI 3.0/3.1
 JSON/YAML request schemas, not responses or examples. For example, a resolved

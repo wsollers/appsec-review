@@ -1271,7 +1271,7 @@ for the source and output citations. Only a shared pinned path/output citation l
 transit to a DFD flow. A declaration or read is not transit, and archive/photo labels do not
 assert their contents. Category IDs and their allowed selectors come from `identifiable_data`
 in `data/reference/taxonomy/capability-rules.json`, pinned by `capability_rules_sha256`. Change
-the [catalog once in tagging](../architecture/security-tag-taxonomy.md#identifiable-uploads-and-personal-fields);
+the [catalog once in tagging](job_security_tagging.md#edit-the-pii-and-upload-catalog);
 this job does not reclassify values. Its privacy projections contain metadata and locations, not
 samples, uploaded bytes or value hashes. Missing DFD, graph, selector or input coverage
 remains a gap; operator and cell grants are unchanged.
