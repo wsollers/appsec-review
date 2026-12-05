@@ -47,10 +47,11 @@ def publish_shard(run_root: Path, *, family: str, shard_id: str,
         raise ValueError(f"unknown OWASP index family: {family}")
     logical_shard_id = str(shard_id)
     storage_key = _safe(logical_shard_id)
+    deduped_gaps = list(dict.fromkeys(str(gap) for gap in gaps))
     document = {
         "schema": INDEX_SCHEMA, "family": family, "shard_id": logical_shard_id,
         "records": [dict(item) for item in records],
-        "gaps": list(gaps),
+        "gaps": deduped_gaps,
     }
     document["records_sha256"] = _fingerprint(document["records"])
     fingerprint = _fingerprint({**document, "inputs": fingerprint_inputs})
@@ -70,7 +71,7 @@ def publish_shard(run_root: Path, *, family: str, shard_id: str,
                   computation={"fingerprint": fingerprint, "inputs": fingerprint_inputs})
     return {"family": family, "shard_id": logical_shard_id, "schema": INDEX_SCHEMA,
             "fingerprint": fingerprint, "sha256": file_sha256(path),
-            "path": relative.as_posix(), "record_count": len(records), "gaps": list(gaps)}
+            "path": relative.as_posix(), "record_count": len(records), "gaps": list(deduped_gaps)}
 
 
 def publish_manifest(run_root: Path, *, run_id: str, shards: Sequence[Mapping[str, Any]],

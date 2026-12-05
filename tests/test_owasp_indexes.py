@@ -204,3 +204,66 @@ def test_job_publishes_changed_packages_and_preserves_pointer_on_failure(tmp_pat
     with pytest.raises(ValueError, match="immutable OWASP index shard conflicts"):
         publish(unit)
     assert pointer.read_bytes() == accepted
+
+
+def test_publish_shard_and_job_deduplicate_header_gaps_preserving_order(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    repeated_gap = "target class unresolved; no control of this component is dispatched"
+    raw_gaps = [repeated_gap, "secondary gap", repeated_gap, "third gap", "secondary gap"] + [repeated_gap] * 275
+    shard = _publish(root, family="applicability", gaps=raw_gaps)
+    expected = [repeated_gap, "secondary gap", "third gap"]
+    assert shard["gaps"] == expected
+    document = json.loads((root / shard["path"]).read_text(encoding="utf-8"))
+    assert document["gaps"] == expected
+
+    rows = [
+        {
+            "component_id": "component:0001",
+            "control_id": f"V1.1.{idx}",
+            "applicability_fingerprint": f"af-{idx}",
+            "gaps": [repeated_gap, "row gap"],
+        }
+        for idx in range(277)
+    ]
+    results = [
+        {"component_id": "component:0001", "control_id": f"V1.1.{idx}", "gaps": [repeated_gap]}
+        for idx in range(277)
+    ]
+    outputs = {
+        "standards_selection.ingest_catalogs": {"manifest": {"sources": [], "gaps": [], "fingerprint": "s"}},
+        "standards_selection.select_profiles": {"selection": {"selection_fingerprint": "s"}},
+        "characterization.classify_components": {
+            "classifications": [
+                {
+                    "component_id": "component:0001",
+                    "classification_fingerprint": "cf-0001",
+                    "gaps": [repeated_gap, repeated_gap],
+                }
+            ]
+        },
+        "characterization.load_inputs": {
+            "retrieval_manifest": {"path": "attempt_0001/retrieval-manifest.json", "sha256": "a" * 64}
+        },
+        "applicability.build_matrix": {"rows": rows},
+        "batching.partition_work": {"work": {"batches": []}},
+        "batching.build_packages": {"packages": {}},
+        "verification.independent_review": {"batch_results": []},
+        "join.deterministic_join": {"joined": {"results": results}},
+    }
+    settings = deepcopy(dict(load_config(Path(__file__).parents[1] / "appsec-review.toml").job(
+        "job_owasp_control_assessment").settings))
+    resolved = root / "data" / "configuration" / "resolved.json"
+    atomic_json(resolved, {"jobs": {"job_owasp_control_assessment": {"settings": settings}}})
+    atomic_json(resolved.with_name("manifest.json"), {"resolved_sha256": file_sha256(resolved)})
+    unit = SimpleNamespace(
+        job=SimpleNamespace(run_root=root, run_id="run", source_fingerprint="source",
+                            config=SimpleNamespace(settings=settings)),
+        output=outputs.__getitem__,
+    )
+    publish_handler = next(u.handler for u in assessment.build_job().units if u.unit_id == "publication.publish_indexes")
+    published = publish_handler(unit)
+    manifest = json.loads((root / published["manifest"]["path"]).read_text(encoding="utf-8"))
+    by_family = {item["family"]: item for item in manifest["shards"] if item["shard_id"] == "component:0001"}
+    assert by_family["component-classification"]["gaps"] == [repeated_gap]
+    assert by_family["applicability"]["gaps"] == [repeated_gap, "row gap"]
+    assert by_family["control-result"]["gaps"] == [repeated_gap]

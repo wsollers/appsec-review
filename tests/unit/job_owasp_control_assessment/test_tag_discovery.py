@@ -12,7 +12,13 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
-from appsec_review.owasp_workbench import build_applicability, classify_components, load_catalogs, select_profiles
+from appsec_review.owasp_workbench import (
+    build_applicability,
+    classify_components,
+    load_catalogs,
+    partition_work,
+    select_profiles,
+)
 from appsec_review.owasp_workbench import evidence
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -32,15 +38,31 @@ def graph_rows(count: int) -> list[dict]:
             for number in range(count)]
 
 
-def tag_row(tag: str, basis: str, *, subject: str = "component") -> dict:
-    owner = ({"kind": "component", "component_id": "api", "logical_id": "component", "assignment_id": f"tag:{tag}"}
+def tag_row(
+    tag: str,
+    basis: str,
+    *,
+    subject: str = "component",
+    identity_suffix: str | None = None,
+    payload_tag: str | None = None,
+    evidence_items: list[dict] | None = None,
+) -> dict:
+    suffix = identity_suffix or f"{subject}:{tag}"
+    owner = ({"kind": "component", "component_id": "api", "logical_id": "component", "assignment_id": f"tag:{suffix}"}
              if subject == "component" else
-             {"kind": "source_file", "component_id": "api", "logical_id": "file-app", "path": "app.py",
-              "assignment_id": f"tag:{tag}:file"})
-    return {"identity": f"asr:tag_assignment:{subject}:{tag}", "kind": "tag_assignment", "index": "tags",
-            "shard_id": "facets", "name": tag, "location": None,
-            "payload": {"schema": "appsec-review/tag-assignment/1", "tag": tag, "namespace": tag.split(":")[0],
-                        "basis": basis, "subject": owner}}
+             {"kind": "source_file", "component_id": "api", "logical_id": f"file-{suffix}", "path": "app.py",
+              "assignment_id": f"tag:{suffix}:file"})
+    payload = {
+        "schema": "appsec-review/tag-assignment/1",
+        "tag": tag if payload_tag is None else payload_tag,
+        "namespace": tag.split(":")[0],
+        "basis": basis,
+        "subject": owner,
+    }
+    if evidence_items is not None:
+        payload["evidence"] = evidence_items
+    return {"identity": f"asr:tag_assignment:{suffix}", "kind": "tag_assignment", "index": "tags",
+            "shard_id": "facets", "name": tag, "location": None, "payload": payload}
 
 
 def discovered(accepted, settings, monkeypatch, rows, **changes):
@@ -86,8 +108,12 @@ def test_target_class_is_read_behind_a_graph_shard_larger_than_the_context_scan(
 
 def test_a_target_record_dropped_by_the_tag_cap_is_a_gap_and_the_class_is_reported_unread(
         accepted, settings, monkeypatch):
-    rows = [tag_row("target:cli", "derived"), tag_row("mechanism:cli", "declared")]
-    result = discovered(accepted, settings, monkeypatch, rows, max_evidence_per_component=1)
+    monkeypatch.setattr(evidence, "_MAX_CLASSIFYING_TAGS_PER_COMPONENT", 1)
+    rows = [
+        tag_row("mechanism:cli", "declared", identity_suffix="0001"),
+        tag_row("target:cli", "derived", identity_suffix="0002"),
+    ]
+    result = discovered(accepted, settings, monkeypatch, rows)
     [component] = result["components"]
     assert component["tag_records_omitted"] == 1
     assert [gap for gap in result["gaps"] if "tag record cap omitted 1 target class or facet records" in gap]
@@ -101,6 +127,141 @@ def test_a_target_record_dropped_by_the_tag_cap_is_a_gap_and_the_class_is_report
                                assessment_mode="assessment")
     assert rows and {row["outcome"] for row in rows} == {"cannot_determine"}
     assert all(row["reason"] == "component target class not read: routing cap omitted tag records" for row in rows)
+
+
+def test_duplicate_component_tags_coalesce_and_source_excerpt_cap_never_drops_classification(
+        accepted, settings, monkeypatch):
+    duplicate_http = [
+        tag_row(
+            "mechanism:http",
+            "declared" if idx % 2 else "derived",
+            identity_suffix=f"00{idx:03d}",
+            evidence_items=[{"kind": "file_match", "path": f"src/http_{idx}.cpp", "line": idx + 1}],
+        )
+        for idx in range(95)
+    ]
+    file_tags = [
+        tag_row("func:authn:password", "invoked", subject="source_file", identity_suffix=f"file-{idx:02d}")
+        for idx in range(5)
+    ]
+    rows = [
+        *duplicate_http,
+        tag_row("role:authorization", "derived", identity_suffix="0900", payload_tag="<redacted>"),
+        tag_row("asset:credentials", "derived", identity_suffix="0901", payload_tag="<redacted>"),
+        tag_row("exposure:public", "derived", identity_suffix="0902"),
+        tag_row("target:web-api", "derived", identity_suffix="9999"),
+        *file_tags,
+    ]
+    result = discovered(accepted, settings, monkeypatch, rows, max_evidence_per_component=2)
+    [component] = result["components"]
+    assert component["tag_scan_complete"] is True
+    assert component["tag_records_omitted"] == 0
+    assert result["gaps"] == [] and component["gaps"] == []
+    assert any("3 file-level tag records omitted" in item for item in result["limitations"])
+
+    component_routing = [r for r in component["routing_context"] if r["subject"]["kind"] == "component"]
+    file_routing = [r for r in component["routing_context"] if r["subject"]["kind"] != "component"]
+    assert len(file_routing) == 2
+    assert [r["tag"] for r in component_routing] == [
+        "mechanism:http",
+        "role:authorization",
+        "asset:credentials",
+        "exposure:public",
+        "target:web-api",
+    ]
+    http_record = next(r for r in component_routing if r["tag"] == "mechanism:http")
+    assert http_record["basis"] == "derived"
+    assert len(http_record["evidence"]) == evidence._MAX_TAG_EVIDENCE
+
+    counts = component["tag_cloud"]["counts"]
+    assert "<redacted>" not in counts
+    assert counts["role:authorization"] == 1
+    assert counts["asset:credentials"] == 1
+    assert counts["target:web-api"] == 1
+    assert counts["mechanism:http"] == 1
+
+    [classification] = classify_components(result["components"], assessment_mode="assessment")
+    assert classification["target_class_unread"] is False
+    assert classification["target_classes"] == ["target:web-api"]
+    assert {"mechanism:http", "role:authorization", "asset:credentials", "exposure:public"} <= set(
+        classification["facets"]
+    )
+    from appsec_review.config import load_config
+    from appsec_review.jobs.job_owasp_control_assessment import job as assessment
+    real_sources = assessment._sources(
+        load_config(ROOT / "appsec-review.toml").job("job_owasp_control_assessment").settings
+    )
+    catalogs = load_catalogs(ROOT, real_sources)
+    selection = select_profiles(catalogs, asvs_level=2, masvs_profile="L2")
+    applicability = build_applicability(catalogs, [classification], selection, assessment_mode="assessment")
+    work = partition_work(applicability, ROOT)
+    assert work["accounting"]["dispatched_rows"] > 0
+    assert len(work["batches"]) > 0
+
+
+def test_taxonomy_tags_never_trigger_false_secret_redaction_while_real_secrets_are_redacted(
+        accepted, settings, monkeypatch):
+    taxonomy_tags = [
+        "role:authorization",
+        "asset:credentials",
+        "asset:session-tokens",
+        "func:secrets:env-read",
+        "func:authn:password",
+        "func:authn:api-key",
+        "func:authn:credential-recovery",
+        "func:session:token-refresh",
+        "infra:kube:secret-object",
+        "data:credential",
+        "target:web-api",
+        "mechanism:http",
+        "capability:auth-guard",
+    ]
+    for tag in taxonomy_tags:
+        redacted_text, changed = evidence.redact(tag)
+        assert redacted_text == tag and changed is False
+        assert evidence._redact_data(tag) == tag
+        json_line = json.dumps({"tag": tag, tag: 1})
+        redacted_json, json_changed = evidence.redact(json_line)
+        assert redacted_json == json_line and json_changed is False
+        assert evidence._redact_data({"tag": tag, tag: 1, "secret_tag_ref": tag}) == {
+            "tag": tag,
+            tag: 1,
+            "secret_tag_ref": tag,
+        }
+
+    secret_samples = [
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.supersecretpayload.signature123",
+        "api_key: sk_live_super_secret_api_key_value_9999",
+        "password=correcthorsebatterystaple",
+        "credentials: hunter2_secret_credential",
+        "https://svc_user:s3cr3tPassw0rd@internal.example.com/v1/keys",
+    ]
+    for sample in secret_samples:
+        redacted_sample, changed = evidence.redact(sample)
+        assert changed is True
+        assert "<redacted:" in redacted_sample
+
+    structured_secrets = {
+        "authorization": "Bearer raw-bearer-secret",
+        "api_key": "raw-api-key-value",
+        "password": "raw-password-value",
+        "credentials": "raw-credential-value",
+    }
+    redacted_structured = evidence._redact_data(structured_secrets)
+    for key, raw_val in structured_secrets.items():
+        assert raw_val not in redacted_structured[key]
+        assert redacted_structured[key].startswith("<redacted:")
+
+    rows = [
+        tag_row("role:authorization", "derived", identity_suffix="authz", payload_tag="<redacted>"),
+        tag_row("asset:credentials", "derived", identity_suffix="creds", payload_tag="<redacted>"),
+    ]
+    boundary = accepted({"app.py": "VALUE = 1\n"}, extra_rows=rows, extra_shards=(TAG_SHARD,))
+    for suffix, expected_tag in (("authz", "role:authorization"), ("creds", "asset:credentials")):
+        mat = boundary.resolver.materialize(f"asr:tag_assignment:{suffix}", component_id="api")
+        assert expected_tag in mat["excerpt"]
+        assert "<redacted" not in mat["excerpt"]
+        assert boundary.resolver.resolve(mat["reference"], component_id="api") == mat
 
 
 def test_tag_scan_cap_is_a_gap_even_when_the_class_was_read(accepted, settings, monkeypatch):
