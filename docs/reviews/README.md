@@ -29,6 +29,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Evidence completion documentation inventory](evidence-completion-documentation-inventory.md) | reporting and metrics | historical |
 | [Fix-pair corpus candidates (T-067)](fix-pair-corpus-candidates.md) | testing and operations | historical |
 | [T-067: ten game and engine CVE fix-pair candidates](fix-pair-corpus-shortlist.md) | testing and operations | historical |
+| [Independent Review Club: autonomous vertical-slice plan](independent-review-club/implementation-plan.md) | review inference and guidance | current |
 | [Inference security review: slice 1 implementation record](inference-security-review-implementation.md) | review inference and guidance | historical |
 | [Near-terminal inference review migration accounting](inference-security-review-migration.md) | review inference and guidance | historical |
 | [Bounded integration and live acceptance](integration-live-test-implementation.md) | testing and operations | historical |

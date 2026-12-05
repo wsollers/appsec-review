@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1666 2128">
+  <title id="title">Independent Review Club dataflow and blind verification</title>
+  <desc id="desc">Four panels contrast SAST-blind dissection inputs against fixed-question SAST lanes, show sealed outside-in and inside-out readings with SQLite coordination and autonomous depth-1 follow-ups, trace Embedded Blue challenge into downstream blind verification and adjudication, and map sanitized operator timeline and benchmark telemetry records. Supported routes are structural contracts, not evidence that every path ran in a given run.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#334155" />
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="white" />
+  <text x="28" y="39" font-size="26" font-weight="bold">Independent Review Club: SAST-blind dissection &amp; verification</text>
+  <text x="28" y="66" font-size="14">Supported architecture &amp; audit paths  /  arrows show typed handoffs, not proof that a path executed in a run</text>
+  <g transform="translate(0 96)">
+    <text x="28" y="22" font-size="20" fill="#186456" font-weight="bold">01   Dissection inputs &amp; neutral board (SAST-blind) vs Fixed-question / SAST lanes</text>
+    <text x="28" y="45" font-size="13.5">SAST alerts, derived nominations and owner questions route only to lead / Bounded Hunt Club; Independent Review Club is SAST-blind.</text>
+    <g transform="translate(0 -4)">
+      <rect x="32.2" y="72" width="1163.6" height="264" rx="10" fill="#f8fafc" stroke="#186456" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="44.2" y="87.0" font-size="12" fill="#186456" font-weight="bold">SAST-blind dissection lane (job_independent_review_club)</text>
+      <rect x="32.2" y="352" width="1163.6" height="246" rx="10" fill="#f8fafc" stroke="#186456" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="44.2" y="367.0" font-size="12" fill="#186456" font-weight="bold">Fixed-question &amp; SAST lanes (job_inference_security_review: lead &amp; Bounded Hunt Club)</text>
+      <polyline points="739,421 873.8,421 873.8,458 953.8,458" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="739,161 903.8,161 903.8,157 953.8,157" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="274.2,157 464.333,157 464.333,136 511,136" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="739,545 933.8,545 933.8,508 953.8,508" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="274.2,281 491,281 491,186 511,186" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="274.2,396 437.667,396 437.667,421 511,421" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="274.2,446 411,446 411,545 511,545" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="46.2" y="114" width="228" height="86" rx="8" fill="#ffffff" stroke="#186456" stroke-width="2" />
+      <text x="160.2" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Structural &amp; binary</text>
+      <text x="160.2" y="161.0" font-size="11.5" text-anchor="middle">AST, CFG/CPG/SVF, graph, IR</text>
+      <text x="160.2" y="178.0" font-size="11" fill="#334155" text-anchor="middle">clangd, PDB/DWARF, Ghidra</text>
+      <rect x="46.2" y="238" width="228" height="86" rx="8" fill="#ffffff" stroke="#186456" stroke-width="2" />
+      <text x="160.2" y="266.0" font-size="14" text-anchor="middle" font-weight="bold">Build, DFD &amp; metadata</text>
+      <text x="160.2" y="285.0" font-size="11.5" text-anchor="middle">Build receipts, DFD flows</text>
+      <text x="160.2" y="302.0" font-size="11" fill="#334155" text-anchor="middle">Behavior &amp; PII metadata tags</text>
+      <rect x="46.2" y="374" width="228" height="94" rx="8" fill="#ffffff" stroke="#186456" stroke-width="2" />
+      <text x="160.2" y="406.0" font-size="14" text-anchor="middle" font-weight="bold">SAST &amp; fixed nominations</text>
+      <text x="160.2" y="425.0" font-size="11.5" text-anchor="middle">Scanner alerts, CodeQL SARIF</text>
+      <text x="160.2" y="442.0" font-size="11" fill="#334155" text-anchor="middle">Derived &amp; owner questions</text>
+      <rect x="511" y="114" width="228" height="94" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="625.0" y="146.0" font-size="14" text-anchor="middle" font-weight="bold">Non-SAST IndexSelection</text>
+      <text x="625.0" y="165.0" font-size="11.5" text-anchor="middle">job_independent_review_club</text>
+      <text x="625.0" y="182.0" font-size="11" fill="#334155" text-anchor="middle">Strips tool_observation; PII meta</text>
+      <rect x="511" y="378" width="228" height="86" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="625.0" y="406.0" font-size="14" text-anchor="middle" font-weight="bold">Bounded Hunt Club</text>
+      <text x="625.0" y="425.0" font-size="11.5" text-anchor="middle">Fixed-question comparison</text>
+      <text x="625.0" y="442.0" font-size="11" fill="#334155" text-anchor="middle">Approved register (post-seal)</text>
+      <rect x="511" y="502" width="228" height="86" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="625.0" y="530.0" font-size="14" text-anchor="middle" font-weight="bold">Lane A (lead) &amp; triage</text>
+      <text x="625.0" y="549.0" font-size="11.5" text-anchor="middle">job_inference_security_review</text>
+      <text x="625.0" y="566.0" font-size="11" fill="#334155" text-anchor="middle">Admitted scanner leads</text>
+      <rect x="953.8" y="114" width="228" height="86" rx="4" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1067.8" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Neutral component board</text>
+      <text x="1067.8" y="161.0" font-size="11.5" text-anchor="middle">independent-club-board/1</text>
+      <text x="1067.8" y="178.0" font-size="11" fill="#334155" text-anchor="middle">Tagged + untagged first-party</text>
+      <rect x="953.8" y="436" width="228" height="94" rx="4" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1067.8" y="468.0" font-size="14" text-anchor="middle" font-weight="bold">Lead claims &amp; referrals</text>
+      <text x="1067.8" y="487.0" font-size="11.5" text-anchor="middle">SAST alert accounting</text>
+      <text x="1067.8" y="504.0" font-size="11" fill="#334155" text-anchor="middle">Protected human referrals</text>
+    </g>
+  </g>
+  <g transform="translate(0 728)">
+    <text x="28" y="22" font-size="20" fill="#285888" font-weight="bold">02   Independent readings, sealing &amp; SQLite coordination</text>
+    <text x="28" y="45" font-size="13.5">ClubManager claims areas atomically in SQLite; Reviewer A &amp; B seal before exchange; depth-1 follow-up never pauses or loops.</text>
+    <g transform="translate(0 -4)">
+      <rect x="32.2" y="72" width="1601.6" height="264" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="44.2" y="87.0" font-size="12" fill="#285888" font-weight="bold">Independent sealing &amp; turn-boundary SQLite inboxes</text>
+      <rect x="32.2" y="342" width="1601.6" height="136" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="44.2" y="357.0" font-size="12" fill="#285888" font-weight="bold">Autonomous depth-1 cross-scope follow-up (zero human pause, zero recursion)</text>
+      <polyline points="274.2,421 489,421" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="717,446 933.8,446 933.8,407 953.8,407" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="717,396 907.133,396 907.133,216 953.8,216" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1181.8,407 1391.8,407" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="274.2,136 294.2,136 294.2,157 489,157" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="274.2,186 324.2,186 324.2,281 489,281" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1181.8,176 1371.8,176 1371.8,157 1391.8,157" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="717,157 853.8,157 853.8,136 953.8,136" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="717,281 880.467,281 880.467,176 953.8,176" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="46.2" y="114" width="228" height="94" rx="8" fill="#ffffff" stroke="#285888" stroke-width="2" />
+      <text x="160.2" y="146.0" font-size="14" text-anchor="middle" font-weight="bold">ClubManager &amp; SQLite</text>
+      <text x="160.2" y="165.0" font-size="11.5" text-anchor="middle">club_board.sqlite3 atomic claim</text>
+      <text x="160.2" y="182.0" font-size="11" fill="#334155" text-anchor="middle">Lead frames orthogonal reads</text>
+      <rect x="46.2" y="378" width="228" height="86" rx="8" fill="#ffffff" stroke="#285888" stroke-width="2" />
+      <text x="160.2" y="406.0" font-size="14" text-anchor="middle" font-weight="bold">Admitted non-SAST index</text>
+      <text x="160.2" y="425.0" font-size="11.5" text-anchor="middle">Frozen IndexSelection anchors</text>
+      <text x="160.2" y="442.0" font-size="11" fill="#334155" text-anchor="middle">Zero SAST / zero human pause</text>
+      <rect x="489" y="114" width="228" height="86" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="603.0" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Reviewer A (outside_in)</text>
+      <text x="603.0" y="161.0" font-size="11.5" text-anchor="middle">Entry-to-sink reading pass</text>
+      <text x="603.0" y="178.0" font-size="11" fill="#334155" text-anchor="middle">Sealed (seal_sha256) pre-peer</text>
+      <rect x="489" y="238" width="228" height="86" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="603.0" y="266.0" font-size="14" text-anchor="middle" font-weight="bold">Reviewer B (inside_out)</text>
+      <text x="603.0" y="285.0" font-size="11.5" text-anchor="middle">Sink/invariant-up reading pass</text>
+      <text x="603.0" y="302.0" font-size="11" fill="#334155" text-anchor="middle">Sealed (seal_sha256) pre-peer</text>
+      <rect x="489" y="374" width="228" height="94" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="603.0" y="406.0" font-size="14" text-anchor="middle" font-weight="bold">Autonomous depth-1 read</text>
+      <text x="603.0" y="425.0" font-size="11.5" text-anchor="middle">Admitted anchor -&gt; 1 read</text>
+      <text x="603.0" y="442.0" font-size="11" fill="#334155" text-anchor="middle">Max depth 1; no recursion</text>
+      <rect x="953.8" y="114" width="228" height="124" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1067.8" y="161.0" font-size="14" text-anchor="middle" font-weight="bold">Lead &amp; SQLite inboxes</text>
+      <text x="1067.8" y="180.0" font-size="11.5" text-anchor="middle">Turn-boundary team_inbox</text>
+      <text x="1067.8" y="197.0" font-size="11" fill="#334155" text-anchor="middle">&amp; cross_team_inbox exchange</text>
+      <rect x="953.8" y="364" width="228" height="86" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1067.8" y="392.0" font-size="14" text-anchor="middle" font-weight="bold">Missing-evidence router</text>
+      <text x="1067.8" y="411.0" font-size="11.5" text-anchor="middle">Absent artifact or cutoff</text>
+      <text x="1067.8" y="428.0" font-size="11" fill="#334155" text-anchor="middle">Strict producer-gap/1</text>
+      <rect x="1391.8" y="114" width="228" height="86" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1505.8" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Sealed &amp; reconciled</text>
+      <text x="1505.8" y="161.0" font-size="11.5" text-anchor="middle">independent-club-observation/1</text>
+      <text x="1505.8" y="178.0" font-size="11" fill="#334155" text-anchor="middle">Independent vs collaborative</text>
+      <rect x="1391.8" y="364" width="228" height="86" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1505.8" y="392.0" font-size="14" text-anchor="middle" font-weight="bold">Follow-up &amp; gap ledger</text>
+      <text x="1505.8" y="411.0" font-size="11.5" text-anchor="middle">unresolved_missing_evidence</text>
+      <text x="1505.8" y="428.0" font-size="11" fill="#334155" text-anchor="middle">independent-club-followup-ledger/1</text>
+    </g>
+  </g>
+  <g transform="translate(0 1240)">
+    <text x="28" y="22" font-size="20" fill="#5b3e82" font-weight="bold">03   Embedded Blue challenge &amp; downstream blind verification</text>
+    <text x="28" y="45" font-size="13.5">Embedded Blue challenges without veto; blinded predicates route to independent_verifier and deterministic adjudication.</text>
+    <g transform="translate(0 -4)">
+      <rect x="908" y="72" width="694" height="140" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="920.0" y="87.0" font-size="12" fill="#5b3e82" font-weight="bold">Downstream blind verification (job_inference_security_review)</text>
+      <rect x="18" y="143.56" width="694" height="126" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="30.0" y="158.56" font-size="12" fill="#5b3e82" font-weight="bold">Embedded Blue challenge (no veto; dissent preserved)</text>
+      <rect x="908" y="228" width="694" height="118" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="920.0" y="243.0" font-size="12" fill="#5b3e82" font-weight="bold">Protected challenge &amp; dissent audit</text>
+      <polyline points="1150,293 1360,293" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="698,237.556 718,237.556 718,293 922,293" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="698,187.556 758,187.556 758,157 922,157" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150,157 1360,157" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260,212.556 470,212.556" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32" y="169.556" width="228" height="86" rx="8" fill="#ffffff" stroke="#5b3e82" stroke-width="2" />
+      <text x="146.0" y="197.56" font-size="14" text-anchor="middle" font-weight="bold">Reconciled propositions</text>
+      <text x="146.0" y="216.56" font-size="11.5" text-anchor="middle">Neutral security predicates</text>
+      <text x="146.0" y="233.56" font-size="11" fill="#334155" text-anchor="middle">Zero-prop skips Embedded Blue</text>
+      <rect x="470" y="165.556" width="228" height="94" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="584.0" y="197.56" font-size="14" text-anchor="middle" font-weight="bold">Embedded Blue (no veto)</text>
+      <text x="584.0" y="216.56" font-size="11.5" text-anchor="middle">contradicts / narrows / unresolved</text>
+      <text x="584.0" y="233.56" font-size="11" fill="#334155" text-anchor="middle">Lead disagreement preserved</text>
+      <rect x="922" y="114" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.0" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Blind verifier &amp; policy</text>
+      <text x="1036.0" y="161.0" font-size="11.5" text-anchor="middle">verifier-handoff/1 (no prose)</text>
+      <text x="1036.0" y="178.0" font-size="11" fill="#334155" text-anchor="middle">verify_independence + adjudicate</text>
+      <rect x="922" y="250" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.0" y="278.0" font-size="14" text-anchor="middle" font-weight="bold">Challenge &amp; dissent audit</text>
+      <text x="1036.0" y="297.0" font-size="11.5" text-anchor="middle">Records Blue critique &amp;</text>
+      <text x="1036.0" y="314.0" font-size="11" fill="#334155" text-anchor="middle">Lead response position</text>
+      <rect x="1360" y="114" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1474.0" y="142.0" font-size="14" text-anchor="middle" font-weight="bold">Ledger &amp; publication gate</text>
+      <text x="1474.0" y="161.0" font-size="11.5" text-anchor="middle">job_inference_security_review</text>
+      <text x="1474.0" y="178.0" font-size="11" fill="#334155" text-anchor="middle">-&gt; job_final_publication_gate</text>
+      <rect x="1360" y="250" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1474.0" y="278.0" font-size="14" text-anchor="middle" font-weight="bold">Protected Blue challenges</text>
+      <text x="1474.0" y="297.0" font-size="11.5" text-anchor="middle">independent-club-challenge/1</text>
+      <text x="1474.0" y="314.0" font-size="11" fill="#334155" text-anchor="middle">Dispute &amp; skip accounting</text>
+    </g>
+  </g>
+  <g transform="translate(0 1620)">
+    <text x="28" y="22" font-size="20" fill="#794a21" font-weight="bold">04   Operator-only records &amp; benchmark telemetry</text>
+    <text x="28" y="45" font-size="13.5">Sanitized read-only timeline, cohort accounting, CLI inspection and equal-team model comparison.</text>
+    <g transform="translate(0 -4.2222)">
+      <rect x="917.8" y="72.2222" width="694" height="272" rx="10" fill="#f8fafc" stroke="#794a21" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="929.8" y="87.22" font-size="12" fill="#794a21" font-weight="bold">Operator-only audit &amp; benchmark consumers (never worker grants)</text>
+      <rect x="18.2" y="157.78" width="698.8" height="316" rx="10" fill="#f8fafc" stroke="#794a21" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="30.2" y="172.78" font-size="12" fill="#794a21" font-weight="bold">Attempt-owned sanitized timeline &amp; accounting publications</text>
+      <polyline points="703,201.778 867.8,201.778 867.8,157.222 931.8,157.222" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="703,251.778 837.8,251.778 837.8,260.222 931.8,260.222" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1159.8,157.222 1369.8,157.222" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1159.8,285.222 1369.8,285.222" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.2,267.778 425,267.778 425,226.778 475,226.778" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.2,317.778 395,317.778 395,333.778 475,333.778" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.2,420.778 455,420.778 455,383.778 475,383.778" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="703,358.778 897.8,358.778 897.8,310.222 931.8,310.222" fill="none" stroke="#794a21" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32.2" y="245.778" width="228" height="94" rx="8" fill="#ffffff" stroke="#794a21" stroke-width="2" />
+      <text x="146.2" y="277.78" font-size="14" text-anchor="middle" font-weight="bold">Return &amp; terminal phases</text>
+      <text x="146.2" y="296.78" font-size="11.5" text-anchor="middle">results_returned -&gt; included_in_</text>
+      <text x="146.2" y="313.78" font-size="11" fill="#334155" text-anchor="middle">next_dispatch -&gt; cited_or_finished</text>
+      <rect x="32.2" y="377.778" width="228" height="86" rx="8" fill="#ffffff" stroke="#794a21" stroke-width="2" />
+      <text x="146.2" y="405.78" font-size="14" text-anchor="middle" font-weight="bold">Dispatch &amp; request phases</text>
+      <text x="146.2" y="424.78" font-size="11.5" text-anchor="middle">assigned -&gt; evidence_shown -&gt;</text>
+      <text x="146.2" y="441.78" font-size="11" fill="#334155" text-anchor="middle">request_allowed / request_denied</text>
+      <rect x="475" y="179.778" width="228" height="94" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
+      <text x="589.0" y="211.78" font-size="14" text-anchor="middle" font-weight="bold">Accounting &amp; metrics</text>
+      <text x="589.0" y="230.78" font-size="11.5" text-anchor="middle">independent-club-accounting/1</text>
+      <text x="589.0" y="247.78" font-size="11" fill="#334155" text-anchor="middle">&amp; independent-club-metrics/1</text>
+      <rect x="475" y="311.778" width="228" height="94" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
+      <text x="589.0" y="343.78" font-size="14" text-anchor="middle" font-weight="bold">Sanitized timeline</text>
+      <text x="589.0" y="362.78" font-size="11.5" text-anchor="middle">independent-club-timeline/1</text>
+      <text x="589.0" y="379.78" font-size="11" fill="#334155" text-anchor="middle">IDs &amp; caps; no source bodies</text>
+      <rect x="931.8" y="114.222" width="228" height="86" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
+      <text x="1045.8" y="142.22" font-size="14" text-anchor="middle" font-weight="bold">Scorecard &amp; telemetry</text>
+      <text x="1045.8" y="161.22" font-size="11.5" text-anchor="middle">smoke_score, smoke_scorecard</text>
+      <text x="1045.8" y="178.22" font-size="11" fill="#334155" text-anchor="middle">overview &amp; model_comparison</text>
+      <rect x="931.8" y="238.222" width="228" height="94" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
+      <text x="1045.8" y="270.22" font-size="14" text-anchor="middle" font-weight="bold">Findings CLI inspector</text>
+      <text x="1045.8" y="289.22" font-size="11.5" text-anchor="middle">observability.findings</text>
+      <text x="1045.8" y="306.22" font-size="11" fill="#334155" text-anchor="middle">independent-club (--timeline)</text>
+      <rect x="1369.8" y="114.222" width="228" height="86" rx="4" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
+      <text x="1483.8" y="142.22" font-size="14" text-anchor="middle" font-weight="bold">Benchmark &amp; role reports</text>
+      <text x="1483.8" y="161.22" font-size="11.5" text-anchor="middle">Cohort recall, SAST-blindness</text>
+      <text x="1483.8" y="178.22" font-size="11" fill="#334155" text-anchor="middle">&amp; club_* role turn p50/p95</text>
+      <rect x="1369.8" y="242.222" width="228" height="86" rx="4" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
+      <text x="1483.8" y="270.22" font-size="14" text-anchor="middle" font-weight="bold">Operator audit output</text>
+      <text x="1483.8" y="289.22" font-size="11.5" text-anchor="middle">Read-only team / area /</text>
+      <text x="1483.8" y="306.22" font-size="11" fill="#334155" text-anchor="middle">proposition / timeline JSON</text>
+    </g>
+  </g>
+</svg>

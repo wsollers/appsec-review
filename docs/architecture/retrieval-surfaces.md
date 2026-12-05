@@ -3,7 +3,7 @@ title: "Retrieval surfaces: tools, MCP, review cells, and skills"
 kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
-jobs: ["job_binary_evidence_indexing"]
+jobs: ["job_binary_evidence_indexing", "job_independent_review_club"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Retrieval surfaces: tools, MCP, review cells, and skills
@@ -16,7 +16,7 @@ them. They are different, and this page is the one place that says which is whic
 | **Retrieval tool** | A typed, bounded read of accepted index shards, for example `search`, `find`, `read_excerpt`, `trace`, `resolve_evidence`, `query_observations`, `query_build_security`, `query_code_graph`. The names and parameter schemas are in `docs/schemas/retrieval-mcp-tools.json` and `src/appsec_review/mcp/schema.py`. | Every consumer below. |
 | **Retrieval core** | `appsec_review.retrieval`: the code that opens the accepted shards read-only and answers a tool call. | Jobs, review cells, and the MCP adapter. |
 | **MCP adapter** | `appsec_review.mcp` and the `appsec-review-mcp` command: one read-only JSON-RPC stdio operator service selecting an explicit application run. Accepted retrieval is manifest-pinned; operational inspection can report missing/unaccepted state. | External development clients and the OWASP workbench. **Not** review cells. |
-| **Runtime skill** | A bounded guidance file under `pipeline/skills/<name>/SKILL.md`, registered for one job and hash-pinned with its guidance. | Configured model workers, including the review roles' selected evidence-checking procedures and the `binary-evidence` skill (attached to review cells only when the run has a binary shard). It grants no tools. |
+| **Runtime skill** | A bounded guidance file under `pipeline/skills/<name>/SKILL.md`, registered for allowed jobs and hash-pinned with their guidance. | Configured model workers, including the review roles' selected evidence-checking procedures, `independent-club-workflow` (`job_independent_review_club`), and `binary-evidence` (attached only when the run has a binary shard). It grants no tools. |
 
 ## How each consumer reaches the data
 
@@ -109,6 +109,26 @@ again: its `find` requires a granted identity and its precomputed query requires
 query set and subject.
 A model receiving a tag label in a package has not necessarily received its source
 evidence. The full operator catalog and the raw rollup artifact are not available to the model.
+
+### SAST-blind dissection surface (`job_independent_review_club`)
+
+`job_independent_review_club` opens `RetrievalCore` through a pinned, non-SAST `IndexSelection`
+(`read_view_sha256`) and issues `CellCapability` records with `scanner_blind = true`
+([`independent-review-club.md`](independent-review-club.md)). The selection admits structural,
+compiler, symbol, and binary shards?source, Tree-sitter `analysis`, Joern CPG, SVF alias slices,
+CodeQL `graph` facts, clangd symbols, `debug_symbols`, Clang AST/LLVM IR, `build_security`,
+produced-artifact `artifacts` (`job_artifact_indexing`), Ghidra `binary`, DFD, history, and
+non-SAST behavior/PII metadata `tags` (`PiiMetadataRef` carries metadata only)?while excluding
+`job_evidence_collection`, `job_codeql_analysis` SARIF `observations`,
+`job_clang_static_analysis`, `job_cbmc_analysis`, and `job_artifact_security_analysis`.
+
+Within `scanner_blind = true` cells, `query_observations`, `query_codeql`, the `observations`
+index, and any `asr:tool_observation:` entity or prefix are denied, and
+`cell_retrieval.filter_graph_rows` strips `tool_observation` rows and references from `graph`
+results. `query_artifacts` remains permitted strictly over the non-SAST `artifacts` catalog
+shards in `IndexSelection` (produced binaries and archives from `job_artifact_indexing`);
+`observations` and scanner `evidence` shards are absent from the view and scanner/tool alert
+filters cannot surface SAST findings.
 
 ## Reading older documents
 

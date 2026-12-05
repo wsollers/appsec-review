@@ -1,0 +1,173 @@
+---
+title: "Independent Review Club operations"
+kind: "operations"
+subsystem: "review inference and guidance"
+status: "current"
+jobs: ["job_independent_review_club"]
+last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+---
+# Independent Review Club operations
+
+Architecture, sealing invariants, SAST-blind dissection boundaries, and downstream blind
+verification contracts live in
+[`../architecture/independent-review-club.md`](../architecture/independent-review-club.md). The
+generated job declaration page (`docs/operations/job_independent_review_club.md`) is projected from
+central configuration and registry metadata by `scripts/generate-docs.py`. This guide covers exact
+typed TOML configuration, profile overrides, benchmark parity rules, operator commands, and the
+complete telemetry and metrics catalog.
+
+## Typed TOML configuration (`[jobs.job_independent_review_club.settings]`)
+
+`src/appsec_review/config/independent_club.py` (`parse_independent_club_settings`) validates every
+setting with closed table schemas and explicit integer/enum bounds. Team counts and budgets are
+explicit configuration fields, never inferred from model names.
+
+| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All six `copilot-*` profiles | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `enabled` | `bool` | `true` / `false` | `true` | `true` | Controls scheduling in `wave1_review` and direct `start` / `resume` |
+| `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
+| `teams` | `int` (teams) | `1..16` | `2` (`9` logical participants) | `4` (`17` logical participants) | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
+| `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team |
+| `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
+| `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
+| `team_composition.managers_per_club` | `int` | `1..1` | `1` | `1` | Deterministic Python `ClubManager` (zero LLM calls) |
+| `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `1800` | Monotonic whole-attempt club wall-clock ceiling (30 minutes) |
+| `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..900` (`<= club_deadline_seconds`) | `900` | `900` | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
+| `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | configured capacity bound | configured capacity bound | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
+| `coordination.max_areas_per_run` | `int` (areas) | `1..1024` | explicit area cap | explicit area cap | Maximum `ComponentBoardItem` areas claimable across the club |
+| `coordination.max_peer_exchanges_per_area` | `int` (rounds) | `0..4` | post-seal peer cap | post-seal peer cap | Bounded `team_inbox` exchanges per area after both readings seal |
+| `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded `cross_team_inbox` boundary questions per team |
+| `coordination.max_autonomous_followups_per_team` | `int` (follow-ups) | `0..4` | depth-1 quota | depth-1 quota | Maximum autonomous cross-scope follow-up reads per team |
+| `coordination.max_followup_depth` | `int` (hops) | `0..1` | `1` | `1` | Hard depth-1 ceiling; parser rejects values `> 1` |
+| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..900`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output where overridden) | Named profiles inherit omitted fields from `models.default` |
+| `roles.<role>.model_profile` | `str` | `<role>` in `club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger` | `"default"` | `"default"` (or named profile) | Must reference a defined entry in `models` |
+| `budgets.max_model_turns` | `int` (turns) | `1..1000000` | job turn ceiling | Copilot high ceiling | Whole-job model turn cap across all teams |
+| `budgets.max_input_tokens` | `int` (tokens) | `1024..1000000000000` | job input ceiling | Copilot high ceiling | Whole-job input token ceiling |
+| `budgets.max_output_tokens` | `int` (tokens) | `256..100000000000` | job output ceiling | Copilot high ceiling | Whole-job output token ceiling |
+| `budgets.max_retrieval_queries` | `int` (queries) | `0..1000000` | job query ceiling | Copilot high ceiling | Whole-job in-process retrieval query ceiling |
+| `budgets.page_size` | `int` (rows) | `1..100` | per-query page cap | per-query page cap | Passed into each `CellCapability` |
+| `budgets.max_depth` | `int` (hops) | `1..8` | retrieval call/slice depth | retrieval call/slice depth | Traversal depth inside granted retrieval tools (distinct from `max_followup_depth`) |
+| `budgets.max_result_bytes` | `int` (bytes) | `1024..1048576` | per-call result cap | per-call result cap | Maximum serialized retrieval payload bytes per request |
+
+### Frozen run configuration and semantic digest
+
+When a run starts, the merged base TOML, selected [`profiles/<name>.toml`](model-profiles.md), and
+capacity overlay freeze into `runs/<run-id>/data/configuration/resolved.json` (parsed on reload via
+`parse_frozen_independent_club_settings`). `semantic_club_settings_view` emits
+`appsec-review/independent-club-semantic-settings/1`, removing only
+`concurrency.max_concurrent_inflight_calls` before computing `semantic_club_settings_sha256`
+(recorded in `appsec-review/independent-review-club-handoff/1`). Changing `teams`, `team_composition`,
+`deadlines`, `coordination`, `models`, `roles`, or `budgets` alters `semantic_club_settings_sha256`
+and invalidates whole-job reuse on fresh runs; changing `max_concurrent_inflight_calls` adjusts
+in-flight execution concurrency without changing the semantic contract.
+
+## Profile overrides and benchmark parity guidance
+
+All six Copilot profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
+`copilot-dev-opus-5.5`, `copilot-prod`, and `copilot-carbon-prod`) set `teams = 4` (`17` logical
+participants), whereas `dev` (`appsec-review.toml`), `prod` (`profiles/prod.toml`), and
+`wsollers1-dev` (`profiles/wsollers1-dev.toml`) set `teams = 2` (`9` logical participants).
+
+- **Freeze initial benchmark configuration:** pin the target commit, configuration profile,
+  `teams`, `deadlines`, `coordination`, and `budgets` before starting a benchmark series.
+- **Equal-team and equal-budget rule for model quality:** the three uniform Copilot comparison
+  profiles (`copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5`) share `teams = 4`
+  and matching club budgets, supporting controlled model-family comparisons among those profiles.
+  Comparing a 4-team `copilot-*` run directly against a 2-team `dev` or `prod` run compares
+  **deployment profiles** (team throughput and area claims within `club_deadline_seconds`), not
+  intrinsic model quality. Align `teams` and budgets explicitly before attributing recall or
+  wall-time differences to a model family.
+
+## Operator entry points
+
+Configuring a profile, registering a CLI command, or enabling `job_independent_review_club` in
+`wave1_review` defines a **supported route**, never proof that the job ran, claimed an area, or
+delivered evidence to a worker. Always verify `runs/<run-id>/data/jobs/job_independent_review_club/latest.json`,
+its `handoff.json` (`terminal_status` and `artifacts` digests), `accounting`, and `timeline`.
+
+### 1. Full-graph execution (Dagster `wave1_review` and direct CLI)
+
+In both Dagster's `wave1_review` job (`scripts/review-start.sh --profile <profile> --target <name>`)
+and direct `appsec-review start --target <path>`, `job_independent_review_club` runs after
+`job_review_data_indexing` and non-SAST producers and before `job_inference_security_review` (see
+[`wave1-review.md`](wave1-review.md)).
+
+### 2. Direct single-job dispatch against accepted upstream handoffs
+
+To run `job_independent_review_club` standalone on a run whose non-SAST upstream jobs already have
+accepted handoffs:
+
+```sh
+.venv/bin/appsec-review --config appsec-review.toml run job_independent_review_club \
+  --run-id "$RUN_ID" --target "$TARGET_PATH" --upstream-from-run
+```
+
+`--upstream-from-run` binds only declared accepted upstream handoffs through
+`runtime.consume.accepted_upstream`; it never reads unaccepted attempt files or bypasses
+`sast_blind`.
+
+### 3. Read-only operator inspection (`observability.findings independent-club`)
+
+Inspect the accepted club board, propositions, Embedded Blue challenges, autonomous follow-ups,
+accounting, and sanitized timeline offline without invoking models, opening `club_board.sqlite3`,
+or touching the target checkout:
+
+```sh
+RUN="runs/$RUN_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --team "$TEAM_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --area "$AREA_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --proposition "$PROPOSITION_ID"
+.venv/bin/python -m appsec_review.observability.findings independent-club --run "$RUN" --timeline
+```
+
+Exit status is `0` on verified read (including `{"available": false, "reason": "not_published"}`
+when the run predates or disabled the club) and `2` on integrity mismatch, missing bound artifact,
+or unusable input (see [`finding-metrics.md`](finding-metrics.md)).
+
+## Telemetry and metrics catalog
+
+### 1. Cohort accounting (`appsec-review/independent-club-accounting/1`)
+
+Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club.py`) and verified by
+`smoke_score`, `smoke_scorecard`, `telemetry.overview`, and `observability.findings`:
+
+| Field | Type / domain | Denominator & interpretation rule |
+| --- | --- | --- |
+| `schema` | `"appsec-review/independent-club-accounting/1"` | Closed accounting contract version |
+| `run_id`, `attempt_id`, `target_snapshot`, `manifest_sha256`, `read_view_sha256` | strings / 64-hex digests | Must match the accepted `handoff.json` and non-SAST `IndexSelection` view identity |
+| `cohort` | `"independent_review_club"` | Attribution cohort key across downstream verification and scorecards |
+| `sast_blind`, `leaked_sast_fields` | `bool`, `list[str]` | Must be `true` and `[]`; any non-empty `leaked_sast_fields` invalidates blind-discovery credit |
+| `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams` (`2` or `4`) and `1 + 4 * teams` logical actors |
+| `max_concurrent_inflight_observed` | `int` | Peak simultaneous in-flight model calls observed (`<= max_concurrent_inflight_calls`) |
+| `club_deadline_seconds`, `club_elapsed_ms`, `deadline_expired` | `int`, `int`, `bool` | Compare `club_elapsed_ms / (club_deadline_seconds * 1000)`; `deadline_expired = true` explains `expired_post_deadline_skips` and `areas_uncovered` |
+| `eligible_components_total`, `untagged_first_party_components_total`, `withheld_non_blind_components` | `int`, `int`, `int` | Board intake partition: `untagged_first_party_components_total <= eligible_components_total`; withheld components never enter `areas_available` |
+| `areas_available`, `areas_claimed`, `areas_closed`, `areas_uncovered`, `area_claim_collisions` | `int` | `areas_claimed + areas_uncovered == areas_available` (up to `max_areas_per_run`); `areas_closed / areas_claimed` is completion of claimed work, whereas `areas_uncovered` is unreviewed coverage debt, never clean code |
+| `assignments_by_lifecycle` | `map[AssignmentLifecycle, int]` | Partition of all worker assignments across `unstarted`, `dispatched_no_result`, `returned_not_included`, `included_in_dispatched_turn`, `signed_off_final`, `no_claim`, `wrapper_failed`, `cli_failed`, `model_failed`, `schema_failed`, `expired_no_dispatch` |
+| `failures_by_layer` | `map[FailureLayer, int]` | Counts across `none`, `wrapper`, `cli`, `model`, `schema`, `deadline`; separates transport/CLI breakage from model schema errors |
+| `deduplicated_resubmissions`, `expired_post_deadline_skips`, `no_claim_teams` | `int`, `int`, `int` | Duplicate worker submissions suppressed, dispatches skipped at deadline cutoff, and teams finishing all claimed areas with `no_claim` |
+| `sealed_outside_in_count`, `sealed_inside_out_count` | `int`, `int` | Cryptographically sealed directional observations; compare each against `areas_claimed` |
+| `independent_facts_count`, `collaborative_facts_count` | `int`, `int` | Pre-seal (`independent`) vs post-seal inbox/reconciliation (`collaborative`) cited facts; independent share uses `independent_facts_count + collaborative_facts_count` (`null` when `0`) |
+| `team_inbox_counts`, `cross_team_inbox_counts` | `map[InboxDeliveryState, int]` | Counts by `queued`, `included_in_dispatched_turn`, `answered`, `unanswered_at_cutoff`, `denied_access`; only `included_in_dispatched_turn` / `answered` reached a worker prompt |
+| `recipient_access_denials` | `int` | Inbox messages blocked by `ClubManager` recipient `CellCapability` checks |
+| `propositions_emitted`, `propositions_disputed_by_blue` | `int`, `int` | Dispute rate = `propositions_disputed_by_blue / propositions_emitted` (`null` when `propositions_emitted == 0`) |
+| `blue_dispositions` | `map[BlueChallengeDisposition, int]` | Counts for `contradicts`, `narrows`, `unresolved` |
+| `zero_proposition_blue_skips`, `lead_blue_disagreements_preserved` | `int`, `int` | Areas skipping Embedded Blue because Lead emitted `0` propositions, and propositions forwarded to `verifier_handoffs` despite Blue challenge (`disagrees_proceed`) |
+| `autonomous_followups_by_resolution` | `map[FollowupResolution, int]` | Counts across `dispatched_depth1`, `settled`, `unresolved_missing_evidence`, `denied_depth_limit`, `denied_expired`, `denied_out_of_scope` |
+| `verifier_handoffs_emitted` | `int` | Blinded `NeutralVerifierProposition` records published to `job_inference_security_review` (proposals, not confirmed findings) |
+| `missing_sources_by_kind` | `map[str, int]` | Count of absent non-SAST dissection inputs by source kind across board items |
+
+### 2. Execution metrics (`appsec-review/independent-club-metrics/1`) and sanitized timeline (`appsec-review/independent-club-timeline/1`)
+
+| Record / surface | Key fields | Interpretation rule |
+| --- | --- | --- |
+| `appsec-review/independent-club-metrics/1` | Per-role (`club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger`) and per-team call counts, succeeded/failed/timed-out counts, `input_tokens`, `output_tokens`, latency quantiles (`p50_ms`, `p95_ms`, `max_ms`), retrieval queries allowed/denied, area turnaround `ms` | `ClubManager` (`club_manager`) is deterministic Python and emits zero model-call rows; zero succeeded calls yields `null` quantiles rather than `0` |
+| `appsec-review/independent-club-timeline/1` (`TimelineEvent`) | `sequence`, `phase` (`assigned`, `evidence_shown`, `request_allowed`, `request_denied`, `results_returned`, `included_in_next_dispatch`, `cited_or_finished`), `timestamp_ns`, `team_id`, `participant_id`, `role`, `assignment_id`, `attempt_id`, `area_id`, `detail_code`, `evidence_refs` (capped at `128` + `evidence_refs_omitted`), `limits`, `receipt_sha256`, `historical_available` | Sanitized read-only audit: never contains source excerpts, secrets, or raw query strings. `results_returned` without a subsequent `included_in_next_dispatch` means the lookup completed before cutoff/termination and was **never** shown to the model |
+
+### 3. Downstream reporting and benchmark surfaces
+
+| Consumer module | Surface / section | Metrics & denominator rules |
+| --- | --- | --- |
+| `reporting/smoke_score.py` & `reporting/smoke_scorecard.py` | `keyed.team_grades.independent_review_club` ([`smoke-scorecard.md`](smoke-scorecard.md)) | Verifies `sast_blind == true` and empty `leaked_sast_fields`; reports `scoped_recall` (confirmed or proposed positive code items inside `areas_claimed` / planted code positives in `areas_claimed`), whole-corpus `recall` (over all planted code positives), `unique_to_independent_club`, overlap with `lead` and `hunt`, and planted-trap false-report rate. Zero denominators remain `null` with explicit `*_reason`, never `0.0` or `1.0`; overall run recall/precision stay deduplicated by `claim_id` |
+| `reporting/telemetry/overview.py` | Run telemetry overview (`summary.json` / PDF Part I) | Summarizes `job_independent_review_club` status, wall time (`club_elapsed_ms`), `areas_closed / eligible_components_total`, sealed reading counts, `propositions_emitted`, `propositions_disputed_by_blue`, `autonomous_followups_by_resolution`, and `verifier_handoffs_emitted`; prints `unavailable` (never `0`) when unexecuted |
+| `reporting/model_comparison_report.py` | Per-role call latency breakdown & concurrency decomposition ([`model-comparison-report.md`](model-comparison-report.md)) | Adds per-role latency (`succeeded` `p50`/`p95`, `all_calls` `p50`, timeout ceiling) and outcome rows for `club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, and `club_blue_challenger`; records configured club `teams` alongside `review_teams` so 4-team vs 2-team wall-time differences are never misread as single-call speed |

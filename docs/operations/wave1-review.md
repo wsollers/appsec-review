@@ -3,7 +3,7 @@ title: "Wave 1 review operations"
 kind: "operations"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_image_pin_verification", "job_owasp_control_assessment", "job_target_catalog", "job_third_party_data_sync"]
+jobs: ["job_image_pin_verification", "job_independent_review_club", "job_owasp_control_assessment", "job_target_catalog", "job_third_party_data_sync"]
 last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Wave 1 review operations
@@ -71,6 +71,15 @@ OWASP is enabled by default with `mode = "assessment"` in all shipped profiles. 
 inference plus a fresh blinded reviewer; qualification must be explicitly selected with both
 profiles disabled and is never production-eligible. See
 [`owasp-control-assessment.md`](owasp-control-assessment.md).
+
+In parallel with SAST-dependent package assembly, `job_independent_review_club` (enabled by
+default via `jobs.job_independent_review_club.settings.enabled = true`) runs after
+`job_review_data_indexing` and its declared non-SAST dissection producers and upstream of
+`job_inference_security_review` ([`independent-review-club.md`](independent-review-club.md)).
+It consumes zero SAST/scanner alert handoffs, feeds blinded `verifier_handoffs`
+(`appsec-review/independent-club-verifier-handoff/1`) into `job_inference_security_review`, and
+supplies `autonomous_followup_ledger` (`appsec-review/independent-club-followup-ledger/1`) to
+`job_final_publication_gate`.
 
 Direct `start`, `resume` and `plan-resume` select this chain through the normal enabled-job filter.
 `resume`/`plan-resume --force-from` accept either tagging or OWASP when enabled and reject either

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1606 1060">
+<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1611 1184">
   <title id="title">Review evidence and publication flow</title>
-  <desc id="desc">Three panels show evidence lookup, scoped claim review, and the optional fixed-question referral and operator activity records. Panels are data paths, not a complete job DAG.</desc>
+  <desc id="desc">Three panels show evidence lookup, scoped and SAST-blind Independent Review Club claim verification, and the optional Bounded Hunt Club referral and operator activity records. Panels are supported data paths, not a complete job DAG or live execution receipt.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
       <path d="M0 0 L10 5 L0 10 z" fill="#334155" />
@@ -37,30 +37,38 @@
   </g>
   <g transform="translate(0 424.0)">
     <text x="28" y="22" font-size="21" fill="#285888" font-weight="bold">02   Review and verification</text>
-    <text x="28" y="46" font-size="14">Lane origin survives deduplication. A proposed claim is not a published finding.</text>
-    <g transform="translate(0 -19.0)">
-      <polyline points="698.0,162.0 878.0,162.0 878.0,134.0 908.0,134.0" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="260.0,128.0 410.0,128.0 410.0,137.0 470.0,137.0" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="1136.0,134.0 1346.0,134.0" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
-      <polyline points="260.0,252.0 450.0,252.0 450.0,187.0 470.0,187.0" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
-      <rect x="32.0" y="85.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
-      <text x="146.0" y="125.0" font-size="15" text-anchor="middle" font-weight="bold">Scanner leads</text>
-      <text x="146.0" y="144.0" font-size="12" text-anchor="middle">Eligible vs admitted</text>
-      <rect x="32.0" y="209.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
-      <text x="146.0" y="249.0" font-size="15" text-anchor="middle" font-weight="bold">Scoped review</text>
-      <text x="146.0" y="268.0" font-size="12" text-anchor="middle">Assigned units</text>
-      <rect x="470.0" y="115.0" width="228.0" height="94.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
-      <text x="584.0" y="159.0" font-size="15" text-anchor="middle" font-weight="bold">Review packages</text>
-      <text x="584.0" y="178.0" font-size="12" text-anchor="middle">Granted evidence only</text>
-      <rect x="908.0" y="91.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
-      <text x="1022.0" y="131.0" font-size="15" text-anchor="middle" font-weight="bold">Verify and decide</text>
-      <text x="1022.0" y="150.0" font-size="12" text-anchor="middle">Blue, verifier, policy</text>
-      <rect x="1346.0" y="91.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
-      <text x="1460.0" y="131.0" font-size="15" text-anchor="middle" font-weight="bold">Claim ledger</text>
-      <text x="1460.0" y="150.0" font-size="12" text-anchor="middle">Origins and outcomes</text>
+    <text x="28" y="46" font-size="14">Lane and club origins survive deduplication. A proposed claim is not a published finding.</text>
+    <g transform="translate(0 -6.0)">
+      <polyline points="702.9,165.5186 852.9,165.5186 852.9,175.5309 912.9,175.5309" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.1,363.0 454.9,363.0 454.9,293.5186 474.9,293.5186" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="702.9,293.5186 892.9,293.5186 892.9,225.5309 912.9,225.5309" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.1,115.0 394.9,115.0 394.9,140.5186 474.9,140.5186" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1140.9,200.5309 1350.9,200.5309" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.1,239.0 424.9,239.0 424.9,190.5186 474.9,190.5186" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32.1" y="72.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="146.1" y="112.0" font-size="15" text-anchor="middle" font-weight="bold">Scanner leads</text>
+      <text x="146.1" y="131.0" font-size="12" text-anchor="middle">Eligible vs admitted</text>
+      <rect x="32.1" y="196.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="146.1" y="236.0" font-size="15" text-anchor="middle" font-weight="bold">Scoped review</text>
+      <text x="146.1" y="255.0" font-size="12" text-anchor="middle">Assigned units</text>
+      <rect x="32.1" y="320.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="146.1" y="360.0" font-size="15" text-anchor="middle" font-weight="bold">Dissection board</text>
+      <text x="146.1" y="379.0" font-size="12" text-anchor="middle">SAST-blind components</text>
+      <rect x="474.9" y="118.5185" width="228.0" height="94.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="588.9" y="162.51850000000002" font-size="15" text-anchor="middle" font-weight="bold">Review packages</text>
+      <text x="588.9" y="181.51850000000002" font-size="12" text-anchor="middle">Granted evidence only</text>
+      <rect x="474.9" y="250.5185" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="588.9" y="290.5185" font-size="15" text-anchor="middle" font-weight="bold">Independent Club</text>
+      <text x="588.9" y="309.5185" font-size="12" text-anchor="middle">job_independent_review_club</text>
+      <rect x="912.9" y="153.5309" width="228.0" height="94.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1026.9" y="197.5309" font-size="15" text-anchor="middle" font-weight="bold">Verify and decide</text>
+      <text x="1026.9" y="216.5309" font-size="12" text-anchor="middle">Blue, verifier, policy</text>
+      <rect x="1350.9" y="157.5309" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1464.9" y="197.5309" font-size="15" text-anchor="middle" font-weight="bold">Claim ledger</text>
+      <text x="1464.9" y="216.5309" font-size="12" text-anchor="middle">Origins and outcomes</text>
     </g>
   </g>
-  <g transform="translate(0 742.0)">
+  <g transform="translate(0 866.0)">
     <text x="28" y="22" font-size="21" fill="#794a21" font-weight="bold">03   Optional publication and operator records</text>
     <text x="28" y="46" font-size="14">Fixed questions need an approved register; a missing fact stays unresolved.</text>
     <g transform="translate(0 -19.0)">
@@ -72,14 +80,14 @@
       <text x="146.0" y="125.0" font-size="15" text-anchor="middle" font-weight="bold">Approved intake</text>
       <text x="146.0" y="144.0" font-size="12" text-anchor="middle">Plus sealed ledger</text>
       <rect x="32.0" y="209.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
-      <text x="146.0" y="249.0" font-size="15" text-anchor="middle" font-weight="bold">Cell receipts</text>
-      <text x="146.0" y="268.0" font-size="12" text-anchor="middle">Scoped audit records</text>
+      <text x="146.0" y="249.0" font-size="15" text-anchor="middle" font-weight="bold">Scoped receipts</text>
+      <text x="146.0" y="268.0" font-size="12" text-anchor="middle">Cell &amp; club timelines</text>
       <rect x="470.0" y="85.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
       <text x="584.0" y="125.0" font-size="15" text-anchor="middle" font-weight="bold">Bounded Club</text>
       <text x="584.0" y="144.0" font-size="12" text-anchor="middle">Compare shown evidence</text>
       <rect x="470.0" y="209.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
       <text x="584.0" y="249.0" font-size="15" text-anchor="middle" font-weight="bold">Operator audit</text>
-      <text x="584.0" y="268.0" font-size="12" text-anchor="middle">Per-hunter timeline</text>
+      <text x="584.0" y="268.0" font-size="12" text-anchor="middle">Decision &amp; club CLI</text>
       <rect x="908.0" y="85.0" width="228.0" height="86.0" rx="8" fill="#f7fafc" stroke="#794a21" stroke-width="2" />
       <text x="1022.0" y="125.0" font-size="15" text-anchor="middle" font-weight="bold">Disposition</text>
       <text x="1022.0" y="144.0" font-size="12" text-anchor="middle">Or human referral</text>

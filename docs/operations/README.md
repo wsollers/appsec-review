@@ -86,6 +86,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Glasswing quality experiments](glasswing-experiments.md) | testing and operations | current |
 | [Evaluating review guidance](guidance-evaluation.md) | review inference and guidance | current |
 | [Image-pin verification and host bindings](image-pin-verification.md) | images and deployment | current |
+| [Independent Review Club operations](independent-review-club.md) | review inference and guidance | current |
 | [Inference security review operations](inference-security-review.md) | review inference and guidance | current |
 | [Job-focused test selection](job-test-selection.md) | testing and operations | current |
 | [Job-local operational tuning](job-tuning.md) | runtime interchange | current |
