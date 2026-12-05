@@ -172,9 +172,11 @@ class GraphBuilder:
     """Resolve raw import records against the accepted inventory and local declarations."""
 
     def __init__(self, files: Mapping[str, Mapping[str, Any]], inventory: Iterable[str],
-                 read: Callable[[str], bytes], *, min_confidence: float, max_records: int):
+                 read: Callable[[str], bytes], *, min_confidence: float, max_records: int,
+                 external_targets: Iterable[str] = ()):
         self.files = files
         self.inventory = set(inventory)
+        self.external_targets = set(external_targets)
         self.min_confidence = min_confidence
         self.max_records = max_records
         self.go_modules: dict[str, str] = {}
@@ -399,6 +401,9 @@ class GraphBuilder:
                 if outcome["status"] != "resolved" or outcome["confidence"] < self.min_confidence:
                     continue
                 for target in outcome["targets"]:
+                    if target in self.external_targets:
+                        external[source_module].add(target)
+                        continue
                     if target not in self.files:
                         excluded[path].add(target)
                         continue
