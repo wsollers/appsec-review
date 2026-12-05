@@ -8,6 +8,26 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ---
 # Bounded Hunt Club: proposed operating model
 
+## Implementation status
+
+The [implementation plan](implementation-plan.md) delivers a narrower, opt-in comparison in
+`job_inference_security_review`, not a new discovery job. The frozen typed register, canonical
+questions with multiple origin links, exact package and snapshot binding, fixed evidence packet,
+protected card/outcome records, coverage counts and operator inspection command are implemented
+on this branch. A mismatch has a human-readable, origin-preserving referral; it is **not** an
+automatically adjudicated claim. [Operator instructions](../../operations/inference-security-review.md#bounded-hunt-club)
+describe the wire fields and evidence limits.
+
+| Acceptance boundary | Status of this implementation |
+|---|---|
+| Account for the finite intake, reconcile duplicate nominations and stop at approval/cap | Implemented for explicit owner-supplied questions and links. The producer does not discover new questions, infer semantic duplicates from prose, or enumerate all alerts in a target. |
+| Scoped read, comparison and counterevidence | Limited to approved source spans already admitted and rendered by the existing package view. Grant membership, prepared spans, dispatch and validated citations are distinct. Non-inline, withheld, partial or unbound decisive evidence gives a named gap and supplier. There is **no interactive lookup**, cross-package read or additional grant. |
+| Failure and human handoff | Missing evidence and an incomplete examination do not settle a predicate. Failed attempts are not published as an answer. Mismatches await a separate human decision; an optional exact claim link points at existing policy state. Automatic conversion to a claim, re-admission of newly supplied evidence and dispatch of Blue/verifier are not implemented by this feature. |
+| Quality claim | Focused synthetic regressions are provided. No paired evaluation, live review or deployment was performed; relative quality and cost are unknown. |
+
+The rest of this document is the original proposal at `82233fc7`, including the broader target
+acceptance criteria. “Proposed” in those sections is not a claim of delivery.
+
 **Decision proposed for the first team:** compare an already nominated proposition with evidence for **and against** it. The owner fixes the operation, revision, applicable configuration, deciding question and limits before dispatch. The output is a scoped answer, a cited proposal for existing adjudication, or a documented inability to answer. No result from this team is credited as independent discovery. A future independent review pool would require a separate design and authorization; it is not a fallback for an empty or blocked queue.
 
 ## Intake: three origins, not three new runtime lanes

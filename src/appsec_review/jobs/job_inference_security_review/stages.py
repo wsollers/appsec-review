@@ -843,10 +843,15 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
                   attack_chain_manifest: Mapping[str, Any] | None = None,
                   sast_alert_accounting: Mapping[str, Any] | None = None,
                   hunt_scope_accounting: Mapping[str, Any] | None = None,
+                  bounded_club_report: Mapping[str, Any] | None = None,
                   blue_adjudication_summary: Mapping[str, Any] | None = None) -> dict[str, Any]:
     if not accounting.exact:
         reasons = ", ".join(sorted({gap.reason for gap in accounting.violations}))
         raise IntegrityError(f"publication_error: claim accounting is not exact ({reasons})")
+    # The closed handoff artifact shape is narrower than an internal unit's sized reference.
+    def artifact(ref: Mapping[str, Any]) -> dict[str, str]:
+        return {"path": ref["path"], "sha256": ref["sha256"]}
+
     intake, backlog = remediation_partition(findings)
     handoff = {
         "schema": HANDOFF_SCHEMA, "run_id": run_id, "accepted_manifest_sha256": manifest_sha256,
@@ -867,20 +872,21 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
         "package_manifest_sha256": package_manifest_sha256,
         "lead_package_manifest_sha256": lead_package_manifest_sha256, "coverage_matrix": dict(coverage),
         "possible_duplicates": [list(pair) for pair in possible],
+        **({"bounded_club_report": artifact(bounded_club_report)} if bounded_club_report is not None else {}),
         "poc_candidates": [dict(item) for item in poc_candidate_list],
         "attack_chain_manifest": dict(attack_chain_manifest) if attack_chain_manifest is not None else None,
         **(
-            {"sast_alert_accounting": dict(sast_alert_accounting)}
+            {"sast_alert_accounting": artifact(sast_alert_accounting)}
             if sast_alert_accounting is not None
             else {}
         ),
         **(
-            {"hunt_scope_accounting": dict(hunt_scope_accounting)}
+            {"hunt_scope_accounting": artifact(hunt_scope_accounting)}
             if hunt_scope_accounting is not None
             else {}
         ),
         **(
-            {"blue_adjudication_summary": dict(blue_adjudication_summary)}
+            {"blue_adjudication_summary": artifact(blue_adjudication_summary)}
             if blue_adjudication_summary is not None
             else {}
         ),

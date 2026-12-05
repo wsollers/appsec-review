@@ -120,7 +120,8 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
     profile = ctx.profile(ROLE)
     bundle = compose_comparison_bundle(ctx.repository_root)
     pin = pin_bundle(ctx.run_root, bundle)["bundle_sha256"]
-    task = {"task": TASK, "question": card, "evidence": rows, "capability_limits": {"max_turns": 1, "max_queries": 0}}
+    task = {"task": TASK, "question": {**card, "preconditions": list(question.preconditions)}, "evidence": rows,
+            "capability_limits": {"max_turns": 1, "max_queries": 0}}
     cell_id = make_id("cell", 1, {"role": ROLE.value, "manifest": ctx.core.manifest_sha256,
         "package_id": work.package_id, "package_sha256": work.sha256, "guidance_bundle": pin, "task": task,
         "model": [profile.provider, profile.model, profile.reasoning],
@@ -135,13 +136,13 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                "manifest_sha256": ctx.core.manifest_sha256, "package_id": work.package_id, "package_sha256": work.sha256,
                "guidance_bundle_sha256": pin, "evidence_sha256": sha256_hex(rows), "receipt": None,
                "execution": "not_dispatched", "reason": None, "answer": None, "prepared_evidence_ids": sorted(rows),
-               "application_dispatched": False, "dispatched_evidence_ids": [], "cited_evidence_ids": [],
+               "application_dispatched": False, "dispatched_evidence_ids": [], "cited_evidence_ids": None,
                "provider_receipt": None, "model_attention": None}
     if not profile.enabled or not ctx.allow_new_calls:
         return {**outcome, "reason": "model_profile_disabled" if not profile.enabled else "team_package_not_admitted"}
     accounting = CellCallAccounting(ctx, cell_id)
     context = CallContext(ctx.run_root, ctx.run_id, "job_inference_security_review", ctx.attempt_id,
-                          "bounded_comparison", TASK, package_id=work.package_id, lane=work.lane.value)
+                          "publication", "compare_approved_questions", package_id=work.package_id, lane=work.lane.value)
     execution = Execution(max_calls=1, timeout_seconds=profile.timeout_seconds, context=context,
                           accounting=accounting, guidance_sha256=pin, max_request_bytes=profile.max_input_tokens * 4,
                           max_response_bytes=profile.max_output_tokens * 8)

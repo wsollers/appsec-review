@@ -207,6 +207,78 @@ red and blue cells are reused. Setting `require_distinct_model_for_ship_blocking
 same-model findings as `ship_blocking` and removes the warning. Do that only on purpose: it gives
 up the decision 2 safeguard.
 
+## Bounded Hunt Club
+
+The named unit `publication.compare_approved_questions` runs **after** `publication.publish_claim_ledger`
+and **before** `publication.publish_handoff` in the direct and Dagster graphs. Dagster assigns
+the comparison to the existing `inference_teams` pool, not the lifecycle publisher. With no
+register the unit reports `SKIPPED_POLICY`, creates no club artifacts and makes no model calls.
+Previously sealed handoffs remain readable. New execution uses the matching source and typed
+job recipe; do not retrofit the task or register into an old frozen configuration.
+
+Use this optional, finite review when the owner has questions **before** the inference job
+starts. Omit `jobs.job_inference_security_review.settings.bounded_club` for ordinary review.
+No target file, environment variable, run-local drop folder or capacity overlay can add work.
+An approval ID records the operator's attestation through the trusted configuration; it is
+not a digital signature or a grant from target-authored text. Never edit a frozen run to add a card.
+
+Prepare the following fields in the primary job settings. Copy actual selectors from an
+authorized package/manifest inventory for the assessed snapshot; titles and filenames are not
+evidence identities. A different snapshot is a hard error. A source that never made it into a
+package remains a gap, not an invitation to read the target.
+
+| Record | Fields and semantics |
+|---|---|
+| Register | `target_snapshot`, `approved_by`, `approval_id`, `max_questions` (0–128), `questions` (ordered, at most 128), `nominations` (at most 512). Zero capacity is a recorded deferral. |
+| Question | `question_id`, exact logical `operation_id`, neutral `predicate`, `binding` (the package's `build_unit_id` or `source_only`), exact `partition_key`, `deciding_fact`, `countercase`, `supplier`, distinct `evidence_ids` (1–32), `approved` (boolean). Optional `preconditions` distinguish questions that apply under different circumstances. Optional `claim_id` must exist in the sealed ledger; omit for pre-claim work. A build-unit match is not an attestation about a deployment. |
+| Nomination | `nomination_id`, `origin` (`scanner`, `derived`, `owner`), `producer`, `basis_ids`, `status`, `reason`. For `linked`, name one registered `question_id`; omit it for `unmapped` or `excluded`. A scanner needs its observation, a derived nomination two different anchors, an owner nomination may have no prior anchors. Put selection lineage in `reason`; a comparison does not prove independence of its sources. |
+
+For example, the same receipt writer can have an alert `S1` and a derived contract/test
+nomination `D1`, both **linked to one** `question_id = "utc-writer"`. An owner who merely approves
+the question is not a third origin. Set the predicate to whether persisted timestamps use UTC,
+the countercase to preserving a local offset, and the supplier to the owner of the writer
+binding. For a single admitted alert the partition key is `lead/<actual observation identity>`;
+clustered packages and hunt partitions have different exact keys. Use the real `asr:...`
+identities from the same package; `S1`/`D1` here are nomination names, not evidence IDs.
+
+The application verifies the run, manifest, package, scope and requested identities, then
+prepares only the approved, nontruncated source rows from the existing scoped package view.
+An available index, an indirect control summary or a grant without a usable excerpt is not
+disclosed deciding evidence. A scanner nomination must match an admitted finding-lead menu.
+The comparison gets at most one model turn and **zero worker retrieval requests**. Compare
+apparent support with the approved countercase. A property supported for this scope, a
+supported mismatch, no supported conclusion, and a blocked question are different answers.
+The unit uses remaining team-package and shared inference budgets, not a second allowance;
+capacity exhaustion, missing source, an unapproved card or a failed provider are not answers.
+
+Use the read-only operator command on an **already accepted** run:
+
+```sh
+python -m appsec_review.observability.findings bounded-club --run "$RUN"
+python -m appsec_review.observability.findings bounded-club --run "$RUN" --question utc-writer
+```
+
+The summary counts all submitted nominations and canonical questions, including deferrals. It
+does not measure whole-repository coverage or label a scanner miss. The question view verifies
+the accepted report, frozen intake, card and outcome hashes; shows source locators and the
+missing fact/supplier; and retains every original nomination. “Prepared” is not “included in
+a dispatch”; neither means the model attended to a row or cited it. The optional
+`bounded_comparator` role uses the normal model-profile selection (the default profile unless
+configured explicitly); it has no tool grants. Decisive answers cite the disclosed lines for
+the deciding fact and countercase. Quotes are checked against the actual packet; the operator
+outcome retains their locators and digests rather than reprinting source. The separate
+`hunter_activity` feature is **not required**. A historical handoff without a club returns
+`available: false`; an altered or absent referenced record fails verification.
+
+For a mismatch, review the protected `awaiting_human_review` referral and citations. The
+explicitly linked claim, if present, retains the state and ledger head shown; no claim was
+created, confirmed or queued for further verification by this comparison. Any further evidence
+or verification requires separate owner admission under the existing review process. The
+intake and numbered cards/outcomes are write-once under the inference attempt's
+`artifacts/bounded-club/`. If a worker or publication fails there is no accepted club report;
+do not salvage a card, redispatch in place, or replace the accepted pointer. Use ordinary
+whole-job recovery only when separately authorized.
+
 ## The hunting campaign plan
 
 Review protocol v3 section 4 (D20 to D25; T-5030) makes hunting a campaign over **areas** of the attack

@@ -53,6 +53,25 @@ remain records of their original scope, not claims that those stages execute tod
 
 ## Purpose and governing decisions
 
+### Owner-approved bounded comparisons
+
+The optional **Bounded Hunt Club** compares fixed questions against identified evidence. It is
+not the hunt planner, a new discovery lane, or another source of claim states. Owner configuration
+freezes the target snapshot, questions, evidence selectors and original scanner, derived or owner
+nominations. Multiple nominations of the same question retain separate provenance. An approved
+question binds to one existing package partition, manifest, build (or `source_only`), operation
+and permitted source spans. Merely naming a reference does not put its bytes in the worker's input.
+
+The comparison follows sealing of the normal claim ledger. A bounded reviewer receives the
+approved question, decision rule, countercase and disclosed evidence, not the scanner inventory,
+other workers' arguments or operator audit. A conclusive answer is not an adjudication. A proposed
+mismatch records a protected referral for a human; it never seeds a variant, a PoC or an attack
+chain. Existing Blue, verifier, policy, publication and recovery decisions remain authoritative.
+See [operator configuration, missing evidence and coverage](../operations/inference-security-review.md#bounded-hunt-club)
+and the [design and acceptance boundaries](../reviews/bounded-hunt-club/operating-model.md).
+
+### Review-wide invariants
+
 `job_inference_security_review` is the near-terminal, evidence-bound inference job that turns the
 accepted outputs of deterministic and specialist analysis into exactly accounted security claims,
 independent scores, bounded benign proofs of trigger, and independently challenged attack chains.

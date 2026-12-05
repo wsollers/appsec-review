@@ -63,21 +63,25 @@ def _anchors(value: object, field: str, minimum: int) -> tuple[str, ...]:
 def _question(value: object, field: str) -> ClubQuestion:
     row = _table(value, field, {"question_id", "operation_id", "predicate", "binding", "partition_key",
                                 "deciding_fact", "countercase", "supplier", "evidence_ids", "approved"},
-                 frozenset({"claim_id"}))
+                 frozenset({"claim_id", "preconditions"}))
     if type(row["approved"]) is not bool:
         raise ValueError(f"{field}.approved must be a Boolean")
     claim = {"claim_id": _id(row["claim_id"], f"{field}.claim_id", _CLAIM)} if "claim_id" in row else {}
+    conditions = tuple(_text(item, f"{field}.preconditions", 256) for item in
+                       _array(row.get("preconditions", []), f"{field}.preconditions", 0, 16))
+    if len({_normalized(item) for item in conditions}) != len(conditions):
+        raise ValueError(f"{field}.preconditions contains duplicate conditions")
     return ClubQuestion(
         question_id=_id(row["question_id"], f"{field}.question_id"),
         operation_id=_id(row["operation_id"], f"{field}.operation_id", LOGICAL_ID),
         predicate=_text(row["predicate"], f"{field}.predicate"),
-        binding=_id(row["binding"], f"{field}.binding"),
+        binding=_id(row["binding"], f"{field}.binding", _PARTITION, 512),
         partition_key=_id(row["partition_key"], f"{field}.partition_key", _PARTITION, 512),
         deciding_fact=_text(row["deciding_fact"], f"{field}.deciding_fact"),
         countercase=_text(row["countercase"], f"{field}.countercase"),
         supplier=_text(row["supplier"], f"{field}.supplier", 128),
         evidence_ids=_anchors(row["evidence_ids"], f"{field}.evidence_ids", 1),
-        approved=row["approved"], **claim,
+        approved=row["approved"], preconditions=conditions, **claim,
     )
 
 
@@ -106,6 +110,10 @@ def _nomination(value: object, field: str, known: set[str]) -> ClubNomination:
     )
 
 
+def _normalized(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+
+
 def parse_club_register(value: object, field: str = "bounded_club") -> ClubRegister:
     """Freeze all nominations and the explicitly ordered questions, before applying any dispatch cap."""
     row = _table(value, field, {"target_snapshot", "approval_id", "approved_by", "max_questions",
@@ -119,10 +127,10 @@ def parse_club_register(value: object, field: str = "bounded_club") -> ClubRegis
     if len(known) != len(questions):
         raise ValueError(f"{field}.questions contains duplicate question IDs")
     # A different grant, supplier, claim link or approval cannot authorize a second copy of the same question.
-    keys = {(q.operation_id, " ".join(unicodedata.normalize("NFC", q.predicate).casefold().split()), q.binding)
+    keys = {(q.operation_id, _normalized(q.predicate), q.binding, tuple(sorted(map(_normalized, q.preconditions))))
             for q in questions}
     if len(keys) != len(questions):
-        raise ValueError(f"{field}.questions contains duplicate operation, predicate and binding")
+        raise ValueError(f"{field}.questions contains duplicate operation, predicate and binding with the same preconditions")
     nominations = tuple(_nomination(item, f"{field}.nominations[{index}]", known) for index, item in
                         enumerate(_array(row["nominations"], f"{field}.nominations", 0, MAX_NOMINATIONS)))
     if len({n.nomination_id for n in nominations}) != len(nominations):

@@ -106,6 +106,9 @@ def test_equivalent_questions_cannot_diverge_in_approval_or_evidence_authority()
                            "partition_key": "other", "supplier": "other", "approved": False, "evidence_ids": [OBS]}
     with pytest.raises(ValueError, match="duplicate operation, predicate and binding"):
         parse_club_register(raw)
+    raw["questions"][1]["preconditions"] = ["Alternate deployment binding is active."]
+    assert len(parse_club_register(raw).questions) == 2
+    del raw["questions"][1]["preconditions"]
     raw["questions"][1]["binding"] = "source_only"
     assert len(parse_club_register(raw).questions) == 2
 

@@ -10,7 +10,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 
 **Recommendation:** give the first team an owner-approved queue of questions, not a territory to search. It reviews scanner leads, separately attributed cross-source leads and fixed verification questions. It can earn credit for showing a control holds or identifying exactly what cannot be decided. It cannot declare a finding or create its own work. See the [proposed operating model, worked example and acceptance criteria](operating-model.md).
 
-This is a design collection, not runtime guidance, a deployed job, or a review of a target. The four sources originally considered a broader independent team. The recommendations below adapt their useful parts; none of the four was asked to endorse this synthesis.
+This is a design collection, not runtime guidance, a deployed job, or a review of a target. The four sources originally considered a broader independent team. The recommendations below adapt their useful parts; none of the four was asked to endorse this synthesis. The [implementation plan](implementation-plan.md) and [delivery boundary](operating-model.md#implementation-status) distinguish the implemented comparison from the broader proposal.
 
 ## Provenance index
 

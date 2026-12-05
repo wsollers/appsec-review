@@ -580,6 +580,8 @@ class InferenceSecurityReviewSettings:
 def _jsonable(value: Any) -> Any:
     if hasattr(value, "__dataclass_fields__"):
         fields = {name: _jsonable(getattr(value, name)) for name in value.__dataclass_fields__}
+        if isinstance(value, ClubQuestion) and not value.preconditions:
+            del fields["preconditions"]
         if isinstance(value, (ClubQuestion, ClubNomination)):
             return {name: item for name, item in fields.items() if item is not None}
         return fields

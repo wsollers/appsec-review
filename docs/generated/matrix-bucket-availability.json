@@ -699,6 +699,8 @@
         "values": [
           "accepted_scope",
           "attack_chains",
+          "bounded_club_records",
+          "bounded_club_report",
           "claim_ledger",
           "detailed_finding_reports",
           "document_issue_ledger",
@@ -6621,6 +6623,106 @@
         ]
       },
       "schema": "appsec-review/attack-chain-manifest/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_inference_security_review.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "provisional",
+      "bucket": "review_products",
+      "dataset": "bounded_club_records",
+      "description": "Pinned intake, prepared cards and comparison outcomes for the bounded club report.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_inference_security_review",
+      "producer_languages": {
+        "basis": "job_inference_security_review: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "application/json",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_inference_security_review.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "review_products",
+      "dataset": "bounded_club_report",
+      "description": "Optional owner-approved fixed-question coverage and human referral register.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_inference_security_review",
+      "producer_languages": {
+        "basis": "job_inference_security_review: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/bounded-club-report/1",
       "sensitivity": "sensitive",
       "source": "docs/generated/inventory.json: jobs.job_inference_security_review.datasets",
       "stage": "protected",
@@ -21280,6 +21382,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -21407,6 +21511,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -21534,6 +21640,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -21661,6 +21769,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -21788,6 +21898,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -21915,6 +22027,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22042,6 +22156,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22169,6 +22285,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22296,6 +22414,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22423,6 +22543,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22550,6 +22672,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22677,6 +22801,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22804,6 +22930,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -22931,6 +23059,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -23058,6 +23188,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -23185,6 +23317,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",
@@ -23312,6 +23446,8 @@
         "job_final_report_publication/final_report_sarif_accounting",
         "job_inference_security_review/accepted_scope",
         "job_inference_security_review/attack_chains",
+        "job_inference_security_review/bounded_club_records",
+        "job_inference_security_review/bounded_club_report",
         "job_inference_security_review/claim_ledger",
         "job_inference_security_review/lead_triage",
         "job_inference_security_review/review_audit_continuations",

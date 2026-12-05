@@ -152,6 +152,8 @@ _JOB_DEFAULT_POOLS: Mapping[str, str] = {"job_inference_security_review": "appli
 
 
 def _pool_for(unit_id: str, job_id: str | None = None) -> str:
+    if job_id == "job_inference_security_review" and unit_id == "publication.compare_approved_questions":
+        return "inference_teams"
     step = unit_id.split(".", 1)[0]
     if job_id in _JOB_DEFAULT_POOLS and not unit_id.startswith("__"):
         return _JOB_STEP_POOLS.get(job_id, {}).get(step, _JOB_DEFAULT_POOLS[job_id])

@@ -3668,6 +3668,8 @@ workers = 1
 [jobs.job_inference_security_review.steps.publication]
 workers = 1
 [jobs.job_inference_security_review.steps.publication.tasks.publish_claim_ledger]
+# Fixed owner-approved questions only. No register means no model calls or club artifacts.
+[jobs.job_inference_security_review.steps.publication.tasks.compare_approved_questions]
 [jobs.job_inference_security_review.steps.publication.tasks.publish_handoff]
 
 # Final publication gate (docs/operations/final-report.md). It re-verifies the accepted inference

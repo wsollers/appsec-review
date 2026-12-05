@@ -16,6 +16,8 @@ class ClubQuestion:
     supplier: str
     evidence_ids: tuple[str, ...]
     approved: bool
+    claim_id: str | None = None
+    preconditions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
