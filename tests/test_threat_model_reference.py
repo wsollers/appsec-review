@@ -12,6 +12,7 @@ import pytest
 from appsec_review.graph.contract import ATTACKER_REACHABLE_SOURCES, SinkClass, SourceClass
 from appsec_review.jobs.job_review_prioritization import rules, scoring
 from appsec_review.observability.findings.contracts import AttackerPosition
+from appsec_review.owasp_workbench import crosswalk as asvs
 from appsec_review.threat_model import contract
 from appsec_review.threat_model.contract import BoundaryKind, ElementKind, Interaction, Origin, PieceKind, Stride
 from appsec_review.threat_model.reference import (
@@ -125,6 +126,18 @@ REJECTED: dict[str, tuple[str, Callable[[dict], None], str]] = {
     "crosswalk-row-missing": (X, _drop(("templates", "code-load-origin")), "without a crosswalk row"),
     "crosswalk-template": (X, _set(("templates", "no-such-template"), {}), "unknown template ids"),
     "crosswalk-top-key": (X, _set(("extra",), 1), "unknown keys"),
+    "selection-release-id": (X, _set(("control_release", "release"), "asvs-5.0.0-r1"), "control_release.release"),
+    "selection-release-pin": (X, _set(("control_release", "sha256"), "0" * 64), "release crosswalk pin mismatch"),
+    "selection-missing": (X, _drop(("templates", "code-load-origin", "control_selection")), "control_selection"),
+    "selection-unexplained": (X, _drop(("templates", "code-load-origin", "control_selection", "unmapped_reason")),
+                              "empty requirements must name an unmapped_reason"),
+    "selection-unpublished-pair": (
+        X, _set(("templates", "receive-operation-permission", "control_selection", "requirements"),
+                {"V8.2.1": ["FM-OBJECT-KEY"]}), "not an exact requirement/failure-mode pair"),
+    "selection-chapter": (X, _set(("templates", "receive-operation-permission", "control_selection", "requirements"),
+                                  {"V8": ["FM-AUTHZ-ABSENT"]}), "not an exact requirement/failure-mode pair"),
+    "selection-mode-repeat": (X, _set(("templates", "receive-operation-permission", "control_selection", "requirements"),
+                                      {"V8.2.1": ["FM-AUTHZ-ABSENT"] * 2}), "repeats a value"),
     "pieces-dup-slug": (P, _set(("pieces", 1, "slug"), "authentication"), "repeats slug"),
     "pieces-missing-kind": (P, _drop(("pieces", 0)), "missing piece kinds"),
     "pieces-schema": (P, _set(("schema",), "appsec-review/functional-pieces/2"), "schema"),
@@ -160,8 +173,7 @@ def test_unknown_key_or_unknown_vocabulary_value_is_rejected(case: str, tmp_path
 def test_a_duplicate_json_key_or_a_missing_file_is_rejected(tmp_path: Path) -> None:
     directory = _copy(tmp_path)
     text = (directory / CROSSWALK_FILE).read_text(encoding="utf-8")
-    (directory / CROSSWALK_FILE).write_text(text.replace('"version": 1,', '"version": 1, "version": 1,', 1),
-                                            encoding="utf-8")
+    (directory / CROSSWALK_FILE).write_text(text.replace('"version":', '"version": 0, "version":', 1), encoding="utf-8")
     with pytest.raises(ValueError, match="threat-crosswalk.json: file: .*duplicate key"):
         load_reference_from(directory)
     (directory / CROSSWALK_FILE).unlink()
@@ -233,6 +245,49 @@ def test_every_pinned_owasp_chapter_is_mapped_or_explicitly_unmapped() -> None:
         assert mapped.isdisjoint(unmapped), key
         assert sorted(mapped | unmapped) == pinned, f"{key}: the crosswalk and the pinned catalog disagree"
         assert mapped, f"{key}: no template maps to this catalog"
+
+
+def test_expected_controls_belong_to_the_question_not_its_routing_labels() -> None:
+    reference = _reference()
+    release_hash = hashlib.sha256((ROOT / asvs.DIRECTORY / "release.toml").read_bytes()).hexdigest()
+
+    def pairs(template: str) -> set[tuple[str, str]]:
+        selected = reference.expected_controls_for(template)
+        assert all((c.release, c.release_sha256) == (asvs.RELEASE, release_hash) for c in selected)
+        return {(c.requirement_id, c.failure_mode) for c in selected}
+
+    assert pairs("receive-operation-permission") == {("V8.2.1", "FM-AUTHZ-ABSENT")}
+    assert pairs("http-request-authorization-check") == {
+        ("V8.2.1", "FM-AUTHZ-ABSENT"), ("V8.2.2", "FM-OBJECT-KEY")}
+    assert pairs("receive-length-and-index-checks") == {("V1.4.1", "FM-BUFFER-WRITE")}
+    assert pairs("spawn-command-construction") == {
+        ("V1.2.5", "FM-SHELL-STRUCTURE"), ("V1.2.5", "FM-COMMAND-ARGUMENT")}
+    template = "argument-secret-exposure"
+    assert reference.crosswalk_for(template)["asvs"] and not reference.expected_controls_for(template)
+    assert reference.control_selections[template].unmapped_reason
+    for question in (*reference.templates, *reference.element_templates):
+        assert reference.supplier_role_for(question.template_id)
+        selection = reference.control_selections[question.template_id]
+        assert bool(selection.controls) != bool(selection.unmapped_reason)
+    with pytest.raises(KeyError):
+        reference.expected_controls_for("no-such-template")
+
+
+def test_checkout_release_cannot_be_substituted_by_the_installed_release(tmp_path: Path) -> None:
+    shutil.copytree(ROOT / REFERENCE_DIRECTORY, tmp_path / REFERENCE_DIRECTORY)
+    with pytest.raises(ValueError, match="control_release: .*unavailable: release"):
+        load_reference(tmp_path)
+
+    release = tmp_path / asvs.DIRECTORY
+    shutil.copytree(ROOT / asvs.DIRECTORY, release)
+    catalog = Path("data/reference/owasp/catalogs/asvs-5.0.0.json")
+    (tmp_path / catalog).parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / catalog, tmp_path / catalog)
+    assert load_reference(tmp_path) == _reference()
+    with (release / "modes.tsv").open("ab") as handle:
+        handle.write(b"\n")
+    with pytest.raises(ValueError, match="project_modes crosswalk pin mismatch"):
+        load_reference(tmp_path)
 
 
 def test_crosswalk_rows_use_the_upstream_vocabularies() -> None:

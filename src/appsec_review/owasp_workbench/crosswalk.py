@@ -15,7 +15,7 @@ import re
 import tomllib
 from typing import Any
 
-from .standards import load_catalog
+from .standards import StandardCatalog, load_catalog
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -103,9 +103,19 @@ class Crosswalk:
         return {"failure_mode_label": self.modes[mode].label, "edges": edges}
 
 
-def load_crosswalk(root: Path) -> Crosswalk:
+@dataclass(frozen=True)
+class ModeRelease:
+    manifest: dict[str, Any]
+    sha256: str
+    catalog: StandardCatalog
+    modes: dict[str, Mode]
+    dispositions: dict[str, str]
+
+
+def load_mode_release(root: Path, *, expected_sha256: str | None = None) -> ModeRelease:
+    """Read the pinned ASVS inventory and its direct failure-mode edges, without expanding MITRE paths."""
     directory = root / DIRECTORY
-    metadata = _read(directory / "release.toml", "release")
+    metadata = _read(directory / "release.toml", "release", expected_sha256)
     release = tomllib.loads(metadata.decode())
     if release["schema"] != "appsec-review/control-crosswalk/1" or release["release"] != RELEASE:
         raise ValueError("Invalid crosswalk release identity")
@@ -121,12 +131,6 @@ def load_crosswalk(root: Path) -> Crosswalk:
     if catalog.fixture:
         raise ValueError("Crosswalk requires the full ASVS inventory")
     modes = read_modes(_read(directory / "modes.tsv", "project_modes", release["modes_sha256"]))
-    data = json.loads(_read(directory / "mitre.json", "mitre_projection", release["projection_sha256"]))
-    if (data["schema"] != "appsec-review/control-crosswalk-mitre/1"
-            or data["catalogs"] != release["catalogs"]
-            or set(data["weaknesses"]) != {mode.cwe for mode in modes.values()}):
-        raise ValueError("Crosswalk MITRE projection is for a different release or mode set")
-
     statuses = {ctrl: "mapped" for mode in modes.values() for ctrl in mode.controls}
     dispositions = release["dispositions"]
     if set(dispositions) != {NO_MAPPING, NOT_REVIEWED, UNAVAILABLE}:
@@ -142,8 +146,19 @@ def load_crosswalk(root: Path) -> Crosswalk:
     inventory = {row["id"] for row in catalog.records}
     if set(statuses) != inventory:
         raise ValueError(f"Crosswalk inventory mismatch: {sorted(set(statuses) ^ inventory)}")
+    return ModeRelease(release, hashlib.sha256(metadata).hexdigest(), catalog, modes, statuses)
 
-    records = {r["id"]: {"catalog": "asvs", "record": r["id"], **r["source"]} for r in catalog.records}
+
+def load_crosswalk(root: Path) -> Crosswalk:
+    book = load_mode_release(root)
+    release, modes = book.manifest, book.modes
+    data = json.loads(_read(root / DIRECTORY / "mitre.json", "mitre_projection", release["projection_sha256"]))
+    if (data["schema"] != "appsec-review/control-crosswalk-mitre/1"
+            or data["catalogs"] != release["catalogs"]
+            or set(data["weaknesses"]) != {mode.cwe for mode in modes.values()}):
+        raise ValueError("Crosswalk MITRE projection is for a different release or mode set")
+
+    records = {r["id"]: {"catalog": "asvs", "record": r["id"], **r["source"]} for r in book.catalog.records}
     records.update({key: {"catalog": "project_modes", "record": key} for key in modes})
     witnesses: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
     for cwe, capecs in data["weaknesses"].items():
@@ -184,12 +199,13 @@ def load_crosswalk(root: Path) -> Crosswalk:
         if len(rows) > 100001:
             raise ValueError("Crosswalk exceeds addressable page range")
     pins = {
-        "release": {"path": (DIRECTORY / "release.toml").as_posix(), "sha256": hashlib.sha256(metadata).hexdigest()},
+        "release": {"path": (DIRECTORY / "release.toml").as_posix(), "sha256": book.sha256},
         "project_modes": {"path": (DIRECTORY / "modes.tsv").as_posix(), "sha256": release["modes_sha256"]},
         "mitre_projection": {"path": (DIRECTORY / "mitre.json").as_posix(), "sha256": release["projection_sha256"]},
-        "asvs": asvs, **release["catalogs"],
+        "asvs": release["asvs"], **release["catalogs"],
     }
-    return Crosswalk(pins, modes, statuses, missing, dict(paths), dict(witnesses), records)
+    return Crosswalk(pins, modes, book.dispositions, release["dispositions"][UNAVAILABLE],
+                     dict(paths), dict(witnesses), records)
 
 
 @lru_cache(maxsize=1)
