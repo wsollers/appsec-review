@@ -9,7 +9,7 @@ from appsec_review.jobs.job_evidence_collection.job import (
     _merge_cppcheck_outputs,
     _plan_invocations,
 )
-from tests.unit.job_evidence_collection.support import make_unit
+from tests.unit.job_evidence_collection.support import make_unit_context
 
 
 def test_plan_invocations_chunks_cppcheck_source_mode_only_without_compile_database() -> None:
@@ -50,11 +50,10 @@ def test_plan_invocations_chunks_cppcheck_source_mode_only_without_compile_datab
 
 
 def test_merge_cppcheck_outputs_combines_valid_xml_v2_chunks(tmp_path: Path) -> None:
-    unit, _events = make_unit(
+    unit, _catalog, _events = make_unit_context(
         tmp_path,
-        step_id="source_sast",
-        task_id="cppcheck_scan",
-        files={"src/a.c": b"int a(void) { return 0; }\n", "src/b.c": b"int b(void) { return 0; }\n"},
+        unit_id="source_sast.cppcheck_scan",
+        target_files={"src/a.c": b"int a(void) { return 0; }\n", "src/b.c": b"int b(void) { return 0; }\n"},
     )
     c1 = tmp_path / "c1.xml"
     c2 = tmp_path / "c2.xml"
