@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.jobs.job_source_history_analysis import job
-from .support import SOURCE, context, document, handler, nodes
+from .support import SOURCE, artifact, context, document, handler, nodes
 from .test_handlers import baseline
 
 
@@ -135,3 +135,87 @@ def test_symbol_handler_wires_extractor_with_accepted_bytes(tmp_path, monkeypatc
     assert calls[0][1:] == (SOURCE, "Python", "a.py")
     assert calls[0][0]["nodes"] == nodes()
     assert document(unit, result)["files"] == {"a.py": expected}
+
+
+
+@pytest.mark.parametrize("catalog_lang,succeeds_on,expected_status,expected_lang,expected_gaps,expected_runs", [
+    ("C", {"C++"}, "complete", "C++", [], 2),
+    ("C/C++", {"C"}, "complete", "C", [], 2),
+    ("C", {"C", "C++"}, "complete", "C", [], 1),
+    ("C/C++", set(), "partial", "C/C++", ["parse_errors_present"], 2),
+], ids=["c-to-cpp-fallback", "cpp-to-c-fallback", "clean-first-pass", "malformed-both-grammars"])
+def test_c_header_grammar_fallback_and_malformed_preservation(
+    tmp_path, monkeypatch, catalog_lang, succeeds_on, expected_status, expected_lang, expected_gaps, expected_runs,
+):
+    from appsec_review.jobs.job_tree_sitter_ast import job as ast_job, scope_execution
+    header_src = b"static inline int f(int x) { return x; }\n"
+    unit = baseline(context(tmp_path, "analyze.symbol_spans", files={"src/api.h": header_src}))
+    item = unit.outputs["resolve_sources.bind_snapshot"]["eligible"].pop("a.py")
+    item.update({
+        "source_path": "src/api.h", "language": catalog_lang, "size_bytes": len(header_src),
+        "sha256": __import__("hashlib").sha256(header_src).hexdigest(),
+    })
+    unit.outputs["resolve_sources.bind_snapshot"]["eligible"]["src/api.h"] = item
+    signals_path = unit.job.run_root / unit.outputs["analyze.compute_signals"]["artifact"]["path"]
+    signals_doc = json.loads(signals_path.read_text())
+    signals_doc["files"] = {"src/api.h": signals_doc["files"].pop("a.py")}
+    unit.outputs["analyze.compute_signals"] = {"artifact": artifact(unit, "raw-signals.json", signals_doc)}
+
+    monkeypatch.setattr(
+        ast_job, "_grammar_locks",
+        lambda root: ({"C": "c-lock", "C++": "cpp-lock", "C/C++": "cpp-lock"}, "asset"),
+    )
+    monkeypatch.setattr(scope_execution, "_validate_container_output", lambda *args, **kwargs: None)
+    measured = []
+    monkeypatch.setattr(job.TreeSitterInvocation, "for_unit", lambda *args: SimpleNamespace(
+        record_output=lambda *values: measured.append(values)))
+
+    id_start = header_src.index(b"f(")
+    clean_nodes = [
+        {"ordinal_path": [], "type": "translation_unit", "field": None, "named": True,
+         "start_byte": 0, "end_byte": len(header_src), "start_point": [0, 0], "end_point": [1, 0],
+         "error": False, "missing": False},
+        {"ordinal_path": [0], "type": "function_definition", "field": None, "named": True,
+         "start_byte": 0, "end_byte": len(header_src) - 1, "start_point": [0, 0], "end_point": [0, len(header_src) - 1],
+         "error": False, "missing": False},
+        {"ordinal_path": [0, 0], "type": "identifier", "field": "declarator", "named": True,
+         "start_byte": id_start, "end_byte": id_start + 1, "start_point": [0, id_start], "end_point": [0, id_start + 1],
+         "error": False, "missing": False},
+    ]
+    error_nodes = [
+        *clean_nodes,
+        {"ordinal_path": [1], "type": "ERROR", "field": None, "named": True,
+         "start_byte": 0, "end_byte": 4, "start_point": [0, 0], "end_point": [0, 4],
+         "error": True, "missing": False},
+    ]
+
+    class HeaderExecutor:
+        def __init__(self):
+            self.languages = []
+            self.catalog = SimpleNamespace(tool=lambda key: key)
+
+        def resolve_image(self, tool):
+            return "image"
+
+        def execute(self, request):
+            req = json.loads((request.scratch_root / "request.json").read_text())
+            lang = req["language"]
+            self.languages.append(lang)
+            ok = lang in succeeds_on
+            rec = {
+                "path": "src/api.h", "sha256": req["files"][0]["sha256"], "status": "SUCCEEDED",
+                "root_has_error": not ok, "truncated": False, "nodes": clean_nodes if ok else error_nodes,
+            }
+            out = {"scope_id": req["scope_id"], "language": lang, "records": [rec]}
+            (request.scratch_root / "output.json").write_text(json.dumps(out))
+            return SimpleNamespace(exit_code=0, timed_out=False, oom_killed=False, image_id="image")
+
+    exec_instance = HeaderExecutor()
+    result = handler(unit, executor_factory=lambda ctx: exec_instance)(unit)
+    doc = document(unit, result)
+    assert len(exec_instance.languages) == expected_runs
+    assert len(measured) == expected_runs
+    assert doc["statuses"] == {"src/api.h": expected_status}
+    assert doc["files"]["src/api.h"]["language"] == expected_lang
+    assert doc["files"]["src/api.h"]["symbols"][0]["symbol_id"] == "src/api.h::f"
+    assert result["gaps"] == expected_gaps

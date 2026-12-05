@@ -339,3 +339,194 @@ def test_security_relevant_build_asm_and_template_headers_are_sii_eligible() -> 
     for path in sii_paths:
         assert computed["files"][path]["rank_eligibility"] == "eligible", path
     assert computed["files"]["config/defaults.ini"]["rank_eligibility"] == "non_code"
+
+
+def _dual_mode_header_cst(
+    *, use_if_defined: bool = False, include_inline_fn: bool = True,
+    negated: bool = False, extra_error: bool = False,
+) -> tuple[bytes, dict]:
+    open_guard = (
+        b"#if !defined(__cplusplus)" if (use_if_defined and negated)
+        else b"#if defined(__cplusplus)" if use_if_defined
+        else b"#ifndef __cplusplus" if negated
+        else b"#ifdef __cplusplus"
+    )
+    fn_line = b"static inline int clamp_nonneg(int v) { if (v < 0) return 0; return v; }"
+    decl_line = b"void frame_reset(struct frame *f);"
+    body_lines = ([fn_line, decl_line] if include_inline_fn else [decl_line])
+    lines = [b"#pragma once", open_guard, b'extern "C" {', b"#endif", *body_lines, open_guard, b"}", b"#endif", b""]
+    source = b"\n".join(lines)
+
+    offsets = [0]
+    for line in lines[:-1]:
+        offsets.append(offsets[-1] + len(line) + 1)
+
+    def span(line_no: int, col: int, length: int) -> tuple[int, int, int, int]:
+        start = offsets[line_no - 1] + col
+        return start, start + length, line_no - 1, line_no - 1
+
+    def guard_nodes(prefix: tuple[int, ...], line_no: int, *, closing_missing: bool) -> list[dict]:
+        items: list[dict] = []
+        end_line = line_no if closing_missing else len(lines) - 1
+        items.append({
+            "ordinal_path": list(prefix), "type": "preproc_if" if use_if_defined else "preproc_ifdef",
+            "field": None, "named": True, "error": False, "missing": False, "has_error": True,
+            "start_byte": offsets[line_no - 1], "end_byte": offsets[end_line - 1] + (0 if closing_missing else 6),
+            "start_point": [line_no - 1, 0], "end_point": [end_line - 1, 0 if closing_missing else 6],
+        })
+        if use_if_defined:
+            s, e, r0, r1 = span(line_no, 0, 3)
+            items.append(node((*prefix, 0), "#if", s, e, named=False, row=r0, end_row=r1))
+            cond_col = 4
+            cond_len = len(open_guard) - cond_col
+            cs, ce, _, _ = span(line_no, cond_col, cond_len)
+            items.append(node((*prefix, 1), "unary_expression" if negated else "preproc_defined",
+                              cs, ce, field="condition", row=r0, end_row=r1))
+            if negated:
+                bs, be, _, _ = span(line_no, cond_col, 1)
+                items.append(node((*prefix, 1, 0), "!", bs, be, named=False, row=r0, end_row=r1))
+                id_col = open_guard.index(b"__cplusplus")
+                is_, ie, _, _ = span(line_no, id_col, len(b"__cplusplus"))
+                items.append(node((*prefix, 1, 1), "identifier", is_, ie, row=r0, end_row=r1))
+            else:
+                id_col = open_guard.index(b"__cplusplus")
+                is_, ie, _, _ = span(line_no, id_col, len(b"__cplusplus"))
+                items.append(node((*prefix, 1, 0), "identifier", is_, ie, row=r0, end_row=r1))
+        else:
+            tok = "#ifndef" if negated else "#ifdef"
+            s, e, r0, r1 = span(line_no, 0, len(tok))
+            items.append(node((*prefix, 0), tok, s, e, named=False, row=r0, end_row=r1))
+            id_col = open_guard.index(b"__cplusplus")
+            is_, ie, _, _ = span(line_no, id_col, len(b"__cplusplus"))
+            items.append(node((*prefix, 1), "identifier", is_, ie, field="name", row=r0, end_row=r1))
+        if closing_missing:
+            ms = offsets[line_no - 1] + len(open_guard)
+            items.append(node((*prefix, 2), "#endif", ms, ms, named=False, row=line_no - 1, end_row=line_no - 1,
+                              missing=True, has_error=True))
+        return items
+
+    close_guard_line = 5 + len(body_lines)
+    brace_close_line = close_guard_line + 1
+    outer_endif_line = brace_close_line + 1
+
+    cst: list[dict] = [
+        node((), "translation_unit", 0, len(source), row=0, end_row=len(lines) - 1, has_error=True),
+        node((0,), "preproc_call", 0, offsets[1], row=0, end_row=1),
+        *guard_nodes((1,), 2, closing_missing=False),
+    ]
+    # linkage_specification at (1, 2)
+    ls_start, ls_end = offsets[2], offsets[brace_close_line - 1] + 1
+    cst.append(node((1, 2), "linkage_specification", ls_start, ls_end, row=2, end_row=brace_close_line - 1, has_error=True))
+    ex_s, ex_e, _, _ = span(3, 0, 6)
+    cst.append(node((1, 2, 0), "extern", ex_s, ex_e, named=False, row=2, end_row=2))
+    sp_s, sp_e, _, _ = span(3, 7, 3)
+    cst.append(node((1, 2, 1), "string_literal", sp_s, sp_e, field="value", row=2, end_row=2))
+    dl_start = offsets[2] + 11
+    cst.append(node((1, 2, 2), "declaration_list", dl_start, ls_end, field="body", row=2, end_row=brace_close_line - 1,
+                    has_error=True))
+    cst.append(node((1, 2, 2, 0), "{", dl_start, dl_start + 1, named=False, row=2, end_row=2))
+    # opening #endif parsed as preproc_call inside declaration_list
+    cst.append(node((1, 2, 2, 1), "preproc_call", offsets[3], offsets[4], row=3, end_row=4))
+    ed_s, ed_e, _, _ = span(4, 0, 6)
+    cst.append(node((1, 2, 2, 1, 0), "preproc_directive", ed_s, ed_e, field="directive", row=3, end_row=3))
+
+    idx = 2
+    if include_inline_fn:
+        fn_s, fn_e, r0, r1 = span(5, 0, len(fn_line))
+        name_col = fn_line.index(b"clamp_nonneg")
+        ns, ne, _, _ = span(5, name_col, len(b"clamp_nonneg"))
+        if_col = fn_line.index(b"if (v < 0)")
+        ifs, ife, _, _ = span(5, if_col, len(b"if (v < 0) return 0;"))
+        cst.extend([
+            node((1, 2, 2, idx), "function_definition", fn_s, fn_e, row=r0, end_row=r1),
+            node((1, 2, 2, idx, 0), "function_declarator", ns, ns + 19, field="declarator", row=r0, end_row=r1),
+            node((1, 2, 2, idx, 0, 0), "identifier", ns, ne, field="declarator", row=r0, end_row=r1),
+            node((1, 2, 2, idx, 1), "compound_statement", ifs - 2, fn_e, field="body", row=r0, end_row=r1),
+            node((1, 2, 2, idx, 1, 0), "if_statement", ifs, ife, row=r0, end_row=r1),
+        ])
+        idx += 1
+
+    decl_lineno = 6 if include_inline_fn else 5
+    ds, de, dr0, dr1 = span(decl_lineno, 0, len(decl_line))
+    cst.append(node((1, 2, 2, idx), "declaration", ds, de, row=dr0, end_row=dr1))
+    idx += 1
+
+    if extra_error:
+        cst.append(node((1, 2, 2, idx), "ERROR", ds, de, row=dr0, end_row=dr1, error=True, has_error=True))
+        idx += 1
+
+    cst.extend(guard_nodes((1, 2, 2, idx), close_guard_line, closing_missing=True))
+    idx += 1
+    bc_s, bc_e, br0, br1 = span(brace_close_line, 0, 1)
+    cst.append(node((1, 2, 2, idx), "}", bc_s, bc_e, named=False, row=br0, end_row=br1))
+    oe_s, oe_e, or0, or1 = span(outer_endif_line, 0, 6)
+    cst.append(node((1, 3), "#endif", oe_s, oe_e, named=False, row=or0, end_row=or1))
+    return source, {"root_has_error": True, "truncated": False, "status": "SUCCEEDED", "nodes": cst}
+
+
+@pytest.mark.parametrize("use_if_defined", [False, True], ids=["ifdef-cplusplus", "if-defined-cplusplus"])
+def test_dual_mode_extern_c_header_extracts_cleanly_without_parse_error_gaps(use_if_defined: bool) -> None:
+    source, record = _dual_mode_header_cst(use_if_defined=use_if_defined, include_inline_fn=True)
+    result = symbols.extract(record, source, "C/C++", "src/util.h")
+    assert result["status"] == "complete"
+    assert result["gaps"] == []
+    assert result["file_complexity"] == {"cyclomatic": 2, "cognitive": 1, "function_count": 1, "gaps": []}
+    assert len(result["symbols"]) == 1
+    sym = result["symbols"][0]
+    assert sym["symbol_id"] == "src/util.h::clamp_nonneg"
+    assert sym["name"] == "clamp_nonneg"
+    assert (sym["start_line"], sym["end_line"], sym["own_lines"]) == (5, 5, [(5, 5)])
+    assert (sym["cyclomatic_complexity"], sym["cognitive_complexity"], sym["complexity_gaps"]) == (2, 1, [])
+
+    proto_source, proto_record = _dual_mode_header_cst(use_if_defined=use_if_defined, include_inline_fn=False)
+    proto_result = symbols.extract(proto_record, proto_source, "C/C++", "src/util.h")
+    assert proto_result == {
+        "status": "complete",
+        "language": "C/C++",
+        "symbols": [],
+        "gaps": [],
+        "file_complexity": {"cyclomatic": 0, "cognitive": 0, "function_count": 0, "gaps": []},
+    }
+
+
+def test_plain_c_header_continues_to_extract_cleanly() -> None:
+    source = b"#pragma once\nstatic inline int ident(int x) { return x; }\nvoid reset(void);\n"
+    fn_start = source.index(b"static")
+    fn_end = source.index(b"void reset") - 1
+    id_start = source.index(b"ident")
+    record = {
+        "root_has_error": False,
+        "truncated": False,
+        "status": "SUCCEEDED",
+        "nodes": [
+            node((), "translation_unit", 0, len(source), row=0, end_row=3),
+            node((0,), "preproc_call", 0, fn_start, row=0, end_row=1),
+            node((1,), "function_definition", fn_start, fn_end, row=1, end_row=1),
+            node((1, 0), "function_declarator", id_start, id_start + 12, field="declarator", row=1, end_row=1),
+            node((1, 0, 0), "identifier", id_start, id_start + 5, field="declarator", row=1, end_row=1),
+            node((2,), "declaration", fn_end + 1, len(source) - 1, row=2, end_row=2),
+        ],
+    }
+    result = symbols.extract(record, source, "C", "src/plain.h")
+    assert result["status"] == "complete"
+    assert result["gaps"] == []
+    assert [item["symbol_id"] for item in result["symbols"]] == ["src/plain.h::ident"]
+    assert result["file_complexity"] == {"cyclomatic": 1, "cognitive": 0, "function_count": 1, "gaps": []}
+
+
+@pytest.mark.parametrize("defect", ["syntax_error_inside", "ifndef_guard", "negated_if_defined", "truncated"])
+def test_malformed_header_still_reports_parse_errors_present(defect: str) -> None:
+    source, record = _dual_mode_header_cst(
+        use_if_defined=(defect == "negated_if_defined"),
+        negated=defect in {"ifndef_guard", "negated_if_defined"},
+        extra_error=(defect == "syntax_error_inside"),
+    )
+    if defect == "truncated":
+        record["truncated"] = True
+        record["status"] = "PARTIAL"
+    result = symbols.extract(record, source, "C/C++", "src/broken.h")
+    assert result["status"] == "partial"
+    assert "parse_errors_present" in result["gaps"]
+    assert "parse_errors_in_span" in result["file_complexity"]["gaps"]
+    if defect == "truncated":
+        assert "node_limit_reached" in result["gaps"]

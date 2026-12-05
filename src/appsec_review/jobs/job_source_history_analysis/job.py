@@ -1011,9 +1011,23 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                     statuses[path] = "unavailable:tree_sitter_omitted_file"
                 measurement.record_output(unit.job.run_root, container_output)
 
+            def header_fallback(language: str, path: str) -> str | None:
+                if not path.lower().endswith(".h"):
+                    return None
+                candidate = "C++" if language == "C" else "C" if language in {"C++", "C/C++"} else None
+                return candidate if candidate in locks else None
+
             for language, paths in sorted(groups.items()):
                 for path in paths:
                     parse_file(language, path)
+                    retry = header_fallback(language, path)
+                    if retry is not None and path in results and "parse_errors_present" in results[path]["gaps"]:
+                        prior_result, prior_status = results[path], statuses[path]
+                        parse_file(retry, path)
+                        if statuses[path].startswith("unavailable:tree_sitter_execution_failed"):
+                            results.pop(path, None)
+                        elif statuses[path].startswith("unavailable:") or "parse_errors_present" in results[path]["gaps"]:
+                            results[path], statuses[path] = prior_result, prior_status
         gaps = sorted({_reason(value) for value in statuses.values() if value.startswith("unavailable:")} -
                       {"working_tree_divergent"} |
                       {gap for value in results.values() for gap in value["gaps"]})

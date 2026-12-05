@@ -171,9 +171,108 @@ class _Tree:
                      if not self.nodes[child].get("named") and str(self.nodes[child]["type"]) in types), None)
 
 
+def _slice(source: bytes, node: Mapping[str, Any]) -> bytes:
+    return source[int(node["start_byte"]):int(node["end_byte"])]
+
+
 def _text(source: bytes, node: Mapping[str, Any]) -> str:
-    raw = source[int(node["start_byte"]):int(node["end_byte"])][:256].decode("utf-8", "replace")
+    raw = _slice(source, node)[:256].decode("utf-8", "replace")
     return _UNSAFE.sub("_", raw).strip("_")[:128]
+
+
+def _guards_cplusplus(tree: _Tree, source: bytes, guard: tuple[int, ...]) -> bool:
+    children = tree.children.get(guard, ())
+    if any(tree.type(child) in {"preproc_else", "preproc_elif", "preproc_elifdef"} for child in children):
+        return False
+    kind = tree.type(guard)
+    if kind == "preproc_ifdef":
+        if tree.anonymous(guard, frozenset({"#ifdef", "#ifndef"})) != "#ifdef":
+            return False
+        name = tree.field_child(guard, "name")
+        return name is not None and _slice(source, tree.nodes[name]).strip() == b"__cplusplus"
+    if kind == "preproc_if":
+        condition = tree.field_child(guard, "condition")
+        if condition is None:
+            return False
+        has_cplusplus = False
+        stack = [condition]
+        while stack:
+            current = stack.pop()
+            node = tree.nodes[current]
+            if node.get("error") or node.get("missing"):
+                return False
+            if not node.get("named") and node.get("type") == "!":
+                return False
+            if node.get("type") == "identifier" and _slice(source, node).strip() == b"__cplusplus":
+                has_cplusplus = True
+            stack.extend(tree.children.get(current, ()))
+        return has_cplusplus
+    return False
+
+
+def _is_endif_call(tree: _Tree, source: bytes, ordinal: tuple[int, ...]) -> bool:
+    if tree.type(ordinal) != "preproc_call":
+        return False
+    node = tree.nodes[ordinal]
+    if node.get("error") or node.get("missing") or node.get("has_error"):
+        return False
+    directive = tree.field_child(ordinal, "directive")
+    return directive is not None and _slice(source, tree.nodes[directive]).strip() == b"#endif"
+
+
+def _benign_extern_c_guards(
+    tree: _Tree, source: bytes, language: str,
+) -> tuple[frozenset[tuple[int, ...]], frozenset[tuple[int, ...]]]:
+    """Identify synthetic missing ``#endif`` nodes and wrapper guards from C/C++ ``extern "C"`` header idioms."""
+    if language not in {"C", "C++", "C/C++"}:
+        return frozenset(), frozenset()
+    benign_endifs: set[tuple[int, ...]] = set()
+    benign_guards: set[tuple[int, ...]] = set()
+    for ordinal, node in tree.nodes.items():
+        if not (node.get("missing") and not node.get("error") and not node.get("named") and node.get("type") == "#endif"):
+            continue
+        inner = tree.parent(ordinal)
+        if inner is None or not _guards_cplusplus(tree, source, inner):
+            continue
+        inner_allowed = {ordinal, tree.field_child(inner, "name"), tree.field_child(inner, "condition")}
+        if not all(child in inner_allowed or not tree.nodes[child].get("named") or tree.type(child) == "comment"
+                   for child in tree.children.get(inner, ())):
+            continue
+        body = tree.parent(inner)
+        if body is None or tree.type(body) != "declaration_list":
+            continue
+        body_items = [child for child in tree.children.get(body, ()) if tree.type(child) != "comment"]
+        if len(body_items) < 4 or body_items[-2] != inner:
+            continue
+        open_brace, open_endif, close_brace = tree.nodes[body_items[0]], body_items[1], tree.nodes[body_items[-1]]
+        if (open_brace.get("named") or open_brace.get("type") != "{" or open_brace.get("error") or open_brace.get("missing")
+                or not _is_endif_call(tree, source, open_endif)
+                or close_brace.get("named") or close_brace.get("type") != "}"
+                or close_brace.get("error") or close_brace.get("missing")):
+            continue
+        linkage = tree.parent(body)
+        if linkage is None or tree.type(linkage) != "linkage_specification" or tree.field_child(linkage, "body") != body:
+            continue
+        spec = tree.field_child(linkage, "value")
+        if spec is None or _slice(source, tree.nodes[spec]).strip() != b'"C"':
+            continue
+        outer = tree.parent(linkage)
+        if outer is None or not _guards_cplusplus(tree, source, outer):
+            continue
+        outer_items = [child for child in tree.children.get(outer, ()) if tree.type(child) != "comment"]
+        if not outer_items:
+            continue
+        outer_endif = tree.nodes[outer_items[-1]]
+        if (outer_endif.get("named") or outer_endif.get("type") != "#endif"
+                or outer_endif.get("error") or outer_endif.get("missing")):
+            continue
+        outer_allowed = {linkage, tree.field_child(outer, "name"), tree.field_child(outer, "condition")}
+        if not all(child in outer_allowed or not tree.nodes[child].get("named") or tree.type(child) == "comment"
+                   for child in outer_items):
+            continue
+        benign_endifs.add(ordinal)
+        benign_guards.update((outer, inner))
+    return frozenset(benign_endifs), frozenset(benign_guards)
 
 
 def _name(tree: _Tree, source: bytes, ordinal: tuple[int, ...]) -> str | None:
@@ -217,7 +316,11 @@ def _is_function(tree: _Tree, ordinal: tuple[int, ...], rules: LanguageRules) ->
             not (tree.type(ordinal) == "block" and tree.type(tree.parent(ordinal)) == "lambda"))
 
 
-def _measure(tree: _Tree, root: tuple[int, ...], rules: LanguageRules) -> dict[str, Any]:
+def _measure(
+    tree: _Tree, root: tuple[int, ...], rules: LanguageRules,
+    benign_endifs: frozenset[tuple[int, ...]] = frozenset(),
+    benign_guards: frozenset[tuple[int, ...]] = frozenset(),
+) -> dict[str, Any]:
     """Count decisions and cognitive increments under ``root``, stopping at nested functions."""
     decisions = cognitive = 0
     gaps: set[str] = set()
@@ -230,9 +333,9 @@ def _measure(tree: _Tree, root: tuple[int, ...], rules: LanguageRules) -> dict[s
         if _is_function(tree, ordinal, rules):
             nested.append(ordinal)
             continue
-        if node.get("error") or node.get("missing"):
+        if (node.get("error") or node.get("missing")) and ordinal not in benign_endifs:
             gaps.add("parse_errors_in_span")
-        if kind in rules.preprocessor:
+        if kind in rules.preprocessor and ordinal not in benign_guards:
             gaps.add("preprocessor_branches_not_counted")
         child_nesting = nesting
         if not node.get("named") and kind in rules.boolean_tokens:
@@ -270,24 +373,30 @@ def extract(record: Mapping[str, Any], source: bytes, language: str, path: str) 
     """Return innermost function symbols, their own lines, spans, and complexities for one file."""
     rules = RULES[language]
     tree = _Tree(record.get("nodes", ()))
+    truncated = bool(record.get("truncated") or record.get("status") == "PARTIAL")
+    benign_endifs, benign_guards = (
+        (frozenset(), frozenset()) if truncated else _benign_extern_c_guards(tree, source, language)
+    )
     gaps: set[str] = set()
-    if record.get("truncated") or record.get("status") == "PARTIAL":
+    if truncated:
         gaps.add("node_limit_reached")
     if record.get("root_has_error"):
-        gaps.add("parse_errors_present")
+        faults = [ordinal for ordinal, node in tree.nodes.items() if node.get("error") or node.get("missing")]
+        if truncated or not faults or any(ordinal not in benign_endifs for ordinal in faults):
+            gaps.add("parse_errors_present")
     roots = [ordinal for ordinal in tree.nodes if not ordinal]
     if not roots:
         return {"status": "unavailable", "language": language, "symbols": [], "gaps": sorted(gaps | {"no_syntax_tree"}),
                 "file_complexity": None}
     lines = source.split(b"\n")
-    module = _measure(tree, (), rules)
+    module = _measure(tree, (), rules, benign_endifs, benign_guards)
     pending = list(module["nested"])
     symbols: list[dict[str, Any]] = []
     seen: dict[str, int] = {}
     while pending:
         ordinal = pending.pop(0)
         node = tree.nodes[ordinal]
-        measured = _measure(tree, ordinal, rules)
+        measured = _measure(tree, ordinal, rules, benign_endifs, benign_guards)
         pending.extend(measured["nested"])
         qualifiers = []
         ancestor = tree.parent(ordinal)
