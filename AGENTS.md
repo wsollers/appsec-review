@@ -364,6 +364,13 @@ agents that inspect or change the repository. It is not a prompt for review work
 
 ## Generated and run-owned material
 
+For topology diagrams in documentation, use the repository's compound Sugiyama layout,
+`appsec_review.threat_model.layout.layout_dfd`, to position nodes and route edges. Render
+the returned `LayoutGraph` geometry rather than hand-positioning boxes, labels and arrows.
+Use `appsec_review.threat_model.svg.render_svg_views` for DFD/STRIDE views. For a catalog
+relationship diagram without DFD semantics, see `scripts/render-control-crosswalk.py`;
+regenerate its checked-in SVG with `python scripts/render-control-crosswalk.py`.
+
 Generated views are regenerated from authoritative sources, never hand-edited. Run outputs,
 evidence, resolved configuration, and assembled guidance stay under `runs/` and are not committed as
 repository instructions.

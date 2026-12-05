@@ -96,6 +96,14 @@ CAPEC-268 and CAPEC-268 references T1070. Neither V16.4.1 nor CWE-117 thereby ma
 directly to T1070. CWE-778 has no supported onward edge here. These are associations
 between catalog records, not evidence that any attack or control failure applies to a target.
 
+![Audit logging crosswalk: ASVS requirements branch into failure modes and CWEs; selected upstream links continue through CAPEC to ATT&CK.](../assets/control-crosswalk.svg)
+
+Read the two panels left to right, continuing at the **same CWE** between panels. For example,
+the log-injection branch continues from CWE-117 through CAPEC-268 to T1070. The missing-event
+branch stops at CWE-778. The [diagram generator](../../scripts/render-control-crosswalk.py)
+checks the illustrated edges against the installed release; it neither requires nor depicts
+a target review run.
+
 Forward and reverse pages use the same paths in their original direction. Each result
 includes the shortest control/mode/weakness path **or** one of its supported extensions;
 short paths come first. `records` resolves each endpoint against `catalog_pins`. An edge's

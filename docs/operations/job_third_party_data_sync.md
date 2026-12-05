@@ -17,6 +17,13 @@ databases, retaining exact source/tool identities and immutable publications. It
 interpret a CVE match, KEV listing, EPSS score or MITRE classification as evidence that any
 particular target is affected, reachable or exploitable.
 
+**OWASP crosswalk release input.** The MITRE sync snapshot supplies the pinned CWE, CAPEC
+and Enterprise ATT&CK source files used by the [crosswalk preparation command](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
+Refreshing the feed does not change the published crosswalk. The release maintainer selects
+a matching snapshot and verifies the projection; neither this job nor MITRE authors the
+ASVS-to-failure-mode judgments. The [diagram](../assets/control-crosswalk.svg) separates those
+judgments from the upstream references.
+
 <!-- generated:begin job=job_third_party_data_sync -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
