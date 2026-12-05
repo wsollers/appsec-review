@@ -46,9 +46,9 @@ def load_generated_sources(
     if accepted.get("source_fingerprint") != target_snapshot:
         raise ValueError("generated source producer target snapshot differs")
     rows: list[dict[str, Any]] = []
-    gaps: list[dict[str, str]] = [
-        {"path": "@generated", "reason": f"generated_source_producer_gap: {gap_text(gap)}"}
-        for gap in list(accepted.get("gaps", ()))[:1000]]
+    top_level_gaps = [gap_text(gap).strip() for gap in list(accepted.get("gaps", ()))[:1000]]
+    attributed_gap_texts: set[str] = set()
+    gaps: list[dict[str, str]] = []
     selected_count = total = examined = 0
     max_files, max_total_bytes = min(max_files, 100_000), min(max_total_bytes, 2_147_483_648)
     metadata_bound = max(100_000, max_files * 4)
@@ -59,9 +59,21 @@ def load_generated_sources(
             break
         if not isinstance(receipt, Mapping):
             raise ValueError("generated source receipt is invalid")
-        gaps.extend({"path": str(receipt.get("build_unit_id", "@generated")),
-                     "reason": f"generated_source_producer_gap: {gap_text(gap)}"}
-                    for gap in list(receipt.get("gaps", ()))[:1000])
+        unit_path = str(receipt.get("build_unit_id", "@generated"))
+        unit_prefix = f"{unit_path}: "
+        for gap in list(receipt.get("gaps", ()))[:1000]:
+            raw_text = gap_text(gap).strip()
+            if not raw_text:
+                continue
+            attributed_gap_texts.add(raw_text)
+            attributed_gap_texts.add(f"{unit_path}: {raw_text}")
+            clean_text = (
+                raw_text.removeprefix(unit_prefix).strip() or raw_text
+                if unit_path != "@generated" and raw_text.startswith(unit_prefix)
+                else raw_text
+            )
+            attributed_gap_texts.add(clean_text)
+            gaps.append({"path": unit_path, "reason": f"generated_source_producer_gap: {clean_text}"})
         selected = []
         exhausted = False
         for raw in receipt.get("artifacts", ()):
@@ -140,4 +152,16 @@ def load_generated_sources(
                 gaps.append({"path": logical, "reason": gap})
         if exhausted:
             break
-    return rows, gaps, str(accepted["language_build_handoff_sha256"])
+    unattributed = [
+        {"path": "@generated", "reason": f"generated_source_producer_gap: {text}"}
+        for text in top_level_gaps
+        if text and text not in attributed_gap_texts
+    ]
+    deduped_gaps: list[dict[str, str]] = []
+    seen_gaps: set[tuple[str, str]] = set()
+    for item in (*unattributed, *gaps):
+        key = (item["path"], item["reason"])
+        if key not in seen_gaps:
+            seen_gaps.add(key)
+            deduped_gaps.append(item)
+    return rows, deduped_gaps, str(accepted["language_build_handoff_sha256"])

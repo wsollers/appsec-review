@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict
@@ -14,6 +14,7 @@ from typing import Any
 
 from appsec_review.config.first_party import job_dispositions
 from appsec_review.container_runtime import ContainerExecutor, load_catalog
+from appsec_review.interchange import GAP_SCHEMA, GapCode, producer_gap
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
@@ -46,6 +47,53 @@ TOPOLOGY = {
 }
 SCHEMA = "appsec-review/tree-sitter-ast/1"
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
+_SUMMARY_GAP_SCOPES = frozenset({"generated-source-lane", "catalog-exclusions"})
+
+
+def _gap_reason_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        if value.get("schema") == GAP_SCHEMA:
+            return str(value["reason"])
+        path = value.get("path")
+        reason = value.get("reason")
+        if path is not None and reason is not None:
+            return f"{path}: {reason}"
+        if isinstance(reason, str) and reason:
+            return reason
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _disposition_gap_records(
+    unit_id: str,
+    dispositions: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for value in dispositions:
+        scope_id = str(value["scope_id"])
+        reasons = [text for gap in value.get("gaps", ()) if (text := _gap_reason_text(gap))]
+        reason = value.get("reason")
+        if isinstance(reason, str) and reason:
+            if not reasons or (scope_id not in _SUMMARY_GAP_SCOPES and reason not in reasons):
+                reasons.append(reason)
+        for text in reasons:
+            record = producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                text,
+                unit_id=unit_id,
+                scope_id=scope_id,
+            )
+            gid = str(record["gap_id"])
+            if gid not in seen:
+                seen.add(gid)
+                records.append(record)
+    return records
+
+
+def _gap_reasons(records: Iterable[Any]) -> list[str]:
+    return sorted({text for item in records if (text := _gap_reason_text(item))})
 
 
 def _read_verified(run_root: Path, identity: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -176,26 +224,33 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                 "gaps": [SWIFT_KNOWN_GAP],
             } for scope in swift_scopes)
         locks = loaded["grammar_locks"]
-        runnable, gaps = partition_scopes(scopes, {key: GrammarLock(**value) for key, value in locks.items()})
-        gaps = (*policy_gaps, *gaps)
+        runnable, unrunnable = partition_scopes(scopes, {key: GrammarLock(**value) for key, value in locks.items()})
+        skipped_scopes = (*policy_gaps, *unrunnable)
         if loaded["accepted"].get("generated_source_gaps"):
-            gaps = (*gaps, {"scope_id": "generated-source-lane", "language": "n/a",
-                            "terminal_status": "PARTIAL", "reason": "generated source coverage gaps",
-                            "gaps": [f"{item['path']}: {item['reason']}"
-                                     for item in loaded["accepted"]["generated_source_gaps"]]})
+            gen_gaps = list(dict.fromkeys(
+                f"{item['path']}: {item['reason']}"
+                for item in loaded["accepted"]["generated_source_gaps"]
+            ))
+            skipped_scopes = (*skipped_scopes, {"scope_id": "generated-source-lane", "language": "n/a",
+                                                "terminal_status": "PARTIAL", "reason": "generated source coverage gaps",
+                                                "gaps": gen_gaps})
         retained = {str(item.get("path")) for scope in scopes for item in scope.exclusions}
         orphaned = [item for item in loaded["accepted"]["gaps"]
                     if item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large"}
                     and str(item.get("path")) not in retained]
         if orphaned:
-            gaps = (*gaps, {"scope_id": "catalog-exclusions", "language": "n/a",
-                            "terminal_status": "UNAVAILABLE",
-                            "reason": "accepted exclusions outside source scopes",
-                            "gaps": [f"{item.get('path')}: {item.get('reason')}" for item in orphaned]})
+            orphan_gaps = list(dict.fromkeys(
+                f"{item.get('path')}: {item.get('reason')}" for item in orphaned
+            ))
+            skipped_scopes = (*skipped_scopes, {"scope_id": "catalog-exclusions", "language": "n/a",
+                                                "terminal_status": "UNAVAILABLE",
+                                                "reason": "accepted exclusions outside source scopes",
+                                                "gaps": orphan_gaps})
+        gap_records = _disposition_gap_records(unit.unit_id, skipped_scopes)
         values = [asdict(scope) for scope in runnable]
-        return {"scopes": values, "gaps": gaps, "scope_count": len(scopes),
-                "runnable_scope_count": len(values),
-                "terminal_status": "PARTIAL" if gaps else "SUCCEEDED"}
+        return {"scopes": values, "skipped_scopes": list(skipped_scopes), "gaps": gap_records,
+                "scope_count": len(scopes), "runnable_scope_count": len(values),
+                "terminal_status": "PARTIAL" if skipped_scopes else "SUCCEEDED"}
 
     def parse_scopes(unit: UnitContext) -> Mapping[str, Any]:
         planned = unit.output("plan.route_scopes")
@@ -242,12 +297,20 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                             errors=counts.get("diagnostic_count", 0), gaps=len(result.get("gaps", ())),
                             reused=bool(result.get("index_reused")))
         results.sort(key=lambda value: str(value["scope_id"]))
-        dispositions = [*planned["gaps"], *results]
-        gaps = [gap for value in dispositions for gap in value.get("gaps", ())]
-        gaps.extend(value["reason"] for value in planned["gaps"])
-        gaps = sorted(set(gaps))
+        skipped_scopes = (
+            list(planned["skipped_scopes"])
+            if "skipped_scopes" in planned
+            else [
+                item for item in planned.get("gaps", ())
+                if isinstance(item, Mapping) and item.get("schema") != GAP_SCHEMA and "scope_id" in item
+            ]
+        )
+        dispositions = [*skipped_scopes, *results]
+        gap_records = _disposition_gap_records(unit.unit_id, dispositions)
+        gap_messages = _gap_reasons(gap_records)
         terminal = "PARTIAL" if any(value.get("terminal_status") != "SUCCEEDED" for value in dispositions) else "SUCCEEDED"
-        return {"dispositions": dispositions, "gaps": gaps, "terminal_status": terminal,
+        return {"dispositions": dispositions, "gaps": gap_records, "gap_messages": gap_messages,
+                "terminal_status": terminal,
                 "scope_count": planned["scope_count"], "successful_scope_count": sum(
                     value.get("terminal_status") in {"SUCCEEDED", "PARTIAL"} and "index_identity" in value for value in results)}
 
@@ -271,11 +334,13 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             detail = "; ".join(value.get("gaps", ())) or value.get("reason")
             coverage.add_coverage(str(value["scope_id"]), status, detail)
         coverage_sha = coverage.build()
+        gap_records = _disposition_gap_records(unit.unit_id, parsed["dispositions"])
+        gap_messages = list(parsed.get("gap_messages") or _gap_reasons(gap_records))
         indexes.append(IndexIdentity("analysis", "appsec-review/retrieval-index/2", coverage_sha,
             coverage_fingerprint, coverage_path.relative_to(unit.job.run_root).as_posix(),
             {"job": "job_tree_sitter_ast", "unit": unit.unit_id,
              "scope_languages": {str(value["scope_id"]): str(value["language"])
-                                 for value in parsed["dispositions"]}}, tuple(parsed["gaps"]),
+                                 for value in parsed["dispositions"]}}, tuple(gap_messages),
             f"tree-sitter-coverage-{unit.job.attempt_id}"))
         upstream_path, upstream_sha = resolve_context_manifest(unit.job)
         upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
@@ -316,19 +381,19 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                     "asset_lock": unit.output("load.accepted_inputs")["asset_lock"],
                     "normalizer_schema": NORMALIZER_SCHEMA, "dispositions": parsed["dispositions"],
                     "counts": counts, "source_dispositions": dispositions,
-                    "gaps": parsed["gaps"], "index_manifest": manifest,
+                    "gaps": gap_messages, "index_manifest": manifest,
                     "terminal_status": parsed["terminal_status"]}
         artifact_path = unit.unit_root / "accepted-tree-sitter-ast.json"
         atomic_json(artifact_path, document)
         artifact = {"path": artifact_path.relative_to(unit.job.run_root).as_posix(),
                     "sha256": file_sha256(artifact_path), "size_bytes": artifact_path.stat().st_size}
-        unit.job.events.write("TREE_SITTER_AST_COMPLETED", **counts, gap_count=len(parsed["gaps"]),
+        unit.job.events.write("TREE_SITTER_AST_COMPLETED", **counts, gap_count=len(gap_records),
                               first_party_files=dispositions["files"].get("first_party", 0),
                               excluded_files=sum(dispositions["excluded_files"].values()),
                               successful_scope_count=parsed["successful_scope_count"],
                               scope_count=parsed["scope_count"])
         return {"schema": SCHEMA, "artifact": artifact, "index_manifest": manifest,
-                "item_count": counts["nodes_parsed"], "counts": counts, "gaps": parsed["gaps"],
+                "item_count": counts["nodes_parsed"], "counts": counts, "gaps": gap_records,
                 "dispositions": parsed["dispositions"], "terminal_status": parsed["terminal_status"]}
 
     units = (

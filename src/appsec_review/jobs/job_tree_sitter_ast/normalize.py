@@ -9,6 +9,7 @@ import heapq
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 from typing import Any, Mapping
@@ -42,6 +43,74 @@ DEFAULT_SORT_CHUNK_LINES = 16_384
 
 
 NORMALIZER_SCHEMA = "appsec-review/tree-sitter-normalizer/1"
+
+_SPACE_KEEPING_LINE_ENDINGS = bytes(b if b in (0x0A, 0x0D) else 0x20 for b in range(256))
+_HWS_COMMENT = rb"(?:[ \t]|/\*[^*\r\n]*\*+(?:[^/*\r\n][^*\r\n]*\*+)*/)*"
+_LINE_TRAIL = _HWS_COMMENT + rb"(?://[^\r\n]*)?"
+_WS_COMMENT = rb"(?:[ \t\r\n]|/\*[\s\S]*?\*/|//[^\r\n]*(?:\r?\n|\Z))*"
+_CPP_COND = (
+    rb"(?:ifdef[ \t]+__cplusplus"
+    rb"|if[ \t]+\(?[ \t]*(?:defined(?:[ \t]*\([ \t]*__cplusplus[ \t]*\)|[ \t]+__cplusplus)|__cplusplus)[ \t]*\)?)"
+)
+_GUARD_IF = rb"^[ \t]*#[ \t]*" + _CPP_COND + _LINE_TRAIL + rb"\r?\n"
+_GUARD_ENDIF = rb"[ \t]*#[ \t]*endif\b" + _LINE_TRAIL + rb"(?=\r?\n|\Z)"
+_OPEN_EXTERN_C_GUARD = (
+    _GUARD_IF
+    + _WS_COMMENT
+    + rb"extern"
+    + _WS_COMMENT
+    + rb'"C"'
+    + _WS_COMMENT
+    + rb"\{"
+    + _WS_COMMENT
+    + rb"(?<=\n)"
+    + _GUARD_ENDIF
+)
+_CLOSE_EXTERN_C_GUARD = (
+    _GUARD_IF
+    + _WS_COMMENT
+    + rb"\}"
+    + _HWS_COMMENT
+    + rb";?"
+    + _WS_COMMENT
+    + rb"(?<=\n)"
+    + _GUARD_ENDIF
+)
+_LEX_OR_EXTERN_C_GUARD_RE = re.compile(
+    rb"/\*[\s\S]*?\*/"
+    rb"|//[^\r\n]*"
+    rb'|R"([^()\\\s]{0,16})\([\s\S]*?\)\1"'
+    rb'|"(?:\\[\s\S]|[^"\\\r\n])*"'
+    rb"|'(?:\\[\s\S]|[^'\\\r\n])*'"
+    rb"|(?P<open>" + _OPEN_EXTERN_C_GUARD + rb")"
+    rb"|(?P<close>" + _CLOSE_EXTERN_C_GUARD + rb")",
+    re.MULTILINE,
+)
+
+
+def neutralize_cpp_extern_c_guards(data: bytes) -> bytes:
+    """Blank matched ``#ifdef __cplusplus`` ``extern "C" {`` / ``}`` guards with equal-byte spaces.
+
+    Preserves exact file byte length and all ``\r``/``\n`` byte positions so every AST node's
+    byte offsets, line numbers, column numbers, and underlying file SHA-256 provenance remain intact.
+    """
+    if b"__cplusplus" not in data:
+        return data
+    open_stack: list[tuple[int, int]] = []
+    matched_spans: list[tuple[int, int]] = []
+    for match in _LEX_OR_EXTERN_C_GUARD_RE.finditer(data):
+        kind = match.lastgroup
+        if kind == "open":
+            open_stack.append(match.span("open"))
+        elif kind == "close" and open_stack:
+            matched_spans.append(open_stack.pop())
+            matched_spans.append(match.span("close"))
+    if not matched_spans:
+        return data
+    buf = bytearray(data)
+    for start, end in matched_spans:
+        buf[start:end] = data[start:end].translate(_SPACE_KEEPING_LINE_ENDINGS)
+    return bytes(buf)
 
 
 class _StreamingAnalysisIndexBuilder(IndexBuilder):

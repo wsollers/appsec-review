@@ -21,7 +21,13 @@ from appsec_review.jobs.delivery_scope import source_in_scope
 
 from .model import GrammarLock, Scope, scope_fingerprint
 from .cfg import cfg_builder_identity
-from .normalize import NORMALIZER_SCHEMA, attest_reused_shard, normalize_scope, reusable_shard
+from .normalize import (
+    NORMALIZER_SCHEMA,
+    attest_reused_shard,
+    neutralize_cpp_extern_c_guards,
+    normalize_scope,
+    reusable_shard,
+)
 
 
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
@@ -155,25 +161,81 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
         _check_target_scope_bytes(unit.job.target_root or Path(), scope, limits)
     scratch = (unit.job.run_root / "data" / "treesitter" / "work" / unit.job.attempt_id /
                hashlib.sha256(scope.scope_id.encode()).hexdigest()[:20])
-    request = {"schema": "appsec-review/tree-sitter-request/1", "scope_id": scope.scope_id,
-               "language": scope.language, "max_nodes": limits["max_nodes"],
-               "max_scope_nodes": limits["max_scope_nodes"],
-               "max_file_bytes": limits["max_file_bytes"],
-               "files": [{"path": item["path"], "sha256": item["sha256"]} for item in scope.files]}
-    _write_container_request(scratch, request)
+    neutralized_hashes: dict[str, tuple[str, str]] = {}
+    staged_overrides: dict[str, bytes] = dict(generated_bytes) if generated else {}
+    if grammar.grammar in {"c", "cpp"}:
+        for item in scope.files:
+            path = item["path"]
+            orig_sha = item["sha256"]
+            if generated:
+                raw_data = staged_overrides[path]
+            elif int(item.get("size_bytes", 0)) <= limits["max_file_bytes"]:
+                raw_data = read_source_bytes(
+                    unit.job.run_root, unit.job.target_root or Path(),
+                    target_snapshot=unit.job.source_fingerprint,
+                    path=path, sha256=orig_sha, native=source_native(item),
+                    limit=limits["max_file_bytes"],
+                )
+            else:
+                continue
+            prepared = neutralize_cpp_extern_c_guards(raw_data)
+            if prepared != raw_data:
+                prep_sha = hashlib.sha256(prepared).hexdigest()
+                neutralized_hashes[path] = (prep_sha, orig_sha)
+                staged_overrides[path] = prepared
+    canonical_request = {
+        "schema": "appsec-review/tree-sitter-request/1",
+        "scope_id": scope.scope_id,
+        "language": scope.language,
+        "max_nodes": limits["max_nodes"],
+        "max_scope_nodes": limits["max_scope_nodes"],
+        "max_file_bytes": limits["max_file_bytes"],
+        "files": [{"path": item["path"], "sha256": item["sha256"]} for item in scope.files],
+    }
+    container_request = (
+        {
+            **canonical_request,
+            "files": [
+                {
+                    "path": item["path"],
+                    "sha256": (
+                        neutralized_hashes[item["path"]][0]
+                        if item["path"] in neutralized_hashes
+                        else item["sha256"]
+                    ),
+                }
+                for item in scope.files
+            ],
+        }
+        if neutralized_hashes
+        else canonical_request
+    )
+    _write_container_request(scratch, container_request)
     target_root = unit.job.target_root or Path()
-    if generated:
+    if generated or neutralized_hashes:
         # Keep the source mount outside writable /scratch, with no writable alias.
         target_root = unit.job.run_root / "data/treesitter/inputs" / unit.job.attempt_id / fingerprint
-        for path, data in generated_bytes.items():
+        for item in scope.files:
+            path = item["path"]
+            data = (
+                staged_overrides.pop(path)
+                if path in staged_overrides
+                else read_source_bytes(
+                    unit.job.run_root, unit.job.target_root or Path(),
+                    target_snapshot=unit.job.source_fingerprint,
+                    path=path, sha256=item["sha256"], native=source_native(item),
+                    limit=limits["max_scope_bytes"],
+                )
+            )
             relative = (target_root / path).relative_to(unit.job.run_root).as_posix()
             reference = immutable_bytes(unit.job.run_root, relative, data)
             safe_path(unit.job.run_root, reference["path"]).chmod(0o444)
+    staged_overrides.clear()
     # The scanner runs as the application uid/gid and writes only to this run-owned boundary. The
     # target mount remains read-only.
     executor = executor_factory(unit) if executor_factory else ContainerExecutor(
         load_catalog(unit.job.repository_root), unit.job.run_root)
-    measurement = TreeSitterInvocation.for_unit(unit, request)
+    measurement = TreeSitterInvocation.for_unit(unit, canonical_request)
     execution = executor.execute(ExecutionRequest("tool-tree-sitter",
         ("/opt/appsec/parser.py", "parse", "--request", "/scratch/request.json",
          "--output", "/scratch/output.json"), target_root, scratch,
@@ -195,6 +257,13 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
             _validate_container_output(container_output, scope=scope, grammar=grammar,
                 asset_lock=loaded["asset_lock"], image_id=loaded["image_id"],
                 execution_image_id=execution.image_id)
+            if neutralized_hashes:
+                for record in container_output.get("records", ()):
+                    if isinstance(record, dict) and record.get("path") in neutralized_hashes:
+                        expected_prep_sha, orig_sha = neutralized_hashes[record["path"]]
+                        if record.get("sha256") != expected_prep_sha:
+                            raise ValueError("Tree-sitter output file digest does not match prepared input")
+                        record["sha256"] = orig_sha
             parsed_paths = {
                 record.get("path")
                 for record in container_output.get("records", ())
