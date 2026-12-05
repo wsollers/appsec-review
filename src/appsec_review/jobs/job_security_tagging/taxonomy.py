@@ -15,7 +15,9 @@ import re
 from typing import Any
 
 from appsec_review.storage import canonical_json, file_sha256
-from appsec_review.identifiable_data import CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, parse_privacy_catalog
+from appsec_review.identifiable_data import (
+    CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, category_operation, parse_privacy_catalog,
+)
 
 
 VOCABULARY_SCHEMA = "appsec-review/tag-vocabulary/1"
@@ -504,6 +506,9 @@ def assignment(*, vocabulary: Vocabulary, tag: str, basis: str, subject: Mapping
                  f"invalid behavior evidence provenance: {tag}")
         _require(primary.get("ref") and isinstance(primary.get("location"), Mapping),
                  f"behavior requires a resolving location: {tag}")
+        if required_operation := category_operation(tag, basis):
+            _require(detail["operation"] == required_operation,
+                     "identifiable-data operation does not match its category and evidence basis")
         if tag == "data:pii-flow" or tag.startswith(FLOW_PREFIXES):
             _require(subject["kind"] == "dataflow_path" and primary["ref"] == subject["logical_id"]
                      and basis == "invoked", "PII movement requires a specific supported flow")

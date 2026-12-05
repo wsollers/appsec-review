@@ -457,9 +457,11 @@ def build_job(*, infer=None) -> Job:
                 "shards": [asdict(item) for item in shards], "shard_count": len(shards)}
 
     def publish_tag_cloud(unit: UnitContext) -> Mapping[str, Any]:
-        vocabulary, _, _ = _unit_taxonomy(unit)
+        vocabulary, rules, _ = _unit_taxonomy(unit)
         records = _read(unit, unit.output("integrity.validate_assignments")["artifact"])["assignments"]
         cloud = build_cloud(vocabulary, records)
+        if rules.privacy:
+            cloud["identifiable_data_catalog"] = {"schema": PRIVACY_SCHEMA, "capability_rules_sha256": rules.sha256}
         return {"artifact": _write(unit, "tag-cloud.json", cloud), "node_count": len(cloud["nodes"]),
                 "rollup_gaps": cloud["rollup_gaps"]}
 

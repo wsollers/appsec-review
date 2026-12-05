@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from appsec_review.indexing.derive import Derived, fact
 from appsec_review.indexing.store import ShardSet
-from appsec_review.identifiable_data import FLOW_PREFIXES, category_state
+from appsec_review.identifiable_data import FLOW_PREFIXES, SCHEMA as PRIVACY_SCHEMA, category_state
 from appsec_review.retrieval.model import EntityRecord, LogicalIdentity, RelationKind, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 
@@ -33,6 +33,7 @@ class _Term:
     components: set[str] = field(default_factory=set)
     origins: dict[tuple[str, str], set[tuple]] = field(default_factory=lambda: defaultdict(set))
     privacy_states: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    catalog_pins: set[str] = field(default_factory=set)
 
     def summary(self) -> dict[str, Any]:
         limit = 3
@@ -45,6 +46,8 @@ class _Term:
                 "component_examples": nsmallest(limit, self.components),
                 **({"privacy_state_counts": {state: len(ids) for state, ids in sorted(self.privacy_states.items())}}
                    if self.privacy_states else {}),
+                **({"catalog_schema": PRIVACY_SCHEMA, "capability_rule_pins": sorted(self.catalog_pins)}
+                   if self.catalog_pins else {}),
                 "site_provenance": [{"evidence_origin": evidence, "selection_origin": selection,
                                      "site_count": len(sites)}
                                     for (evidence, selection), sites in sorted(self.origins.items())]}
@@ -210,6 +213,10 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
             if state:
                 term.privacy_states[state].add(subject["logical_id"])
                 privacy = {"privacy_state": state, "category": tag.rsplit(":", 1)[1]}
+                pin = record.get("producer", {}).get("version")
+                if isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin):
+                    term.catalog_pins.add(pin)
+                    privacy.update(catalog_schema=PRIVACY_SCHEMA, capability_rules_sha256=pin)
             if flow_label and primary.get("value_binding") in {
                     "same-expression", "immediate-local-copy", "modeled-dependence"}:
                 privacy["value_binding"] = primary["value_binding"]

@@ -26,6 +26,18 @@ def category_state(tag: str, basis: str) -> str | None:
     return None
 
 
+def category_operation(tag: str, basis: str) -> str | None:
+    if tag.startswith("data:potential-upload:"):
+        return "possible-upload" if basis == "declared" else "upload-read"
+    if tag.startswith("data:personal-field:"):
+        return "declared-field" if basis == "declared" else "field-read"
+    if tag.startswith("data:upload-flow:"):
+        return "upload-flow"
+    if tag.startswith("data:personal-flow:"):
+        return "pii-flow"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Category:
     id: str
