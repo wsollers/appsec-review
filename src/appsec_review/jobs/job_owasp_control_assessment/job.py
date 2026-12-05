@@ -546,11 +546,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
             component_rows = list(rows_by_component.get(cid, ()))
             shards.append(publish_shard(unit.job.run_root, family="applicability", shard_id=cid,
                 records=component_rows, fingerprint_inputs={"applicability": fp["applicability"]},
-                gaps=[gap for row in component_rows for gap in row["gaps"]], attempt_id=attempt_id))
+                gaps=list(dict.fromkeys(gap for row in component_rows for gap in row["gaps"])),
+                attempt_id=attempt_id))
             component_results = list(results_by_component.get(cid, ()))
             shards.append(publish_shard(unit.job.run_root, family="control-result", shard_id=cid,
                 records=component_results, fingerprint_inputs={"join": fp["validation_work"],
-                "global": fingerprints["global"]}, gaps=[gap for result in component_results for gap in result["gaps"]],
+                "global": fingerprints["global"]},
+                gaps=list(dict.fromkeys(gap for result in component_results for gap in result["gaps"])),
                 attempt_id=attempt_id))
         for batch in work["batches"]:
             bid = batch["batch_id"]

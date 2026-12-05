@@ -41,7 +41,21 @@ _ROUTING_INDEXES = frozenset({"tags", "priority", "graph"})
 # separately capped context list, so a large graph shard can no longer hide the target class.
 _CONTEXT_INDEXES = frozenset({"priority", "graph"})
 _CLASSIFYING_NAMESPACES = frozenset({"target", "role", "exposure", "trust", "mechanism", "asset", "state"})
+_CLASSIFYING_COMPONENT_TAGS = frozenset({"component:android-mobile", "component:ios-mobile"})
+_CLOSED_TAXONOMY_NAMESPACES = frozenset({
+    "func", "infra", "platform", "data", "surface", "component", "lang",
+    "role", "exposure", "trust", "mechanism", "asset", "state", "target",
+    "gap", "asvs", "asvs5", "masvs", "masvs2", "mastg", "nist53r5", "ssdf",
+    "k8s-pss", "slsa1", "top10-2025", "api-top10-2023", "cicd-top10",
+    "k8s-top10-2022", "scorecard", "cwe", "cert-c", "cert-cpp",
+    "misra-c2012", "misra-cpp2023", "vuln", "capec", "attack", "owasp",
+    "capability",
+})
 _TAG_NAME = re.compile(r"^[a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*){1,3}$")
+_ROUTING_BASES = frozenset({"declared", "invoked", "derived", "reported"})
+_BASIS_RANK = {"derived": 0, "declared": 1, "invoked": 2, "reported": 3}
+_MAX_CLASSIFYING_TAGS_PER_COMPONENT = 256
+_MAX_TAG_EVIDENCE = 16
 _CONCLUSION_KINDS = frozenset({
     "precomputed_fact", "finding_package", "review_unit", "review_signal", "review_flow_step",
     "review_context_file", "coverage_cell",
@@ -55,6 +69,18 @@ _AUTHORITATIVE_INDEX = {
 EVIDENCE_RULE = "appsec-review/owasp-evidence-binding/5"
 
 
+def _is_taxonomy_tag(value: Any) -> bool:
+    return (isinstance(value, str) and bool(_TAG_NAME.fullmatch(value))
+            and value.split(":", 1)[0] in _CLOSED_TAXONOMY_NAMESPACES)
+
+
+def _canonical_tag_name(name: Any, raw_tag: Any = None) -> str | None:
+    for candidate in (name, raw_tag):
+        if isinstance(candidate, str) and _TAG_NAME.fullmatch(candidate):
+            return candidate
+    return None
+
+
 def redact(text: str) -> tuple[str, bool]:
     lines, changed, private = [], False, False
     for line in text.splitlines():
@@ -66,6 +92,16 @@ def redact(text: str) -> tuple[str, bool]:
                 return match[0]
             quote = value[0] if value[:1] in {'"', "'", "`"} else ""
             body = value[1:-1] if quote else value
+            if _is_taxonomy_tag(body) or _is_taxonomy_tag(match[0].strip("\"'`")):
+                return match[0]
+            prefix = line[:match.start()]
+            leading = re.search(r"""(?:["'`])?([a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*)*:)$""", prefix)
+            if leading is not None:
+                if _is_taxonomy_tag((leading.group(1) + match[0]).strip("\"'`")):
+                    return match[0]
+                head_key = re.split(r"[:=]", match["head"], maxsplit=1)[0].strip().strip("\"'`")
+                if _is_taxonomy_tag(leading.group(1) + head_key):
+                    return match[0]
             return match["head"] + quote + placeholder(len(body)) + quote
 
         value = placeholder(len(line)) if private else _ASSIGNMENT.sub(assigned, line)
@@ -80,12 +116,23 @@ def redact(text: str) -> tuple[str, bool]:
 
 def _redact_data(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {key: (placeholder(len(str(child))) if re.search(_SECRET_NAME, str(key), re.I)
-                      and key not in {"source_identity", "logical_id", "identity"} else _redact_data(child))
-                for key, child in value.items()}
+        result = {}
+        for key, child in value.items():
+            key_text = str(key)
+            if _is_taxonomy_tag(key_text):
+                result[key] = _redact_data(child)
+            elif (re.search(_SECRET_NAME, key_text, re.I)
+                  and key not in {"source_identity", "logical_id", "identity"}
+                  and not _is_taxonomy_tag(child)):
+                result[key] = placeholder(len(str(child)))
+            else:
+                result[key] = _redact_data(child)
+        return result
     if isinstance(value, (tuple, list)):
         return [_redact_data(child) for child in value]
-    return redact(value)[0] if isinstance(value, str) else value
+    if isinstance(value, str):
+        return value if _is_taxonomy_tag(value) else redact(value)[0]
+    return value
 
 
 def _meaningful(value: Any) -> bool:
@@ -372,9 +419,12 @@ class EvidenceResolver:
             if locator is not None and dict(locator) != expected:
                 raise ValueError("citation artifact/fact locator differs from accepted content")
             raw = json.dumps(payload[field], sort_keys=True)
-            excerpt = json.dumps(_redact_data(payload[field]), sort_keys=True)
+            rendered_field = (entity["name"]
+                              if field == "tag" and payload[field] == "<redacted>" and _is_taxonomy_tag(entity.get("name"))
+                              else payload[field])
+            excerpt = json.dumps(_redact_data(rendered_field), sort_keys=True)
             excerpt, text_redacted = redact(excerpt)
-            was_redacted = text_redacted or excerpt != raw
+            was_redacted = text_redacted or excerpt != json.dumps(rendered_field, sort_keys=True)
             category = "declaration" if entity["index"] in {
                 "components", "build", "documents", "inventory", *_ROUTING_INDEXES} else "static_fact"
             gaps.append("accepted structured metadata; not proof of implemented or deployed behavior")
@@ -614,12 +664,14 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
 def _routing_record(row: Mapping[str, Any]) -> dict[str, Any]:
     payload = row["payload"]
     name = row.get("name")
+    canonical = _canonical_tag_name(name, payload.get("tag"))
     return {
         "identity": row["identity"], "kind": row["kind"], "index": row["index"],
         # The entity name is the tag itself (closed vocabulary); the payload copy may be redacted.
-        "name": name if isinstance(name, str) and _TAG_NAME.match(name) else None,
+        "name": canonical,
         "content_sha256": digest({"payload": payload, "location": row.get("location")}),
-        "usage": "routing_only", "tag": _redact_data(payload.get("tag")),
+        "usage": "routing_only",
+        "tag": canonical if canonical is not None else _redact_data(payload.get("tag")),
         "basis": _redact_data(payload.get("basis")), "subject": _redact_data(payload.get("subject")),
         # tag-assignment/1 keeps the assignment id beside the subject; citations name it when present.
         "assignment_id": payload.get("assignment_id") if isinstance(payload.get("assignment_id"), str) else None,
@@ -632,11 +684,70 @@ def _routing_record(row: Mapping[str, Any]) -> dict[str, Any]:
 
 def _classifying(row: Mapping[str, Any]) -> bool:
     """A component-subject ``target:*`` or facet assignment: the records classification reads (T-5008)."""
-    subject = row["payload"].get("subject")
-    name = row.get("name")
-    return (isinstance(subject, Mapping) and subject.get("kind") == "component"
-            and isinstance(name, str) and bool(_TAG_NAME.match(name))
-            and name.split(":", 1)[0] in _CLASSIFYING_NAMESPACES)
+    payload = row["payload"]
+    subject = payload.get("subject")
+    tag = _canonical_tag_name(row.get("name"), payload.get("tag"))
+    basis = payload.get("basis")
+    if not (isinstance(subject, Mapping) and subject.get("kind") == "component"
+            and tag is not None and isinstance(basis, str) and basis in _ROUTING_BASES):
+        return False
+    namespace = tag.split(":", 1)[0]
+    if namespace == "target" and basis != "derived":
+        return False
+    return namespace in _CLASSIFYING_NAMESPACES or tag in _CLASSIFYING_COMPONENT_TAGS
+
+
+def _coalesce_classifying(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Coalesce duplicate component-classifying records by canonical tag name with bounded merged evidence."""
+    if len(records) <= 1:
+        return list(records)
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    passthrough: list[dict[str, Any]] = []
+    for item in records:
+        tag = _canonical_tag_name(item.get("name"), item.get("tag"))
+        if tag is None:
+            passthrough.append(item)
+        else:
+            grouped.setdefault(tag, []).append(item)
+    coalesced: list[tuple[tuple[str, str], dict[str, Any]]] = []
+    for tag, group in grouped.items():
+        ordered = sorted(
+            group,
+            key=lambda item: (
+                _BASIS_RANK.get(str(item.get("basis") or ""), 99),
+                str(item.get("identity") or ""),
+                str(item.get("assignment_id") or ""),
+            ),
+        )
+        if len(ordered) == 1:
+            primary = ordered[0]
+        else:
+            primary = dict(ordered[0])
+            merged_evidence: list[Any] = []
+            seen_evidence: set[str] = set()
+            for candidate in ordered:
+                ev_items = candidate.get("evidence")
+                if not isinstance(ev_items, list):
+                    continue
+                for ev in ev_items:
+                    encoded = json.dumps(ev, sort_keys=True, separators=(",", ":"))
+                    if encoded not in seen_evidence:
+                        seen_evidence.add(encoded)
+                        merged_evidence.append(ev)
+                        if len(merged_evidence) >= _MAX_TAG_EVIDENCE:
+                            break
+                if len(merged_evidence) >= _MAX_TAG_EVIDENCE:
+                    break
+            primary["evidence"] = merged_evidence
+            primary["content_sha256"] = digest({
+                "coalesced_identities": [str(item.get("identity") or "") for item in ordered],
+                "tag": tag,
+                "basis": primary.get("basis"),
+                "evidence": merged_evidence,
+            })
+        coalesced.append(((str(primary.get("identity") or ""), tag), primary))
+    coalesced.sort(key=lambda pair: pair[0])
+    return [item for _, item in coalesced] + passthrough
 
 
 def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path) -> dict[str, Any]:
@@ -742,14 +853,20 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             )
         cid = component.component_id
         cap = settings.max_evidence_per_component
-        classifying = [item for item in routes[cid] if item["classifies_component"]]
-        routing = (classifying + [item for item in routes[cid] if not item["classifies_component"]])[:cap]
-        dropped_classifying = max(0, len(classifying) - cap)
+        raw_classifying = [item for item in routes[cid] if item["classifies_component"]]
+        classifying = _coalesce_classifying(raw_classifying)
+        classifying_cap = min(settings.max_tag_records, _MAX_CLASSIFYING_TAGS_PER_COMPONENT)
+        kept_classifying = classifying[:classifying_cap]
+        dropped_classifying = max(0, len(classifying) - len(kept_classifying))
+        non_classifying = [item for item in routes[cid] if not item["classifies_component"]]
+        kept_non_classifying = non_classifying[:cap]
+        routing = kept_classifying + kept_non_classifying
+        omitted_non_classifying = len(non_classifying) - len(kept_non_classifying)
         if dropped_classifying:
             gaps.append(f"{cid}: tag record cap omitted {dropped_classifying} target class or facet records; "
                         "the component classification is unread")
-        elif len(routes[cid]) > len(routing):
-            limitations.append(f"{cid}: tag record cap reached; {len(routes[cid]) - len(routing)} "
+        elif omitted_non_classifying:
+            limitations.append(f"{cid}: tag record cap reached; {omitted_non_classifying} "
                                "file-level tag records omitted")
         if not tag_scan_complete:
             gaps.append(f"{cid}: tag index scan incomplete; target class and facet records may be unread")
@@ -770,9 +887,10 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                           "recognisers": "python, c-cpp (T-5013)"}
         tag_subjects: dict[str, set[str]] = {}
         for item in routing:
-            if isinstance(item["tag"], str):
+            tag_key = _canonical_tag_name(item.get("name"), item.get("tag"))
+            if tag_key is not None:
                 subject = item["subject"] if isinstance(item["subject"], Mapping) else {}
-                tag_subjects.setdefault(item["tag"], set()).add(subject.get("logical_id") or item["identity"])
+                tag_subjects.setdefault(tag_key, set()).add(str(subject.get("logical_id") or item["identity"]))
         tag_cloud = {
             "usage": "routing_only", "counts": {tag: len(subjects) for tag, subjects in sorted(tag_subjects.items())},
             "count_metric": "distinct_subjects", "counts_are_lower_bounds": True,

@@ -167,7 +167,9 @@ def classify_components(
             raise ValueError(f"component {component_id} lacks resolving evidence citations")
         routing = list(raw.get("routing_context", ()))
         tag_citations: list[dict[str, Any]] = []
+        seen_citations: set[tuple[str, str, str, str]] = set()
         tags: dict[str, str] = {}
+        basis_rank = {"derived": 0, "declared": 1, "invoked": 2, "reported": 3}
         for record in routing:
             parsed = _routing_tag(record)
             if parsed is None:
@@ -178,12 +180,17 @@ def classify_components(
                 continue  # a class is only ever derived by collation
             if namespace not in _FACET_NAMESPACES and namespace != "target" and tag not in FACET_COMPONENT_ROLES:
                 continue
-            tags.setdefault(tag, basis)
+            if tag not in tags or basis_rank.get(basis, 99) < basis_rank.get(tags[tag], 99):
+                tags[tag] = basis
             subject = record.get("subject") if isinstance(record.get("subject"), Mapping) else {}
             assignment_id = record.get("assignment_id") if isinstance(record.get("assignment_id"), str) else None
-            tag_citations.append({"tag": tag, "basis": basis, "identity": record.get("identity"),
-                                  "assignment_id": assignment_id or subject.get("assignment_id"),
-                                  "usage": "routing_only"})
+            resolved_aid = assignment_id or subject.get("assignment_id")
+            citation_key = (tag, basis, str(record.get("identity") or ""), str(resolved_aid or ""))
+            if citation_key not in seen_citations:
+                seen_citations.add(citation_key)
+                tag_citations.append({"tag": tag, "basis": basis, "identity": record.get("identity"),
+                                      "assignment_id": resolved_aid,
+                                      "usage": "routing_only"})
         target_classes = sorted(tag for tag in tags if tag.startswith("target:"))
         facets = sorted(tag for tag in tags if tag.split(":", 1)[0] in _FACET_NAMESPACES)
         roles: set[str] = set()
