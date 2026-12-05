@@ -205,3 +205,20 @@ def test_range_fact_without_an_applicable_interval_is_never_direct() -> None:
     for result in ({"applicability": "not_applicable", "interval": None}, {"interval": None}):
         payload = _payload(c.Family.RANGE_FACT, result=result)
         assert c.ineligibility_reasons(payload) == ("range_not_applicable",)
+
+
+def test_range_fact_identity_supports_optional_operand_span_disambiguation() -> None:
+    base = dict(NATIVE[c.Family.RANGE_FACT])
+    base_id = c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, base)
+    span_a = {**base, "operand_path": "app/identity.py", "operand_start_byte": 120, "operand_end_byte": 136}
+    span_b = {**base, "operand_path": "app/identity.py", "operand_start_byte": 145, "operand_end_byte": 162}
+    id_a = c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, span_a)
+    id_b = c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, span_b)
+    assert len({base_id, id_a, id_b}) == 3
+    assert id_a == c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, dict(reversed(list(span_a.items()))))
+    with pytest.raises(c.GraphContractError):
+        c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, {**base, "operand_path": "app/identity.py"})
+    with pytest.raises(c.GraphContractError):
+        c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, {**span_a, "operand_path": ""})
+    with pytest.raises(c.GraphContractError):
+        c.fact_identity(c.Family.RANGE_FACT, SNAPSHOT, {**span_a, "extra": 1})

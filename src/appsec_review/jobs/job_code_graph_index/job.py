@@ -531,6 +531,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             raw_graph_shards = [shard for scope in published["scopes"] for shard in scope["shards"]]
             indexes = [IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))})
                        for shard in raw_graph_shards]
+            dispositions = job_dispositions(unit.job.config.settings)
             alt_cpg, alt_file_shas = build_run_alternate_cpg(
                 run_root,
                 run_id=unit.job.run_id,
@@ -538,6 +539,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 upstream_shards=upstream_indexes,
                 graph_shards=raw_graph_shards,
                 settings=alternate_cpg_settings(unit),
+                dispositions=dispositions,
             )
             alt_summary, alt_shard = publish_alternate_cpg(
                 run_root,
@@ -578,7 +580,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             scorecard = assemble_scorecard(
                 run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                 scopes=[scope["scorecard"] for scope in published["scopes"] if isinstance(scope.get("scorecard"), Mapping)],
-                catalog=loaded_catalog, dispositions=job_dispositions(unit.job.config.settings))
+                catalog=loaded_catalog, dispositions=dispositions)
             scorecard_path = unit.unit_root / "graph-quality-scorecard.json"
             atomic_json(scorecard_path, scorecard)
             rendering_path = unit.unit_root / "graph-quality-scorecard.txt"

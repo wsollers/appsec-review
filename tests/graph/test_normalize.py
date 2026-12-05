@@ -785,3 +785,48 @@ def test_non_first_party_facts_are_counted_not_published_and_symbols_stay_as_bou
                                settings=c.GraphSettings(), tool_version="2.27.0", export_pack_sha256="e" * 64,
                                dispositions=SourceDispositions(vendored=("**/third_party/**",)))
     assert unscoped.to_json() == synthetic.to_json()
+
+
+def test_multi_operand_range_facts_sharing_operand_index_disambiguate_by_span_only_when_colliding(synthetic) -> None:
+    exports = _exports()
+    rows = _rows(exports["ranges"])
+    base_row = copy.deepcopy(next(item for item in rows if item["sink_start_line"] == 37 and item["argument_index"] == -1))
+    second_row = copy.deepcopy(base_row)
+    second_row["operand_start_column"] = int(base_row["operand_start_column"]) + 1
+    rows.append(second_row)
+    _set_rows(exports["ranges"], rows)
+    exports["ranges"]["rows"].sort()
+
+    result = _normalize(exports)
+    range_cov = result.coverage_for("range_fact")
+    assert not [gap for gap in range_cov.gaps if "duplicate_identity" in gap]
+    line37_facts = [
+        fact for fact in _family(result, "range_fact")
+        if fact.location.start_line == 37
+    ]
+    assert len(line37_facts) == 2
+    assert line37_facts[0].identity != line37_facts[1].identity
+
+    # Non-colliding range_facts on all other sinks preserve their exact baseline identities.
+    baseline_other_ids = {
+        fact.identity.value for fact in _family(synthetic, "range_fact")
+        if fact.location.start_line != 37
+    }
+    other_ids = {
+        fact.identity.value for fact in _family(result, "range_fact")
+        if fact.location.start_line != 37
+    }
+    assert other_ids == baseline_other_ids
+
+    # Exact duplicate operand rows at the same span still trigger duplicate_identity suppression.
+    dup_exports = _exports()
+    dup_rows = _rows(dup_exports["ranges"])
+    dup_rows.extend([copy.deepcopy(base_row), copy.deepcopy(second_row)])
+    _set_rows(dup_exports["ranges"], dup_rows)
+    dup_exports["ranges"]["rows"].sort()
+    dup_result = _normalize(dup_exports)
+    assert any("duplicate_identity" in gap for gap in dup_result.coverage_for("range_fact").gaps)
+    assert len([
+        fact for fact in _family(dup_result, "range_fact")
+        if fact.location.start_line == 37
+    ]) == 2
