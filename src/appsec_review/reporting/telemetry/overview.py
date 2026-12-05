@@ -560,6 +560,201 @@ def _triage_reduction(inputs: TelemetryInputs) -> Box:
                chip=None if gap else "TRIAGE", items=tuple(items))
 
 
+# --- independent review club -------------------------------------------------------------------
+
+CLUB_TITLE = "Independent Review Club"
+_CLUB_LIFECYCLE_ORDER = (
+    "unstarted",
+    "dispatched_no_result",
+    "returned_not_included",
+    "included_in_dispatched_turn",
+    "signed_off_final",
+    "no_claim",
+    "wrapper_failed",
+    "cli_failed",
+    "model_failed",
+    "schema_failed",
+    "expired_no_dispatch",
+)
+_CLUB_FAILURE_LAYERS = ("wrapper", "cli", "model", "schema", "deadline")
+_CLUB_BLUE_DISPOSITIONS = ("contradicts", "narrows", "unresolved")
+_CLUB_FOLLOWUP_ORDER = (
+    "dispatched_depth1",
+    "settled",
+    "unresolved_missing_evidence",
+    "denied_depth_limit",
+    "denied_expired",
+    "denied_out_of_scope",
+)
+
+
+def _club_Sub_or_flat(section: Mapping[str, Any], nested_key: str, nested_field: str, flat_key: str) -> Any:
+    nested = section.get(nested_key)
+    if isinstance(nested, Mapping) and nested_field in nested:
+        return nested.get(nested_field)
+    return section.get(flat_key)
+
+
+def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
+    if "independent_review_club" not in inputs.summary or inputs.summary.get("independent_review_club") is None:
+        return ()
+    section = inputs.summary.get("independent_review_club")
+    if not isinstance(section, Mapping) or section.get("available") is False:
+        return (
+            Box(
+                BoxKind.GAP,
+                CLUB_TITLE,
+                meta=fmt.UNAVAILABLE,
+                items=(
+                    Para(
+                        "Independent Review Club telemetry: unavailable; its cohort accounting record was not "
+                        "published or could not be verified. Unavailable values are never shown as zero."
+                    ),
+                ),
+            ),
+        )
+
+    teams = fmt.count(section.get("teams_configured"))
+    participants = fmt.count(section.get("logical_participants_total"))
+    inflight = fmt.count(section.get("max_concurrent_inflight_observed"))
+
+    elapsed_ms = _number(section.get("club_elapsed_ms"))
+    deadline_s = _number(section.get("club_deadline_seconds"))
+    deadline_ms = deadline_s * 1000.0 if deadline_s is not None else None
+    deadline_display = (
+        f"{fmt.duration(deadline_ms)} ({fmt.count(deadline_s)}s)"
+        if deadline_s is not None
+        else fmt.UNAVAILABLE
+    )
+    expired = _yes_no(section.get("deadline_expired"))
+
+    areas_available = _club_Sub_or_flat(section, "board_coverage", "areas_available", "areas_available")
+    areas_claimed = _club_Sub_or_flat(section, "board_coverage", "areas_claimed", "areas_claimed")
+    areas_closed = _club_Sub_or_flat(section, "board_coverage", "areas_closed", "areas_closed")
+    areas_uncovered = _club_Sub_or_flat(section, "board_coverage", "areas_uncovered", "areas_uncovered")
+    collisions = section.get("area_claim_collisions")
+    untagged_total = _club_Sub_or_flat(
+        section,
+        "untagged_first_party_coverage",
+        "total",
+        "untagged_first_party_components_total",
+    )
+
+    outside_in = _club_Sub_or_flat(section, "sealed_observations", "outside_in", "sealed_outside_in_count")
+    inside_out = _club_Sub_or_flat(section, "sealed_observations", "inside_out", "sealed_inside_out_count")
+    indep_facts = _club_Sub_or_flat(section, "fact_origins", "independent", "independent_facts_count")
+    collab_facts = _club_Sub_or_flat(section, "fact_origins", "collaborative", "collaborative_facts_count")
+
+    blue_nested = section.get("blue_challenges") if isinstance(section.get("blue_challenges"), Mapping) else {}
+    blue_disp_raw = (
+        blue_nested.get("dispositions")
+        if "dispositions" in blue_nested
+        else section.get("blue_dispositions")
+    )
+    blue_disp = _breakdown(blue_disp_raw, _CLUB_BLUE_DISPOSITIONS) or fmt.UNAVAILABLE
+    props_emitted = blue_nested.get("propositions_emitted", section.get("propositions_emitted"))
+    props_disputed = blue_nested.get("propositions_disputed_by_blue", section.get("propositions_disputed_by_blue"))
+    zero_prop_skips = blue_nested.get("zero_proposition_blue_skips", section.get("zero_proposition_blue_skips"))
+    disagreements = blue_nested.get(
+        "lead_blue_disagreements_preserved",
+        section.get("lead_blue_disagreements_preserved"),
+    )
+
+    fu_nested = section.get("autonomous_followups") if isinstance(section.get("autonomous_followups"), Mapping) else {}
+    fu_raw = (
+        fu_nested.get("by_resolution")
+        if "by_resolution" in fu_nested
+        else section.get("autonomous_followups_by_resolution")
+    )
+    followups_txt = _breakdown(fu_raw, _CLUB_FOLLOWUP_ORDER) or fmt.UNAVAILABLE
+
+    failures_raw = section.get("failures_by_layer")
+    failures_txt = _breakdown(failures_raw, _CLUB_FAILURE_LAYERS) or fmt.UNAVAILABLE
+    lifecycle_txt = _breakdown(section.get("assignments_by_lifecycle"), _CLUB_LIFECYCLE_ORDER) or fmt.UNAVAILABLE
+
+    verifier_handoffs = section.get("verifier_handoffs_emitted")
+    sast_blind = section.get("sast_blind")
+    raw_leaked = section.get("leaked_sast_fields")
+    if isinstance(raw_leaked, list):
+        leaked_clean = [_short(item, LABEL_CHARS) for item in raw_leaked if clean(item)]
+        leaked_txt = ", ".join(leaked_clean) if leaked_clean else "none"
+    else:
+        leaked_clean = []
+        leaked_txt = fmt.UNAVAILABLE
+
+    rows = (
+        _field(
+            "Participants / max concurrent in-flight",
+            f"{participants} logical ({teams} teams) / {inflight} max in-flight",
+        ),
+        _field(
+            "Wall-clock vs deadline",
+            f"{fmt.duration(elapsed_ms)} / {deadline_display} (expired: {expired})",
+        ),
+        _field(
+            "Board areas (claimed / closed / uncovered)",
+            f"{fmt.count(areas_claimed)} claimed, {fmt.count(areas_closed)} closed, "
+            f"{fmt.count(areas_uncovered)} uncovered (of {fmt.count(areas_available)} available; "
+            f"collisions: {fmt.count(collisions)}; untagged first-party: {fmt.count(untagged_total)})",
+        ),
+        _field(
+            "SAST-blind verification",
+            f"sast_blind: {_yes_no(sast_blind)}, leaked fields: {leaked_txt}",
+        ),
+        _field(
+            "Sealed observations",
+            f"outside-in: {fmt.count(outside_in)}, inside-out: {fmt.count(inside_out)} "
+            f"(independent facts: {fmt.count(indep_facts)}, collaborative: {fmt.count(collab_facts)})",
+        ),
+        _field(
+            "Embedded Blue challenges",
+            f"propositions: {fmt.count(props_emitted)}, disputed: {fmt.count(props_disputed)} "
+            f"({blue_disp}); disagreements preserved: {fmt.count(disagreements)}; "
+            f"zero-proposition skips: {fmt.count(zero_prop_skips)}",
+        ),
+        _field("Autonomous follow-ups", followups_txt),
+        Field("Verifier handoffs emitted", fmt.count(verifier_handoffs)),
+        _field("Assignment lifecycles", lifecycle_txt),
+        _field("Failure layers", failures_txt),
+    )
+
+    layer_failures = 0
+    if isinstance(failures_raw, Mapping):
+        layer_failures = sum(
+            int(v)
+            for k, v in failures_raw.items()
+            if clean(k) in _CLUB_FAILURE_LAYERS and _number(v) is not None and v > 0
+        )
+    has_gap = (
+        sast_blind is False
+        or bool(leaked_clean)
+        or section.get("deadline_expired") is True
+        or layer_failures > 0
+    )
+    meta = (
+        f"{fmt.count(areas_closed)}/{fmt.count(areas_available)} areas closed, "
+        f"{fmt.count(verifier_handoffs)} verifier handoffs"
+    )
+    items: list[Any] = [
+        Fields(rows),
+        Para(
+            "Independent Review Club telemetry records SAST-blind process activity and neutral verifier handoffs, "
+            "never security conclusions. Zero-proposition Blue skips are never counted as refutations, and "
+            "unavailable values were not recorded.",
+            muted=True,
+        ),
+    ]
+    return (
+        Box(
+            BoxKind.GAP if has_gap else BoxKind.RESULT,
+            CLUB_TITLE,
+            meta=_short(meta, LABEL_CHARS),
+            chip=None if has_gap else "CLUB",
+            items=tuple(items),
+        ),
+    )
+
+
 # --- data quality ------------------------------------------------------------------------------
 
 def _gap_line(record: Mapping[str, Any]) -> str:
@@ -619,6 +814,7 @@ def overview_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _builds_and_findings(inputs),
         _engine_builds(inputs),
         _triage_reduction(inputs),
+        *_independent_review_club(inputs),
         Heading(2, "Data quality", anchor("telemetry", "quality")),
         _quality(inputs),
     )

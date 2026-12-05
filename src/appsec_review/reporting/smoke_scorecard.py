@@ -37,7 +37,8 @@ from .model import (Box, Document, Fields, Heading, Para, RADAR_MAX_AXES, RADAR_
                     RadarLegendRow, RadarSeries, Stat, Stats)
 from .smoke_score import (AXIS_IDS, AXIS_KEY, AXIS_LABEL, CODE_STAGES, CONFIRMED_STAGES, DEPENDENCY_STAGES, JSON_NAME,
                           LOW_CONFIDENCE_PLANTED, NEGATIVE_CLASSES, NEGATIVE_STAGES, OUTPUT_DIRECTORY,
-                          POSITIVE_CLASSES, SCHEMA, UNASSIGNED_AXIS, SmokeScoreError, compare_smoke_scores)
+                          POSITIVE_CLASSES, SCHEMA, UNASSIGNED_AXIS, SmokeScoreError, compare_smoke_scores,
+                          independent_club_summary_for_run)
 from .text import clean
 from .tokens import BoxKind, Limits
 
@@ -244,7 +245,209 @@ def _team_grades_box(team_grades: Mapping[str, Any]) -> Box:
     )
 
 
-def smoke_scorecard_document(score: Mapping[str, Any], *, source_date_epoch: int = 0) -> Document:
+def _club_int(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "unavailable"
+    return f"{value:,}"
+
+
+def _club_bool(value: Any) -> str:
+    if not isinstance(value, bool):
+        return "unavailable"
+    return "yes" if value else "no"
+
+
+def _club_ratio_pair(numerator: Any, denominator: Any, ratio: Any) -> str:
+    if isinstance(numerator, bool) or not isinstance(numerator, int) or isinstance(denominator, bool) or not isinstance(denominator, int):
+        return "unavailable"
+    r_txt = "n/a" if ratio is None or isinstance(ratio, bool) else f"{float(ratio):.2f}"
+    return f"{numerator}/{denominator} ({r_txt})"
+
+
+def _club_map_text(raw: Any, keys: Sequence[str] = ()) -> str:
+    if not isinstance(raw, Mapping):
+        return "unavailable"
+    ordered = [k for k in keys if k in raw] + sorted(str(k) for k in raw if str(k) not in keys)
+    if not ordered:
+        return "none"
+    return ", ".join(
+        f"{clean(k)} {_club_int(raw.get(k))}"
+        for k in ordered
+    )
+
+
+def independent_club_box(club_summary: Mapping[str, Any] | None) -> Box:
+    """Dedicated Independent Review Club Cohort box; renders ``unavailable`` cleanly when absent, never zero."""
+    if not isinstance(club_summary, Mapping) or club_summary.get("available") is False:
+        return Box(
+            BoxKind.GAP,
+            "Independent Review Club Cohort: unavailable",
+            chip="NOTICE",
+            items=(
+                Para(
+                    "Independent Review Club cohort summary is unavailable: job_independent_review_club did not "
+                    "publish an accepted handoff for this run. Unavailable metrics are never reported as zero."
+                ),
+            ),
+        )
+
+    bc = club_summary.get("board_coverage") if isinstance(club_summary.get("board_coverage"), Mapping) else {}
+    uc = (
+        club_summary.get("untagged_first_party_coverage")
+        if isinstance(club_summary.get("untagged_first_party_coverage"), Mapping)
+        else {}
+    )
+    so = (
+        club_summary.get("sealed_observations")
+        if isinstance(club_summary.get("sealed_observations"), Mapping)
+        else {}
+    )
+    fo = club_summary.get("fact_origins") if isinstance(club_summary.get("fact_origins"), Mapping) else {}
+    ib = club_summary.get("inbox_delivery") if isinstance(club_summary.get("inbox_delivery"), Mapping) else {}
+    bl = club_summary.get("blue_challenges") if isinstance(club_summary.get("blue_challenges"), Mapping) else {}
+    fu = (
+        club_summary.get("autonomous_followups")
+        if isinstance(club_summary.get("autonomous_followups"), Mapping)
+        else {}
+    )
+    att = (
+        club_summary.get("downstream_attribution")
+        if isinstance(club_summary.get("downstream_attribution"), Mapping)
+        else {}
+    )
+
+    leaked = club_summary.get("leaked_sast_fields")
+    leaked_txt = (
+        ("none" if len(leaked) == 0 else ", ".join(clean(x) for x in leaked))
+        if isinstance(leaked, (list, tuple))
+        else "unavailable"
+    )
+    elapsed_ms = club_summary.get("club_elapsed_ms")
+    deadline_s = club_summary.get("club_deadline_seconds")
+    elapsed_txt = (
+        f"{float(elapsed_ms) / 1000.0:.1f}s"
+        if isinstance(elapsed_ms, (int, float)) and not isinstance(elapsed_ms, bool)
+        else "unavailable"
+    )
+    deadline_txt = (
+        f"{int(deadline_s)}s"
+        if isinstance(deadline_s, int) and not isinstance(deadline_s, bool)
+        else "unavailable"
+    )
+
+    fields_rows = (
+        field("Cohort", clean(club_summary.get("cohort") or "unavailable"), LIMITS, mono=True),
+        field(
+            "Deployment profile",
+            f"teams {_club_int(club_summary.get('teams_configured'))}, "
+            f"logical participants {_club_int(club_summary.get('logical_participants_total'))}, "
+            f"max concurrent in-flight {_club_int(club_summary.get('max_concurrent_inflight_observed'))}",
+            LIMITS,
+        ),
+        field(
+            "Wall-clock vs deadline",
+            f"{elapsed_txt} / {deadline_txt} (expired: {_club_bool(club_summary.get('deadline_expired'))})",
+            LIMITS,
+        ),
+        field(
+            "SAST-blind verification",
+            f"sast_blind={_club_bool(club_summary.get('sast_blind'))}, leaked_sast_fields={leaked_txt}",
+            LIMITS,
+        ),
+        field(
+            "Board coverage (closed/available)",
+            f"{_club_ratio_pair(bc.get('numerator'), bc.get('denominator'), bc.get('ratio'))}; "
+            f"claimed {_club_int(bc.get('areas_claimed'))}, uncovered {_club_int(bc.get('areas_uncovered'))}, "
+            f"collisions {_club_int(club_summary.get('area_claim_collisions'))}",
+            LIMITS,
+        ),
+        field(
+            "Untagged first-party coverage",
+            _club_ratio_pair(uc.get("numerator"), uc.get("denominator"), uc.get("ratio")),
+            LIMITS,
+        ),
+        field(
+            "Verifier handoffs emitted",
+            _club_int(club_summary.get("verifier_handoffs_emitted")),
+            LIMITS,
+        ),
+        field(
+            "Unique vs overlap attribution",
+            f"basis {clean(att.get('basis') or 'unavailable')}: "
+            f"unique_to_independent_club {_club_int(club_summary.get('unique_to_independent_club'))}, "
+            f"overlap_with_lead_or_hunt {_club_int(club_summary.get('overlap_with_lead_or_hunt'))}",
+            LIMITS,
+        ),
+    )
+
+    detail_rows = [
+        (
+            "Assignment lifecycles",
+            _club_map_text(
+                club_summary.get("assignments_by_lifecycle"),
+                (
+                    "unstarted",
+                    "dispatched_no_result",
+                    "returned_not_included",
+                    "included_in_dispatched_turn",
+                    "signed_off_final",
+                    "no_claim",
+                ),
+            ),
+        ),
+        (
+            "Failure layers",
+            _club_map_text(
+                club_summary.get("failures_by_layer"),
+                ("wrapper", "cli", "model", "schema", "deadline"),
+            ),
+        ),
+        (
+            "Sealed observations & facts",
+            f"outside_in {_club_int(so.get('outside_in'))}, inside_out {_club_int(so.get('inside_out'))}; "
+            f"independent {_club_int(fo.get('independent'))}, collaborative {_club_int(fo.get('collaborative'))}",
+        ),
+        (
+            "Inbox delivery",
+            f"team [{_club_map_text(ib.get('team_inbox'))}]; "
+            f"cross-team [{_club_map_text(ib.get('cross_team_inbox'))}]; "
+            f"access denials {_club_int(ib.get('recipient_access_denials'))}",
+        ),
+        (
+            "Embedded Blue challenges",
+            f"dispositions [{_club_map_text(bl.get('dispositions'), ('contradicts', 'narrows', 'unresolved'))}]; "
+            f"disputed {_club_int(bl.get('propositions_disputed_by_blue'))}; "
+            f"disagreements preserved {_club_int(bl.get('lead_blue_disagreements_preserved'))}; "
+            f"zero-proposition skips (not refutations) {_club_int(bl.get('zero_proposition_blue_skips'))}",
+        ),
+        (
+            "Depth-1 autonomous follow-ups",
+            f"by resolution [{_club_map_text(fu.get('by_resolution'))}]; "
+            f"unresolved gaps {_club_int(fu.get('unresolved_gaps_total'))}",
+        ),
+    ]
+
+    return Box(
+        BoxKind.EVIDENCE,
+        "Independent Review Club Cohort (SAST-blind dissection, embedded Blue, verifier handoffs)",
+        items=(
+            Fields(fields_rows),
+            table(("Dimension", "Observed counts and breakdown"), detail_rows, LIMITS, widths=(0.28, 0.68)),
+            Para(
+                "Zero-proposition Blue skips mean a team closed its area with no proposition to challenge; "
+                "they are never counted as Blue refutations. Unavailable values were not recorded.",
+                muted=True,
+            ),
+        ),
+    )
+
+
+def smoke_scorecard_document(
+    score: Mapping[str, Any],
+    *,
+    source_date_epoch: int = 0,
+    independent_club: Mapping[str, Any] | None = None,
+) -> Document:
     """The scorecard document for one keyed ``appsec-review/smoke-score/1`` score."""
     if score.get("schema") != SCHEMA:
         raise SmokeScoreError(f"the scorecard needs a {SCHEMA} document")
@@ -299,6 +502,16 @@ def smoke_scorecard_document(score: Mapping[str, Any], *, source_date_epoch: int
         *((Heading(1, "Team responsibilities", "team-responsibilities"),
            _team_grades_box(keyed["team_grades"]))
           if isinstance(keyed.get("team_grades"), Mapping) else ()),
+        Heading(1, "Independent Review Club Cohort", "independent-review-club"),
+        independent_club_box(
+            independent_club
+            if isinstance(independent_club, Mapping)
+            else (
+                score.get("independent_review_club")
+                if isinstance(score.get("independent_review_club"), Mapping)
+                else None
+            )
+        ),
         Heading(1, "What this does not say", "limits"),
         Box(BoxKind.GAP, "Limits of the scorecard", items=(
             bullets([NOT_EVIDENCE,
@@ -395,7 +608,8 @@ def _render_pdf(run: Path, out: Path, tex: bytes, epoch: int, template: Path, ro
 
 def render_scorecard(run_dir: Path, score: Mapping[str, Any], *, repository_root: Path | None = None,
                      executor_factory: ExecutorFactory = ContainerExecutor, render_pdf: bool = True,
-                     source_date_epoch: int = 0) -> dict[str, Any]:
+                     source_date_epoch: int = 0,
+                     independent_club: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Write the scorecard .tex (and .pdf) with its receipt under ``data/verification/``; returns the receipt.
 
     Status ``rendered`` (tex and a valid PDF), ``latex_only`` (``render_pdf`` false) or ``render_failed`` (the
@@ -408,7 +622,14 @@ def render_scorecard(run_dir: Path, score: Mapping[str, Any], *, repository_root
     root = Path(repository_root or REPOSITORY_ROOT).resolve()
     template = root / "containers" / "report" / "latex" / "template"
     identity = template_identity(template)
-    document = smoke_scorecard_document(score, source_date_epoch=source_date_epoch)
+    resolved_club = independent_club
+    if resolved_club is None and not isinstance(score.get("independent_review_club"), Mapping):
+        resolved_club = independent_club_summary_for_run(run, score=score)
+    document = smoke_scorecard_document(
+        score,
+        source_date_epoch=source_date_epoch,
+        independent_club=resolved_club,
+    )
     tex = render_latex(document, template).encode("utf-8")
     for stale in (TEX_NAME, PDF_NAME, LOG_NAME, PDFINFO_NAME, RECEIPT_NAME):
         (out / stale).unlink(missing_ok=True)       # never leave an older PDF beside a newer .tex
@@ -521,5 +742,6 @@ def compare_text(base: Mapping[str, Any], current: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["RECEIPT_SCHEMA", "RENDERER", "STAGE_OWNERS", "compare_axes", "compare_text", "load_score", "radar_axes",
-           "radar_series", "receipt_line", "render_scorecard", "smoke_scorecard_document"]
+__all__ = ["RECEIPT_SCHEMA", "RENDERER", "STAGE_OWNERS", "compare_axes", "compare_text",
+           "independent_club_box", "load_score", "radar_axes", "radar_series", "receipt_line", "render_scorecard",
+           "smoke_scorecard_document"]
