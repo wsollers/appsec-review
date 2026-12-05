@@ -218,7 +218,10 @@ def test_category_queries_separate_declared_uploads_from_paths_and_withhold_exce
     projected = mcp.call("query_precomputed", {"query_set": PRODUCT, "subject": specific["identity"]})
     assert {row["payload"]["result"]["flow_id"] for row in projected["results"]
             if row["payload"]["fact_type"] == "modeled_flow_reference"} == {"output", "matching"}
-    text = json.dumps([specific, projected])
+    raw_assignment, = mcp.call("find", {"identity": path.identity.value, "indexes": ["tags"]})["results"]
+    citation = raw_assignment["payload"]["evidence"][0]
+    assert citation["ref"] == primary["ref"] and citation["value_binding"] == "same-expression"
+    text = json.dumps([specific, projected, raw_assignment])
     assert marker not in text and marker_hash not in text
     reply = mcp.call("read_excerpt", {"identity": specific["identity"]})
     assert not reply["results"] and any("metadata, not source text" in gap for gap in reply["coverage_gaps"])

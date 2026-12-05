@@ -213,6 +213,35 @@ The tool cannot read or download artifact bytes, extract archives, accept a file
 execute a target, or run caller-supplied SQL, regular expressions, globs, or shell commands.
 Missing scanner or shard coverage is reported as a gap.
 
+`query_dfd_controls` reads the selected run's accepted `observations/threat-model-stride`
+shard. To discover a subject, use `query_observations` with `shard:"threat-model-stride"`
+and take `payload.threat_id` or a member of `payload.flow_ids`. Pass the **DFD ID**, not the
+`asr:tool_observation:…` identity. The same parameters work in Python with
+`RetrievalCore.query_dfd_controls(...)`.
+
+```json
+{"name":"query_dfd_controls","arguments":{"subject":"threat:0000000000000001","limit":10}}
+```
+
+```json
+{"name":"query_dfd_controls","arguments":{"subject":"flow:0000000000000002","view":"boundary_context","limit":10}}
+```
+
+The default `assessment` view pages one document record per threat/control question; it
+does not infer flow membership from nearby files, components, or boundaries. `payload.expected`
+contains `release`, `release_sha256`, `requirement_id`, and `failure_mode`, or is `null` with an
+`unmapped_reason` when the question has no exact mapping. Each row carries the generator's
+`state` (`cannot_verify` or `partially_supported`), `established`, `evidence_refs`, `missing_fact`,
+and `supplier_role`. `ev:…` references identify citations in the generating attempt's `evidence.json`;
+they are not `asr:…` source identities. Free-text metadata remains subject to normal retrieval redaction.
+The separate `boundary_context` view requires a flow and returns only hint metadata and
+`context_evidence_refs`; it does not copy citation payloads or promote a hint to threat evidence.
+
+Pass `pagination.next_cursor` back with the same arguments for the next page (1–100 rows,
+default 20). An absent subject match, an older shard without the projection, or missing accepted
+coverage is a gap, not evidence that a control is absent. Neither view is a verified mitigation,
+a scanner lead, or a new cell permission.
+
 `lookup_control_crosswalk` reads the pinned ASVS reference release, not the selected run.
 It needs no scanner observation, target data, or accepted index. For example, these `tools/call`
 parameters look up one ASVS control and then page controls associated with a CWE:
@@ -231,6 +260,11 @@ for the next page of the same lookup. `offset` defaults to 0 (maximum 100000); `
 to 10 (range 1-25). The release pin, mappings, dispositions, and catalog gaps describe reference
 coverage only. Neither a match nor an empty page establishes a target finding or mitigation
 verdict. The tool is not available to review cells.
+
+To follow a mapped DFD expectation, use `forward` with its `requirement_id` or `reverse` with
+its `failure_mode`. Compare `release` **and** `catalog_pins.release.sha256` with the expectation.
+The reference service reads the installed release; a different pin is not historical evidence.
+Its in-process Python equivalent is `appsec_review.owasp_workbench.crosswalk.lookup_crosswalk`.
 
 For an issue already classified to a CWE, start with `reverse` on that CWE. Read the
 `failure_mode_label` and individual edges, not just the terminal technique ID. If you follow

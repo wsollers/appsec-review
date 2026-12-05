@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import hashlib
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
 
 from appsec_review.jobs.bound_artifacts import artifact_ref
@@ -24,6 +25,7 @@ from appsec_review.retrieval import (
     RelationRecord,
     RetrievalGap,
     SourceLocation,
+    dfd_controls,
     index_fingerprint,
     write_manifest,
 )
@@ -47,11 +49,51 @@ from appsec_review.threat_model.sarif import (
 )
 
 SCANNER_ID = "threat-model-stride"
-SHARD_ID = "threat-model-stride"
+SHARD_ID = dfd_controls.SHARD
 OBSERVATION_PAYLOAD_SCHEMA = "appsec-review/threat-model-observation/1"
-PARSER_IDENTITY = "threat-model-stride-parser/1"
+PARSER_IDENTITY = "threat-model-stride-parser/2"
 NORMALIZER_IDENTITY = "threat-model-stride-normalizer/1"
 MAPPING_IDENTITY = "threat-model-citation-span/1"
+
+
+def _index_controls(builder: IndexBuilder, snapshot: str, threats: Sequence[Mapping[str, Any]],
+                    flows: Sequence[Mapping[str, Any]]) -> None:
+    """Keep each question pageable, separate from scanner leads and from flow-only context."""
+    def add(subject: str, name: str, key: dict, payload: dict) -> None:
+        row = {"schema": dfd_controls.SCHEMA, "authority": "routing_context", **payload}
+        identity = LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, snapshot, {
+            "schema": dfd_controls.SCHEMA, "subject": subject, "view": row["view"], **key,
+        })
+        # FTS narrows the SQL lookup to the exact subject's candidates (membership is rechecked).
+        text = " ".join((subject, *row.get("flow_ids", ())))
+        builder.add_entity(EntityRecord(identity, subject, name, text, row))
+
+    for threat in threats:
+        for assessment in threat.get("control_assessments", ()):
+            expected = assessment["expected"]
+            # The closed failure-mode ID is the entity name: unlike free text, catalog identifiers
+            # such as FM-WEAK-PASSWORD must not be scrubbed into an unresolvable reference.
+            label = expected["failure_mode"] if expected is not None else "unmapped expectation"
+            add(threat["id"], label, {"expected": expected}, {
+                "view": "assessment", "threat_id": threat["id"], "flow_ids": threat.get("flow_ids", ()),
+                "expected": {k: expected[k] for k in ("release", "release_sha256", "requirement_id")}
+                if expected is not None else None,
+                "unmapped_reason": assessment.get("unmapped_reason"),
+                **{k: assessment[k] for k in ("state", "established", "evidence_refs", "missing_fact", "supplier_role")},
+            })
+    for flow in flows:
+        for hint in flow.get("attributes", {}).get("boundary_controls", ()):
+            evidence = hint.get("evidence") or ()
+            citations = (evidence,) if isinstance(evidence, Mapping) else evidence
+            context = {
+                "context_evidence_refs": sorted({c["ref"] for c in citations if isinstance(c, Mapping)
+                                                 and isinstance(c.get("ref"), str)
+                                                 and re.fullmatch(r"ev:[0-9a-f]{16}", c["ref"])}),
+                **{k: hint[k] for k in ("control_id", "kind") if isinstance(hint.get(k), str)},
+            }
+            add(flow["id"], "boundary context", context, {
+                "view": "boundary_context", "flow_id": flow["id"], "state": "context_only", **context,
+            })
 
 
 def _resolve_component_id(
@@ -308,6 +350,7 @@ def publish_threat_model_observations(
             ))
         indexed_count += 1
 
+    _index_controls(builder, target_snapshot, threats, dfd.get("flows", ()))
     coverage_status = "partial" if gap_messages else "complete"
     coverage_text = "; ".join(gap_messages[:10])[:16384] if gap_messages else None
     builder.add_coverage(SHARD_ID, coverage_status, coverage_text)
@@ -328,7 +371,8 @@ def publish_threat_model_observations(
         sha256=shard_sha,
         fingerprint=fingerprint,
         relative_path=shard_path.relative_to(unit.job.run_root).as_posix(),
-        producer={"job": JOB_ID, "unit": unit.unit_id, "producer": SCANNER_ID},
+        producer={"job": JOB_ID, "unit": unit.unit_id, "producer": SCANNER_ID,
+                  "dfd_controls_schema": dfd_controls.SCHEMA},
         gaps=gap_messages[:20],
         shard_id=SHARD_ID,
     )

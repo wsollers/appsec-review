@@ -76,9 +76,10 @@ DATASETS = (
              "Result documents (input ledger, counts, joined gaps, artifact references) and canonical working records.",
              "result.json", "work/*.json", "pieces/*/result.json"),
     indexed("threat_model_observations", STEP, "scanner_findings", "appsec-review/retrieval-index/2",
-            "Indexed STRIDE threat-model candidate observations for scanner correlation, retrieval queries and issue-pool lead intake.",
+            "STRIDE candidate observations for scanner correlation and lead intake; addressable control "
+            "assessments and separate flow-only boundary context are routing records, not scanner observations.",
             indexes=("observations",), prefixes=("threat-model-",),
-            route="find/search index=observations; query_precomputed query_set=scanner_correlation",
+            route="query_dfd_controls; query_observations; find/search index=observations; query_precomputed query_set=scanner_correlation",
             sensitivity="internal", authority=EvidenceAuthority.ROUTING_CONTEXT),
 )
 
