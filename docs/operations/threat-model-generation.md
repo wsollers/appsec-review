@@ -92,6 +92,13 @@ Written-name calls are restricted to catalogued languages and capped by `max_cal
   supplier without claiming failure. An unmapped question explicitly says why. The
   `context_only` observations on a crossing (including dependency and component signals)
   do not enter its operation citations, control assessment or priority.
+
+For example, `receive-operation-permission` expects `V8.2.1 / FM-AUTHZ-ABSENT`. A guard
+elsewhere in the receiver's directory and an advisory on one of its dependencies leave that
+assessment `cannot_verify`. Ask the protocol authorization maintainer for the sender-to-action
+permission decision before dispatch. A reviewed permission check for a different HTTP route
+does not answer the receive question.
+
 - **Overall and per-piece models**: When `emit_piece_models = true`, `assembly.pieces` partitions
   processes, data stores, flows, boundaries, roles, assumptions and threats into higher-level
   functional pieces (such as authentication, API ingress, persistence, outbound integration,

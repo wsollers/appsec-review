@@ -28,11 +28,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L818) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L615) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L654) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L713) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L760) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L826) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L623) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L662) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L721) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L768) |
 
 ### Accepted input declarations
 
@@ -40,7 +40,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
 | `job_threat_model_generation` | `generated_dfd` | `appsec-review/generated-dfd/1` | handoff | optional | gap |
-| `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/1` | handoff | optional | gap |
+| `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/2` | handoff | optional | gap |
 | `job_threat_model_generation` | `generated_model_evidence` | `appsec-review/generated-model-evidence/1` | handoff | optional | gap |
 | `job_threat_model_generation` | `generated_model_views` | `text/markdown` | handoff | optional | gap |
 | `job_threat_model_generation` | `threat_model_documents` | `appsec-review/threat-model-generation/1` | handoff | optional | gap |
@@ -49,7 +49,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
-| `threat_model_reports` | `acceptance` | `appsec-review/threat-model-report/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `threat_model_reports` | `acceptance` | `appsec-review/threat-model-report/2` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -89,7 +89,7 @@ flowchart LR
   input1 -. schema .-> input_schema1
   producer2["job_threat_model_generation"]
   input2["generated_threat_model"]
-  input_schema2["appsec-review/generated-threat-model/1"]
+  input_schema2["appsec-review/generated-threat-model/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_threat_model_generation"]
@@ -108,7 +108,7 @@ flowchart LR
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   output0["threat_model_reports"]
-  output_schema0["appsec-review/threat-model-report/1"]
+  output_schema0["appsec-review/threat-model-report/2"]
   job --> output0
   output0 -. schema .-> output_schema0
 ```

@@ -894,6 +894,7 @@
           "query_codeql",
           "query_dataset_inventory",
           "query_hotspots",
+          "query_observations",
           "query_precomputed",
           "search"
         ]
@@ -8596,7 +8597,7 @@
           "completeness_reviewer"
         ]
       },
-      "schema": "appsec-review/generated-threat-model/1",
+      "schema": "appsec-review/generated-threat-model/2",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_threat_model_generation.datasets",
       "stage": "artifact_only",
@@ -8746,7 +8747,7 @@
           "completeness_reviewer"
         ]
       },
-      "schema": "appsec-review/threat-model-report/1",
+      "schema": "appsec-review/threat-model-report/2",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_threat_model_report.datasets",
       "stage": "artifact_only",
@@ -10153,18 +10154,19 @@
       "authority": "routing_context",
       "bucket": "scanner_observations",
       "dataset": "threat_model_observations",
-      "description": "Indexed STRIDE threat-model candidate observations for scanner correlation, retrieval queries and issue-pool lead intake.",
+      "description": "STRIDE candidate observations for scanner correlation and lead intake; addressable control assessments and separate flow-only boundary context are routing records, not scanner observations.",
       "family": "scanner_findings",
       "gap": [
         "T-157"
       ],
       "job_enabled": true,
       "mcp_tools": {
-        "basis": "find/search index=observations; query_precomputed query_set=scanner_correlation",
+        "basis": "query_dfd_controls; query_observations; find/search index=observations; query_precomputed query_set=scanner_correlation",
         "gaps": [],
         "state": "declared",
         "values": [
           "find",
+          "query_observations",
           "query_precomputed",
           "search"
         ]
