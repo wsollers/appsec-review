@@ -7,13 +7,15 @@ impact summaries.
 """
 from __future__ import annotations
 
-from dataclasses import replace
-import re
-from typing import Any, Iterable, Mapping, Sequence
+from collections import defaultdict
+from dataclasses import asdict, replace
+from typing import Any, Mapping, Sequence
 
-from appsec_review.threat_model.assemble import Assembly, bounded_evidence
+from appsec_review.graph.bounds import BOUNDS_RULE
+from appsec_review.threat_model.assemble import Assembly, SOURCE_ROOT, bounded_evidence
 from appsec_review.threat_model.contract import (
-    AssetSensitivity, Basis, BoundaryKind, Element, ElementKind, EvidenceRef, Fact, FactKind, Flow, Interaction,
+    AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
+    EvidenceRef, Fact, FactKind, Flow, Interaction,
     Limits, Mitigation, MitigationState, Stride, Threat, ThreatPriority, ThreatState, element_id,
 )
 from appsec_review.threat_model.reference import Reference
@@ -44,68 +46,23 @@ _STRIDE_IMPACT_PHRASES: Mapping[Stride, str] = {
 }
 
 
-def _norm(value: Any) -> str:
-    return str(value).strip().lower().replace("-", "_").replace(" ", "_") if isinstance(value, str) else ""
-
-
 def _evidence_path(ev: EvidenceRef) -> str | None:
     if ev.kind != "index_entity" or not ev.locator:
         return None
     return ev.locator.split(":", 1)[0]
 
 
+def _context_only_source(path: str) -> bool:
+    parts = path.replace("\\", "/").casefold().split("/")
+    stem = parts[-1].rsplit(".", 1)[0]
+    return (not {"test", "tests", "fixtures", "examples", "docs", "__tests__"}.isdisjoint(parts[:-1])
+            or stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")))
+
+
 _GENERIC_ROOT_DIRS = frozenset({
     "src", "source", "lib", "app", "pkg", "cmd", "internal",
     "services", "packages", "modules", "crates", "apps",
 })
-_ASVS_CHAPTER_INTERACTIONS: Mapping[int, frozenset[Interaction]] = {
-    2: frozenset({
-        Interaction.AUTH_VERIFY, Interaction.HTTP_REQUEST_HANDLE,
-        Interaction.NETWORK_RECEIVE, Interaction.RPC_HANDLE, Interaction.SECRET_READ,
-    }),
-    3: frozenset({
-        Interaction.AUTH_VERIFY, Interaction.HTTP_REQUEST_HANDLE,
-        Interaction.NETWORK_RECEIVE, Interaction.RPC_HANDLE,
-    }),
-    4: frozenset({
-        Interaction.AUTH_VERIFY, Interaction.HTTP_REQUEST_HANDLE,
-        Interaction.RPC_HANDLE, Interaction.PRIVILEGE_CHANGE,
-        Interaction.FILE_READ, Interaction.FILE_WRITE, Interaction.DATASTORE_QUERY,
-    }),
-    5: frozenset({
-        Interaction.NETWORK_RECEIVE, Interaction.HTTP_REQUEST_HANDLE,
-        Interaction.RPC_HANDLE, Interaction.DESERIALIZE,
-        Interaction.DATASTORE_QUERY, Interaction.PROCESS_SPAWN,
-        Interaction.FILE_READ, Interaction.ARGUMENT_READ,
-    }),
-    6: frozenset({
-        Interaction.SECRET_READ, Interaction.FILE_WRITE, Interaction.DATASTORE_QUERY,
-    }),
-    8: frozenset({
-        Interaction.SECRET_READ, Interaction.NETWORK_RECEIVE, Interaction.NETWORK_SEND,
-        Interaction.HTTP_REQUEST_HANDLE, Interaction.FILE_WRITE, Interaction.DATASTORE_QUERY,
-    }),
-    9: frozenset({
-        Interaction.NETWORK_LISTEN, Interaction.NETWORK_RECEIVE,
-        Interaction.NETWORK_CONNECT, Interaction.NETWORK_SEND,
-        Interaction.HTTP_REQUEST_HANDLE, Interaction.RPC_HANDLE,
-    }),
-    10: frozenset({
-        Interaction.CODE_LOAD, Interaction.PROCESS_SPAWN,
-    }),
-    12: frozenset({
-        Interaction.FILE_READ, Interaction.FILE_WRITE, Interaction.DESERIALIZE,
-    }),
-    13: frozenset({
-        Interaction.HTTP_REQUEST_HANDLE, Interaction.RPC_HANDLE,
-        Interaction.NETWORK_RECEIVE, Interaction.NETWORK_SEND, Interaction.DESERIALIZE,
-    }),
-    14: frozenset({
-        Interaction.ENVIRONMENT_READ, Interaction.ARGUMENT_READ,
-        Interaction.FILE_READ, Interaction.CODE_LOAD, Interaction.PROCESS_SPAWN,
-    }),
-}
-_ASVS_RE = re.compile(r"^v(\d+)\.\d+", re.IGNORECASE)
 
 
 def _top_segment(path: str) -> str:
@@ -118,174 +75,6 @@ def _top_segment(path: str) -> str:
     return parts[0]
 
 
-def _asvs_interactions(control_id: Any) -> frozenset[Interaction]:
-    if not isinstance(control_id, str):
-        return frozenset()
-    m = _ASVS_RE.match(control_id.strip())
-    if not m:
-        return frozenset()
-    return _ASVS_CHAPTER_INTERACTIONS.get(int(m.group(1)), frozenset())
-
-
-def _parse_stride_hints(raw: Any) -> frozenset[Stride]:
-    by_val = {item.value: item for item in Stride}
-    found: set[Stride] = set()
-    items = (raw,) if isinstance(raw, (str, Stride)) else (raw or ())
-    for item in items:
-        if isinstance(item, Stride):
-            found.add(item)
-        elif (k := _norm(item)) in by_val:
-            found.add(by_val[k])
-    return frozenset(found)
-
-
-def _parse_interaction_hints(raw: Any) -> frozenset[Interaction]:
-    by_val = {item.value: item for item in Interaction}
-    found: set[Interaction] = set()
-    items = (raw,) if isinstance(raw, (str, Interaction)) else (raw or ())
-    for item in items:
-        if isinstance(item, Interaction):
-            found.add(item)
-        elif (k := _norm(item)) in by_val:
-            found.add(by_val[k])
-    return frozenset(found)
-
-
-def _is_declared_only(fact: Fact) -> bool:
-    if fact.basis is Basis.DECLARED:
-        return True
-    return bool(fact.evidence) and all(ev.basis is Basis.DECLARED for ev in fact.evidence)
-
-
-def _evaluate_mitigation(
-    *,
-    stride: Stride,
-    template_id: str,
-    element_ids: tuple[str, ...],
-    flow_ids: tuple[str, ...],
-    threat_interactions: frozenset[Interaction],
-    threat_evidence: tuple[EvidenceRef, ...],
-    elements_by_id: Mapping[str, Element],
-    process_count: int,
-    hints: Sequence[Fact],
-    ref_limit: int,
-) -> tuple[Mitigation, tuple[Mapping[str, Any], ...]]:
-    if not hints:
-        return Mitigation(MitigationState.NOT_EXAMINED), ()
-
-    elem_objs = [elements_by_id[eid] for eid in element_ids if eid in elements_by_id]
-    elem_names = {e.name.lower() for e in elem_objs}
-    for e in elem_objs:
-        if isinstance(parent_name := e.attributes.get("parent_process"), str) and parent_name.strip():
-            elem_names.add(parent_name.strip().lower())
-    elem_comps = {c for e in elem_objs for c in e.component_ids}
-    elem_units = {
-        u for e in elem_objs if isinstance(u := e.attributes.get("build_unit_id"), str) and u
-    }
-    threat_paths: set[str] = set()
-    for ev in (*threat_evidence, *(ev for e in elem_objs for ev in e.evidence)):
-        if (lp := _evidence_path(ev)) is not None:
-            threat_paths.add(lp)
-    for e in elem_objs:
-        for attr_key in ("path", "artifact_path"):
-            if isinstance(p := e.attributes.get(attr_key), str) and p:
-                threat_paths.add(p)
-        for mod_p in (e.attributes.get("source_modules") or ()):
-            if isinstance(mod_p, str) and mod_p:
-                threat_paths.add(mod_p)
-    threat_prefixes = {_top_segment(p) for p in threat_paths if _top_segment(p)}
-
-    pos_ev: list[EvidenceRef] = []
-    partial_ev: list[EvidenceRef] = []
-    gap_ev: list[EvidenceRef] = []
-    control_map: dict[str, Mapping[str, Any]] = {}
-
-    for fact in hints:
-        if fact.kind is not FactKind.MITIGATION_HINT or not fact.evidence:
-            continue
-        attrs = fact.attributes
-        target_id = attrs.get("element_id") or attrs.get("target_id") or attrs.get("flow_id")
-        comp_id = attrs.get("component_id")
-        unit_id = attrs.get("build_unit_id")
-        hint_path = attrs.get("path")
-        if not isinstance(hint_path, str) or not hint_path:
-            hint_path = next((_evidence_path(ev) for ev in fact.evidence if _evidence_path(ev)), None)
-
-        if isinstance(target_id, str) and target_id.strip():
-            if target_id not in element_ids and target_id not in flow_ids and target_id.lower() not in elem_names:
-                continue
-        elif isinstance(comp_id, str) and comp_id.strip():
-            if comp_id not in elem_comps and comp_id.lower() not in elem_names:
-                continue
-        elif isinstance(unit_id, str) and unit_id.strip():
-            if unit_id not in elem_units:
-                continue
-        elif isinstance(hint_path, str) and hint_path.strip():
-            h_top = _top_segment(hint_path)
-            path_hit = (
-                hint_path in threat_paths
-                or (bool(h_top) and h_top in threat_prefixes)
-                or (process_count <= 1 and not threat_prefixes)
-            )
-            if not path_hit:
-                continue
-
-        tmpl_hint = attrs.get("template_id") or attrs.get("template_hints")
-        if tmpl_hint:
-            tmpl_set = {tmpl_hint} if isinstance(tmpl_hint, str) else set(tmpl_hint)
-            if template_id not in tmpl_set:
-                continue
-
-        s_hints = _parse_stride_hints(attrs.get("stride_hints"))
-        i_hints = _parse_interaction_hints(attrs.get("interaction_hints")) or _asvs_interactions(
-            attrs.get("control_id")
-        )
-        if s_hints and stride not in s_hints:
-            continue
-        if i_hints and threat_interactions and not bool(threat_interactions & i_hints):
-            continue
-
-        state_token = _norm(attrs.get("state_hint") or attrs.get("state") or "evidence_found")
-        declared_only = _is_declared_only(fact)
-
-        if state_token == "gap_identified":
-            gap_ev.extend(fact.evidence)
-        elif state_token == "partially_mitigated":
-            if declared_only:
-                continue
-            partial_ev.extend(fact.evidence)
-        elif state_token in {"evidence_found", "mitigated", "verified"}:
-            if declared_only:
-                continue
-            pos_ev.extend(fact.evidence)
-        else:
-            continue
-
-        ctrl_id = None
-        for ctrl_key in ("control_id", "mitigation_kind"):
-            ctrl = attrs.get(ctrl_key)
-            if isinstance(ctrl, str) and ctrl.strip():
-                ctrl_id = ctrl.strip()
-                break
-        if ctrl_id and ctrl_id not in control_map:
-            rec: dict[str, Any] = {"control_id": ctrl_id}
-            if isinstance(src := attrs.get("source"), str) and src.strip():
-                rec["source"] = src.strip()
-            if isinstance(summ := attrs.get("summary"), str) and summ.strip():
-                rec["summary"] = summ.strip()
-            control_map[ctrl_id] = rec
-
-    sorted_controls = tuple(control_map[k] for k in sorted(control_map))
-    if partial_ev or (pos_ev and gap_ev):
-        merged = bounded_evidence((*partial_ev, *pos_ev, *gap_ev), ref_limit)
-        return Mitigation(MitigationState.PARTIALLY_MITIGATED, merged), sorted_controls
-    if gap_ev:
-        return Mitigation(MitigationState.GAP_IDENTIFIED, bounded_evidence(gap_ev, ref_limit)), sorted_controls
-    if pos_ev:
-        return Mitigation(MitigationState.EVIDENCE_FOUND, bounded_evidence(pos_ev, ref_limit)), sorted_controls
-    return Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE), ()
-
-
 _MAX_BOUNDARY_CONTROLS_PER_FLOW = 8
 
 
@@ -294,21 +83,15 @@ def bind_boundary_controls(
     hints: Sequence[Fact],
     limits: Limits,
 ) -> Assembly:
-    """Attach observed or assessed security controls to each trust-boundary-crossing flow.
-
-    Flows that do not cross any trust boundary are returned unchanged. Declared-only hints are
-    recorded with ``state="declared_unverified"`` and never promote ``control_state`` to
-    ``evidence_found`` or ``partially_mitigated``.
-    """
+    """Keep nearby observations as context; never add their citations to a flow's operation evidence."""
     if not assembly.flows:
         return assembly
 
     elements_by_id: dict[str, Element] = {elem.id: elem for elem in assembly.elements}
-    process_count = sum(1 for elem in assembly.elements if elem.kind is ElementKind.PROCESS)
     ref_limit = limits.max_evidence_refs_per_element
     valid_hints = [
         fact for fact in hints
-        if fact.kind is FactKind.MITIGATION_HINT and fact.evidence
+        if fact.kind is FactKind.MITIGATION_HINT and fact.evidence and not fact.attributes.get("operation_ref")
     ]
 
     updated_flows: list[Flow] = []
@@ -318,15 +101,6 @@ def bind_boundary_controls(
             updated_flows.append(flow)
             continue
         changed = True
-        if not valid_hints:
-            new_attrs = {
-                **flow.attributes,
-                "control_state": MitigationState.NOT_EXAMINED.value,
-                "boundary_controls": (),
-            }
-            updated_flows.append(replace(flow, attributes=new_attrs))
-            continue
-
         endpoint_objs = [elements_by_id[eid] for eid in (flow.source, flow.target) if eid in elements_by_id]
         endpoint_ids = {flow.source, flow.target}
         endpoint_names = {e.name.lower() for e in endpoint_objs}
@@ -347,12 +121,7 @@ def bind_boundary_controls(
                     module_paths.add(mod_p)
         flow_prefixes = {_top_segment(p) for p in module_paths if _top_segment(p)}
 
-        pos_ev: list[EvidenceRef] = []
-        partial_ev: list[EvidenceRef] = []
-        gap_ev: list[EvidenceRef] = []
-        control_records: dict[tuple[str, str], dict[str, Any]] = {}
-        corroborating_ev: list[EvidenceRef] = []
-
+        observations: dict[tuple[str, str], dict[str, Any]] = {}
         for fact in valid_hints:
             attrs = fact.attributes
             target_id = attrs.get("flow_id") or attrs.get("element_id") or attrs.get("target_id")
@@ -362,11 +131,14 @@ def bind_boundary_controls(
             if not isinstance(hint_path, str) or not hint_path:
                 hint_path = next((_evidence_path(ev) for ev in fact.evidence if _evidence_path(ev)), None)
 
+            scope = "run"
             if isinstance(target_id, str) and target_id.strip():
+                scope = "subject"
                 t_norm = target_id.strip()
                 if t_norm != flow.id and t_norm not in endpoint_ids and t_norm.lower() not in endpoint_names:
                     continue
             elif isinstance(hint_path, str) and hint_path.strip():
+                scope = "file" if hint_path in module_paths else "directory"
                 is_sink_specific = bool(attrs.get("sink_class"))
                 if is_sink_specific and direct_flow_paths:
                     if hint_path not in direct_flow_paths:
@@ -376,107 +148,95 @@ def bind_boundary_controls(
                     path_hit = (
                         hint_path in module_paths
                         or (bool(h_top) and h_top in flow_prefixes)
-                        or (process_count <= 1 and not module_paths)
                     )
                     if not path_hit:
                         continue
             elif isinstance(comp_id, str) and comp_id.strip():
+                scope = "component"
                 if comp_id not in endpoint_comps and comp_id.lower() not in endpoint_names:
                     continue
             elif isinstance(unit_id, str) and unit_id.strip():
+                scope = "build unit"
                 if unit_id not in endpoint_units:
                     continue
 
-            i_hints = _parse_interaction_hints(attrs.get("interaction_hints")) or _asvs_interactions(
-                attrs.get("control_id")
-            )
-            if i_hints and flow.interaction not in i_hints:
-                continue
-
-            state_token = _norm(attrs.get("state_hint") or attrs.get("state") or "evidence_found")
-            declared_only = _is_declared_only(fact)
-            if state_token == "gap_identified":
-                item_state = MitigationState.GAP_IDENTIFIED.value
-                gap_ev.extend(fact.evidence)
-            elif declared_only:
-                item_state = "declared_unverified"
-            elif state_token == "partially_mitigated":
-                item_state = MitigationState.PARTIALLY_MITIGATED.value
-                partial_ev.extend(fact.evidence)
-            elif state_token in {"evidence_found", "mitigated", "verified"}:
-                item_state = MitigationState.EVIDENCE_FOUND.value
-                pos_ev.extend(fact.evidence)
-            else:
-                continue
-
-            ctrl_id = next(
-                (
-                    str(v).strip()
-                    for k in ("control_id", "mitigation_kind")
-                    if isinstance(v := attrs.get(k), str) and str(v).strip()
-                ),
-                fact.name.strip() or "control",
-            )
-            kind_tok = str(attrs.get("mitigation_kind") or "security_control").strip()
-            dedup_key = (item_state, ctrl_id)
-            if dedup_key not in control_records:
-                rec: dict[str, Any] = {
-                    "control_id": ctrl_id,
-                    "kind": kind_tok,
-                    "state": item_state,
-                }
-                if isinstance(src := attrs.get("source"), str) and src.strip():
-                    rec["source"] = src.strip()
-                if isinstance(summ := attrs.get("summary"), str) and summ.strip():
-                    rec["summary"] = summ.strip()[:160]
-                loc = next(
-                    (
-                        ev.locator.split("#", 1)[0]
-                        for ev in fact.evidence
-                        if ev.locator
-                    ),
-                    None,
-                )
-                if loc:
-                    rec["locator"] = loc
-                control_records[dedup_key] = rec
-                corroborating_ev.extend(fact.evidence)
-
-        if partial_ev or (pos_ev and gap_ev):
-            overall = MitigationState.PARTIALLY_MITIGATED
-        elif gap_ev:
-            overall = MitigationState.GAP_IDENTIFIED
-        elif pos_ev:
-            overall = MitigationState.EVIDENCE_FOUND
-        else:
-            overall = MitigationState.NOT_FOUND_IN_EVIDENCE
-
-        state_rank = {
-            MitigationState.EVIDENCE_FOUND.value: 0,
-            MitigationState.PARTIALLY_MITIGATED.value: 1,
-            MitigationState.GAP_IDENTIFIED.value: 2,
-            "declared_unverified": 3,
-        }
-        ordered_controls = tuple(
-            control_records[k]
-            for k in sorted(control_records, key=lambda pair: (state_rank.get(pair[0], 9), pair[1]))
-        )[:_MAX_BOUNDARY_CONTROLS_PER_FLOW]
-
-        merged_flow_ev = (
-            bounded_evidence((*flow.evidence, *corroborating_ev), ref_limit)
-            if corroborating_ev
-            else flow.evidence
-        )
-        new_attrs = {
-            **flow.attributes,
-            "control_state": overall.value,
-            "boundary_controls": ordered_controls,
-        }
-        updated_flows.append(replace(flow, evidence=merged_flow_ev, attributes=new_attrs))
+            ev = fact.evidence[0]
+            label = attrs.get("control_id") or attrs.get("mitigation_kind") or fact.name
+            observations[str(label), ev.ref] = {
+                "control_id": str(label), "kind": attrs.get("mitigation_kind"), "state": "context_only",
+                "source": attrs.get("source"), "scope": scope,
+                "summary": f"{scope.capitalize()} context: {attrs.get('summary') or fact.name}"[:160],
+                "locator": ev.locator, "evidence": asdict(ev),
+            }
+        selected = sorted(observations)[:min(_MAX_BOUNDARY_CONTROLS_PER_FLOW, ref_limit)]
+        updated_flows.append(replace(flow, attributes={
+            **flow.attributes, "boundary_controls": tuple(observations[key] for key in selected),
+            "control_state": "context_only", "boundary_observations_omitted": len(observations) - len(selected),
+        }))
 
     if not changed:
         return assembly
     return replace(assembly, flows=tuple(updated_flows))
+
+
+def _assess_controls(
+    reference: Reference, template_id: str, subjects: tuple[str, ...], obligations: tuple[str, ...],
+    evidence: tuple[EvidenceRef, ...], scoped: Mapping[str, Sequence[Fact]], *,
+    assess_operation: bool, examined: bool, ref_limit: int,
+) -> tuple[Mitigation, tuple[ControlAssessment, ...]]:
+    proofs = []
+    if assess_operation:
+        for anchor in evidence:
+            for fact in scoped.get(anchor.ref, ()):
+                proofs.append((anchor, fact))
+    proofs.sort(key=lambda pair: (pair[0].ref, pair[1].evidence[0].ref))
+    used: dict[str, EvidenceRef] = {}
+    assessments = []
+    supplier = reference.supplier_role_for(template_id)
+    missing = f"For {', '.join(subjects)}: {' '.join(obligations)}"
+    for expected in reference.expected_controls_for(template_id):
+        decision = ControlAssessment(expected, ControlAssessmentState.CANNOT_VERIFY, None, (), missing, supplier)
+        for anchor, fact in proofs:
+            attrs = fact.attributes
+            if attrs.get("control_id") != expected.requirement_id:
+                continue
+            if (attrs.get("mitigation_kind") == "reviewed_function_permission"
+                    and expected.failure_mode in {"FM-AUTHZ-ABSENT", "FM-AUTHZ-DECISION"}
+                    and anchor.rule == "owasp.recognized_route" and anchor.locator
+                    and anchor.publication.job == "job_owasp_control_assessment"
+                    and any(ev.rule == "owasp.reviewed_permission" and ev.basis is Basis.VERIFIED_SEMANTIC
+                            and ev.entity_id == anchor.entity_id and ev.publication == anchor.publication
+                            and ev.locator == anchor.locator.removesuffix("/obligation/subject") + "/final_outcome"
+                            for ev in fact.evidence)):
+                rest = "Verify permission policy on the remaining operations and entry paths."
+            elif (attrs.get("mitigation_kind") == BOUNDS_RULE and anchor.entity_kind == "dataflow_path"
+                  and anchor.publication.job == "job_code_graph_index" and anchor.basis is Basis.VERIFIED_SEMANTIC
+                  and any(ev.entity_kind == "guard_fact" and ev.rule == BOUNDS_RULE
+                          and ev.basis is Basis.VERIFIED_SEMANTIC and ev.publication.job == anchor.publication.job
+                          for ev in fact.evidence)
+                  and attrs.get("failure_mode") == expected.failure_mode == "FM-BUFFER-WRITE"):
+                rest = "Verify lower bounds, other uses of lengths and indices, and the remaining paths."
+            else:
+                continue
+            citations = {ev.ref: ev for ev in (*fact.evidence, anchor)}
+            if len(used.keys() | citations.keys()) > ref_limit:
+                decision = replace(decision, missing_fact=(
+                    f"Publish the complete operation and supporting citation set for {expected.requirement_id}; "
+                    f"the configured {ref_limit}-reference limit cannot retain it."
+                ), supplier_role="Review operator")
+                continue
+            used.update(citations)
+            decision = ControlAssessment(expected, ControlAssessmentState.PARTIALLY_SUPPORTED, attrs["summary"],
+                                         tuple(sorted(citations)), rest, supplier)
+            break
+        assessments.append(decision)
+    if not assessments:
+        assessments.append(ControlAssessment(None, ControlAssessmentState.CANNOT_VERIFY, None, (), missing,
+                                             supplier, reference.control_selections[template_id].unmapped_reason))
+    mitigation = (Mitigation(MitigationState.PARTIALLY_MITIGATED, tuple(used[k] for k in sorted(used))) if used
+                  else Mitigation(MitigationState.NOT_FOUND_IN_EVIDENCE if examined
+                                  else MitigationState.NOT_EXAMINED))
+    return mitigation, tuple(assessments)
 
 
 def _compute_priority(
@@ -594,9 +354,20 @@ def enumerate_threats(
                 peer_id = flow.source if flow.target == elem.id else flow.target
                 elem_boundaries[elem.id].update(elem_boundaries.get(peer_id, ()))
 
-    process_count = sum(1 for e in assembly.elements if e.kind is ElementKind.PROCESS)
-    examine_mitigations = len(mitigation_facts) > 0
-    hint_facts = tuple(f for f in mitigation_facts if f.kind is FactKind.MITIGATION_HINT)
+    flow_membership: dict[str, set[str]] = defaultdict(set)
+    for flow in assembly.flows:
+        for item in flow.evidence:
+            flow_membership[item.ref].add(flow.id)
+    scoped: dict[str, list[Fact]] = defaultdict(list)
+    for fact in mitigation_facts:
+        anchor = fact.attributes.get("operation_ref")
+        if (fact.kind is not FactKind.MITIGATION_HINT or fact.basis is not Basis.VERIFIED_SEMANTIC
+                or not isinstance(anchor, str) or len(flow_membership.get(anchor, ())) != 1):
+            continue
+        paths = {str(fact.attributes.get("path") or ""), *(_evidence_path(ev) or "" for ev in fact.evidence)}
+        if any(_context_only_source(path) for path in paths):
+            continue
+        scoped[anchor].append(fact)
 
     def make_threat(
         *,
@@ -614,21 +385,13 @@ def enumerate_threats(
         interactions: frozenset[Interaction],
     ) -> Threat:
         crosswalk = {key: list(values) for key, values in reference.crosswalk_for(template_id).items()}
-        if examine_mitigations:
-            mitigation, related_controls = _evaluate_mitigation(
-                stride=stride,
-                template_id=template_id,
-                element_ids=element_ids,
-                flow_ids=flow_ids,
-                threat_interactions=interactions,
-                threat_evidence=evidence,
-                elements_by_id=elements_by_id,
-                process_count=process_count,
-                hints=hint_facts,
-                ref_limit=limits.max_mitigation_refs_per_threat,
-            )
-        else:
-            mitigation, related_controls = Mitigation(MitigationState.NOT_EXAMINED), ()
+        assess_operation = (flow_obj is not None and flow_obj.attributes.get("ownership") != SOURCE_ROOT
+                            and not any(elements_by_id[eid].attributes.get("test_only") for eid in element_ids))
+        mitigation, assessments = _assess_controls(
+            reference, template_id, flow_ids or element_ids, obligations, evidence, scoped,
+            assess_operation=assess_operation, examined=bool(mitigation_facts),
+            ref_limit=limits.max_mitigation_refs_per_threat,
+        )
 
         matched_assets = sorted(
             {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}.values(),
@@ -713,7 +476,7 @@ def enumerate_threats(
             evidence,
             obligations,
             mitigation,
-            related_controls,
+            (),
             crosswalk,
             asset_ids=asset_ids,
             role_ids=role_ids,
@@ -722,6 +485,7 @@ def enumerate_threats(
             priority=priority,
             precondition=precondition,
             impact_summary=impact_summary,
+            control_assessments=assessments,
         )
 
     threats: dict[str, Threat] = {}

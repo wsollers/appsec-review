@@ -1,8 +1,17 @@
 {
   "schema": "appsec-review/threat-crosswalk/1",
-  "version": 1,
+  "version": 2,
+  "control_release": {
+    "release": "asvs-5.0.0-r2",
+    "sha256": "ebdea6230ccd1541341503ff9265e8206d7477df8137c9442219b16e98ae6c2a"
+  },
   "templates": {
     "argument-privileged-context": {
+      "control_selection": {
+        "supplier_role": "CLI and process maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair addresses the relative OS authority of a command-line caller and its process."
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [],
@@ -13,6 +22,11 @@
       ]
     },
     "argument-secret-exposure": {
+      "control_selection": {
+        "supplier_role": "CLI maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair addresses secret visibility through the OS process argument list."
+      },
       "asvs": [
         "V14"
       ],
@@ -29,6 +43,10 @@
       ]
     },
     "argument-value-validation": {
+      "control_selection": {
+        "supplier_role": "CLI parser maintainer",
+        "requirements": {"V2.2.1": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -45,6 +63,10 @@
       ]
     },
     "auth-verify-audit-event": {
+      "control_selection": {
+        "supplier_role": "Authentication service maintainer",
+        "requirements": {"V16.2.5": ["FM-AUDIT-DISCLOSURE"], "V16.3.1": ["FM-AUDIT-EVENT"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -62,6 +84,10 @@
       ]
     },
     "auth-verify-brute-force-limit": {
+      "control_selection": {
+        "supplier_role": "Authentication service maintainer",
+        "requirements": {"V6.3.1": ["FM-LOGIN-THROTTLE"]}
+      },
       "asvs": [
         "V6"
       ],
@@ -84,6 +110,10 @@
       ]
     },
     "auth-verify-claim-elevation": {
+      "control_selection": {
+        "supplier_role": "Identity and authorization maintainer",
+        "requirements": {"V8.3.1": ["FM-AUTHZ-CLIENT"], "V9.1.1": ["FM-UNSIGNED-TOKEN"]}
+      },
       "asvs": [
         "V8",
         "V9"
@@ -106,6 +136,10 @@
       ]
     },
     "auth-verify-credential-spoofing": {
+      "control_selection": {
+        "supplier_role": "Credential verifier maintainer",
+        "requirements": {"V9.1.2": ["FM-TOKEN-ALGORITHM"], "V9.2.1": ["FM-EXPIRED-PROOF"], "V9.2.3": ["FM-TOKEN-AUDIENCE"]}
+      },
       "asvs": [
         "V6",
         "V7",
@@ -131,6 +165,10 @@
       ]
     },
     "code-load-capabilities": {
+      "control_selection": {
+        "supplier_role": "Script or plugin runtime maintainer",
+        "requirements": {"V15.2.5": ["FM-COMPONENT-ISOLATION"]}
+      },
       "asvs": [
         "V15"
       ],
@@ -145,6 +183,10 @@
       ]
     },
     "code-load-location-control": {
+      "control_selection": {
+        "supplier_role": "Module loader maintainer",
+        "requirements": {"V5.3.2": ["FM-PATH-ESCAPE"]}
+      },
       "asvs": [
         "V1",
         "V15"
@@ -166,6 +208,11 @@
       ]
     },
     "code-load-origin": {
+      "control_selection": {
+        "supplier_role": "Module loader maintainer",
+        "requirements": {},
+        "unmapped_reason": "The dependency-repository and browser-asset requirements do not establish provenance of an arbitrary locally loaded module or script."
+      },
       "asvs": [
         "V15"
       ],
@@ -183,6 +230,10 @@
       ]
     },
     "code-load-runaway": {
+      "control_selection": {
+        "supplier_role": "Script runtime maintainer",
+        "requirements": {"V15.2.2": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [],
@@ -195,6 +246,10 @@
       ]
     },
     "connect-data-sent": {
+      "control_selection": {
+        "supplier_role": "Outbound service client maintainer",
+        "requirements": {"V12.3.1": ["FM-CLEARTEXT-CHANNEL"]}
+      },
       "asvs": [
         "V12",
         "V14"
@@ -215,6 +270,10 @@
       ]
     },
     "connect-destination-control": {
+      "control_selection": {
+        "supplier_role": "Outbound service client maintainer",
+        "requirements": {"V1.3.6": ["FM-REQUEST-DESTINATION"]}
+      },
       "asvs": [
         "V1"
       ],
@@ -233,6 +292,10 @@
       ]
     },
     "connect-response-validation": {
+      "control_selection": {
+        "supplier_role": "Service response parser maintainer",
+        "requirements": {"V2.2.1": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -256,6 +319,10 @@
       ]
     },
     "connect-server-identity": {
+      "control_selection": {
+        "supplier_role": "Transport security maintainer",
+        "requirements": {"V12.3.2": ["FM-UNTRUSTED-CERT"]}
+      },
       "asvs": [
         "V12"
       ],
@@ -277,6 +344,10 @@
       ]
     },
     "connect-unbounded-wait": {
+      "control_selection": {
+        "supplier_role": "Outbound service client maintainer",
+        "requirements": {"V13.2.6": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [
@@ -294,6 +365,10 @@
       ]
     },
     "datastore-at-rest-confidentiality": {
+      "control_selection": {
+        "supplier_role": "Data store owner",
+        "requirements": {"V8.2.2": ["FM-AUTHZ-DECISION"], "V14.2.4": ["FM-STORAGE-CLEARTEXT"]}
+      },
       "asvs": [
         "V11",
         "V14"
@@ -315,6 +390,10 @@
       ]
     },
     "datastore-at-rest-integrity": {
+      "control_selection": {
+        "supplier_role": "Database access administrator",
+        "requirements": {"V13.2.2": ["FM-BACKEND-PRIVILEGE"]}
+      },
       "asvs": [
         "V8",
         "V14"
@@ -333,6 +412,10 @@
       ]
     },
     "datastore-capacity-availability": {
+      "control_selection": {
+        "supplier_role": "Database reliability maintainer",
+        "requirements": {"V13.2.6": ["FM-RESOURCE-LIMIT"], "V15.2.2": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -351,6 +434,10 @@
       ]
     },
     "datastore-query-audit-trail": {
+      "control_selection": {
+        "supplier_role": "Data access and audit maintainer",
+        "requirements": {"V16.2.1": ["FM-AUDIT-CONTEXT"], "V16.4.2": ["FM-AUDIT-TAMPERING"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -368,6 +455,10 @@
       ]
     },
     "datastore-query-parameterization": {
+      "control_selection": {
+        "supplier_role": "Data access layer maintainer",
+        "requirements": {"V1.2.4": ["FM-QUERY-STRUCTURE"]}
+      },
       "asvs": [
         "V1"
       ],
@@ -391,6 +482,10 @@
       ]
     },
     "datastore-query-record-disclosure": {
+      "control_selection": {
+        "supplier_role": "Data access layer maintainer",
+        "requirements": {"V8.2.2": ["FM-AUTHZ-DECISION"], "V15.3.1": ["FM-RESPONSE-EXCESS"]}
+      },
       "asvs": [
         "V8",
         "V14"
@@ -413,6 +508,10 @@
       ]
     },
     "datastore-state-change-repudiation": {
+      "control_selection": {
+        "supplier_role": "Database audit administrator",
+        "requirements": {"V16.4.2": ["FM-AUDIT-TAMPERING"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -428,6 +527,10 @@
       ]
     },
     "deserialize-gadget-execution": {
+      "control_selection": {
+        "supplier_role": "Deserializer maintainer",
+        "requirements": {"V1.5.2": ["FM-DESERIALIZE-TYPE"]}
+      },
       "asvs": [
         "V15"
       ],
@@ -449,6 +552,10 @@
       ]
     },
     "deserialize-resource-amplification": {
+      "control_selection": {
+        "supplier_role": "Deserializer maintainer",
+        "requirements": {"V1.5.1": ["FM-XML-EXPANSION"], "V15.2.2": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -472,6 +579,10 @@
       ]
     },
     "deserialize-type-control": {
+      "control_selection": {
+        "supplier_role": "Domain model and parser maintainer",
+        "requirements": {"V2.2.1": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -494,6 +605,11 @@
       ]
     },
     "environment-privileged-context": {
+      "control_selection": {
+        "supplier_role": "Process startup maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair covers clearing or ignoring an untrusted environment during privileged process startup."
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [],
@@ -504,6 +620,10 @@
       ]
     },
     "environment-secret-exposure": {
+      "control_selection": {
+        "supplier_role": "Process startup and logging maintainer",
+        "requirements": {"V16.2.5": ["FM-AUDIT-DISCLOSURE"]}
+      },
       "asvs": [
         "V13",
         "V14"
@@ -524,6 +644,10 @@
       ]
     },
     "environment-value-validation": {
+      "control_selection": {
+        "supplier_role": "Process configuration maintainer",
+        "requirements": {"V2.2.1": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -540,6 +664,10 @@
       ]
     },
     "external-entity-actor-repudiation": {
+      "control_selection": {
+        "supplier_role": "Audit logging maintainer",
+        "requirements": {"V16.2.1": ["FM-AUDIT-CONTEXT"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -555,6 +683,10 @@
       ]
     },
     "file-read-content-validation": {
+      "control_selection": {
+        "supplier_role": "File format parser maintainer",
+        "requirements": {"V2.2.1": ["FM-VALIDATION-RANGE"]}
+      },
       "asvs": [
         "V2",
         "V5"
@@ -575,6 +707,11 @@
       ]
     },
     "file-read-origin": {
+      "control_selection": {
+        "supplier_role": "File consumer and storage owner",
+        "requirements": {},
+        "unmapped_reason": "No released pair verifies the writer, ownership or authenticity of an arbitrary local input file."
+      },
       "asvs": [
         "V5"
       ],
@@ -590,6 +727,10 @@
       ]
     },
     "file-read-path-control": {
+      "control_selection": {
+        "supplier_role": "Filesystem access maintainer",
+        "requirements": {"V5.3.2": ["FM-PATH-ESCAPE"]}
+      },
       "asvs": [
         "V5"
       ],
@@ -608,6 +749,10 @@
       ]
     },
     "file-read-resource-exhaustion": {
+      "control_selection": {
+        "supplier_role": "File format parser maintainer",
+        "requirements": {"V5.2.1": ["FM-RESOURCE-LIMIT"], "V5.2.3": ["FM-ARCHIVE-EXPANSION"]}
+      },
       "asvs": [
         "V5"
       ],
@@ -623,6 +768,10 @@
       ]
     },
     "file-write-path-and-content": {
+      "control_selection": {
+        "supplier_role": "Filesystem access maintainer",
+        "requirements": {"V5.3.2": ["FM-PATH-ESCAPE"], "V15.4.2": ["FM-STALE-CHECK"]}
+      },
       "asvs": [
         "V5"
       ],
@@ -643,6 +792,10 @@
       ]
     },
     "file-write-permission-disclosure": {
+      "control_selection": {
+        "supplier_role": "File storage maintainer",
+        "requirements": {"V14.2.4": ["FM-STORAGE-CLEARTEXT"]}
+      },
       "asvs": [
         "V5",
         "V14"
@@ -663,6 +816,10 @@
       ]
     },
     "file-write-storage-exhaustion": {
+      "control_selection": {
+        "supplier_role": "File storage maintainer",
+        "requirements": {"V5.2.4": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [
         "V5"
       ],
@@ -682,6 +839,10 @@
       ]
     },
     "http-request-audit-trail": {
+      "control_selection": {
+        "supplier_role": "HTTP request logging maintainer",
+        "requirements": {"V16.2.1": ["FM-AUDIT-CONTEXT"], "V16.4.1": ["FM-AUDIT-INJECTION"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -698,6 +859,10 @@
       ]
     },
     "http-request-authorization-check": {
+      "control_selection": {
+        "supplier_role": "HTTP route authorization maintainer",
+        "requirements": {"V8.2.1": ["FM-AUTHZ-ABSENT"], "V8.2.2": ["FM-OBJECT-KEY"]}
+      },
       "asvs": [
         "V8"
       ],
@@ -718,6 +883,10 @@
       ]
     },
     "http-request-caller-identity": {
+      "control_selection": {
+        "supplier_role": "HTTP ingress and proxy maintainer",
+        "requirements": {"V4.1.3": ["FM-FORWARDED-IDENTITY"]}
+      },
       "asvs": [
         "V6",
         "V7"
@@ -739,6 +908,10 @@
       ]
     },
     "http-request-input-tampering": {
+      "control_selection": {
+        "supplier_role": "HTTP handler maintainer",
+        "requirements": {"V1.1.2": ["FM-OUTPUT-CONTEXT"], "V2.2.1": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V1",
         "V2"
@@ -765,6 +938,11 @@
       ]
     },
     "ipc-channel-access": {
+      "control_selection": {
+        "supplier_role": "Local IPC service operator",
+        "requirements": {},
+        "unmapped_reason": "Function-level application authorization is not the local OS access policy on an IPC endpoint."
+      },
       "asvs": [],
       "masvs": [
         "MASVS-PLATFORM"
@@ -777,6 +955,10 @@
       ]
     },
     "ipc-message-validation": {
+      "control_selection": {
+        "supplier_role": "IPC message parser maintainer",
+        "requirements": {"V2.2.1": ["FM-VALIDATION-RANGE"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -796,6 +978,11 @@
       ]
     },
     "ipc-peer-identity": {
+      "control_selection": {
+        "supplier_role": "Local IPC service maintainer",
+        "requirements": {},
+        "unmapped_reason": "The release has no direct pair for authenticating an arbitrary local IPC peer using OS credentials."
+      },
       "asvs": [],
       "masvs": [
         "MASVS-PLATFORM"
@@ -810,6 +997,10 @@
       ]
     },
     "listen-action-attribution": {
+      "control_selection": {
+        "supplier_role": "Network service logging maintainer",
+        "requirements": {"V16.2.1": ["FM-AUDIT-CONTEXT"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -825,6 +1016,10 @@
       ]
     },
     "listen-connection-exhaustion": {
+      "control_selection": {
+        "supplier_role": "Network listener operator",
+        "requirements": {"V15.2.2": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [
         "V13"
       ],
@@ -842,6 +1037,11 @@
       ]
     },
     "listen-exposure-scope": {
+      "control_selection": {
+        "supplier_role": "Network listener operator",
+        "requirements": {},
+        "unmapped_reason": "No released pair compares a listener's bound network interfaces with the intended exposure."
+      },
       "asvs": [
         "V13"
       ],
@@ -859,6 +1059,11 @@
       ]
     },
     "listen-peer-identity": {
+      "control_selection": {
+        "supplier_role": "Network protocol identity maintainer",
+        "requirements": {},
+        "unmapped_reason": "The peer and its protocol are unspecified; mTLS, WebSocket and internal-service controls cannot be assumed."
+      },
       "asvs": [
         "V6"
       ],
@@ -878,6 +1083,10 @@
       ]
     },
     "listen-transport-protection": {
+      "control_selection": {
+        "supplier_role": "Transport security operator",
+        "requirements": {"V12.3.1": ["FM-CLEARTEXT-CHANNEL"]}
+      },
       "asvs": [
         "V12"
       ],
@@ -897,6 +1106,10 @@
       ]
     },
     "network-send-confidentiality": {
+      "control_selection": {
+        "supplier_role": "Network response maintainer",
+        "requirements": {"V12.3.1": ["FM-CLEARTEXT-CHANNEL"], "V15.3.1": ["FM-RESPONSE-EXCESS"]}
+      },
       "asvs": [
         "V12",
         "V14"
@@ -920,6 +1133,10 @@
       ]
     },
     "network-send-header-framing": {
+      "control_selection": {
+        "supplier_role": "Network response encoder maintainer",
+        "requirements": {"V1.2.1": ["FM-OUTPUT-CONTEXT"]}
+      },
       "asvs": [
         "V1"
       ],
@@ -940,6 +1157,10 @@
       ]
     },
     "privilege-change-completeness": {
+      "control_selection": {
+        "supplier_role": "Process privilege maintainer",
+        "requirements": {"V16.5.3": ["FM-FAIL-OPEN"]}
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [
@@ -952,6 +1173,10 @@
       ]
     },
     "privilege-change-record": {
+      "control_selection": {
+        "supplier_role": "Process security logging maintainer",
+        "requirements": {"V16.2.1": ["FM-AUDIT-CONTEXT"], "V16.3.3": ["FM-AUDIT-EVENT"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -966,6 +1191,11 @@
       ]
     },
     "privilege-input-before-change": {
+      "control_selection": {
+        "supplier_role": "Process privilege maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair covers sequencing input handling after an OS privilege drop."
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [],
@@ -976,6 +1206,10 @@
       ]
     },
     "process-boundary-elevation": {
+      "control_selection": {
+        "supplier_role": "Service deployment operator",
+        "requirements": {"V13.2.2": ["FM-BACKEND-PRIVILEGE"], "V15.2.5": ["FM-COMPONENT-ISOLATION"]}
+      },
       "asvs": [
         "V13",
         "V15"
@@ -994,6 +1228,10 @@
       ]
     },
     "process-compute-exhaustion": {
+      "control_selection": {
+        "supplier_role": "Service runtime maintainer",
+        "requirements": {"V15.2.2": ["FM-RESOURCE-LIMIT"], "V15.4.4": ["FM-THREAD-STARVATION"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -1015,6 +1253,10 @@
       ]
     },
     "process-identity-spoofing": {
+      "control_selection": {
+        "supplier_role": "Service identity operator",
+        "requirements": {"V12.3.5": ["FM-SERVICE-NOAUTH"]}
+      },
       "asvs": [
         "V12",
         "V13"
@@ -1037,6 +1279,10 @@
       ]
     },
     "process-security-event-repudiation": {
+      "control_selection": {
+        "supplier_role": "Security logging maintainer",
+        "requirements": {"V16.3.1": ["FM-AUDIT-EVENT"], "V16.4.2": ["FM-AUDIT-TAMPERING"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -1054,6 +1300,10 @@
       ]
     },
     "process-state-tampering": {
+      "control_selection": {
+        "supplier_role": "Process concurrency maintainer",
+        "requirements": {"V15.4.1": ["FM-RESOURCE-RACE"]}
+      },
       "asvs": [
         "V15"
       ],
@@ -1076,6 +1326,10 @@
       ]
     },
     "receive-error-detail": {
+      "control_selection": {
+        "supplier_role": "Protocol error handler maintainer",
+        "requirements": {"V16.5.1": ["FM-ERROR-DISCLOSURE"]}
+      },
       "asvs": [
         "V16"
       ],
@@ -1094,6 +1348,10 @@
       ]
     },
     "receive-interpreter-reach": {
+      "control_selection": {
+        "supplier_role": "Receiving handler maintainer",
+        "requirements": {"V1.1.2": ["FM-OUTPUT-CONTEXT"], "V1.3.3": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V1"
       ],
@@ -1118,6 +1376,10 @@
       ]
     },
     "receive-length-and-index-checks": {
+      "control_selection": {
+        "supplier_role": "Protocol parser maintainer",
+        "requirements": {"V1.4.1": ["FM-BUFFER-WRITE"]}
+      },
       "asvs": [
         "V15",
         "V2",
@@ -1141,6 +1403,10 @@
       ]
     },
     "receive-operation-permission": {
+      "control_selection": {
+        "supplier_role": "Protocol authorization maintainer",
+        "requirements": {"V8.2.1": ["FM-AUTHZ-ABSENT"]}
+      },
       "asvs": [
         "V8"
       ],
@@ -1161,6 +1427,11 @@
       ]
     },
     "receive-peer-identity": {
+      "control_selection": {
+        "supplier_role": "Protocol identity maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair identifies a sender independently of the peer type and authentication protocol."
+      },
       "asvs": [
         "V6"
       ],
@@ -1181,6 +1452,10 @@
       ]
     },
     "receive-resource-exhaustion": {
+      "control_selection": {
+        "supplier_role": "Receiving handler maintainer",
+        "requirements": {"V15.2.2": ["FM-RESOURCE-LIMIT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -1200,6 +1475,10 @@
       ]
     },
     "rpc-caller-authentication": {
+      "control_selection": {
+        "supplier_role": "RPC service identity maintainer",
+        "requirements": {"V13.2.1": ["FM-SERVICE-NOAUTH"]}
+      },
       "asvs": [
         "V6",
         "V12"
@@ -1223,6 +1502,10 @@
       ]
     },
     "rpc-message-validation": {
+      "control_selection": {
+        "supplier_role": "RPC request parser maintainer",
+        "requirements": {"V2.2.1": ["FM-INVALID-INPUT", "FM-VALIDATION-RANGE"]}
+      },
       "asvs": [
         "V1",
         "V2"
@@ -1248,6 +1531,10 @@
       ]
     },
     "rpc-method-authorization": {
+      "control_selection": {
+        "supplier_role": "RPC service authorization maintainer",
+        "requirements": {"V8.2.1": ["FM-AUTHZ-ABSENT"], "V8.2.2": ["FM-AUTHZ-DECISION"]}
+      },
       "asvs": [
         "V8"
       ],
@@ -1268,6 +1555,10 @@
       ]
     },
     "secret-read-material-disclosure": {
+      "control_selection": {
+        "supplier_role": "Secret handling maintainer",
+        "requirements": {"V14.2.2": ["FM-CACHE-SENSITIVE"], "V16.2.5": ["FM-AUDIT-DISCLOSURE"]}
+      },
       "asvs": [
         "V11",
         "V13",
@@ -1293,6 +1584,10 @@
       ]
     },
     "secret-read-source-integrity": {
+      "control_selection": {
+        "supplier_role": "Secret store administrator",
+        "requirements": {"V13.3.2": ["FM-EXCESS-SCOPE"]}
+      },
       "asvs": [
         "V11",
         "V13"
@@ -1313,6 +1608,10 @@
       ]
     },
     "spawn-command-construction": {
+      "control_selection": {
+        "supplier_role": "Subprocess invocation maintainer",
+        "requirements": {"V1.2.5": ["FM-COMMAND-ARGUMENT", "FM-SHELL-STRUCTURE"]}
+      },
       "asvs": [
         "V1"
       ],
@@ -1331,6 +1630,11 @@
       ]
     },
     "spawn-inherited-authority": {
+      "control_selection": {
+        "supplier_role": "Subprocess launcher maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair covers credentials, descriptors and environment inherited across an OS process spawn."
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [],
@@ -1341,6 +1645,10 @@
       ]
     },
     "spawn-output-handling": {
+      "control_selection": {
+        "supplier_role": "Subprocess output parser maintainer",
+        "requirements": {"V2.2.1": ["FM-INVALID-INPUT"]}
+      },
       "asvs": [
         "V2"
       ],
@@ -1356,6 +1664,11 @@
       ]
     },
     "spawn-program-resolution": {
+      "control_selection": {
+        "supplier_role": "Subprocess launcher maintainer",
+        "requirements": {},
+        "unmapped_reason": "No released pair covers executable search path resolution at process launch; package repository selection is different."
+      },
       "asvs": [],
       "masvs": [],
       "top10_2025": [],

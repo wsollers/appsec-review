@@ -417,6 +417,11 @@ def test_load_and_reference_guards_fail_closed(tmp_path: Path) -> None:
     mutable_repo = tmp_path / "mutable_repo"
     shutil.copytree(ROOT / "data" / "reference" / "threat-model",
                     mutable_repo / "data" / "reference" / "threat-model")
+    release = Path("data/reference/owasp/crosswalk/asvs-5.0.0-r2")
+    shutil.copytree(ROOT / release, mutable_repo / release)
+    catalog = Path("data/reference/owasp/catalogs/asvs-5.0.0.json")
+    (mutable_repo / catalog).parent.mkdir()
+    shutil.copyfile(ROOT / catalog, mutable_repo / catalog)
     changed_ref = SyntheticAttempt(tmp_path / "changed_ref", repo_root=mutable_repo)
     changed_ref.accept_catalog()
     load_out = handlers[LOAD](changed_ref.unit_context(LOAD))
@@ -632,7 +637,8 @@ def test_tunable_switches_deployment_requirement_and_declarations_end_to_end(
     assert all(t["flow_ids"] for t in model["threats"])
     assert any(a["asset_kind"] == "session_token" for a in model["assets"])
     assert any(r["kind"] == "privileged_administrator" for r in model["roles"])
-    assert any(t["mitigation"]["state"] in {"evidence_found", "partially_mitigated"} for t in model["threats"])
+    assert model["threats"] and all(not t["mitigation"]["evidence"] for t in model["threats"])
+    assert all(a["state"] == "cannot_verify" for t in model["threats"] for a in t["control_assessments"])
 
     handlers = {u.unit_id: u.handler for u in job.units}
     tiny_unit_ctx = req_attempt.unit_context(PUBLISH, outputs)

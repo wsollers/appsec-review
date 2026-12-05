@@ -1,8 +1,9 @@
 """Versioned reference data of the generated threat model (T-107), loaded once and validated closed.
 
-Three files under ``data/reference/threat-model/`` (design section 5): the interaction catalog maps
+Four files under ``data/reference/threat-model/`` (design section 5): the interaction catalog maps
 upstream evidence vocabularies to ``contract.Interaction``, the threat templates are STRIDE questions
-per boundary crossing, and the crosswalk relates each template to the pinned OWASP catalogs. The data
+and the piece rules classify functional components. The crosswalk separates contextual catalog
+routing from each template's explicitly selected, release-verified ASVS requirement/mode pairs. The data
 is generic: it names no target. A file that does not match its closed shape raises ``ValueError``
 naming the file and the field; nothing is repaired or defaulted.
 """
@@ -18,9 +19,10 @@ from typing import Any, Mapping
 
 from appsec_review.graph.contract import SinkClass, SourceClass
 from appsec_review.observability.findings.contracts import AttackerPosition
+from appsec_review.owasp_workbench import crosswalk as asvs
 from appsec_review.threat_model.contract import (
     CROSSWALK_SCHEMA, FUNCTIONAL_PIECES_SCHEMA, INTERACTION_CATALOG_SCHEMA, THREAT_TEMPLATES_SCHEMA,
-    BoundaryKind, ElementKind, Interaction, PieceKind, Stride, _SLUG,
+    BoundaryKind, ElementKind, ExpectedControl, Interaction, PieceKind, Stride, _SLUG,
 )
 
 REFERENCE_DIRECTORY = Path("data/reference/threat-model")
@@ -123,6 +125,13 @@ class PieceRule:
 
 
 @dataclass(frozen=True, slots=True)
+class ControlSelection:
+    supplier_role: str
+    controls: tuple[ExpectedControl, ...]
+    unmapped_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class Reference:
     sha256s: Mapping[str, str]
     versions: Mapping[str, int]
@@ -138,6 +147,7 @@ class Reference:
     untemplated: tuple[Interaction, ...]
     crosswalk: Mapping[str, Mapping[str, tuple[str, ...]]]
     unmapped: Mapping[str, tuple[str, ...]]
+    control_selections: Mapping[str, ControlSelection]
     element_templates: tuple[ElementTemplate, ...] = ()
     piece_rules: tuple[PieceRule, ...] = ()
 
@@ -199,6 +209,12 @@ class Reference:
 
     def crosswalk_for(self, template_id: str) -> Mapping[str, tuple[str, ...]]:
         return self.crosswalk[template_id]
+
+    def expected_controls_for(self, template_id: str) -> tuple[ExpectedControl, ...]:
+        return self.control_selections[template_id].controls
+
+    def supplier_role_for(self, template_id: str) -> str:
+        return self.control_selections[template_id].supplier_role
 
 
 def _fail(file: str, field: str, problem: str) -> None:
@@ -470,9 +486,40 @@ def _functional_pieces(file: str, document: dict) -> tuple[PieceRule, ...]:
     return tuple(sorted(rules.values(), key=lambda item: (item.priority, item.kind.value)))
 
 
-def _crosswalk(file: str, document: dict, template_ids: frozenset[str]
-               ) -> tuple[Mapping[str, Mapping[str, tuple[str, ...]]], Mapping[str, tuple[str, ...]]]:
-    _object(file, "file", document, {"schema", "version", "templates", "unmapped"})
+def _control_selection(file: str, field: str, value: Any, release: asvs.ModeRelease) -> ControlSelection:
+    row = _object(file, field, value, {"supplier_role", "requirements"}, frozenset({"unmapped_reason"}))
+    role = _text(file, f"{field}.supplier_role", row["supplier_role"])
+    requirements = row["requirements"]
+    if not isinstance(requirements, dict):
+        _fail(file, f"{field}.requirements", "must be an object")
+    if not requirements:
+        if "unmapped_reason" not in row:
+            _fail(file, field, "empty requirements must name an unmapped_reason")
+        return ControlSelection(role, (), _text(file, f"{field}.unmapped_reason", row["unmapped_reason"]))
+    if "unmapped_reason" in row:
+        _fail(file, field, "mapped requirements cannot name an unmapped_reason")
+    controls = []
+    for requirement in sorted(requirements):
+        path = f"{field}.requirements.{requirement}"
+        for mode in sorted(_texts(file, path, requirements[requirement], nonempty=True)):
+            if mode not in release.modes or requirement not in release.modes[mode].controls:
+                _fail(file, path, f"{requirement}/{mode} is not an exact requirement/failure-mode pair in the release")
+            controls.append(ExpectedControl(release.manifest["release"], release.sha256, requirement, mode))
+    return ControlSelection(role, tuple(controls), None)
+
+
+def _crosswalk(file: str, document: dict, template_ids: frozenset[str], release_root: Path
+               ) -> tuple[Mapping[str, Mapping[str, tuple[str, ...]]], Mapping[str, tuple[str, ...]],
+                          Mapping[str, ControlSelection]]:
+    _object(file, "file", document, {"schema", "version", "control_release", "templates", "unmapped"})
+    pin = _object(file, "control_release", document["control_release"], {"release", "sha256"})
+    if pin["release"] != asvs.RELEASE:
+        _fail(file, "control_release.release", f"must be {asvs.RELEASE!r}")
+    digest = _text(file, "control_release.sha256", pin["sha256"], re.compile("[0-9a-f]{64}"))
+    try:
+        release = asvs.load_mode_release(release_root, expected_sha256=digest)
+    except (ValueError, OSError) as error:
+        raise ValueError(f"{file}: control_release: {error}") from error
     rows = document["templates"]
     if not isinstance(rows, dict):
         _fail(file, "templates", "must be an object")
@@ -483,10 +530,13 @@ def _crosswalk(file: str, document: dict, template_ids: frozenset[str]
         _fail(file, "templates", f"templates without a crosswalk row {sorted(missing)}")
     positions = frozenset(item.value for item in AttackerPosition)
     crosswalk: dict[str, Mapping[str, tuple[str, ...]]] = {}
+    selections: dict[str, ControlSelection] = {}
     mapped: dict[str, set[str]] = {catalog: set() for catalog in CROSSWALK_CATALOGS}
     for template_id in sorted(rows):
         field = f"templates.{template_id}"
-        row = _object(file, field, rows[template_id], {*CROSSWALK_CATALOGS, "cwe_families", "attacker_positions"})
+        row = _object(file, field, rows[template_id], {*CROSSWALK_CATALOGS, "cwe_families", "attacker_positions",
+                                                      "control_selection"})
+        selections[template_id] = _control_selection(file, f"{field}.control_selection", row["control_selection"], release)
         entry = {catalog: _texts(file, f"{field}.{catalog}", row[catalog], pattern=pattern)
                  for catalog, pattern in CROSSWALK_CATALOGS.items()}
         for catalog, ids in entry.items():
@@ -502,11 +552,11 @@ def _crosswalk(file: str, document: dict, template_ids: frozenset[str]
         both = mapped[catalog] & set(unmapped[catalog])
         if both:
             _fail(file, f"unmapped.{catalog}", f"{sorted(both)} are mapped by a template")
-    return MappingProxyType(crosswalk), MappingProxyType(unmapped)
+    return MappingProxyType(crosswalk), MappingProxyType(unmapped), MappingProxyType(selections)
 
 
-def load_reference_from(directory: Path) -> Reference:
-    """Load and validate the four files from ``directory``."""
+def load_reference_from(directory: Path, *, release_root: Path = asvs.ROOT) -> Reference:
+    """Validate four standalone reference files against the installed release or an explicit checkout."""
     directory = Path(directory)
     catalog_document, catalog_sha256 = _read(directory, INTERACTION_CATALOG_FILE, INTERACTION_CATALOG_SCHEMA)
     templates_document, templates_sha256 = _read(directory, THREAT_TEMPLATES_FILE, THREAT_TEMPLATES_SCHEMA)
@@ -516,7 +566,7 @@ def load_reference_from(directory: Path) -> Reference:
     templates, element_templates, untemplated = _templates(THREAT_TEMPLATES_FILE, templates_document,
                                                            catalog["boundaries"])
     all_ids = frozenset(item.template_id for item in (*templates, *element_templates))
-    crosswalk, unmapped = _crosswalk(CROSSWALK_FILE, crosswalk_document, all_ids)
+    crosswalk, unmapped, selections = _crosswalk(CROSSWALK_FILE, crosswalk_document, all_ids, release_root)
     piece_rules = _functional_pieces(FUNCTIONAL_PIECES_FILE, pieces_document)
     return Reference(
         sha256s=MappingProxyType({"interaction_catalog_sha256": catalog_sha256,
@@ -528,9 +578,10 @@ def load_reference_from(directory: Path) -> Reference:
                                    CROSSWALK_FILE: crosswalk_document["version"],
                                    FUNCTIONAL_PIECES_FILE: pieces_document["version"]}),
         templates=templates, element_templates=element_templates, untemplated=untemplated,
-        crosswalk=crosswalk, unmapped=unmapped, piece_rules=piece_rules, **catalog)
+        crosswalk=crosswalk, unmapped=unmapped, control_selections=selections, piece_rules=piece_rules, **catalog)
 
 
 def load_reference(repository_root: Path) -> Reference:
     """Load the reference data of the checkout at ``repository_root``."""
-    return load_reference_from(Path(repository_root) / REFERENCE_DIRECTORY)
+    root = Path(repository_root)
+    return load_reference_from(root / REFERENCE_DIRECTORY, release_root=root)

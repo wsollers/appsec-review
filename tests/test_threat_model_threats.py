@@ -2,19 +2,22 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Basis, ElementKind, Fact, FactKind, Interaction, Limits, Mitigation, MitigationState, Origin, Stride,
-    ThreatPriority, ThreatState, canonical, cite, element_id,
+    Basis, ControlAssessmentState, Fact, FactKind, Interaction, Limits, Mitigation, MitigationState, Origin,
+    ThreatState, canonical, cite, element_id,
 )
 from appsec_review.threat_model.documents import build_documents, plain
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats
-from appsec_review.threat_model.threats import enumerate_threats
-from appsec_review.threat_model.validate import validate_documents
-from tests.test_threat_model_assembly import LIMITS, built, hint_fact, pid, process, reference, site
-from tests.threat_model_support import record, span
+from appsec_review.threat_model.lanes.interactions import interactions
+from appsec_review.threat_model.lanes.declarations import extract_declarations
+from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
+from appsec_review.threat_model.validate import resolve_citations, validate_documents
+from tests.test_threat_model_assembly import LIMITS, built, hint_fact, process, reference, site
+from tests.threat_model_support import FakeEvidenceView, record, span
 
 
 def _assembly() -> Assembly:
@@ -188,98 +191,104 @@ def test_new_interactions_and_element_stride_templates_enumerate_cleanly() -> No
         assert et.boundary_ids
 
 
-def test_mitigation_evaluation_covers_all_states_and_ignores_declared_positive_claims() -> None:
-    srv = process("server", roots=("server/",))
-    assembly = built(
-        srv,
-        site(Interaction.HTTP_REQUEST_HANDLE, "server/http.py", 10),
-        site(Interaction.AUTH_VERIFY, "server/auth.py", 20),
-        site(Interaction.DESERIALIZE, "server/serde.py", 30),
-        site(Interaction.ARGUMENT_READ, "server/cli.py", 40),
-    )
+def test_permission_question_is_not_mitigated_by_a_nearby_guard_and_advisory() -> None:
+    assembly = _assembly()
+    guard = _mitigation_fact("unrelated-guard", path="server/unrelated.c", control_id="V8.2.1")
+    advisory = _mitigation_fact("dependency-advisory", path="server/deps.json", state_hint="gap_identified",
+                                mitigation_kind="dependency_hygiene")
+    bound = bind_boundary_controls(assembly, (guard, advisory), LIMITS)
+    flow = next(f for f in bound.flows if f.interaction is Interaction.NETWORK_RECEIVE)
+    threats, _ = enumerate_threats(bound, reference(), LIMITS, mitigation_facts=(guard, advisory))
+    permission = next(t for t in threats if t.template_id == "receive-operation-permission")
+    assert permission.flow_ids == (flow.id,)
+    assert {row["control_id"] for row in flow.attributes["boundary_controls"]} == {"V8.2.1", "dependency_hygiene"}
+    assert all(row["state"] == "context_only" for row in flow.attributes["boundary_controls"])
+    assert not set(flow.evidence).intersection((*guard.evidence, *advisory.evidence))
+    assert not permission.mitigation.evidence and not permission.related_controls
+    assert permission.control_assessments and any(a.expected.requirement_id == "V8.2.1" for a in permission.control_assessments)
+    for assessment in permission.control_assessments:
+        assert assessment.state is ControlAssessmentState.CANNOT_VERIFY and not assessment.evidence_refs
+        assert assessment.missing_fact and assessment.supplier_role and assessment.established is None
 
-    hints = (
-        # Declared-only positive claim on ARGUMENT_READ: MUST be ignored and fall back to NOT_FOUND_IN_EVIDENCE.
-        _mitigation_fact(
-            "declared-cli-sanitization",
-            basis=Basis.DECLARED,
-            state_hint="evidence_found",
-            path="server/cli.py",
-            interaction_hints=["argument_read"],
-            control_id="ASVS-V5.1",
-        ),
-        # Verified positive mitigation on HTTP spoofing -> EVIDENCE_FOUND.
-        _mitigation_fact(
-            "verified-jwt-middleware",
-            basis=Basis.VERIFIED_SEMANTIC,
-            state_hint="evidence_found",
-            path="server/http.py",
-            stride_hints=["spoofing"],
-            interaction_hints=["http_request_handle"],
-            control_id="ASVS-V2.1",
-        ),
-        # Both positive and gap hints on AUTH_VERIFY -> PARTIALLY_MITIGATED.
-        _mitigation_fact(
-            "auth-rate-limit-present",
-            basis=Basis.VERIFIED_SEMANTIC,
-            state_hint="evidence_found",
-            path="server/auth.py",
-            interaction_hints=["auth_verify"],
-            control_id="ASVS-V2.2",
-        ),
-        _mitigation_fact(
-            "auth-lockout-bypass-gap",
-            basis=Basis.VERIFIED_SEMANTIC,
-            state_hint="gap_identified",
-            path="server/auth.py",
-            interaction_hints=["auth_verify"],
-            control_id="ASVS-V2.2-GAP",
-        ),
-        # Gap-only hint on DESERIALIZE -> GAP_IDENTIFIED.
-        _mitigation_fact(
-            "unsafe-pickle-loads",
-            basis=Basis.VERIFIED_SEMANTIC,
-            state_hint="gap_identified",
-            path="server/serde.py",
-            interaction_hints=["deserialize"],
-            control_id="CWE-502-GAP",
-        ),
-    )
 
-    threats, _ = enumerate_threats(assembly, reference(), LIMITS, mitigation_facts=hints)
-    states = {t.mitigation.state for t in threats}
-    assert states == {
-        MitigationState.EVIDENCE_FOUND,
-        MitigationState.PARTIALLY_MITIGATED,
-        MitigationState.GAP_IDENTIFIED,
-        MitigationState.NOT_FOUND_IN_EVIDENCE,
+def test_only_an_admitted_path_and_its_bounding_guard_establish_partial_support() -> None:
+    def graph(kind, identity, result, line):
+        return record("job_code_graph_index", "code_graph_facts", kind, identity, {
+            "family": kind, "producer": {"name": "codeql-export"}, "exact": True, "coverage_status": "complete",
+            "admissibility": {"direct_eligible": True}, "cross_check": {"state": "agree"},
+            "scope": {"scope_id": "native", "build_unit_id": "unit-a"}, "result": result,
+        }, at=span("server/net.c", line))
+
+    sink = {"sink_site": "sink:dispatch", "sink_class": "memory_write"}
+    path = graph("dataflow_path", "path:receive", {
+        "source": {"entry_point": "entry:receive", "source_class": "remote"}, "sink": sink,
+        "guards": ["guard:size"]}, 20)
+    guard = graph("guard_fact", "guard:size", {
+        "sink": sink, "guard_state": "dominating", "polarity": "true_branch", "constrains_sink_operand": True,
+        "destination": {"object_bytes": 16}, "comparison": {"operator": "<=", "operands": [
+            {"role": "lhs", "kind": "variable"}, {"role": "rhs", "kind": "constant", "value": 16}]}}, 14)
+    facts = interactions(FakeEvidenceView().add(path, guard), reference(), LIMITS).facts
+    assembly = built(process("server"), *facts)
+    hints = tuple(f for f in facts if f.kind is FactKind.MITIGATION_HINT)
+    bound = bind_boundary_controls(assembly, hints, LIMITS)
+    threats, _ = enumerate_threats(bound, reference(), LIMITS, mitigation_facts=hints)
+    length = next(t for t in threats if t.template_id == "receive-length-and-index-checks")
+    supported, = (a for a in length.control_assessments if a.state is ControlAssessmentState.PARTIALLY_SUPPORTED)
+    assert (supported.expected.requirement_id, supported.expected.failure_mode) == ("V1.4.1", "FM-BUFFER-WRITE")
+    assert "16-byte destination" in supported.established and "lower bounds" in supported.missing_fact
+    assert {e.entity_id for e in length.mitigation.evidence} == {"path:receive", "guard:size"}
+    assert not next(t for t in threats if t.template_id == "receive-operation-permission").mitigation.evidence
+    _, surviving, gaps = resolve_citations(bound, threats, lambda ev: ev.entity_id != "guard:size")
+    changed = next(t for t in surviving if t.id == length.id)
+    assert gaps and not changed.mitigation.evidence
+    assert all(a.state is ControlAssessmentState.CANNOT_VERIFY and not a.established for a in changed.control_assessments)
+    capped, _ = enumerate_threats(bound, reference(), replace(LIMITS, max_mitigation_refs_per_threat=1),
+                                  mitigation_facts=hints)
+    capped_length = next(t for t in capped if t.id == length.id)
+    assert not capped_length.mitigation.evidence
+    assert capped_length.control_assessments[0].supplier_role == "Review operator"
+
+
+def test_unmapped_control_requires_evidence_without_inventing_a_requirement() -> None:
+    threats, _ = enumerate_threats(_assembly(), reference(), LIMITS)
+    peer = next(t for t in threats if t.template_id == "receive-peer-identity")
+    (assessment,) = peer.control_assessments
+    assert assessment.expected is None and assessment.unmapped_reason
+    assert assessment.state is ControlAssessmentState.CANNOT_VERIFY
+    assert assessment.supplier_role and assessment.missing_fact and not assessment.evidence_refs
+
+
+def test_independently_assessed_route_supports_function_permission_not_object_ownership() -> None:
+    subject_id = "d" * 64
+    identity = "ASVS:5.0.0:V8.2.1"
+    locator = {"path": "api/orders.py", "kind": "source", "file_sha256": "f" * 64,
+               "lines": [12, 12], "columns": [1, 18]}
+    obligation = {
+        "control_identity": identity, "supported": True, "subject_id": subject_id, "obligation_id": "row:" + subject_id,
+        "procedure": {"recognizer": "python_http_operation/1"}, "subject": {
+            "name": "GET /orders -> orders", "subject_id": subject_id, "locator": locator,
+            "operation": {"locator": {**locator, "lines": [13, 16]}},
+            "scope": {"target_snapshot": "target", "component_id": "api", "build_unit_id": "unit-a"}},
     }
-
-    # Prove Basis.DECLARED never yielded EVIDENCE_FOUND or PARTIALLY_MITIGATED on argument_read threats.
-    arg_flow = next(f for f in assembly.flows if f.interaction is Interaction.ARGUMENT_READ)
-    arg_threats = [t for t in threats if t.flow_ids == (arg_flow.id,)]
-    assert arg_threats and all(
-        t.mitigation.state is MitigationState.NOT_FOUND_IN_EVIDENCE and t.mitigation.evidence == ()
-        for t in arg_threats
-    )
-
-    http_spoof = next(t for t in threats if t.template_id == "http-request-caller-identity")
-    assert http_spoof.mitigation.state is MitigationState.EVIDENCE_FOUND
-    assert http_spoof.mitigation.evidence and "ASVS-V2.1" in [
-        c["control_id"] for c in http_spoof.related_controls
-    ]
-
-    from appsec_review.threat_model.threats import bind_boundary_controls
-    bound_assembly = bind_boundary_controls(assembly, hints, LIMITS)
-    http_flow = next(f for f in bound_assembly.flows if f.interaction is Interaction.HTTP_REQUEST_HANDLE)
-    assert "boundary_controls" in http_flow.attributes
-    assert any(c.get("control_id") == "ASVS-V2.1" for c in http_flow.attributes["boundary_controls"])
-    assert http_flow.attributes["control_state"] in {
-        "evidence_found",
-        "partially_mitigated",
-        "gap_identified",
-        "not_found_in_evidence",
-    }
+    verdict = {"obligation": obligation, "outcome": "satisfied", "supporting": [{"source_identity": "orders"}],
+               "citation_checks": [{"resolution": "resolved", "subject_binding": True}]}
+    row = {"row_id": "row", "control_identity": identity, "control_status": "satisfied",
+           "target_snapshot": "target", "component_id": "api", "assessment_mode": "assessment",
+           "obligations": [{**verdict, "final_outcome": "satisfied", "disposition": "independently_assessed",
+                            "independent_assessment": verdict}]}
+    view = FakeEvidenceView().add_owasp("control-result", replace(record(
+        "job_owasp_control_assessment", "owasp_workbench", "owasp_control-result", "index/controls.json", row),
+        artifact_pointer="/records/0"))
+    facts = extract_declarations(view, reference(), LIMITS).facts
+    assembly = built(process("server"), site(Interaction.NETWORK_RECEIVE, "api/socket.c", 22), *facts)
+    threats, _ = enumerate_threats(assembly, reference(), LIMITS, mitigation_facts=facts)
+    route = next(t for t in threats if t.template_id == "http-request-authorization-check")
+    function, obj = route.control_assessments
+    assert function.expected.requirement_id == "V8.2.1" and function.state is ControlAssessmentState.PARTIALLY_SUPPORTED
+    assert subject_id in function.established and function.evidence_refs
+    assert obj.expected.requirement_id == "V8.2.2" and obj.state is ControlAssessmentState.CANNOT_VERIFY
+    receive = next(t for t in threats if t.template_id == "receive-operation-permission")
+    assert all(a.state is ControlAssessmentState.CANNOT_VERIFY for a in receive.control_assessments)
 
 
 def test_priority_scoring_rich_linkages_and_end_to_end_document_validation() -> None:
@@ -315,13 +324,9 @@ def test_priority_scoring_rich_linkages_and_end_to_end_document_validation() -> 
     threats, threat_gaps = enumerate_threats(decomposed, reference(), LIMITS, mitigation_facts=hints)
     linked_asm, linked_threats, link_gaps = link_piece_threats(decomposed, threats, LIMITS)
 
-    priorities = {t.priority for t in linked_threats}
-    assert priorities == {
-        ThreatPriority.PRIORITY_1_IMMEDIATE,
-        ThreatPriority.PRIORITY_2_ELEVATED,
-        ThreatPriority.PRIORITY_3_STANDARD,
-        ThreatPriority.PRIORITY_4_BACKGROUND,
-    }
+    without_hints, _ = enumerate_threats(decomposed, reference(), LIMITS)
+    assert {t.id: t.priority for t in linked_threats} == {t.id: t.priority for t in without_hints}
+    assert len({t.priority for t in linked_threats}) > 1
     assert any(t.asset_ids for t in linked_threats)
     assert any(t.role_ids for t in linked_threats)
     assert any(t.assumption_ids for t in linked_threats)

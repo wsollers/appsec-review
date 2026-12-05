@@ -20,7 +20,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "appsec-review/generated-threat-model/1"
+      "const": "appsec-review/generated-threat-model/2"
     },
     "origin": {
       "$ref": "#/$defs/Origin"
@@ -930,6 +930,40 @@
         }
       }
     },
+    "ExpectedControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["release", "release_sha256", "requirement_id", "failure_mode"],
+      "properties": {
+        "release": {"$ref": "#/$defs/text"},
+        "release_sha256": {"$ref": "#/$defs/sha256"},
+        "requirement_id": {"type": "string", "pattern": "^V[1-9][0-9]*\\.[1-9][0-9]*\\.[1-9][0-9]*$"},
+        "failure_mode": {"type": "string", "pattern": "^FM-[A-Z0-9]+(?:-[A-Z0-9]+)*$"}
+      }
+    },
+    "ControlAssessmentState": {"type": "string", "enum": ["cannot_verify", "partially_supported"]},
+    "ControlAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected", "state", "established", "evidence_refs", "missing_fact", "supplier_role", "unmapped_reason"],
+      "properties": {
+        "expected": {"oneOf": [{"$ref": "#/$defs/ExpectedControl"}, {"type": "null"}]},
+        "state": {"$ref": "#/$defs/ControlAssessmentState"},
+        "established": {"oneOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]},
+        "evidence_refs": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^ev:[0-9a-f]{16}$"}},
+        "missing_fact": {"$ref": "#/$defs/text"},
+        "supplier_role": {"$ref": "#/$defs/text"},
+        "unmapped_reason": {"oneOf": [{"$ref": "#/$defs/text"}, {"type": "null"}]}
+      },
+      "allOf": [{
+        "if": {"properties": {"expected": {"type": "null"}}},
+        "then": {"properties": {"unmapped_reason": {"$ref": "#/$defs/text"}, "state": {"const": "cannot_verify"}}},
+        "else": {"properties": {"unmapped_reason": {"type": "null"}}}
+      }],
+      "if": {"properties": {"state": {"const": "cannot_verify"}}},
+      "then": {"properties": {"established": {"type": "null"}, "evidence_refs": {"maxItems": 0}}},
+      "else": {"properties": {"established": {"$ref": "#/$defs/text"}, "evidence_refs": {"minItems": 1}}}
+    },
     "Threat": {
       "description": "contract.Threat: a candidate threat names its template.",
       "type": "object",
@@ -955,7 +989,8 @@
         "piece_ids",
         "priority",
         "precondition",
-        "impact_summary"
+        "impact_summary",
+        "control_assessments"
       ],
       "properties": {
         "id": {
@@ -1080,6 +1115,10 @@
               "type": "null"
             }
           ]
+        },
+        "control_assessments": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/ControlAssessment"}
         }
       },
       "if": {

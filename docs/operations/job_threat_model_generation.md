@@ -43,8 +43,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L359) |
 | `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L355) |
 | `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L316) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L489) |
-| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L473) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L490) |
+| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L474) |
 | `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L404) |
 | `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L439) |
 
@@ -105,10 +105,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `generated_model_views` | `publication` | `text/markdown` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_otm` | `publication` | `otm/0.2.0` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_sarif` | `publication` | `application/sarif+json;version=2.1.0` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
-| `generated_threat_model` | `publication` | `appsec-review/generated-threat-model/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `generated_threat_model` | `publication` | `appsec-review/generated-threat-model/2` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `generated_tm7` | `publication` | `application/xml+tm7` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `threat_model_documents` | `publication` | `appsec-review/threat-model-generation/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
-| `threat_model_observations` | `publication` | `appsec-review/retrieval-index/2` | indexed | `observations` | `find`, `query_precomputed`, `search` |
+| `threat_model_observations` | `publication` | `appsec-review/retrieval-index/2` | indexed | `observations` | `find`, `query_observations`, `query_precomputed`, `search` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -372,7 +372,7 @@ flowchart LR
   job --> output4
   output4 -. schema .-> output_schema4
   output5["generated_threat_model"]
-  output_schema5["appsec-review/generated-threat-model/1"]
+  output_schema5["appsec-review/generated-threat-model/2"]
   job --> output5
   output5 -. schema .-> output_schema5
   output6["generated_tm7"]
@@ -437,11 +437,15 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 
 1. In `threats.enumerate`, match boundary-crossing flows and (when `emit_element_stride_threats = true`)
    processes, data stores and external entities against pinned STRIDE templates and control crosswalks.
-2. Evaluate deterministic mitigation states (`evidence_found`, `partially_mitigated`,
-   `gap_identified`, `not_found_in_evidence`, `not_examined`) from CodeQL guard/sanitizer facts,
-   OWASP control results/gaps and tool observations, attaching bounded `mitigation.evidence`
-   references and structured `related_controls` without converting candidate questions into
-   confirmed findings.
+2. Read `threats[].control_assessments` for the exact expected ASVS requirement and failure
+   mode, what the cited operation proves, and what is still missing. A `cannot_verify` row
+   identifies the missing fact and its supplier; a `partially_supported` row also identifies
+   the established fact and its citations. A directory match, component verdict or dependency
+   advisory belongs only to boundary context. Do not infer a missing authorization check from
+   missing evidence, or promote a partial answer into a finding.
+3. For an accepted indexed run, use the [operator and Python lookup](retrieval-mcp.md)
+   `query_dfd_controls` with an exact flow or threat ID. Request `view=boundary_context`
+   separately for a flow; a missing or historical projection is not evidence of absence.
 
 ### `validation`
 

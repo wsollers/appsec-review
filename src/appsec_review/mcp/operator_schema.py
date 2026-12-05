@@ -3,6 +3,7 @@
 from typing import Any
 
 from appsec_review.owasp_workbench.crosswalk import FORWARD_ID_PATTERN, REVERSE_ID_PATTERN
+from appsec_review.retrieval import dfd_controls
 
 JOB = {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$"}
 ATTEMPT = {"type": "string", "pattern": "^attempt_[0-9]{4,10}$"}
@@ -21,7 +22,19 @@ def _tool(name: str, description: str, properties: dict[str, Any],
                             "properties": properties, "required": list(required), **constraints}}
 
 
+ACCEPTED_OPERATOR_TOOLS = (
+    _tool(dfd_controls.QUERY,
+          "Page generated DFD control assessments for an exact threat or flow. For a flow, "
+          "view=boundary_context returns separate context-only hints, never mitigation evidence.",
+          {"subject": {"type": "string", "pattern": rf"^{dfd_controls.SUBJECT}(?![\s\S])"},
+           "view": {"type": "string", "enum": list(dfd_controls.VIEWS), "default": "assessment"}, **PAGE},
+          ("subject",),
+          **{"if": {"required": ["view"], "properties": {"view": {"const": "boundary_context"}}},
+             "then": {"properties": {"subject": {"pattern": "^flow:"}}}}),
+)
+
 OPERATOR_TOOLS = (
+    *ACCEPTED_OPERATOR_TOOLS,
     _tool("lookup_control_crosswalk",
           "Look up a pinned ASVS crosswalk by control (forward) or failure-mode, CWE, CAPEC or "
           "ATT&CK ID (reverse). Reference context only; not target evidence or a mitigation verdict.",

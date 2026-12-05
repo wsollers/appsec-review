@@ -202,7 +202,11 @@ def test_category_queries_separate_declared_uploads_from_paths_and_withhold_exce
         "evidence": [{**op.payload["evidence"][0], "behavior": {
             **op.payload["evidence"][0]["behavior"], "operation": "possible-upload"}}],
     })
-    tags = _shard(run, "tags", "categories", TAG_JOB, [path, decl])
+    subject_only = _entity(EntityKind.SOURCE_SPAN, "privacy-site", {
+        "privacy_metadata_only": True, "sample": marker, "value_hash": marker_hash,
+        "subject": {"kind": "source_span", "logical_id": op.identity.value, "sample": marker},
+    }, native=marker, location=op.location)
+    tags = _shard(run, "tags", "categories", TAG_JOB, [path, decl, subject_only])
     state = {"status": "accepted", "handoff_sha256": "a" * 64, "dfd": {
         "flows": [{"id": name, "evidence": [ref]} for name, ref in refs.items()]}}
     input_shards = [*shards[:2], tags]
@@ -218,7 +222,15 @@ def test_category_queries_separate_declared_uploads_from_paths_and_withhold_exce
     projected = mcp.call("query_precomputed", {"query_set": PRODUCT, "subject": specific["identity"]})
     assert {row["payload"]["result"]["flow_id"] for row in projected["results"]
             if row["payload"]["fact_type"] == "modeled_flow_reference"} == {"output", "matching"}
-    text = json.dumps([specific, projected])
+    raw_assignment, = mcp.call("find", {"identity": path.identity.value, "indexes": ["tags"]})["results"]
+    citation = raw_assignment["payload"]["evidence"][0]
+    assert citation["ref"] == primary["ref"] and citation["value_binding"] == "same-expression"
+    subject, = mcp.call("find", {"identity": subject_only.identity.value, "indexes": ["tags"]})["results"]
+    assert subject["payload"] == {"privacy_metadata_only": True, "subject": {
+        "kind": "source_span", "logical_id": op.identity.value}}
+    assert mcp.call("read_excerpt", {"identity": subject_only.identity.value})["coverage_gaps"] == [
+        "identifiable-data routing records expose metadata, not source text"]
+    text = json.dumps([specific, projected, raw_assignment, subject])
     assert marker not in text and marker_hash not in text
     reply = mcp.call("read_excerpt", {"identity": specific["identity"]})
     assert not reply["results"] and any("metadata, not source text" in gap for gap in reply["coverage_gaps"])

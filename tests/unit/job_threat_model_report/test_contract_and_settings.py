@@ -24,7 +24,7 @@ from appsec_review.jobs.job_threat_model_report.datasets import (
     CONTRACT,
     DATASETS,
 )
-from appsec_review.jobs.job_threat_model_report.job import TOPOLOGY, _validate
+from appsec_review.jobs.job_threat_model_report.job import SCHEMA_ROOT, TOPOLOGY, _validate
 from appsec_review.jobs.job_threat_model_report.settings import (
     DEFAULT_IMAGE_ID,
     DEFAULT_IMAGE_TAG,
@@ -47,7 +47,7 @@ IMAGE_ID = "sha256:" + "ab" * 32
 
 
 def test_schema_files_exist_and_match_pinned_digests() -> None:
-    schema_dir = ROOT / "docs" / "schemas" / "threat-model-report" / "v1"
+    schema_dir = ROOT / SCHEMA_ROOT
     for filename, expected_sha in THREAT_MODEL_REPORT_SCHEMA_SHA256.items():
         path = schema_dir / filename
         assert path.is_file(), f"missing schema {filename}"

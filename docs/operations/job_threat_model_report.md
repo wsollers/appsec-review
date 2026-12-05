@@ -28,11 +28,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L818) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L615) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L654) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L713) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L760) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L826) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L623) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L662) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L721) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L768) |
 
 ### Accepted input declarations
 
@@ -40,7 +40,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_threat_model_generation` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
 | `job_threat_model_generation` | `generated_dfd` | `appsec-review/generated-dfd/1` | handoff | optional | gap |
-| `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/1` | handoff | optional | gap |
+| `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/2` | handoff | optional | gap |
 | `job_threat_model_generation` | `generated_model_evidence` | `appsec-review/generated-model-evidence/1` | handoff | optional | gap |
 | `job_threat_model_generation` | `generated_model_views` | `text/markdown` | handoff | optional | gap |
 | `job_threat_model_generation` | `threat_model_documents` | `appsec-review/threat-model-generation/1` | handoff | optional | gap |
@@ -49,7 +49,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
-| `threat_model_reports` | `acceptance` | `appsec-review/threat-model-report/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `threat_model_reports` | `acceptance` | `appsec-review/threat-model-report/2` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -89,7 +89,7 @@ flowchart LR
   input1 -. schema .-> input_schema1
   producer2["job_threat_model_generation"]
   input2["generated_threat_model"]
-  input_schema2["appsec-review/generated-threat-model/1"]
+  input_schema2["appsec-review/generated-threat-model/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_threat_model_generation"]
@@ -108,7 +108,7 @@ flowchart LR
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   output0["threat_model_reports"]
-  output_schema0["appsec-review/threat-model-report/1"]
+  output_schema0["appsec-review/threat-model-report/2"]
   job --> output0
   output0 -. schema .-> output_schema0
 ```
@@ -127,25 +127,45 @@ flowchart LR
 ## Report Structure
 
 1. **Executive Threat Model Summary**: system element/flow/crossing counts, STRIDE distribution bar chart,
-   trust-boundary crossing controls summary, documented roles, trust assumptions, and named gaps.
-2. **Overall System Threat Model**: zero-overlap system DFD diagram (`diagrams/dfd.svg` in Markdown,
-   isolated SVG in HTML, vector TikZ in LaTeX/PDF) immediately followed by the paginated 4-column
-   STRIDE candidate issues table:
-   - `Finding ID` — deterministic candidate `threat:<sha256[:16]>` identifier
-   - `STRIDE CAT` — `S (Spoofing)` through `E (Elevation of Priv.)`
-   - `Control name` — bound OWASP/ASVS controls, boundary-crossing guards, or `None observed (...)`
-   - `Description of issue` — priority tag, mitigation state, candidate review question, and primary code/IaC locator
-3. **Subsystem & Functional Piece Threat Models**: per-piece isolated DFD diagram (`diagrams/pieces/<slug>.svg`)
-   followed by that piece's scoped 4-column STRIDE candidate issues table.
+   crossing observations, documented roles, trust assumptions, and named gaps.
+2. **Overall System Threat Model**: system DFD (`diagrams/system-dfd.svg` in Markdown, embedded SVG in
+   HTML, vector TikZ in LaTeX/PDF) and STRIDE candidate questions. The summary table identifies each
+   row by a report-local `TM-…` number and lists its expected controls, **not** controls found to work.
+   The primary locator supports the candidate question, not necessarily a control.
+3. **Functional Piece Threat Models**: each piece has its own diagram (`diagrams/pieces/<slug>.svg`),
+   scoped questions, control assessments and crossing observations, using that piece's evidence document.
+
+### Reading a control assessment
+
+In `threat-model-report/2`, a scoped question's `control_assessments` keep the **expectation**
+(release and SHA-256, ASVS requirement, failure mode) separate from **what the evidence establishes**.
+`partially_supported` shows the specific fact and its citations: each `ev:` ID must come from this
+threat's mitigation evidence and resolve in the scope's evidence document. `cannot_verify` establishes
+no fact. Both states show the missing fact and the role that can supply it. When no exact ASVS pair
+is supported, `expected` is null: the report shows the mapping gap and missing evidence, not an
+invented requirement. Markdown, HTML and the PDF's LaTeX source expose these details below the
+summary, keyed by `TM-…`; check the release pin before using a requirement ID elsewhere.
+
+**Other boundary observations** (`boundary_observations`) describe crossings, not individual
+threats. A recorded label, a guard count, and the absence of an observation do not establish that a
+control is present, absent or effective for any threat on that flow. When this view is disabled,
+the JSON field is null, not an assertion that there were no observations.
+
+**Historical artifacts:** Each scope records its input `model_schema`. The current job's typed
+input is `generated-threat-model/2`. When displaying a historical `generated-threat-model/1`
+document, the builder reports only `legacy_mitigation` as recorded; it does not resolve new
+expectations or promote boundary labels. Already published v1 reports keep their own schema and
+rendered outputs. The new renderer does not reinterpret their old `Control name` column.
 
 ## Configuration (`[jobs.job_threat_model_report.settings]`)
 
 - `enabled` (`bool`, default `false`): requires `jobs.job_threat_model_generation.settings.enabled = true`.
 - `include_pieces` (`bool`, default `true`): include per-piece DFD diagrams and issue tables.
 - `include_roles_and_assumptions` (`bool`, default `true`): include documented roles, assumptions, and gaps.
-- `include_boundary_controls` (`bool`, default `true`): include trust-boundary crossing control summary.
-- `max_threats_per_section` (`int` in `[1, 1000]`, default `200`): bound rows per section with explicit truncation receipt.
-- `table_page_rows` (`int` in `[4, 50]`, default `18`): rows per table card so PDF pages never overflow vertically.
+- `include_boundary_controls` (`bool`, default `true`): include separate system and piece crossing observations.
+- `max_threats_per_section` (`int` in `[1, 2000]`): bound displayed candidates per section with explicit truncation.
+- `table_page_rows` (`int` in `[5, 100]`, default `18`): paginate candidate summary tables. Assessment
+  fields are rendered separately so a long citation or question cannot displace the missing fact or supplier.
 - `render_pdf` (`bool`, default `true`): compile `threat-model-report.pdf` via `tool-report-latex:1.0.0`.
 - `image_tag` (`str`, default `"appsec-review/tool-report-latex:1.0.0"`), `image_id` (populated via `host-pins.toml`),
   `render_timeout_seconds` (`int` in `[1, 600]`, default `300`), `max_pdf_bytes` (`int` in `[1, 67108864]`, default `33554432`).

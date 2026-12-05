@@ -321,6 +321,10 @@ def _resolve_fallback_sarif_location(
 
 
 def format_threat_control_summary(threat: Mapping[str, Any]) -> str:
+    if threat.get("control_assessments"):
+        return "; ".join(f"{row['expected']['requirement_id']} ({row['expected']['failure_mode']}): {row['state']}"
+                         if row["expected"] else f"Unmapped: {row['state']} ({row['unmapped_reason']})"
+                         for row in threat["control_assessments"])
     mit = threat.get("mitigation")
     mit_state = str(mit.get("state") if isinstance(mit, Mapping) else "unverified") or "unverified"
     controls = [str(c) for c in threat.get("related_controls", ()) if str(c).strip()]
@@ -460,6 +464,7 @@ def render_sarif(
                 "mitigationState": mit_state,
                 "controlSummary": ctrl_summary,
                 "relatedControls": list(threat.get("related_controls", ())),
+                "controlAssessments": list(threat.get("control_assessments", ())),
                 "obligations": list(threat.get("obligations", ())),
                 "elementIds": list(threat.get("element_ids", ())),
                 "flowIds": list(threat.get("flow_ids", ())),

@@ -17,9 +17,10 @@ import json
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model.assemble import Assembly
+from appsec_review.threat_model.codec import boundary_evidence
 from appsec_review.threat_model.contract import (
     AssetSensitivity, BASIS_PRECEDENCE, DFD_SCHEMA, EVIDENCE_SCHEMA, RESULT_SCHEMA, THREAT_MODEL_SCHEMA, ElementKind,
-    EvidenceRef, InputLedgerRow, Origin, Threat, UnknownKind, canonical, sorted_records, unknown,
+    EvidenceRef, Flow, InputLedgerRow, Origin, Threat, UnknownKind, canonical, sorted_records, unknown,
 )
 
 RESOLVE_ASSET = ("job_dependency_intelligence/dependency_context", "job_deployment_inventory/deployment_inventory")
@@ -52,6 +53,8 @@ def _references(records: Iterable[Any]) -> list[EvidenceRef]:
         groups = [record.evidence]
         if isinstance(record, Threat):
             groups.append(record.mitigation.evidence)
+        elif isinstance(record, Flow):
+            groups.append(boundary_evidence(record))
         for item in (item for group in groups for item in group):
             kept = cited.get(item.ref)
             if kept is None or _reading(item) < _reading(kept):

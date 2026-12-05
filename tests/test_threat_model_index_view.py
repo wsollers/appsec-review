@@ -482,6 +482,28 @@ def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> 
     )
 
 
+def test_scoped_permission_citations_must_select_a_reviewed_obligation_in_the_accepted_shard(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    producer = "job_owasp_control_assessment"
+    shard = run.root / "data/indexes/owasp/control-result/shard-0000.json"
+    atomic_json(shard, {"schema": OWASP_SHARD_SCHEMA, "family": "control-result", "records": [
+        {"row_id": "route", "obligations": [
+            {"final_outcome": "cannot_verify", "disposition": "pending"},
+            {"final_outcome": "satisfied", "disposition": "independently_assessed",
+             "obligation": {"subject": {"subject_id": "route"}}}]}]})
+    run.accept_artifacts(producer, [shard])
+    with admitted(run):
+        view = run.view()
+        rec, = view.owasp_records("control-result", limit=1).records
+        base = rec.artifact_pointer + "/obligations/"
+        def credit(at):
+            return cite_artifact(rec, Basis.VERIFIED_SEMANTIC, "owasp.reviewed_permission", locator=at)
+        assert view.resolves(credit(base + "1/final_outcome"))
+        assert not view.resolves(credit(base + "0/final_outcome"))
+        assert not view.resolves(credit(base + "2/final_outcome"))
+        assert not view.resolves(credit(base + "1/obligation/subject"))
+
+
 def test_owasp_records_reads_bound_shards_records_receipts_truncates_and_resolves_citations(tmp_path: Path) -> None:
     run = Run(tmp_path)
     producer = "job_owasp_control_assessment"

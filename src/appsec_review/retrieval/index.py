@@ -21,6 +21,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.retrieval.model import EntityRecord, RelationRecord, canonical_json, sanitize_producer_data
+from appsec_review.retrieval import dfd_controls
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.swift_policy import (
     is_swift_path, reject_swift_derived, swift_coverage_cell_is_gap, swift_enabled_from_run,
@@ -304,7 +305,8 @@ class IndexBuilder:
     """Build one deterministic read-only shard and atomically place it in the run."""
 
     def __init__(self, path: Path, *, name: str, fingerprint: str, target_snapshot: str,
-                 shard_id: str = "default", batch_size: int = DEFAULT_WRITE_BATCH_SIZE):
+                 shard_id: str = "default", batch_size: int = DEFAULT_WRITE_BATCH_SIZE,
+                 control_rows: Iterable[dfd_controls.ControlRow] | None = None):
         if name not in INDEX_NAMES:
             raise ValueError(f"unknown physical index name: {name}")
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
@@ -314,6 +316,9 @@ class IndexBuilder:
         self.fingerprint = fingerprint
         self.target_snapshot = target_snapshot
         self.shard_id = shard_id
+        if control_rows is not None and (name, shard_id) != ("observations", dfd_controls.SHARD):
+            raise ValueError("DFD controls require the generated threat observation shard")
+        self._control_rows = control_rows
         self.batch_size = batch_size
         self.entities: list[EntityRecord] = []
         self.relations: list[RelationRecord] = []
@@ -581,6 +586,8 @@ class IndexBuilder:
                     ) for rel in rel_chunk],
                 )
             database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
+            if self._control_rows is not None:
+                dfd_controls.write_lookup(database, self._control_rows)
             if self.name == "debug_symbols":
                 from appsec_review.retrieval.debug_symbol_index import build_lookup
                 build_lookup(database, entities)
@@ -849,6 +856,8 @@ class IndexBuilder:
                     )
 
                 database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
+                if self._control_rows is not None:
+                    dfd_controls.write_lookup(database, self._control_rows)
                 if self.name == "debug_symbols":
                     from appsec_review.retrieval.debug_symbol_index import build_lookup
 

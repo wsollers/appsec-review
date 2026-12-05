@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/threat-model-report-handoff/2",
+  "title": "Threat Model Report Handoff",
+  "description": "Accepted handoff payload published by job_threat_model_report.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "report_schema",
+    "artifact",
+    "markdown",
+    "html",
+    "diagram_files",
+    "threat_model_handoff",
+    "counts",
+    "item_count",
+    "pdf",
+    "gaps",
+    "terminal_status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/threat-model-report-handoff/2"
+    },
+    "report_schema": {
+      "const": "appsec-review/threat-model-report/2"
+    },
+    "artifact": { "$ref": "#/$defs/artifact_ref" },
+    "markdown": { "$ref": "#/$defs/artifact_ref" },
+    "html": { "$ref": "#/$defs/artifact_ref" },
+    "diagram_files": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/artifact_ref" }
+    },
+    "threat_model_handoff": { "$ref": "#/$defs/artifact_ref" },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "elements",
+        "flows",
+        "boundary_crossings",
+        "system_threats",
+        "displayed_system_threats",
+        "pieces",
+        "roles",
+        "assumptions",
+        "upstream_gaps"
+      ],
+      "properties": {
+        "elements": { "type": "integer", "minimum": 0 },
+        "flows": { "type": "integer", "minimum": 0 },
+        "boundary_crossings": { "type": "integer", "minimum": 0 },
+        "system_threats": { "type": "integer", "minimum": 0 },
+        "displayed_system_threats": { "type": "integer", "minimum": 0 },
+        "pieces": { "type": "integer", "minimum": 0 },
+        "roles": { "type": "integer", "minimum": 0 },
+        "assumptions": { "type": "integer", "minimum": 0 },
+        "upstream_gaps": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "item_count": { "type": "integer", "minimum": 0 },
+    "pdf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "reason",
+        "file",
+        "sha256",
+        "latex",
+        "receipt"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["rendered", "not_rendered", "render_failed"]
+        },
+        "reason": { "type": "string", "minLength": 1 },
+        "file": { "$ref": "#/$defs/nullable_artifact_ref" },
+        "sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "latex": { "$ref": "#/$defs/artifact_ref" },
+        "receipt": { "$ref": "#/$defs/artifact_ref" }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "terminal_status": {
+      "type": "string",
+      "enum": ["SUCCEEDED", "COMPLETED_WITH_GAPS", "FAILED"]
+    }
+  },
+  "$defs": {
+    "artifact_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "nullable_artifact_ref": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/artifact_ref" }
+      ]
+    }
+  }
+}

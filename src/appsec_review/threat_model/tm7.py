@@ -418,9 +418,6 @@ def render_tm7(
                     controls.append(label)
             elif _text(c):
                 controls.append(_text(c))
-        for ob in threat.get("obligations") or ():
-            if _text(ob) and _text(ob) not in controls:
-                controls.append(_text(ob))
         mit_ev_refs = [
             f"{_text(ev.get('ref'))} ({_text(ev.get('locator'))})"
             for ev in (mitigation.get("evidence") or ())
@@ -432,6 +429,13 @@ def render_tm7(
             if isinstance(ev, Mapping) and _text(ev.get("ref"))
         ]
         state_parts = [f"mitigation_state={mit_state}"]
+        for row in threat.get("control_assessments", ()):
+            expected = row["expected"]
+            label = (f"{expected['requirement_id']}/{expected['failure_mode']}" if expected
+                     else f"Unmapped ({row['unmapped_reason']})")
+            state_parts.append(f"{label}: {row['state']}; "
+                               f"{row['established'] or 'no threat-specific evidence'}; "
+                               f"{row['supplier_role']}: {row['missing_fact']}")
         if mit_summary:
             state_parts.append(f"summary={mit_summary}")
         if controls:

@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/threat-model-report/2",
+  "title": "Threat Model Report",
+  "description": "STRIDE candidates with threat-scoped control assessments or explicitly historical mitigation records. Crossing observations are separate context.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "renderer",
+    "run_id",
+    "target_snapshot_id",
+    "threats_are_questions",
+    "upstream",
+    "counts",
+    "stride_counts",
+    "system",
+    "pieces"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/threat-model-report/2"
+    },
+    "renderer": {
+      "const": "appsec-review-threat-model-report/2"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target_snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "threats_are_questions": {
+      "const": true
+    },
+    "upstream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "attempt_id",
+        "handoff_sha256",
+        "terminal_status"
+      ],
+      "properties": {
+        "job_id": {
+          "const": "job_threat_model_generation"
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "handoff_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "terminal_status": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "elements",
+        "flows",
+        "boundary_crossings",
+        "system_threats",
+        "displayed_system_threats",
+        "pieces",
+        "roles",
+        "assumptions",
+        "upstream_gaps"
+      ],
+      "properties": {
+        "elements": { "type": "integer", "minimum": 0 },
+        "flows": { "type": "integer", "minimum": 0 },
+        "boundary_crossings": { "type": "integer", "minimum": 0 },
+        "system_threats": { "type": "integer", "minimum": 0 },
+        "displayed_system_threats": { "type": "integer", "minimum": 0 },
+        "pieces": { "type": "integer", "minimum": 0 },
+        "roles": { "type": "integer", "minimum": 0 },
+        "assumptions": { "type": "integer", "minimum": 0 },
+        "upstream_gaps": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "stride_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spoofing",
+        "tampering",
+        "repudiation",
+        "information_disclosure",
+        "denial_of_service",
+        "elevation_of_privilege"
+      ],
+      "properties": {
+        "spoofing": { "type": "integer", "minimum": 0 },
+        "tampering": { "type": "integer", "minimum": 0 },
+        "repudiation": { "type": "integer", "minimum": 0 },
+        "information_disclosure": { "type": "integer", "minimum": 0 },
+        "denial_of_service": { "type": "integer", "minimum": 0 },
+        "elevation_of_privilege": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "system": {
+      "$ref": "#/$defs/scope",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "diagram_svg_path",
+        "truncated_threats",
+        "issues",
+        "model_schema",
+        "boundary_observations"
+      ],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "model_schema": { "$ref": "#/$defs/model_schema" },
+        "boundary_observations": { "$ref": "#/$defs/boundary_observations" },
+        "diagram_svg_path": {
+          "type": ["string", "null"]
+        },
+        "truncated_threats": { "type": "integer", "minimum": 0 },
+        "issues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/issue_row" }
+        }
+      }
+    },
+    "pieces": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/piece_section" }
+    }
+  },
+  "$defs": {
+    "model_schema": {
+      "enum": ["appsec-review/generated-threat-model/1", "appsec-review/generated-threat-model/2"]
+    },
+    "scope": {
+      "if": { "properties": { "model_schema": { "const": "appsec-review/generated-threat-model/1" } } },
+      "then": { "properties": { "issues": { "items": { "required": ["legacy_mitigation"] } } } },
+      "else": { "properties": { "issues": { "items": { "required": ["control_assessments"] } } } }
+    },
+    "boundary_observations": {
+      "description": "null when disabled. One row per recorded observation, or an explicit empty observation for a crossing.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["flow_id", "route", "boundary", "label", "state", "summary", "locator"],
+        "properties": {
+          "flow_id": { "type": "string", "minLength": 1 },
+          "route": { "type": "string" },
+          "boundary": { "type": "string" },
+          "label": { "type": "string" },
+          "state": { "type": "string" },
+          "summary": { "type": "string" },
+          "locator": { "type": "string" }
+        }
+      }
+    },
+    "citations": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "locator"],
+        "properties": {
+          "ref": { "type": "string", "pattern": "^ev:[a-f0-9]{16}$" },
+          "locator": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "control_assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected", "unmapped_reason", "state", "established", "citations", "missing_fact", "supplier_role"],
+      "properties": {
+        "expected": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["release", "release_sha256", "requirement_id", "failure_mode"],
+          "properties": {
+            "release": { "type": "string", "minLength": 1 },
+            "release_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "requirement_id": { "type": "string", "pattern": "^V[1-9][0-9]*\\.[1-9][0-9]*\\.[1-9][0-9]*$" },
+            "failure_mode": { "type": "string", "pattern": "^FM-[A-Z0-9]+(-[A-Z0-9]+)*$" }
+          }
+        },
+        "unmapped_reason": { "type": ["string", "null"], "minLength": 1 },
+        "state": { "enum": ["partially_supported", "cannot_verify"] },
+        "established": { "type": ["string", "null"], "minLength": 1 },
+        "citations": { "$ref": "#/$defs/citations" },
+        "missing_fact": { "type": "string", "minLength": 1 },
+        "supplier_role": { "type": "string", "minLength": 1 }
+      },
+      "allOf": [{
+        "if": { "properties": { "expected": { "type": "null" } } },
+        "then": { "properties": { "unmapped_reason": { "type": "string" }, "state": { "const": "cannot_verify" } } },
+        "else": { "properties": { "unmapped_reason": { "type": "null" } } }
+      }],
+      "if": { "properties": { "state": { "const": "partially_supported" } } },
+      "then": { "properties": { "established": { "type": "string" }, "citations": { "minItems": 1 } } },
+      "else": { "properties": { "established": { "type": "null" }, "citations": { "maxItems": 0 } } }
+    },
+    "legacy_mitigation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "related_controls", "citations"],
+      "properties": {
+        "state": { "type": "string", "minLength": 1 },
+        "related_controls": { "type": "array", "items": { "type": "string" } },
+        "citations": { "$ref": "#/$defs/citations" }
+      }
+    },
+    "issue_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "stride_letter",
+        "stride_category",
+        "stride_display",
+        "priority",
+        "threat_id",
+        "subject",
+        "subject_display",
+        "primary_locator",
+        "description"
+      ],
+      "properties": {
+        "finding_id": { "type": "string", "minLength": 1 },
+        "stride_letter": {
+          "type": "string",
+          "enum": ["S", "T", "R", "I", "D", "E", "?"]
+        },
+        "stride_category": { "type": "string", "minLength": 1 },
+        "stride_display": { "type": "string", "minLength": 1 },
+        "priority": { "type": "string", "minLength": 1 },
+        "threat_id": { "type": "string", "minLength": 1 },
+        "legacy_mitigation": { "$ref": "#/$defs/legacy_mitigation" },
+        "control_assessments": { "type": "array", "items": { "$ref": "#/$defs/control_assessment" } },
+        "subject": { "type": "string" },
+        "subject_display": { "type": "string" },
+        "primary_locator": { "type": "string" },
+        "description": { "type": "string", "minLength": 1 }
+      },
+      "oneOf": [{ "required": ["legacy_mitigation"] }, { "required": ["control_assessments"] }]
+    },
+    "piece_section": {
+      "$ref": "#/$defs/scope",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "piece_id",
+        "slug",
+        "name",
+        "kind",
+        "summary",
+        "diagram_svg_path",
+        "element_count",
+        "flow_count",
+        "threat_count",
+        "truncated_threats",
+        "issues",
+        "model_schema",
+        "boundary_observations"
+      ],
+      "properties": {
+        "piece_id": { "type": "string", "minLength": 1 },
+        "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "model_schema": { "$ref": "#/$defs/model_schema" },
+        "boundary_observations": { "$ref": "#/$defs/boundary_observations" },
+        "summary": { "type": "string" },
+        "diagram_svg_path": { "type": ["string", "null"] },
+        "element_count": { "type": "integer", "minimum": 0 },
+        "flow_count": { "type": "integer", "minimum": 0 },
+        "threat_count": { "type": "integer", "minimum": 0 },
+        "truncated_threats": { "type": "integer", "minimum": 0 },
+        "issues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/issue_row" }
+        }
+      }
+    }
+  }
+}
