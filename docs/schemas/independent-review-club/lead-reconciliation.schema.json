@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/club-lead-reconciliation/1",
+  "title": "Team Lead Reconciliation, Propositions, and Bounded Follow-Ups",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "outcome",
+    "reconciliation_summary",
+    "propositions",
+    "cross_team_questions",
+    "followup_requests"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/club-lead-reconciliation/1"
+    },
+    "outcome": {
+      "enum": [
+        "propositions_emitted",
+        "no_claim",
+        "unresolved_missing_evidence"
+      ]
+    },
+    "reconciliation_summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "propositions": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "neutral_predicate",
+          "security_predicate",
+          "cwe_id",
+          "affected_entities",
+          "citations",
+          "lead_position"
+        ],
+        "properties": {
+          "neutral_predicate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "security_predicate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cwe_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 32
+          },
+          "affected_entities": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 128
+            }
+          },
+          "citations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 128
+            }
+          },
+          "lead_position": {
+            "enum": [
+              "agrees_narrowed",
+              "disagrees_proceed",
+              "unresolved_preserved"
+            ]
+          }
+        }
+      }
+    },
+    "cross_team_questions": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target_area_id",
+          "boundary_question",
+          "citations"
+        ],
+        "properties": {
+          "target_area_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "boundary_question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "citations": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 128
+            }
+          }
+        }
+      }
+    },
+    "followup_requests": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "subject_anchor",
+          "deciding_question",
+          "evidence_already_examined",
+          "missing_evidence_description",
+          "appropriate_supplier"
+        ],
+        "properties": {
+          "subject_anchor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "deciding_question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "evidence_already_examined": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 128
+            }
+          },
+          "missing_evidence_description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "appropriate_supplier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
+    }
+  }
+}

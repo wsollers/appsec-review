@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/independent-review-club-handoff/1",
+  "title": "Published Independent Review Club Summary Artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "attempt_id",
+    "target_snapshot",
+    "accepted_manifest_sha256",
+    "read_view_sha256",
+    "semantic_settings_sha256",
+    "sast_blind",
+    "board",
+    "sealed_observations",
+    "blue_challenges",
+    "followup_ledger",
+    "verifier_handoffs",
+    "accounting",
+    "metrics",
+    "timeline",
+    "gap_ids"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/independent-review-club-handoff/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempt_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target_snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "accepted_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "read_view_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "semantic_settings_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sast_blind": {
+      "const": true
+    },
+    "board": {
+      "$ref": "#/$defs/ref"
+    },
+    "sealed_observations": {
+      "$ref": "#/$defs/ref"
+    },
+    "blue_challenges": {
+      "$ref": "#/$defs/ref"
+    },
+    "followup_ledger": {
+      "$ref": "#/$defs/ref"
+    },
+    "verifier_handoffs": {
+      "$ref": "#/$defs/ref"
+    },
+    "accounting": {
+      "$ref": "#/$defs/ref"
+    },
+    "metrics": {
+      "$ref": "#/$defs/ref"
+    },
+    "timeline": {
+      "$ref": "#/$defs/ref"
+    },
+    "gap_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "size_bytes"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

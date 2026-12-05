@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "appsec-review/club-lead-selection/1",
+  "title": "Club Team Lead Area Selection and Framing",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "area_id",
+    "selection_reason",
+    "outside_in_question",
+    "inside_out_question",
+    "shared_boundaries_noted"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/club-lead-selection/1"
+    },
+    "area_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "selection_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "outside_in_question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "inside_out_question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "shared_boundaries_noted": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    }
+  }
+}

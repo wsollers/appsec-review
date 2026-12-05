@@ -33,6 +33,10 @@ class Role(StrEnum):
     ADJUDICATION_JUDGE = "adjudication_judge"   # decides which side of a claim is correct; never sets a state
     HUNT_PLANNER = "hunt_planner"               # review.hunt_plan: partitions the attack surface into hunt areas
     BOUNDED_COMPARATOR = "bounded_comparator"   # fixed-question comparison, never claim or verifier credit
+    CLUB_TEAM_LEAD = "club_team_lead"                     # independent review club team lead
+    CLUB_OUTSIDE_IN_REVIEWER = "club_outside_in_reviewer" # independent review club outside-in reader
+    CLUB_INSIDE_OUT_REVIEWER = "club_inside_out_reviewer" # independent review club inside-out reader
+    CLUB_BLUE_CHALLENGER = "club_blue_challenger"         # independent review club embedded blue challenger
 
 
 class BlueTask(StrEnum):
