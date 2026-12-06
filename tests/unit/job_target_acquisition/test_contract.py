@@ -28,10 +28,10 @@ from tests.unit.job_target_acquisition.support import (
 QUERY_ROUTE = "query_dataset_inventory (sanitized identity, hash, status and coverage only)"
 
 
-def _expected_artifact(name: str, step: str, schema: str, description: str) -> dict[str, object]:
+def _expected_artifact(name: str, step: str, schema: str, description: str, *, optional: bool = False) -> dict[str, object]:
     return {
         "job": "job_target_acquisition", "name": name, "pattern": "*.json", "kind": "json",
-        "optional": False, "description": description, "schema": schema, "step": step,
+        "optional": optional, "description": description, "schema": schema, "step": step,
         "family": "configuration", "disposition": "artifact_only", "authority": "operational",
         "sensitivity": "internal", "store": "retrieval", "indexes": (), "query_route": QUERY_ROUTE,
     }
@@ -74,6 +74,7 @@ def test_every_dataset_field_is_pinned_independently_of_the_handler():
         _expected_artifact(
             "target_acquisition_system_manifest", "acquisition", SYSTEM_SCHEMA,
             "System manifest for multi-repository or composite targets.",
+            optional=True,
         ),
     )
     assert (acquisition_job.PLAN_NAME, acquisition_job.RESULT_NAME,

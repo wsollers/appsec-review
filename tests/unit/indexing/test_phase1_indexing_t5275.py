@@ -985,3 +985,13 @@ def test_producer_facts_extracts_itanium_cpp_mangled_identifiers() -> None:
     assert matched_ir is not None and matched_ir["identity"] == "sym-1"
     # Rejects same bare method name in a different file.
     assert closure.match({}, None, names=["handle_photo"], path="src/other.cpp") is None
+
+
+def test_inventory_compile_glob_matches_root_and_nested_sqlite() -> None:
+    from appsec_review.indexing.inventory import compile_glob
+
+    rx = compile_glob("**/*.sqlite")
+    assert rx.fullmatch("threat-model-stride-0123456789abcdef.sqlite") is not None
+    assert rx.fullmatch("default/abc.sqlite") is not None
+    assert rx.fullmatch("nested/sub/abc.sqlite") is not None
+    assert rx.fullmatch("abc.json") is None

@@ -94,8 +94,8 @@ def test_outputs_are_declared_per_step_with_their_schema_and_disposition() -> No
     assert declared["language_build_receipts"].sensitivity == "sensitive"
     assert declared["build_workspaces"].sensitivity == "sensitive"
     assert declared["topology_refinement_inputs"].sensitivity == "sensitive"
-    assert declared["build_actions"].indexes == ("build",) and declared["build_actions"].pattern == "*.sqlite"
-    assert declared["jvm_build_actions"].indexes == ("build",) and declared["jvm_build_actions"].pattern == "*.sqlite"
+    assert declared["build_actions"].indexes == ("build",) and declared["build_actions"].pattern == "**/*.sqlite"
+    assert declared["jvm_build_actions"].indexes == ("build",) and declared["jvm_build_actions"].pattern == "**/*.sqlite"
     assert declared["build_actions"].query_route == (
         "find/trace index=build; query_precomputed query_set=build_provenance")
     steps = {unit.unit_id.split(".")[0] for unit in build_job().units}
@@ -148,8 +148,10 @@ def test_the_build_index_shard_carries_the_declared_prefix() -> None:
     declared = _declared()["build_actions"]
     assert declared == BUILD_ACTIONS
     shard = "language-build-attempt_0001-" + "f" * 64 + ".sqlite"
-    assert fnmatch(shard, declared.pattern)
-    assert fnmatch("jvm-build-unit-attempt_0001.sqlite", JVM_BUILD_ACTIONS.pattern)
+    from appsec_review.indexing.inventory import compile_glob
+    assert compile_glob(declared.pattern).fullmatch(shard) is not None
+    assert compile_glob(declared.pattern).fullmatch(f"default/{shard}") is not None
+    assert compile_glob(JVM_BUILD_ACTIONS.pattern).fullmatch("jvm-build-unit-attempt_0001.sqlite") is not None
 
 
 def test_the_job_carries_the_contract_and_declarations_it_was_built_from() -> None:

@@ -98,7 +98,7 @@ def test_every_dataset_field_and_topology_registration_is_pinned() -> None:
     assert PRODUCES == expected_produces
     assert ARTIFACTS_BY_JOB[JOB] == expected_produces
     assert [(a.name, a.kind, a.pattern, a.optional) for a in PRODUCES] == [
-        ("static_tool_observations", "sqlite", "*.sqlite", False),
+        ("static_tool_observations", "sqlite", "**/*.sqlite", False),
         ("static_tool_evidence", "json", "*.json", False),
         ("corroborated_sast_evidence", "json", "*.json", True),
         ("static_tool_io", "file", "**/*", True),

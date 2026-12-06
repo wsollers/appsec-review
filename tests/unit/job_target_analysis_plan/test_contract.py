@@ -115,7 +115,7 @@ def test_every_dataset_field_and_topology_registration_is_pinned() -> None:
         for art in PRODUCES
     ] == [
         (JOB, "planning_feedback_cache", "appsec-review/target-analysis-proposal/3", "*.json", "json", True, ()),
-        (JOB, "analysis_plan", "appsec-review/retrieval-index/2", "*.sqlite", "sqlite", False, ("analysis",)),
+        (JOB, "analysis_plan", "appsec-review/retrieval-index/2", "**/*.sqlite", "sqlite", False, ("analysis",)),
         (JOB, "analysis_plan_documents", "appsec-review/target-analysis-plan/1", "*.json", "json", False, ()),
     ]
     config = load_config(ROOT / "appsec-review.toml")

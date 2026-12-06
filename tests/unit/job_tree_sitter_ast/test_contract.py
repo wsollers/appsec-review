@@ -83,7 +83,7 @@ def test_every_dataset_field_is_pinned() -> None:
         {
             **common,
             "name": "tree_sitter_ast",
-            "pattern": "*.sqlite",
+            "pattern": "**/*.sqlite",
             "kind": "sqlite",
             "optional": False,
             "description": "Retrieval index shard of Tree-sitter syntax definitions, calls, and AST entities.",
@@ -96,7 +96,7 @@ def test_every_dataset_field_is_pinned() -> None:
         {
             **common,
             "name": "tree_sitter_coverage",
-            "pattern": "*.sqlite",
+            "pattern": "**/*.sqlite",
             "kind": "sqlite",
             "optional": True,
             "description": "Retrieval index shard of Tree-sitter parse coverage across target files.",
@@ -109,7 +109,7 @@ def test_every_dataset_field_is_pinned() -> None:
         {
             **common,
             "name": "tree_sitter_node_shards",
-            "pattern": "*.sqlite",
+            "pattern": "**/*.sqlite",
             "kind": "sqlite",
             "optional": True,
             "description": "Detailed Tree-sitter AST node SQLite shards per language/partition.",
@@ -120,7 +120,7 @@ def test_every_dataset_field_is_pinned() -> None:
         {
             **common,
             "name": "tree_sitter_cfg",
-            "pattern": "*.sqlite",
+            "pattern": "**/*.sqlite",
             "kind": "sqlite",
             "optional": True,
             "description": "Per-function Tree-sitter control-flow graph SQLite shards.",

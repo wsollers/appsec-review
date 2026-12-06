@@ -114,7 +114,7 @@ def test_published_handoff_and_shard_match_declared_globs_and_schemas() -> None:
     by_name = {item.name: item for item in PRODUCES}
     assert set(by_name) == {"profile_data", "profile_data_handoff"}
     assert by_name["profile_data"] == PROFILE_DATA
-    assert by_name["profile_data"].pattern == "*.sqlite"
+    assert by_name["profile_data"].pattern == "**/*.sqlite"
     assert by_name["profile_data"].indexes == ("analysis",)
     assert by_name["profile_data_handoff"] == PROFILE_DATA_HANDOFF
     assert by_name["profile_data_handoff"].pattern == "*.json"

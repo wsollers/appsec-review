@@ -112,7 +112,7 @@ def test_outputs_are_three_indexed_artifact_families_and_one_artifact_only_summa
     for kind in ("artifact_catalog", "archive_members", "artifact_relationships"):
         item = declared[kind]
         assert item.job == "job_artifact_indexing"
-        assert item.kind == "sqlite" and item.pattern == "*.sqlite"
+        assert item.kind == "sqlite" and item.pattern == "**/*.sqlite"
         assert item.indexes == ("artifacts",) and item.store == "retrieval", kind
         assert item.query_route and item.sensitivity == "internal", kind
         assert item.authority == "producer_evidence", kind
