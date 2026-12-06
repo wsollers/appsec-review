@@ -1470,11 +1470,15 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
     path: Path | None = None
     artifact_sha: str | None = None
     if resolved:
+        entries = resolved.values() if isinstance(resolved, Mapping) else resolved
         candidates = sorted(
-            candidate
-            for artifact_dir in resolved.values()
-            for candidate in artifact_dir.glob("*.json")
-            if candidate.is_file() and not candidate.is_symlink()
+            candidate.resolve()
+            for entry in entries
+            for item_path in ((entry.path if hasattr(entry, "path") else entry),)
+            for candidate in (
+                [item_path] if item_path.is_file() else list(item_path.glob("*.json"))
+            )
+            if candidate.is_file() and not candidate.resolve().is_symlink()
         )
         preferred = [c for c in candidates if c.name == "accepted-project-build-dispatch.json"]
         if preferred or candidates:

@@ -194,10 +194,14 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
             raise IntegrityError("accepted CodeQL handoff publishes no graph export index")
         export_index = legacy.get("artifact")
     else:
-        for export_dir in resolve_artifact_inputs(run_root, CODEQL_GRAPH_EXPORT).values():
-            candidate = export_dir / "graph-exports.json"
+        export_inputs = resolve_artifact_inputs(run_root, CODEQL_GRAPH_EXPORT)
+        for entry in (export_inputs.values() if isinstance(export_inputs, Mapping) else export_inputs):
+            item_path = entry.path if hasattr(entry, "path") else entry
+            candidate = item_path if item_path.name == "graph-exports.json" else item_path / "graph-exports.json"
             if candidate.is_file():
-                rel = candidate.relative_to(run_root).as_posix()
+                rel = candidate.resolve().relative_to(run_root.resolve()).as_posix()
+                if rel not in bound:
+                    rel = candidate.relative_to(run_root).as_posix()
                 export_index = {"path": rel, "sha256": bound.get(rel)}
                 break
         if export_index is None:
@@ -207,10 +211,14 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
         raise IntegrityError("accepted CodeQL graph export index schema is unsupported")
     plan_identity = (outputs.get("plan.inventory") or {}).get("plan")
     if plan_identity is None:
-        for plan_dir in resolve_artifact_inputs(run_root, CODEQL_PLAN_AND_SUMMARY).values():
-            candidate = plan_dir / "plan.json"
+        plan_inputs = resolve_artifact_inputs(run_root, CODEQL_PLAN_AND_SUMMARY)
+        for entry in (plan_inputs.values() if isinstance(plan_inputs, Mapping) else plan_inputs):
+            item_path = entry.path if hasattr(entry, "path") else entry
+            candidate = item_path if item_path.name == "plan.json" else item_path / "plan.json"
             if candidate.is_file():
-                rel = candidate.relative_to(run_root).as_posix()
+                rel = candidate.resolve().relative_to(run_root.resolve()).as_posix()
+                if rel not in bound:
+                    rel = candidate.relative_to(run_root).as_posix()
                 plan_identity = {"path": rel, "sha256": bound.get(rel)}
                 break
     plan = read_bound(plan_identity, "plan")
@@ -658,7 +666,11 @@ def reuse_checkpoint(
                     status_doc = json.loads(status_path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                if not isinstance(status_doc, Mapping) or status_doc.get("state") != "completed":
+                if not isinstance(status_doc, Mapping) or not (
+                    status_doc.get("state") == "completed"
+                    or status_doc.get("terminal_status") in {"SUCCEEDED", "COMPLETED", "COMPLETED_WITH_GAPS", "NOT_APPLICABLE"}
+                    or status_doc.get("status") in {"SUCCEEDED", "COMPLETED", "COMPLETED_WITH_GAPS", "NOT_APPLICABLE"}
+                ):
                     continue
             candidates.append(entry / "out" / CODE_GRAPH_CHECKPOINTS.name / _checkpoint_filename(scope_id))
     for candidate in candidates:

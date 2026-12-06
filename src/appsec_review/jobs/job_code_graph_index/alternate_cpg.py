@@ -2944,11 +2944,23 @@ def _accepted_cfg(
     output = accepted.handoff["outputs"].get("acceptance.publish_handoff")
     reference = output.get("artifact") if isinstance(output, Mapping) else None
     if not isinstance(reference, Mapping):
-        for acceptance_dir in resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE).values():
-            candidate = acceptance_dir / "accepted-tree-sitter-ast.json"
+        acc_inputs = resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE)
+        for entry in (acc_inputs.values() if isinstance(acc_inputs, Mapping) else acc_inputs):
+            item_path = entry.path if hasattr(entry, "path") else entry
+            candidate = (
+                item_path
+                if item_path.name == "accepted-tree-sitter-ast.json"
+                else item_path / "accepted-tree-sitter-ast.json"
+            )
             if candidate.is_file():
-                rel = candidate.relative_to(run_root).as_posix()
-                reference = {"path": rel, "sha256": file_sha256(candidate)}
+                resolved_cand = candidate.resolve()
+                rel = resolved_cand.relative_to(run_root.resolve()).as_posix()
+                if not any(
+                    isinstance(it, Mapping) and it.get("path") == rel
+                    for it in accepted.handoff.get("artifacts", ())
+                ):
+                    rel = candidate.relative_to(run_root).as_posix()
+                reference = {"path": rel, "sha256": file_sha256(resolved_cand)}
                 break
     if not isinstance(reference, Mapping):
         raise IntegrityError("accepted Tree-sitter summary reference is missing")
@@ -2975,8 +2987,22 @@ def _accepted_cfg(
     selected = [s for s in ts_shards if not str(s.get("shard_id", "")).startswith("tree-sitter-coverage-")]
     if not selected:
         gaps.append("tree_sitter_cfg_unavailable: no admitted Tree-sitter scope shards")
+    rr = run_root.resolve()
+
+    def _matches_disposition_shard(idx: Mapping[str, Any], sh: Mapping[str, Any]) -> bool:
+        if idx == sh:
+            return True
+        for k in ("name", "schema", "shard_id", "sha256", "fingerprint"):
+            if idx.get(k) != sh.get(k):
+                return False
+        idx_rel = idx.get("relative_path")
+        sh_rel = sh.get("relative_path")
+        if not isinstance(idx_rel, str) or not isinstance(sh_rel, str):
+            return False
+        return (rr / idx_rel).resolve() == (rr / sh_rel).resolve()
+
     for shard in selected:
-        matches = [item for item in scope_dispositions if item["index_identity"] == shard]
+        matches = [item for item in scope_dispositions if _matches_disposition_shard(item["index_identity"], shard)]
         if not matches:
             raise IntegrityError("Tree-sitter CFG shard is not in the admitted producer")
         record = matches[0]
