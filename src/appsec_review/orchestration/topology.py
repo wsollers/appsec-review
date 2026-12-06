@@ -73,20 +73,24 @@ def wave1_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]] | Non
             raise ValueError(f"graph contract names a non-graph producer: {name}")
 
     result: dict[str, tuple[str, ...]] = {}
+    memo: dict[str, tuple[str, ...]] = {}
     visiting: set[str] = set()
 
     def visit(name: str) -> tuple[str, ...]:
         if name in visiting:
             raise ValueError(f"job contract dependency cycle: {name}")
-        if name in result:
-            return (name,)
+        if name in memo:
+            return memo[name]
         visiting.add(name)
         parents = tuple(dict.fromkeys(parent for dep in edges[name] for parent in visit(dep)))
         visiting.remove(name)
         if name in registered:
             result[name] = parents
-            return (name,)
-        return parents
+            out = (name,)
+        else:
+            out = parents
+        memo[name] = out
+        return out
 
     for name in graph:
         visit(name)

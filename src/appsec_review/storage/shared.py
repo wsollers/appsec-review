@@ -276,7 +276,9 @@ class SharedArtifacts:
             verify_reference(self.run_root, obj)
         except (OSError, ValueError, KeyError):
             return None
-        return dict(value), reference(self.run_root, path)
+        out_val = dict(value)
+        out_val.setdefault("legacy", None)
+        return out_val, reference(self.run_root, path)
 
     def computed(
         self,
@@ -287,6 +289,7 @@ class SharedArtifacts:
         computation: Mapping[str, Any] | None = None,
         dependencies: tuple[Mapping[str, Any], ...] = (),
         layout: str | None = None,
+        legacy: bool | None = None,
     ) -> dict[str, Any]:
         slot = f"{REQUESTS}/{namespace}/{_hash(fingerprint)}.json"
         payload = {
@@ -299,6 +302,7 @@ class SharedArtifacts:
             "dependencies": [dict(d) for d in dependencies],
             "computation": dict(computation or {}),
             "layout": layout,
+            "legacy": legacy,
         }
         path = safe_path(self.run_root, slot)
         if path.is_file():
@@ -314,7 +318,9 @@ class SharedArtifacts:
         computation: Mapping[str, Any] | None = None,
         dependencies: tuple[Mapping[str, Any], ...] = (),
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        ref = self.computed(namespace, fingerprint, obj, computation=computation, dependencies=dependencies)
+        ref = self.computed(
+            namespace, fingerprint, obj, computation=computation, dependencies=dependencies, legacy=True
+        )
         value = json.loads(safe_path(self.run_root, ref["path"]).read_text(encoding="utf-8"))
         return value, ref
 

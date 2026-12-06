@@ -212,7 +212,7 @@ def _materialize_retrieval_manifest(
                         snap = doc["target_snapshot"]
                 except (OSError, ValueError):
                     pass
-                return manifest_path, manifest_sha, snap
+                return manifest_path.resolve(), manifest_sha, snap
 
     sqlite_artifacts = [a for a in consumes if a.kind == "sqlite"]
     catalog_manifests = [
@@ -678,8 +678,23 @@ class JobRunner:
         unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
         unit_events = EventLog(unit_root / "logs" / "events.jsonl")
 
+        by_unit_id = {candidate.unit_id: candidate for candidate in job.units}
+        transitive_deps: list[str] = []
+        seen_deps: set[str] = set()
+
+        def _visit_dep(uid: str) -> None:
+            candidate = by_unit_id.get(uid)
+            if candidate is None:
+                return
+            for parent_uid in candidate.dependencies:
+                if parent_uid not in seen_deps:
+                    seen_deps.add(parent_uid)
+                    _visit_dep(parent_uid)
+                    transitive_deps.append(parent_uid)
+
+        _visit_dep(unit.unit_id)
         predecessor_entries: dict[str, tuple[Path, str | None]] = {}
-        for dep_id in unit.dependencies:
+        for dep_id in transitive_deps:
             dep_root = unit_step_dir(context.attempt_root, dep_id)
             dep_status_path = dep_root / "status.json"
             dep_result_path = dep_root / "result.json"

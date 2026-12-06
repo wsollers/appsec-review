@@ -36,8 +36,12 @@ def graph_dependencies(
     by_id = {job.job_id: job for job in jobs}
     result: dict[str, tuple[str, ...]] = {}
     for job in jobs:
-        explicit = tuple(dependencies.get(job.job_id, ())) if dependencies is not None else ()
-        combined = tuple(dict.fromkeys((*explicit, *job.all_dependencies)))
+        if dependencies is not None:
+            combined = tuple(dict.fromkeys(dependencies.get(job.job_id, ())))
+        elif len(jobs) == 1:
+            combined = ()
+        else:
+            combined = job.all_dependencies
         for parent in combined:
             if parent not in by_id:
                 raise ValueError(

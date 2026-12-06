@@ -197,6 +197,27 @@ def _build_dagster_graph(
     job_dependencies: Mapping[str, tuple[str, ...]] | None = None,
 ):
     configs = configurations(config)
+    by_id = {job.job_id: job for job in jobs}
+    if job_dependencies is None:
+        in_graph = set(by_id)
+        job_dependencies = {
+            job.job_id: tuple(dep for dep in job.all_dependencies if dep in in_graph)
+            for job in jobs
+        }
+    ordered_jobs: list[Job] = []
+    seen_jobs: set[str] = set()
+
+    def _order_job(job_id: str) -> None:
+        if job_id in seen_jobs or job_id not in by_id:
+            return
+        seen_jobs.add(job_id)
+        for dep in job_dependencies.get(job_id, ()):
+            _order_job(dep)
+        ordered_jobs.append(by_id[job_id])
+
+    for job in jobs:
+        _order_job(job.job_id)
+    jobs = tuple(ordered_jobs)
     plan_jobs(jobs, configs.base)
     from appsec_review.runtime.dependencies import force_selected, graph_dependencies
 
