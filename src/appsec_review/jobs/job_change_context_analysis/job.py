@@ -135,7 +135,9 @@ def _accepted_handoff(run_root: Path, job_id: str, *, required: bool) -> tuple[M
         if required:
             raise ValueError(f"accepted upstream output is unavailable: {job_id}")
         return None
-    return accepted.as_tuple()
+    if hasattr(accepted, "as_tuple"):
+        return accepted.as_tuple()
+    return accepted.handoff, accepted.sha256
 
 
 def _accepted_outputs(run_root: Path, handoff: Mapping[str, Any]) -> Mapping[str, Any]:

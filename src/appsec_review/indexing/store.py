@@ -33,41 +33,50 @@ class AcceptedHandoff:
     sha256: str
     path: str
 
+    def as_tuple(self) -> tuple[Mapping[str, Any], str]:
+        return self.handoff, self.sha256
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.handoff.get(key, default)
+
 
 def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
 
-    instances = completed_instances(run_root, job_id)
+    resolved_run_root = Path(run_root).resolve()
+    instances = completed_instances(resolved_run_root, job_id)
     if not instances:
         return None
     dir_artifact_names = {
         a.name for a in ARTIFACTS_BY_JOB.get(job_id, ()) if a.kind == "dir"
     }
+    primary_inst, primary_dir_raw, primary_status = next(
+        (item for item in instances if item[0] == "default"),
+        instances[0],
+    )
+    primary_dir = Path(primary_dir_raw).resolve()
+    first_attempt_id = str(primary_status.get("attempt_id") or primary_dir.name)
+    primary_status_path = primary_dir / "status.json"
+    first_status_rel = (
+        primary_status_path.relative_to(resolved_run_root).as_posix()
+        if primary_status_path.exists()
+        else f"jobs/{job_id}/{primary_inst}/current/status.json"
+    )
+    source_fingerprint = str(primary_status.get("source_fingerprint") or "none")
+    job_config_sha256 = str(primary_status.get("job_config_sha256") or "")
+
     artifacts: list[dict[str, Any]] = []
     outputs: dict[str, dict[str, Any]] = {}
     statuses: list[str] = []
-    source_fingerprint = "none"
-    job_config_sha256 = ""
-    first_attempt_id = "attempt_0001"
-    first_status_rel = ""
     first_result_rel = ""
-    for idx, (inst, current_dir, status) in enumerate(instances):
-        if idx == 0:
-            first_attempt_id = str(status.get("attempt_id") or current_dir.resolve().name)
-            status_path = current_dir / "status.json"
-            first_status_rel = (
-                status_path.relative_to(run_root).as_posix()
-                if status_path.exists()
-                else f"jobs/{job_id}/{inst}/current/status.json"
-            )
-            source_fingerprint = str(status.get("source_fingerprint") or "none")
-            job_config_sha256 = str(status.get("job_config_sha256") or "")
+    for inst, current_dir_raw, status in instances:
+        current_dir = Path(current_dir_raw).resolve()
         statuses.append(str(status.get("terminal_status") or "SUCCEEDED"))
         result_path = current_dir / "result.json"
         if result_path.is_file():
-            rel_res = result_path.relative_to(run_root).as_posix()
-            if not first_result_rel:
+            rel_res = result_path.relative_to(resolved_run_root).as_posix()
+            if inst == primary_inst or not first_result_rel:
                 first_result_rel = rel_res
             artifacts.append({
                 "path": rel_res,
@@ -89,13 +98,13 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
         if out_root.is_dir():
             for artifact_dir in sorted(p for p in out_root.iterdir() if p.is_dir()):
                 if artifact_dir.name in dir_artifact_names:
-                    rel_dir = artifact_dir.relative_to(run_root).as_posix()
+                    rel_dir = artifact_dir.relative_to(resolved_run_root).as_posix()
                     outputs[f"{inst}.{artifact_dir.name}"] = {
                         "directory": {"path": rel_dir, "kind": "dir"}
                     }
                     continue
                 for file_path in sorted(f for f in artifact_dir.rglob("*") if f.is_file()):
-                    rel = file_path.relative_to(run_root).as_posix()
+                    rel = file_path.relative_to(resolved_run_root).as_posix()
                     sha = file_sha256(file_path)
                     ref = {"path": rel, "sha256": sha, "size_bytes": file_path.stat().st_size}
                     artifacts.append(ref)
@@ -111,6 +120,62 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                                 outputs.setdefault("acceptance.publish_handoff", {"index_manifest": ref})
                             continue
                     outputs[key] = {"artifact": ref}
+
+    published_acceptance = outputs.get("acceptance.publish_handoff")
+    raw_manifest = (
+        published_acceptance.get("index_manifest")
+        if isinstance(published_acceptance, Mapping)
+        else None
+    )
+    if (
+        isinstance(raw_manifest, Mapping)
+        and raw_manifest.get("path")
+        and raw_manifest.get("sha256")
+    ):
+        manifest_rel = str(raw_manifest["path"])
+        manifest_sha = str(raw_manifest["sha256"])
+        if not any(
+            item.get("path") == manifest_rel and item.get("sha256") == manifest_sha
+            for item in artifacts
+        ):
+            manifest_entry: dict[str, Any] = {
+                "path": manifest_rel,
+                "sha256": manifest_sha,
+            }
+            manifest_file = (resolved_run_root / manifest_rel).resolve()
+            if resolved_run_root in manifest_file.parents and manifest_file.is_file():
+                manifest_entry["size_bytes"] = manifest_file.stat().st_size
+            artifacts.append(manifest_entry)
+
+    claim_doc: Mapping[str, Any] = {}
+    claim_path = primary_dir / "claim.json"
+    if claim_path.is_file():
+        try:
+            loaded_claim = json.loads(claim_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_claim, Mapping):
+                claim_doc = loaded_claim
+        except (OSError, ValueError):
+            claim_doc = {}
+
+    resolved_config_sha256 = str(primary_status.get("resolved_config_sha256") or "")
+    if not resolved_config_sha256 and claim_doc.get("resolved_config_sha256"):
+        resolved_config_sha256 = str(claim_doc["resolved_config_sha256"])
+    if not resolved_config_sha256:
+        cfg_manifest_path = resolved_run_root / "data" / "configuration" / "manifest.json"
+        if cfg_manifest_path.is_file():
+            try:
+                cfg_doc = json.loads(cfg_manifest_path.read_text(encoding="utf-8"))
+                if isinstance(cfg_doc, Mapping) and cfg_doc.get("resolved_sha256"):
+                    resolved_config_sha256 = str(cfg_doc["resolved_sha256"])
+            except (OSError, ValueError):
+                pass
+
+    target_snapshot: str | None = None if source_fingerprint == "none" else source_fingerprint
+    if target_snapshot is None:
+        ev_snap = claim_doc.get("evidence_target_snapshot")
+        if ev_snap not in (None, "", "none"):
+            target_snapshot = str(ev_snap)
+
     completion = (
         "SUCCEEDED"
         if all(s == "SUCCEEDED" for s in statuses)
@@ -120,37 +185,41 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     if first_result_rel:
         resolving_paths["result"] = first_result_rel
     payload: dict[str, Any] = {
-        "run_id": run_root.name,
+        "run_id": resolved_run_root.name,
         "job_id": job_id,
         "attempt_id": first_attempt_id,
+        "status": "ACCEPTED",
         "completion_status": completion,
+        "execution_status": completion,
         "source_fingerprint": source_fingerprint,
-        "target_snapshot": None if source_fingerprint == "none" else source_fingerprint,
+        "target_snapshot": target_snapshot,
         "job_config_sha256": job_config_sha256,
         "resolving_paths": resolving_paths,
         "artifacts": artifacts,
         "outputs": outputs,
         "instances": [inst for inst, _, _ in instances],
     }
+    if resolved_config_sha256:
+        payload["resolved_config_sha256"] = resolved_config_sha256
     raw_sha = digest(payload)
     return AcceptedHandoff(job_id, payload, raw_sha, first_status_rel)
 
 
 def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     """Return the completed output summary of ``job_id``, or ``None`` when it has not run."""
-    run_root = Path(run_root)
-    modern = _synthetic_handoff_from_instances(run_root, job_id)
+    resolved_run_root = Path(run_root).resolve()
+    modern = _synthetic_handoff_from_instances(resolved_run_root, job_id)
     if modern is not None:
         count_work("handoff_validations")
         return modern
-    latest_path = run_root / "data" / "jobs" / job_id / "latest.json"
+    latest_path = resolved_run_root / "data" / "jobs" / job_id / "latest.json"
     if not latest_path.is_file():
         return None
     try:
         latest = json.loads(latest_path.read_text(encoding="utf-8"))
         rel = str(latest.get("handoff_path") or "")
-        handoff_path = (run_root / rel).resolve()
-        if run_root.resolve() not in handoff_path.parents or not handoff_path.is_file():
+        handoff_path = (resolved_run_root / rel).resolve()
+        if resolved_run_root not in handoff_path.parents or not handoff_path.is_file():
             return None
         handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
         count_work("handoff_validations")
