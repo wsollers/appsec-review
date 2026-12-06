@@ -223,11 +223,17 @@ def _retain(run_root: Path, source: Path, destination: Path, limit: int) -> dict
     return retained
 
 
+def _unpack_handoff(accepted: Any) -> tuple[Mapping[str, Any], str]:
+    if hasattr(accepted, "as_tuple"):
+        return accepted.as_tuple()
+    return accepted.handoff, accepted.sha256
+
+
 def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Mapping[str, Any], str]:
     accepted = accepted_handoff(run_root, job_id)
     if accepted is None:
         raise ValueError(f"accepted upstream output is unavailable: {job_id}")
-    return accepted.as_tuple()
+    return _unpack_handoff(accepted)
 
 
 def _load_intake_document(run_root: Path) -> Mapping[str, Any]:
@@ -273,7 +279,7 @@ def load_accepted_history(run_root: Path) -> Mapping[str, Any] | None:
     accepted = accepted_handoff(run_path, "job_source_history_analysis")
     if accepted is None:
         return None
-    handoff, handoff_sha = accepted.as_tuple()
+    handoff, handoff_sha = _unpack_handoff(accepted)
     published = handoff.get("outputs", {}).get("publish.publish_handoff", {})
     if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
         document = _read(run_path, published["artifact"])

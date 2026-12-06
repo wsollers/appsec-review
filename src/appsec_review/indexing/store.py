@@ -33,12 +33,16 @@ class AcceptedHandoff:
     sha256: str
     path: str
 
+    def as_tuple(self) -> tuple[Mapping[str, Any], str]:
+        return self.handoff, self.sha256
+
 
 def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
 
-    instances = completed_instances(run_root, job_id)
+    resolved_run_root = Path(run_root).resolve()
+    instances = completed_instances(resolved_run_root, job_id)
     if not instances:
         return None
     dir_artifact_names = {
@@ -53,11 +57,12 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     first_status_rel = ""
     first_result_rel = ""
     for idx, (inst, current_dir, status) in enumerate(instances):
+        current_dir = Path(current_dir).resolve()
         if idx == 0:
-            first_attempt_id = str(status.get("attempt_id") or current_dir.resolve().name)
+            first_attempt_id = str(status.get("attempt_id") or current_dir.name)
             status_path = current_dir / "status.json"
             first_status_rel = (
-                status_path.relative_to(run_root).as_posix()
+                status_path.relative_to(resolved_run_root).as_posix()
                 if status_path.exists()
                 else f"jobs/{job_id}/{inst}/current/status.json"
             )
@@ -66,7 +71,7 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
         statuses.append(str(status.get("terminal_status") or "SUCCEEDED"))
         result_path = current_dir / "result.json"
         if result_path.is_file():
-            rel_res = result_path.relative_to(run_root).as_posix()
+            rel_res = result_path.relative_to(resolved_run_root).as_posix()
             if not first_result_rel:
                 first_result_rel = rel_res
             artifacts.append({
@@ -89,13 +94,13 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
         if out_root.is_dir():
             for artifact_dir in sorted(p for p in out_root.iterdir() if p.is_dir()):
                 if artifact_dir.name in dir_artifact_names:
-                    rel_dir = artifact_dir.relative_to(run_root).as_posix()
+                    rel_dir = artifact_dir.relative_to(resolved_run_root).as_posix()
                     outputs[f"{inst}.{artifact_dir.name}"] = {
                         "directory": {"path": rel_dir, "kind": "dir"}
                     }
                     continue
                 for file_path in sorted(f for f in artifact_dir.rglob("*") if f.is_file()):
-                    rel = file_path.relative_to(run_root).as_posix()
+                    rel = file_path.relative_to(resolved_run_root).as_posix()
                     sha = file_sha256(file_path)
                     ref = {"path": rel, "sha256": sha, "size_bytes": file_path.stat().st_size}
                     artifacts.append(ref)
@@ -120,7 +125,7 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     if first_result_rel:
         resolving_paths["result"] = first_result_rel
     payload: dict[str, Any] = {
-        "run_id": run_root.name,
+        "run_id": resolved_run_root.name,
         "job_id": job_id,
         "attempt_id": first_attempt_id,
         "completion_status": completion,
@@ -138,19 +143,19 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
 
 def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     """Return the completed output summary of ``job_id``, or ``None`` when it has not run."""
-    run_root = Path(run_root)
-    modern = _synthetic_handoff_from_instances(run_root, job_id)
+    resolved_run_root = Path(run_root).resolve()
+    modern = _synthetic_handoff_from_instances(resolved_run_root, job_id)
     if modern is not None:
         count_work("handoff_validations")
         return modern
-    latest_path = run_root / "data" / "jobs" / job_id / "latest.json"
+    latest_path = resolved_run_root / "data" / "jobs" / job_id / "latest.json"
     if not latest_path.is_file():
         return None
     try:
         latest = json.loads(latest_path.read_text(encoding="utf-8"))
         rel = str(latest.get("handoff_path") or "")
-        handoff_path = (run_root / rel).resolve()
-        if run_root.resolve() not in handoff_path.parents or not handoff_path.is_file():
+        handoff_path = (resolved_run_root / rel).resolve()
+        if resolved_run_root not in handoff_path.parents or not handoff_path.is_file():
             return None
         handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
         count_work("handoff_validations")
