@@ -711,16 +711,34 @@ def load_accepted_artifact_security_analysis(run_root: Path) -> Mapping[str, Any
     return {**document, "handoff_sha256": handoff_sha}
 
 
+def _target_snapshot(job_ctx: Any, fallback: Any = None) -> str:
+    raw = getattr(job_ctx, "source_fingerprint", None)
+    if raw not in {None, "", "none"}:
+        return str(raw)
+    evidence_snap = getattr(job_ctx, "evidence_target_snapshot", "none")
+    if evidence_snap not in {None, "", "none"}:
+        return str(evidence_snap)
+    if fallback not in {None, "", "none"}:
+        return str(fallback)
+    return str(raw if raw is not None else (fallback or "none"))
+
+
 def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
         accepted = _accepted_artifacts(unit.job.run_root)
-        if accepted["source_fingerprint"] != unit.job.source_fingerprint:
+        evidence_snap = getattr(unit.job, "evidence_target_snapshot", "none")
+        if (
+            (unit.job.source_fingerprint != "none" and accepted["source_fingerprint"] != unit.job.source_fingerprint)
+            or (evidence_snap not in {None, "", "none"} and accepted["source_fingerprint"] != evidence_snap)
+        ):
             raise FrameworkIntegrityError("artifact-security target snapshot differs from language-build")
+        target_snapshot = _target_snapshot(unit.job, accepted["source_fingerprint"])
         load_gaps = list(dict.fromkeys([
             *accepted["producer_gaps"],
             *(gap for artifact in accepted["artifacts"] if (gap := delivery_gap(artifact))),
         ]))
-        return {**accepted, "artifact_count": len(accepted["artifacts"]), "gaps": load_gaps,
+        return {**accepted, "source_fingerprint": target_snapshot,
+                "artifact_count": len(accepted["artifacts"]), "gaps": load_gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if load_gaps else "SUCCEEDED"}
 
     def analyze(capability: str):
@@ -866,18 +884,19 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
             validate_observation_provenance(
                 unit.job.run_root, (record.payload for record in (summary, *findings)),
                 parser_identity=PARSER_IDENTITY, events=unit.job.events, unit_id=unit.unit_id)
+        target_snapshot = _target_snapshot(unit.job, loaded.get("source_fingerprint"))
         producer = [row["result_artifact"] for row in observations]
         producer.append({"sha256": hashlib.sha256(canonical_json({
             "records": [[asdict(summary), [asdict(finding) for finding in findings]]
                         for summary, findings in records], "gaps": gaps})).hexdigest()})
-        fingerprint = index_fingerprint(name="observations", target_snapshot=unit.job.source_fingerprint,
+        fingerprint = index_fingerprint(name="observations", target_snapshot=target_snapshot,
             producer_artifacts=producer, tool_identity={"job": "job_artifact_security_analysis"},
             parser_identity=PARSER_IDENTITY, normalizer_identity=INDEX_NORMALIZER_IDENTITY,
             mapping_identity="exact-run-artifact/1", upstream_manifests=[loaded["artifact_index"]["sha256"]])
         path = _job_open_sqlite(unit.job, ARTIFACT_SECURITY_OBSERVATIONS, f"artifact-security-{fingerprint}.sqlite")
         if not path.is_file():
             builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
-                                   target_snapshot=unit.job.source_fingerprint, shard_id="artifact-security")
+                                   target_snapshot=target_snapshot, shard_id="artifact-security")
             artifact_entities: dict[str, str] = {}
             for row, (summary, findings) in zip(observations, records):
                 artifact = row["artifact"]
@@ -894,7 +913,7 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
                 # One summary per scan (accounts that it ran) and one observation per finding; each is observed
                 # at the artifact. A finding has no source location: it is about the produced artifact.
                 for record in (summary, *findings):
-                    observation_id = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, unit.job.source_fingerprint,
+                    observation_id = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, target_snapshot,
                                                             record.identity_key)
                     builder.add_entity(EntityRecord(observation_id, record.native_id, record.name, record.text,
                                                     {**record.payload, **evidence}))
@@ -915,7 +934,7 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
             sha = builder.build()
         else:
             sha = IndexBuilder(path, name="observations", fingerprint=fingerprint,
-                               target_snapshot=unit.job.source_fingerprint,
+                               target_snapshot=target_snapshot,
                                shard_id="artifact-security").attest_existing()
         identity = IndexIdentity("observations", INDEX_SCHEMA, sha, fingerprint,
             path.relative_to(unit.job.run_root).as_posix(), {"job": "job_artifact_security_analysis"},
@@ -929,7 +948,7 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
                         (identity.name, identity.shard_id)]
         manifest_path = _job_output_file(unit.job, ARTIFACT_SECURITY_ACCEPTANCE, "index-manifest.json")
         if not manifest_path.is_file():
-            write_manifest(manifest_path, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+            write_manifest(manifest_path, run_id=_job_run_id(unit.job), target_snapshot=target_snapshot,
                 target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(), indexes=[*inherited, identity],
                 upstream_manifests=[loaded["artifact_index"]])
         manifest = _identity(unit.job.run_root, manifest_path)
@@ -942,11 +961,12 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         loaded, indexed = unit.output("load.accepted_artifacts"), unit.output("index.observations")
+        target_snapshot = _target_snapshot(unit.job, loaded.get("source_fingerprint"))
         capabilities = {capability: {key: unit.output(f"analyze.{capability}").get(key)
                         for key in ("observation_count", "gaps", "terminal_status", "not_applicable_inputs",
                                     "installer_records", "scope_dispositions")}
                         for capability in CAPABILITIES}
-        document = {"schema": SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
+        document = {"schema": SCHEMA, "source_fingerprint": target_snapshot,
             "language_build_handoff_sha256": loaded["language_build_handoff_sha256"],
             "artifact_index": loaded["artifact_index"], "artifact_count": loaded["artifact_count"],
             "observation_count": indexed["observation_count"], "finding_count": indexed["finding_count"],

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, closing
 import json
+import re
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from appsec_review.graph.contract import GRAPH_INDEX
@@ -26,6 +27,9 @@ MAX_ROWS_PER_KIND = 2000      # rows read from one producers shard per fact (the
 MAX_NAMED_MISSING = 5
 
 
+_HEX_PREFIX_RE = re.compile(r"^[0-9a-f]{64}:")
+
+
 def _tail(name: Any) -> str:
     text = str(name or "")
     if "(" in text:
@@ -33,9 +37,77 @@ def _tail(name: Any) -> str:
     return text.rsplit("::", 1)[-1].rsplit(".", 1)[-1].strip()
 
 
+def _itanium_names(text: str) -> tuple[str, ...]:
+    sym = _HEX_PREFIX_RE.sub("", text)
+    if not sym.startswith("_Z"):
+        return ()
+    pos = 2
+    n = len(sym)
+    if pos < n and sym[pos] == "N":
+        pos += 1
+        while pos < n and sym[pos] in "KVrRO":
+            pos += 1
+        parts: list[str] = []
+        while pos < n and sym[pos] != "E":
+            if sym[pos] == "L":
+                pos += 1
+                continue
+            if sym.startswith("St", pos):
+                parts.append("std")
+                pos += 2
+                continue
+            if sym[pos] == "I":
+                depth = 1
+                pos += 1
+                while pos < n and depth > 0:
+                    if sym[pos] == "I":
+                        depth += 1
+                    elif sym[pos] == "E":
+                        depth -= 1
+                    pos += 1
+                continue
+            if sym[pos] in "CD" and pos + 1 < n and sym[pos + 1] in "0123":
+                if parts:
+                    cls = parts[-1]
+                    parts.append(cls if sym[pos] == "C" else f"~{cls}")
+                pos += 2
+                continue
+            digits_start = pos
+            while pos < n and sym[pos].isdigit():
+                pos += 1
+            if pos == digits_start:
+                break
+            length = int(sym[digits_start:pos])
+            if length <= 0 or pos + length > n:
+                break
+            parts.append(sym[pos:pos + length])
+            pos += length
+        if not parts:
+            return ()
+        return ("::".join(parts), parts[-1])
+    if sym.startswith("St", pos):
+        pos += 2
+    elif pos < n and sym[pos] == "L":
+        pos += 1
+    digits_start = pos
+    while pos < n and sym[pos].isdigit():
+        pos += 1
+    if pos == digits_start:
+        return ()
+    length = int(sym[digits_start:pos])
+    if length <= 0 or pos + length > n:
+        return ()
+    ident = sym[pos:pos + length]
+    return (f"std::{ident}", ident) if sym.startswith("_ZSt") else (ident,)
+
+
 def _names(name: Any) -> frozenset[str]:
     text = str(name or "").strip()
-    return frozenset(value for value in (text, _tail(text)) if value)
+    if not text:
+        return frozenset()
+    unprefixed = _HEX_PREFIX_RE.sub("", text)
+    found = {text, unprefixed, _tail(text), _tail(unprefixed), *_itanium_names(unprefixed)}
+    return frozenset(value for value in found if value)
 
 
 def _chain(parents: Mapping[str, Any], block: str, limit: int = 64) -> list[str]:
@@ -72,7 +144,7 @@ class _Closure:
     def match(self, payload: Mapping[str, Any], location: Mapping[str, Any] | None, *,
               names: Sequence[str] = (), links: Sequence[str] = (), by_span: bool = False,
               path: str | None = None) -> dict[str, Any] | None:
-        variants = frozenset(names)
+        variants = frozenset(v for raw_name in names if raw_name for v in _names(raw_name))
         for entry in self.entries:
             if path is not None and entry["path"] and not (entry["path"] == path or entry["path"].endswith("/" + path)):
                 continue  # a name shared with a function of another file is not this function

@@ -229,6 +229,15 @@ def member(
                         "sha256": str(identity["sha256"]),
                         "size_bytes": size,
                     }
+        if (
+            isinstance(handoff, Mapping)
+            and handoff.get("job_id") == "job_language_build"
+            and rel_path.startswith("jobs/job_project_build/")
+        ):
+            resolved_root = Path(run_root).resolve()
+            project_build = accepted_handoff(resolved_root, "job_project_build")
+            if project_build is not None:
+                return member(project_build.handoff, identity, run_root=resolved_root)
     raise NativeInputIntegrityError("native input is not bound to its accepted handoff")
 
 

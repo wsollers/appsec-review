@@ -65,6 +65,8 @@ def _status_class(job_ran: bool, statuses: Sequence[str]) -> tuple[str, str]:
         return "disabled", "producing step was skipped by configured policy"
     if any(value in {"NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED"} for value in upper):
         return "skipped", "producing step was not applicable to this target"
+    if any(value in {"COMPLETED_WITH_GAPS", "PARTIAL"} for value in upper):
+        return "failed", "producing step reported " + ", ".join(sorted(set(statuses)))
     return "not_emitted", "producing job completed without emitting this optional artifact"
 
 

@@ -102,6 +102,19 @@ def _canonical_tag_name(name: Any, raw_tag: Any = None) -> str | None:
     return None
 
 
+def _clamp_treesitter_location(location: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if (
+        isinstance(location, Mapping)
+        and location.get("mapping_method") == "tree-sitter-byte-and-point-exact"
+        and location.get("end_column") == 1
+        and type(location.get("start_line")) is int
+        and type(location.get("end_line")) is int
+        and location["end_line"] > location["start_line"]
+    ):
+        return {**location, "end_line": location["end_line"] - 1}
+    return location
+
+
 def redact(text: str) -> tuple[str, bool]:
     lines, changed, private = [], False, False
     for line in text.splitlines():
@@ -234,7 +247,12 @@ class EvidenceResolver:
                     # Bind the original indexed record, not retrieval's lossy display sanitization.
                     with closing(self.core._database(shard, self.core.clock() + self.core.limits.timeout_ms / 1000)) as database:
                         row = database.execute("SELECT payload_json FROM entities WHERE identity=?", (identity,)).fetchone()
-                    item = {**item, "payload": json.loads(row["payload_json"])}
+                    clamped_loc = _clamp_treesitter_location(item.get("location"))
+                    item = {
+                        **item,
+                        "payload": json.loads(row["payload_json"]),
+                        **({"location": clamped_loc} if clamped_loc is not None else {}),
+                    }
                     if self._original(item):
                         values.append(item)
                 cursor = result.get("pagination", {}).get("next_cursor")
@@ -572,7 +590,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             continue
         if owner != component_id:
             continue
-        location = row.get("location")
+        location = _clamp_treesitter_location(row.get("location"))
         if location and (row["kind"] in _SOURCE_KINDS or row["index"] == "graph"):
             if (not location.get("ambiguous")
                     and all(type(location.get(key)) is int for key in ("start_line", "end_line"))
