@@ -214,16 +214,75 @@ def _materialize_retrieval_manifest(
                     pass
                 return manifest_path.resolve(), manifest_sha, snap
 
-    sqlite_artifacts = [a for a in consumes if a.kind == "sqlite"]
+    from dataclasses import replace as dc_replace
+
+    sqlite_artifacts = [
+        dc_replace(
+            a,
+            optional=True if a.job != "job_review_data_indexing" else a.optional,
+            pattern="**/*.sqlite" if a.pattern == "*.sqlite" else a.pattern,
+        )
+        for a in consumes
+        if a.kind == "sqlite"
+    ]
     catalog_manifests = [
-        a
+        dc_replace(a, optional=True)
         for a in consumes
         if a.job == "job_target_catalog" and a.name in {"catalog_index_manifest", "catalog_documents"}
     ]
     if not sqlite_artifacts and not catalog_manifests:
         return None, None, source_fingerprint
 
-    from appsec_review.retrieval.index import IndexIdentity, write_manifest
+    from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
+    from appsec_review.runtime.artifacts import completed_instances
+
+    resolved_run_root = Path(run_root).resolve()
+    rich_by_sha: dict[str, dict[str, Any]] = {}
+    rich_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _collect_producer_meta(obj: Any, depth: int = 0) -> None:
+        if depth > 8:
+            return
+        if isinstance(obj, Mapping):
+            prod = obj.get("producer")
+            if isinstance(prod, Mapping) and len(prod) > 1:
+                prod_dict = dict(prod)
+                sha = obj.get("sha256")
+                if isinstance(sha, str) and sha:
+                    if len(prod_dict) >= len(rich_by_sha.get(sha, {})):
+                        rich_by_sha[sha] = prod_dict
+                nm, sid = obj.get("name"), obj.get("shard_id")
+                if isinstance(nm, str) and isinstance(sid, str) and nm and sid:
+                    if len(prod_dict) >= len(rich_by_key.get((nm, sid), {})):
+                        rich_by_key[(nm, sid)] = prod_dict
+            for val in obj.values():
+                if isinstance(val, (Mapping, list)):
+                    _collect_producer_meta(val, depth + 1)
+        elif isinstance(obj, list):
+            for val in obj:
+                if isinstance(val, (Mapping, list)):
+                    _collect_producer_meta(val, depth + 1)
+
+    upstream_jobs = sorted({a.job for a in consumes})
+    upstream_manifests: list[Mapping[str, Any]] = []
+    for up_job in upstream_jobs:
+        for _inst, cur_dir, _st in completed_instances(resolved_run_root, up_job):
+            cand_files = [cur_dir / "result.json"]
+            out_dir = cur_dir / "out"
+            if out_dir.is_dir():
+                cand_files.extend(sorted(out_dir.glob("**/*.json")))
+            for jf in cand_files:
+                if not jf.is_file():
+                    continue
+                try:
+                    if jf.stat().st_size > 8_000_000:
+                        continue
+                    jdoc = json.loads(jf.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                _collect_producer_meta(jdoc)
+                if isinstance(jdoc, Mapping) and jdoc.get("schema") == MANIFEST_SCHEMA:
+                    upstream_manifests.append(jdoc)
 
     identities: list[IndexIdentity] = []
     seen_keys: set[tuple[str, str]] = set()
@@ -246,7 +305,13 @@ def _materialize_retrieval_manifest(
                 for raw in doc.get("indexes", ()):
                     if not isinstance(raw, Mapping):
                         continue
-                    ident = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+                    raw_rel = str(raw["relative_path"])
+                    concrete = (resolved_run_root / raw_rel).resolve()
+                    if resolved_run_root in concrete.parents and concrete.is_file():
+                        raw_rel = concrete.relative_to(resolved_run_root).as_posix()
+                    ident = IndexIdentity(
+                        **{**raw, "relative_path": raw_rel, "gaps": tuple(raw.get("gaps", ()))}
+                    )
                     key = (ident.name, ident.shard_id)
                     if key not in seen_keys:
                         seen_keys.add(key)
@@ -264,22 +329,58 @@ def _materialize_retrieval_manifest(
             seen_keys.add(key)
             if target_snapshot == "none" and meta["target_snapshot"] != "none":
                 target_snapshot = meta["target_snapshot"]
-            rel_path = (
-                f"jobs/{artifact.job}/{item.instance}/current/out/"
-                f"{artifact.name}/{item.relative_path}"
-            )
+            concrete = item.path.resolve()
+            if resolved_run_root in concrete.parents:
+                rel_path = concrete.relative_to(resolved_run_root).as_posix()
+            else:
+                rel_path = (
+                    f"jobs/{artifact.job}/{item.instance}/current/out/"
+                    f"{artifact.name}/{item.relative_path}"
+                )
+            sha = file_sha256(item.path)
+            base_producer: dict[str, Any] = {"job": artifact.job, "instance": item.instance}
+            rich_prod = rich_by_sha.get(sha) or rich_by_key.get((meta["name"], shard_id))
+            if rich_prod:
+                base_producer = {**base_producer, **rich_prod}
             identities.append(
                 IndexIdentity(
                     name=meta["name"],
                     schema=meta["schema"],
-                    sha256=file_sha256(item.path),
+                    sha256=sha,
                     fingerprint=meta["fingerprint"],
                     relative_path=rel_path,
-                    producer={"job": artifact.job, "instance": item.instance},
+                    producer=base_producer,
                     gaps=meta["gaps"],
                     shard_id=shard_id,
                 )
             )
+
+    present_names = {ident.name for ident in identities}
+    for udoc in upstream_manifests:
+        for uix in udoc.get("indexes", ()):
+            if not isinstance(uix, Mapping) or "name" not in uix:
+                continue
+            uname = str(uix["name"])
+            uk = (uname, str(uix.get("shard_id", "default")))
+            if uk in seen_keys or uname not in present_names:
+                continue
+            sp = (resolved_run_root / str(uix.get("relative_path", ""))).resolve()
+            if (
+                resolved_run_root in sp.parents
+                and sp.is_file()
+                and file_sha256(sp) == uix.get("sha256")
+            ):
+                seen_keys.add(uk)
+                identities.append(
+                    IndexIdentity(
+                        **{
+                            **uix,
+                            "relative_path": sp.relative_to(resolved_run_root).as_posix(),
+                            "gaps": tuple(uix.get("gaps", ())),
+                        }
+                    )
+                )
+
     if not identities:
         return None, None, target_snapshot
 
@@ -371,14 +472,28 @@ class JobRunner:
         if self.config.source_path.is_file():
             atomic_bytes(destination / "appsec-review.toml", self.config.source_path.read_bytes())
         atomic_bytes(destination / "resolved.json", self.config.resolved_json)
+        from appsec_review.config.loader import HOST_PINS_LAYER
+
+        sources_list: list[dict[str, Any]] = [
+            {"path": str(self.config.source_path), "sha256": self.config.source_sha256}
+        ]
         if self.config.host_pins is not None:
-            atomic_bytes(destination / "host-pins.toml", self.config.host_pins.content)
+            hp_dst = destination / "host-pins.toml"
+            atomic_bytes(hp_dst, self.config.host_pins.content)
+            sources_list.append(
+                {
+                    "layer": HOST_PINS_LAYER,
+                    "path": str(self.config.host_pins.path),
+                    "sha256": file_sha256(hp_dst),
+                }
+            )
         atomic_json(
             manifest_path,
             {
                 "schema": "appsec-review/run-configuration/3",
                 "source_sha256": self.config.source_sha256,
                 "resolved_sha256": self.config.resolved_sha256,
+                "sources": sources_list,
                 "selection": {
                     "profile": self.config.profile,
                     "overlay": str(self.config.overlay_path) if self.config.overlay_path else None,
@@ -493,7 +608,6 @@ class JobRunner:
         source_fingerprint: str = "none",
         upstream_handoffs: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
-        del upstream_handoffs
         instant = now or datetime.now(timezone.utc)
         if job.target_access is not TargetAccess.CHECKOUT:
             target_root = None
@@ -557,6 +671,10 @@ class JobRunner:
             "unit_dependencies": {u.unit_id: list(u.dependencies) for u in job.units},
             "started_at": instant.isoformat(),
         }
+        if upstream_handoffs is not None:
+            claim["upstream_handoffs"] = {
+                str(k): str(v) for k, v in dict(upstream_handoffs).items()
+            }
         if manifest_path is not None:
             claim["input_manifest_path"] = manifest_path.relative_to(run_root).as_posix()
             claim["input_manifest_sha256"] = manifest_sha
@@ -610,6 +728,7 @@ class JobRunner:
                 source_fp,
                 target_root=kwargs.get("target_root"),
                 orchestration=kwargs.get("orchestration"),
+                dependencies={job.job_id: ()},
             )
             reasons, attempt_id = planner.accepted(job)
             if not reasons and attempt_id is not None:

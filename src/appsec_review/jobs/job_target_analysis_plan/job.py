@@ -154,10 +154,11 @@ def _resolve_environment_contract(job_ctx: Any) -> Mapping[str, Any]:
             if isinstance(jdoc, Mapping)
         }
     )
+    env_accepted = accepted_handoff(run_root, "job_build_environment_analysis")
     upstream = (
-        {"job_build_environment_analysis"}
-        if accepted_handoff(run_root, "job_build_environment_analysis") is not None
-        else set()
+        {"job_build_environment_analysis": env_accepted.sha256}
+        if env_accepted is not None
+        else {}
     )
     return environment_contract(cfg, orchestration, upstream)
 
