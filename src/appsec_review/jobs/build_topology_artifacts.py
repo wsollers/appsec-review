@@ -325,6 +325,14 @@ def selected_cache_actions(run_root: Path) -> dict[str, Mapping[str, Any]]:
 
 
 def guard_cache_action(run_root: Path, action: Mapping[str, Any], *, interfaces=None, **bindings):
+    if (
+        isinstance(action, Mapping)
+        and action.get("workflow") == "lang_jobflow_build"
+        and "terminal_status" not in action
+        and "artifacts" not in action
+        and (Path(run_root) / "data/build/iterations/selection.json").is_file()
+    ):
+        return guard_action(run_root, action, **bindings)
     bound = guard_action(run_root, action, **bindings)
     selected = selected_cache_actions(run_root).get(action["build_unit_id"])
     if selected is not None and (action.get("recipe") != selected["recipe"]

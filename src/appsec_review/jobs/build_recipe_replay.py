@@ -170,7 +170,7 @@ ApprovedImageBuilder = Callable[[ReplayContext, RecipeCandidate, bool], ImageRes
 
 def _read(run: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
     path = verify_reference(run, ref)
-    if not str(ref["path"]).startswith(("artifacts/", "data/")):
+    if not str(ref["path"]).startswith(("artifacts/", "data/", "jobs/")):
         raise ReplayRefused("disposable_evidence", "evidence must outlive the disposable tree")
     value = json.loads(path.read_bytes())
     if not isinstance(value, dict):
@@ -179,7 +179,7 @@ def _read(run: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _verify_evidence(run: Path, ref: Mapping[str, Any]) -> Path:
-    if not isinstance(ref, Mapping) or not str(ref.get("path", "")).startswith(("artifacts/", "data/")):
+    if not isinstance(ref, Mapping) or not str(ref.get("path", "")).startswith(("artifacts/", "data/", "jobs/")):
         raise ReplayRefused("disposable_evidence", "evidence must be a durable run-owned reference")
     return verify_reference(run, ref)
 
@@ -328,9 +328,20 @@ def _validate_context(workspace: BuildWorkspace, context: ReplayContext,
             if any(binding[key] != getattr(context.binding, key) for key in (
                     "source_identity", "graph_identity", "configuration_identity")):
                 raise ReplayRefused("upstream_mismatch", "current production has incompatible frozen inputs")
-        if any(current["accepted"].get(upstream.binding.node_id) != dict(upstream.reference)
-               for upstream in context.upstreams):
-            raise ReplayRefused("upstream_mismatch", "selected recipe prerequisite products have changed")
+        for upstream in context.upstreams:
+            cur_ref = current["accepted"].get(upstream.binding.node_id)
+            orig_ref = dict(upstream.reference)
+            if cur_ref == orig_ref:
+                continue
+            if cur_ref is None:
+                raise ReplayRefused("upstream_mismatch", "selected recipe prerequisite products have changed")
+            cur_doc = _read(workspace.run_dir, cur_ref)
+            orig_doc = _read(workspace.run_dir, orig_ref)
+            if (
+                cur_doc.get("binding") != upstream.binding.view()
+                or cur_doc.get("products") != orig_doc.get("products")
+            ):
+                raise ReplayRefused("upstream_mismatch", "selected recipe prerequisite products have changed")
     identities: list[str] = []
     for upstream in context.upstreams:
         ref = dict(upstream.reference)

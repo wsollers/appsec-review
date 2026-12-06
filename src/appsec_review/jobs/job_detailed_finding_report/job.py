@@ -344,9 +344,10 @@ def _resolve_optional_code_graph(
         )
     if summary_ref is None:
         summary_paths = resolve_artifact_inputs(run_root, CODE_GRAPH_SUMMARY)
-        for candidate in summary_paths:
+        for entry in summary_paths:
+            candidate = entry.path if hasattr(entry, "path") else entry
             if candidate.name == "alternate-cpg-summary.json" and candidate.is_file():
-                summary_ref = artifact_ref(run_root, candidate)
+                summary_ref = artifact_ref(run_root, candidate.resolve())
                 break
     if summary_ref is None:
         attempt_id = str(cg_handoff.get("attempt_id") or "")

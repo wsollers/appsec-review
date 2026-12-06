@@ -21,7 +21,7 @@ from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.config.assurance import ComponentReleases
 from appsec_review.config.codeql import CodeQLPreinstalledRuntime
 from appsec_review.config.native_dagster import native_execution_requested
-from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
+from appsec_review.storage import platform_file_sha256, atomic_json, bounded_file_lock, canonical_json, file_sha256
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.signing.images import ImageSignatureVerifier
@@ -222,7 +222,7 @@ class CodeQLImageResolver:
     def _runner_asset_sha256(self) -> str:
         candidate = self.repository_root / RUNNER_ASSET
         path = candidate if candidate.is_file() else application_asset(RUNNER_ASSET)
-        return file_sha256(path)
+        return platform_file_sha256(path)
 
     def declared_identity(self, *, build_image_id: str, runtime_user: str) -> str:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", build_image_id):
