@@ -31,7 +31,7 @@ from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
 from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.jobs.delivery_scope import POLICY_IDENTITY, delivery_gap, scope_fields, source_in_scope
@@ -56,7 +56,110 @@ from .rules import RULES_IDENTITY
 from .semantic import codeql_paths, file_coverage, semgrep_signals
 from .streaming import FilesDocumentWriter, ShardRowIndex
 from .syntax import SourceFile, build_tree, code_lines
-from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT, DATASETS
+from appsec_review.jobs.artifacts import (
+    ARTIFACT_SECURITY_ACCEPTANCE,
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    ARTIFACT_SECURITY_RESULTS,
+    BINARY_EVIDENCE,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    CHANGE_CONTEXT,
+    CHANGE_CONTEXT_DOCUMENTS,
+    CI_DOCUMENTS,
+    CI_FINDINGS,
+    CI_OBSERVATIONS,
+    CODEQL_DATABASE,
+    CODEQL_GRAPH_EXPORT,
+    CODEQL_OBSERVATIONS,
+    CODEQL_PLAN_AND_SUMMARY,
+    CODEQL_PREDECESSOR_IMPORT,
+    COMPONENTS,
+    CORROBORATED_SAST_EVIDENCE,
+    DECLARATION_SYMBOLS,
+    DEPENDENCY_CONTEXT,
+    DEPENDENCY_HANDOFF,
+    GENERATED_SOURCE_BACKING,
+    HISTORY_DOCUMENTS,
+    HISTORY_SIGNALS,
+    HISTORY_TOOL_IO,
+    MODEL_PREFLIGHT,
+    PRIORITIZATION_DOCUMENTS,
+    PRIORITIZATION_SIGNALS,
+    PRIORITY_ITEMS,
+    PROFILE_DATA,
+    PROFILE_DATA_HANDOFF,
+    RAW_GIT_HISTORY,
+    REVIEW_INTAKE,
+    SCA_REACHABILITY,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+    TEST_COVERAGE,
+    TEST_COVERAGE_HANDOFF,
+    TREE_SITTER_ACCEPTANCE,
+    TREE_SITTER_AST,
+    TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_TOOL_IO,
+)
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+
+PRODUCES = (
+    PRIORITY_ITEMS,
+    PRIORITIZATION_DOCUMENTS,
+    PRIORITIZATION_SIGNALS,
+)
+CONSUMES = (
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    ARTIFACT_SECURITY_RESULTS,
+    ARTIFACT_SECURITY_ACCEPTANCE,
+    CHANGE_CONTEXT,
+    CHANGE_CONTEXT_DOCUMENTS,
+    CI_OBSERVATIONS,
+    CI_FINDINGS,
+    CI_DOCUMENTS,
+    CODEQL_DATABASE,
+    CODEQL_PREDECESSOR_IMPORT,
+    CODEQL_GRAPH_EXPORT,
+    CODEQL_OBSERVATIONS,
+    CODEQL_PLAN_AND_SUMMARY,
+    DEPENDENCY_CONTEXT,
+    DEPENDENCY_HANDOFF,
+    SCA_REACHABILITY,
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    CORROBORATED_SAST_EVIDENCE,
+    STATIC_TOOL_IO,
+    PROFILE_DATA,
+    PROFILE_DATA_HANDOFF,
+    MODEL_PREFLIGHT,
+    BINARY_EVIDENCE,
+    REVIEW_INTAKE,
+    HISTORY_SIGNALS,
+    HISTORY_DOCUMENTS,
+    RAW_GIT_HISTORY,
+    HISTORY_TOOL_IO,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    TEST_COVERAGE,
+    TEST_COVERAGE_HANDOFF,
+    TREE_SITTER_AST,
+    TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_ACCEPTANCE,
+    GENERATED_SOURCE_BACKING,
+    TREE_SITTER_TOOL_IO,
+)
+SCHEDULE_AFTER = ("job_codeql_analysis",)
 
 
 SCHEMA = "appsec-review/review-prioritization/1"
@@ -99,8 +202,7 @@ def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
 
 
 def _write(unit: UnitContext, name: str, value: Any) -> dict[str, Any]:
-    path = unit.unit_root / "artifacts" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = unit.job.output_file(PRIORITIZATION_DOCUMENTS, name)
     atomic_json(path, value)
     return _artifact(unit.job.run_root, path)
 
@@ -310,14 +412,12 @@ def _component(path: str, roots: list[tuple[str, str]]) -> str | None:
 
 
 def _load_inputs(run_root: Path) -> dict[str, Any]:
-    from appsec_review.runtime.inputs import observe_output
     intake_handoff, _ = accepted_handoff(run_root, "job_review_intake")
     catalog_handoff, catalog_sha = accepted_handoff(run_root, "job_target_catalog")
     tree_handoff, tree_sha = accepted_handoff(run_root, "job_tree_sitter_ast")
     intake = read_json(run_root, intake_handoff["outputs"]["publish_intake.publish_handoff"]["artifact"])
     catalog = read_json(run_root, catalog_handoff["outputs"]["publish_catalog.publish_handoff"]["artifact"])
     tree_artifact = tree_handoff["outputs"]["acceptance.publish_handoff"]["artifact"]
-    observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_acceptance", tree_artifact)
     tree = read_json(run_root, tree_artifact)
     if intake.get("schema") != "appsec-review/review-intake/1" or catalog.get("schema") != "appsec-review/target-catalog/1" \
             or tree.get("schema") != "appsec-review/tree-sitter-ast/1":
@@ -545,11 +645,9 @@ def build_job() -> Job:
             return extract_syntax(unit, settings)
 
     def extract_syntax(unit: UnitContext, settings: Mapping[str, Any]) -> Mapping[str, Any]:
-        from appsec_review.runtime.inputs import observe_output
         loaded = unit.output("load.accepted_inputs")
         files = catalog_files(unit)
         tree_artifact = loaded["inputs"]["tree_sitter_artifact"]
-        observe_output(unit.job.run_root, "job_tree_sitter_ast", "tree_sitter_acceptance", tree_artifact)
         tree = read_json(unit.job.run_root, tree_artifact)
         reasons: dict[str, list[str]] = defaultdict(list)
         # Non-first-party files the AST job's node budget did not cover: named exclusions, not ``ast_unavailable``.
@@ -618,7 +716,7 @@ def build_job() -> Job:
         limit = int(settings["max_signals_per_file"])
         aggregates: dict[str, dict[str, Any]] = {}
         file_count = function_count = processed = 0
-        artifact_path = unit.unit_root / "artifacts" / "syntax-facts.json"
+        artifact_path = unit.job.output_file(PRIORITIZATION_DOCUMENTS, "syntax-facts.json")
         writer = FilesDocumentWriter(artifact_path)
         try:
             with ShardRowIndex(unit.job.run_root, shard_rows, candidates, unit.unit_root / "scratch") as index:
@@ -1063,10 +1161,16 @@ def build_job() -> Job:
             ranked_functions=ranked_functions,
             is_first_party=lambda path: _path_is_first_party(path, files, dispositions),
         )
-        attempt_root = getattr(unit.job, "attempt_root", unit.unit_root)
-        signals_path = attempt_root / "artifacts" / "prioritization-signals.json"
-        signals_path.parent.mkdir(parents=True, exist_ok=True)
+        signals_path = unit.job.output_file(PRIORITIZATION_DOCUMENTS, "prioritization-signals.json")
         atomic_json(signals_path, signals_doc)
+        signals_jsonl_path = unit.job.output_file(PRIORITIZATION_SIGNALS, "prioritization-signals.jsonl")
+        signal_lines = [
+            canonical_json({"kind": item["scope"], "item_id": item["item_id"], "path": item["path"],
+                            "rank": item["rank"], "score": item["score"], "base_score": item.get("base_score"),
+                            "features": item.get("features"), "composite_modifiers": item.get("composite_modifiers")})
+            for item in (*ranked_files, *ranked_functions)
+        ]
+        atomic_bytes(signals_jsonl_path, b"".join(signal_lines))
         signals_artifact = _artifact(unit.job.run_root, signals_path)
         index = settings["index"]
         ceiling = int(index["max_indexed_items"])
@@ -1144,7 +1248,7 @@ def build_job() -> Job:
                            "config": hashlib.sha256(canonical_json(dict(settings))).hexdigest()},
             parser_identity="tree-sitter-accepted-shards", normalizer_identity=MAPPING_IDENTITY + "+" + POLICY_IDENTITY,
             mapping_identity=GRAPH_IDENTITY)
-        path = unit.job.run_root / "data" / "indices" / "priority" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / SHARD_ID / f"{fingerprint}.sqlite"
+        path = unit.job.output_file(PRIORITY_ITEMS, f"{fingerprint}.sqlite")
         # Upstream units declared their own gaps already; this unit declares only its own and carries the
         # merged list as ``aggregated_gaps`` so the job outcome holds one gap record per distinct reason.
         upstream_gaps = sorted(set([*syntax_output["gaps"], *graph_output["gaps"], *semantic_output["gaps"],
@@ -1290,8 +1394,10 @@ def build_job() -> Job:
                     if producer not in producer_pins:
                         handoff, digest = accepted_handoff(unit.job.run_root, producer)
                         producer_pins[producer] = {
-                            "handoff_sha256": digest, "attempt_id": handoff["attempt_id"],
-                            "target_snapshot": handoff["target_snapshot"], "producer": producer,
+                            "handoff_sha256": digest,
+                            "attempt_id": str(handoff.get("attempt_id") or ""),
+                            "target_snapshot": handoff.get("target_snapshot") or handoff.get("source_fingerprint"),
+                            "producer": producer,
                         }
                     payload["upstream"] = producer_pins[producer]
                 if routing_kind == "hunt_candidate":
@@ -1392,8 +1498,9 @@ def build_job() -> Job:
         upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
         base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))}) for item in upstream["indexes"]
                 if item.get("producer", {}).get("job") != JOB_ID]
-        manifest_path = (unit.job.run_root / "data" / "indices" / "manifests" /
-                         f"review-prioritization-{unit.job.attempt_id}.json")
+        manifest_path = unit.job.output_file(
+            PRIORITIZATION_DOCUMENTS, f"review-prioritization-{unit.job.attempt_id}.json"
+        )
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=snapshot,
                        target_root=(unit.job.target_root or Path()).resolve(), indexes=[*base, identity],
                        upstream_manifests=({"path": _rel(unit.job.run_root, upstream_path), "sha256": upstream_sha},))
@@ -1503,18 +1610,44 @@ def build_job() -> Job:
         Unit("publish.index_priority", index_priority, ("prioritize.score",)),
         Unit("publish.publish_handoff", publish, ("publish.index_priority",)),
     )
-    return Job(JOB_ID, "review_prioritization", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=SCHEMA,
-               units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "review_prioritization",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=SCHEDULE_AFTER,
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.CHECKOUT,
+        always_execute=False,
+        propagate_handoff=True,
+        input_validators=(_validate,),
+        schema_identity=SCHEMA,
+        units=units,
+    )
 
 
 def load_accepted_prioritization(run_root: Path) -> Mapping[str, Any] | None:
     """Return the accepted prioritization document, or ``None`` when the job has not run."""
-    if not has_handoff(Path(run_root), JOB_ID):
+    resolved_root = Path(run_root)
+    for item in resolve_artifact_inputs(resolved_root, PRIORITIZATION_DOCUMENTS):
+        if item.path.name == "review-prioritization.json":
+            document = item.read_json()
+            if not isinstance(document, Mapping) or document.get("schema") != SCHEMA:
+                raise ValueError("accepted review prioritization schema is unsupported")
+            handoff_sha = (
+                accepted_handoff(resolved_root, JOB_ID)[1]
+                if has_handoff(resolved_root, JOB_ID)
+                else file_sha256(item.path)
+            )
+            return {**document, "handoff_sha256": handoff_sha}
+    if not has_handoff(resolved_root, JOB_ID):
         return None
-    handoff, handoff_sha = accepted_handoff(Path(run_root), JOB_ID)
-    document = read_json(Path(run_root), handoff["outputs"]["publish.publish_handoff"]["artifact"])
+    handoff, handoff_sha = accepted_handoff(resolved_root, JOB_ID)
+    pub_out = handoff.get("outputs", {}).get("publish.publish_handoff")
+    if not isinstance(pub_out, Mapping) or not isinstance(pub_out.get("artifact"), Mapping):
+        return None
+    document = read_json(resolved_root, pub_out["artifact"])
     if document.get("schema") != SCHEMA:
         raise ValueError("accepted review prioritization schema is unsupported")
     return {**document, "handoff_sha256": handoff_sha}

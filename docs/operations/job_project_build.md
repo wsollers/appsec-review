@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_project_build"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # project_build
@@ -18,7 +18,7 @@ preparation a successful compiler run, a static dispatch an executed scan, or a 
 label proof of the selected native target.
 
 <!-- generated:begin job=job_project_build -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 project_build
@@ -30,68 +30,64 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.dotnet` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.go` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.java` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.native` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.node` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.php` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.python` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.rust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `build_dispatch` | `build_dispatch.wasm` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.dotnet` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.go` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.java` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.native` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.node` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.php` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.python` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.rust` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `image` | `image.wasm` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `plan` | `plan.load_recipes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.dotnet` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.go` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.java` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.native` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.node` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.php` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.python` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.rust` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `probe` | `probe.wasm` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.dotnet` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.global` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.go` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.java` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.native` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.node` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.php` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.python` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.rust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
-| `static_dispatch` | `static_dispatch.wasm` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2269) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.dotnet` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.go` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.java` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.native` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.node` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.php` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.python` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.rust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `build_dispatch` | `build_dispatch.wasm` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.dotnet` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.go` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.java` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.native` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.node` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.php` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.python` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.rust` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `image` | `image.wasm` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `plan` | `plan.load_recipes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.dotnet` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.go` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.java` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.native` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.node` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.php` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.python` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.rust` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `probe` | `probe.wasm` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.dotnet` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.global` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.go` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.java` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.native` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.node` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.php` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.python` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.rust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
+| `static_dispatch` | `static_dispatch.wasm` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_project_build/job.py#L2355) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_build_environment_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | handoff | optional | gap |
-| `job_review_intake` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | handoff | optional | gap |
-| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | handoff | optional | gap |
-| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | handoff | optional | gap |
-| `job_target_analysis_plan` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
+| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | current_out | required | reject |
+| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | current_out | required | reject |
+| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | current_out | optional | gap |
+| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
+| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | current_out | optional | gap |
+| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | current_out | required | reject |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -148,95 +144,75 @@ Declared predecessors: `job_target_analysis_plan`.
 flowchart LR
   job["job_project_build"]
   producer0["job_build_environment_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["build_environment"]
+  input_schema0["appsec-review/build-environment-analysis/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_build_environment_analysis"]
-  input1["build_environment"]
-  input_schema1["appsec-review/build-environment-analysis/1"]
+  producer1["job_review_intake"]
+  input1["model_preflight"]
+  input_schema1["appsec-review/model-preflight/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_review_intake"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  input2["binary_evidence"]
+  input_schema2["appsec-review/binary-evidence-intake/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_review_intake"]
-  input3["model_preflight"]
-  input_schema3["appsec-review/model-preflight/1"]
+  input3["review_intake"]
+  input_schema3["appsec-review/review-intake/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_review_intake"]
-  input4["binary_evidence"]
-  input_schema4["appsec-review/binary-evidence-intake/1"]
+  producer4["job_target_analysis_plan"]
+  input4["planning_feedback_cache"]
+  input_schema4["appsec-review/target-analysis-proposal/3"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_review_intake"]
-  input5["review_intake"]
-  input_schema5["appsec-review/review-intake/1"]
+  producer5["job_target_analysis_plan"]
+  input5["analysis_plan"]
+  input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_target_analysis_plan"]
-  input6["handoff"]
-  input_schema6["appsec-review/job-handoff/2"]
+  input6["analysis_plan_documents"]
+  input_schema6["appsec-review/target-analysis-plan/1"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_target_analysis_plan"]
-  input7["planning_feedback_cache"]
-  input_schema7["appsec-review/target-analysis-proposal/3"]
+  producer7["job_target_catalog"]
+  input7["target_artifact_inputs"]
+  input_schema7["appsec-review/target-artifact-intake/1"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_target_analysis_plan"]
-  input8["analysis_plan"]
+  producer8["job_target_catalog"]
+  input8["source_files"]
   input_schema8["appsec-review/retrieval-index/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_target_analysis_plan"]
-  input9["analysis_plan_documents"]
-  input_schema9["appsec-review/target-analysis-plan/1"]
+  producer9["job_target_catalog"]
+  input9["declaration_symbols"]
+  input_schema9["appsec-review/retrieval-index/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_target_catalog"]
-  input10["handoff"]
-  input_schema10["appsec-review/job-handoff/2"]
+  input10["components"]
+  input_schema10["appsec-review/retrieval-index/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_target_catalog"]
-  input11["target_artifact_inputs"]
-  input_schema11["appsec-review/target-artifact-intake/1"]
+  input11["target_documents"]
+  input_schema11["appsec-review/retrieval-index/2"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
   producer12["job_target_catalog"]
-  input12["source_files"]
+  input12["build_units"]
   input_schema12["appsec-review/retrieval-index/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_target_catalog"]
-  input13["declaration_symbols"]
-  input_schema13["appsec-review/retrieval-index/2"]
+  input13["catalog_documents"]
+  input_schema13["appsec-review/target-catalog/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_target_catalog"]
-  input14["components"]
-  input_schema14["appsec-review/retrieval-index/2"]
-  producer14 --> input14 --> job
-  input14 -. schema .-> input_schema14
-  producer15["job_target_catalog"]
-  input15["target_documents"]
-  input_schema15["appsec-review/retrieval-index/2"]
-  producer15 --> input15 --> job
-  input15 -. schema .-> input_schema15
-  producer16["job_target_catalog"]
-  input16["build_units"]
-  input_schema16["appsec-review/retrieval-index/2"]
-  producer16 --> input16 --> job
-  input16 -. schema .-> input_schema16
-  producer17["job_target_catalog"]
-  input17["catalog_documents"]
-  input_schema17["appsec-review/target-catalog/1"]
-  producer17 --> input17 --> job
-  input17 -. schema .-> input_schema17
   output0["image_build_streams"]
   output_schema0["text/plain"]
   job --> output0
@@ -267,20 +243,24 @@ Source: [handlers](../../src/appsec_review/jobs/job_project_build/job.py),
 [native enforcement](../../src/appsec_review/jobs/job_project_build/enforcement.py) and
 [project-image resolver](../../src/appsec_review/container_runtime/project_images.py).
 See [project-build operations](project-build.md) for operator context and
-[topology/iterations](../architecture/build-topology-and-iterations.md) for shared admission.
+[topology/iterations](../architecture/build-topology-and-iterations.md) for shared graph dispatch.
 
 ### `plan`
 
-1. Load and validate the accepted analysis plan and executable graph; reject graphless plans.
-   Read dependency edges without inferring order from directory names.
+1. Resolve declared `Job.consumes` `Artifact`s (`ANALYSIS_PLAN`, `ANALYSIS_PLAN_DOCUMENTS`,
+   `BUILD_ENVIRONMENT`, `BUILD_UNITS`, `SOURCE_FILES`, `COMPONENTS`, and `REVIEW_INTAKE`) via
+   `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, and `ctx.sqlite_inputs(...)` from
+   `jobs/<upstream>/*/current/out/<artifact>/`; reject graphless plans and read dependency edges
+   across 100+ projects without inferring order from directory names.
 2. Select eligible deterministic CMake, JVM source-set or phpize recipes, otherwise retain the
    accepted recipe. Keep package suggestions as `package_hints` rather than automatically
    installing them. Honor explicitly selected recipe promotions.
-3. Bind the chosen actions to immutable topology refinement and build-selection policy.
-   Evaluate build-capture applicability and account for source-only scopes separately.
+3. Bind the chosen actions to immutable topology refinement (`PROJECT_TOPOLOGY_REFINEMENT_INPUTS`)
+   and build-selection policy. Evaluate build-capture applicability and account for source-only
+   scopes separately.
 4. Retain actions selected to run, naming missing recipes and unavailable native capabilities;
-   preserve processing decisions and the selected graph. Do not execute source-only syntax
-   work as if it were a material build.
+   preserve processing decisions and the selected graph without `max_units` truncation. Do not
+   execute source-only syntax work as if it were a material build.
 
 ### `image`
 
@@ -289,11 +269,12 @@ See [project-build operations](project-build.md) for operator context and
 2. Resolve the required image profile. Recheck the base tag against its expected ID; use the
    base image when no customization is needed.
 3. For customized images, verify base admission and dependency hashes; reuse an exact valid
-   image cache or invoke bounded image preparation with retained definition and streams.
-   A moved/missing image is not a cache hit.
-4. Revalidate any accepted repair-cache recipe and image against the current refinement.
-   Retain image/preparation/command identities and bounded diagnostics. Expected unavailability
-   becomes `BLOCKED`; preparation failures become `FAILED`, with scoped gap records.
+   image cache or invoke bounded image preparation with retained definition and streams in
+   `out/image_build_streams/`. A moved/missing image is not a cache hit.
+4. Revalidate any accepted repair-cache recipe and image against the current refinement
+   (`out/planning_feedback_cache/`). Retain image/preparation/command identities and bounded
+   diagnostics. Expected unavailability becomes `BLOCKED`; preparation failures become `FAILED`,
+   with scoped gap records.
 
 ### `static_dispatch`
 
@@ -305,14 +286,18 @@ See [project-build operations](project-build.md) for operator context and
 ### `probe`
 
 1. For native actions, identify graph-connected units and leave them for the shared-workspace
-   iteration owner. For isolated units, preserve failed preparation as an empty blocked receipt.
-2. Execute admitted isolated native units once through the language-build captured executor,
-   binding its input to the accepted plan while preserving native Make optimization/hardening flags
-   (such as `-O2` and `_FORTIFY_SOURCE`) and transitive CMake `PUBLIC`/`INTERFACE` header search
-   paths. Retain real commands, outputs and native enforcement.
-   An unexpected native execution error writes `failure.json` and raises `ProjectBuildFailed`.
-3. In the .NET family, execute Unity once through its configured engine capability; do not
-   infer or replay generated project files through a generic SDK.
+   iteration owner (`job_language_build`). For isolated units, preserve failed preparation as an
+   empty blocked receipt.
+2. Execute admitted isolated native units once through the captured container executor into
+   per-unit `PROBE_WORKSPACES` (`kind="dir"`) zero-copy clumps under
+   `jobs/job_project_build/<unit_slug>/attempt_<NNNN>/out/probe_workspaces/`, preserving native
+   Make optimization/hardening flags (such as `-O2` and `_FORTIFY_SOURCE`) and transitive CMake
+   `PUBLIC`/`INTERFACE` header search paths without before/after SHA-256 workspace diff walks or
+   `artifact_count_limit` truncation. Retain real commands, outputs and native
+   enforcement. An unexpected native execution error writes `failure.json` and raises
+   `ProjectBuildFailed`.
+3. In the .NET family, execute Unity once through its configured engine capability into its
+   `PROBE_WORKSPACES` clump; do not infer or replay generated project files through a generic SDK.
 4. Other families have no production probe here. Return no receipts as `NOT_APPLICABLE`,
    not a fabricated successful build.
 
@@ -321,7 +306,8 @@ See [project-build operations](project-build.md) for operator context and
 1. Select successful image preparations and construct `lang_jobflow_build` dispatches from
    exact recipe/image/preparation identities.
 2. For native work already executed here, attach `execution_owner`, captured receipt hash and
-   enforcement proof so language-build will consume the receipt instead of compiling again.
+   zero-copy `PROBE_WORKSPACES` clump reference so `job_language_build` and downstream analyzers
+   consume the sealed build output directly instead of compiling again or copying trees.
 3. Guard each final dispatch against the accepted refinement. Preserve failed-preparation gaps;
    dispatch availability is not universal proof that its eventual build will succeed.
 
@@ -330,16 +316,19 @@ See [project-build operations](project-build.md) for operator context and
 1. Gather family image preparations, probe receipts and static/build dispatches.
 2. Finalize processing decisions where an actual receipt exists; retain unresolved or failed
    processing rather than inferring success from a selected action.
-3. Write `accepted-project-build-dispatch.json` with `execution_mode=iterative`, graph, actions,
-   receipts and scoped gaps. Publish only after normal framework validation.
+3. Write `accepted-project-build-dispatch.json` into `out/project_build_dispatch/` with
+   `execution_mode=iterative`, graph, actions, receipts and scoped gaps, stream
+   `appsec-review/producer-gap/1` records to `gaps.jsonl`, seal `attempt_<NNNN>` read-only
+   (`chmod a-w`), write `<16 KB` `status.json` (`appsec-review/instance-status/1`), and atomically
+   flip `current -> attempt_<NNNN>`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  plan["analysis_plan_documents"] --> job["job_project_build"]
+  plan["job_target_analysis_plan / ANALYSIS_PLAN_DOCUMENTS"] --> job["job_project_build"]
   job --> select["plan.load_recipes"]
-  select --> refinement["topology_refinement_inputs"]
+  select --> refinement["out/topology_refinement_inputs/"]
   select --> image["image"]
   select --> static["static_dispatch"]
   image --> probe["probe.native / probe.dotnet"]
@@ -347,61 +336,69 @@ flowchart LR
   probe --> dispatch
   dispatch --> accept["acceptance.publish_handoff"]
   static --> accept
-  accept --> output["project_build_dispatch"]
-  image -. "producer_reported_gap" .-> gaps["outcomes"]
-  probe -. "native exception" .-> failed["ProjectBuildFailed"]
-  probe --> protected["probe_workspaces"]
+  accept --> output["current/out/project_build_dispatch/ + status.json + gaps.jsonl"]
+  image -. "producer_reported_gap" .-> gaps["streaming gaps.jsonl"]
+  gaps --> accept
+  probe -. "native exception" .-> failed["ProjectBuildFailed (no current flip)"]
+  probe --> protected["out/probe_workspaces/ (kind='dir' zero-copy clumps)"]
 ```
 
 ## Gaps
 
-The `typed` wrapper uses `scoped_gaps`: text becomes `producer_reported_gap`,
-`retryable=False`, scoped to the named build unit or handler; existing typed records are
-preserved. These are preparation/execution coverage failures, not automatically advisory.
+The `typed` wrapper uses `scoped_gaps`, streaming `appsec-review/producer-gap/1` records to
+`gaps.jsonl` (`producer_reported_gap`, `retryable=False`, scoped to the named build unit or
+handler; existing typed records are preserved). These are preparation/execution coverage failures,
+not automatically advisory.
 
 | Where | Source-derived failure/coverage cases |
 | --- | --- |
 | `plan.load_recipes` | Build applicability gap, unavailable native capability, missing validated recipe; source-only policy/not-applicable decisions remain distinct. |
 | `image` | Missing recipe/target closure, refinement or image admission refusal, base/derived identity mismatch, unavailable bounded builder, image build timeout/failure and invalid repair-cache identity. |
-| `probe.native` | Failed preparation, command/capture/output gaps, missing expected outputs and unresolved compiler/target enforcement. Thrown execution/integrity errors retain a `producer_failed` diagnostic and reject the attempt. |
+| `probe.native` | Failed preparation, command/capture/output gaps, missing expected outputs and unresolved compiler/target enforcement. Thrown execution/integrity errors retain a `producer_failed` diagnostic and fail the attempt. |
 | `probe.dotnet` | Unity engine-specific capability, execution, output and capture gaps retained from its executor. |
 | `build_dispatch`, `acceptance` | Failed preparation propagated, processing capability/toolchain/evidence/artifact-validation reasons and nested receipt gaps. |
 
-Failed or blocked native statuses/dispositions may also produce runtime retry accounting;
-read the canonical outcomes rather than guessing retryability from a message. The diagnostic
-`producer_failed` explicitly written on the native exception path defaults to false and is
-not an accepted handoff. Missing source/plan identities and publication failures remain hard
-refusals. [Interchange](../architecture/job-interchange.md) defines these distinct boundaries.
+Failed or blocked native statuses/dispositions may also produce runtime retry accounting; read
+`gaps.jsonl` and `status.json` (`appsec-review/instance-status/1`) rather than guessing
+retryability from a message. Missing source/plan identities and publication failures prevent
+flipping `current`. [Job interchange](../architecture/job-interchange.md) defines these boundaries.
 No image build, repair or native limitation is automatically a walk's expected gap.
 
 ## Acceptance
 
-1. **A. Inputs:** Match plan/catalog/environment pins and read receipts to the claim. Verify
-   selected recipe promotions, topology refinement, dependency hashes and image preparations
-   against their accepted inputs.
-2. **B. Independent comparison:** Compare planned unit IDs with prepared/blocked/dispatch IDs.
-   Compare image IDs with daemon evidence under [host pin procedures](image-pin-verification.md).
-   For executed native/Unity units compare command exits, capture counts and output hashes
-   with raw receipts; for preparation-only families record explicitly that no compiler ran.
-3. **C. Gaps:** Group canonical records by unit and stage; distinguish unavailable preparation,
-   unsupported target proof and failed execution. Verify native rejected outputs are not
-   counted as accepted artifacts. Stop on causes outside the walk's expected list.
+1. **A. Inputs:** Match resolved `jobs/<upstream>/*/current/out/` plan/catalog/environment
+   `Artifact` digests to the claim. Verify selected recipe promotions, topology refinement,
+   dependency hashes and image preparations against their upstream inputs.
+2. **B. Independent comparison:** Compare planned unit IDs across all projects with
+   prepared/blocked/dispatch IDs. Compare image IDs with daemon evidence under
+   [host pin procedures](image-pin-verification.md). For executed native/Unity units compare
+   command exits, capture counts and sealed `PROBE_WORKSPACES` outputs with raw receipts; for
+   preparation-only families record explicitly that no compiler ran.
+3. **C. Gaps:** Group `gaps.jsonl` (`appsec-review/producer-gap/1`) records by unit and stage;
+   distinguish unavailable preparation, unsupported target proof and failed execution. Verify
+   native rejected outputs are not counted as accepted artifacts. Stop on causes outside the
+   walk's expected list.
 4. **D. Baseline:** After comparison use `stepwise.py accept`; record corpus namespace and the
-   saved baseline of actions, preparations, dispatches, actual executions and coverage.
+   saved baseline of actions, preparations, dispatches, `PROBE_WORKSPACES` instances and coverage
+   under `jobs/job_project_build/*/current/out/`.
 
 ## Resume and invalidation
 
-Whole-job reuse binds the accepted plan and its revalidated environment/topology, target,
-configuration (up to compatible `[operational.*]` tuning), dataset contract, and
-implementation/schema/validation identities; any failed, invalidated, or forced job re-executes as
-a whole in a fresh `attempts/<attempt_id>/` workspace without salvaging failed unit checkpoints.
-`guard_build_cache` rechecks recipe-bound refinement rather than trusting stale state; verified
-project-image cache lookups bind recipe, dependency-file hashes, profile/base image, retained
-definition/preparation receipts and component releases, and accepted repair reuse requires matching
-base recipe and validated repair/image identity. Native execution owned here disables the language
-executor's private cache so the accepted job receipt owns reuse. See
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability),
-[signing](signing.md), [job-local operational tuning](job-tuning.md) and [project-build](project-build.md#tuning-and-whole-job-recovery-job_project_build).
+Each execution runs inside a fresh `jobs/job_project_build/<instance>/attempt_<NNNN>/` directory
+without salvaging failed unit checkpoints, sealing `PROBE_WORKSPACES` (`kind="dir"`) clumps and
+JSON dispatch outputs read-only (`chmod a-w`) before atomically flipping
+`current -> attempt_<NNNN>`. `guard_build_cache` rechecks recipe-bound refinement rather than
+trusting stale state; verified project-image cache lookups bind recipe, dependency-file hashes,
+profile/base image, retained definition/preparation receipts and component releases, and accepted
+repair reuse requires matching base recipe and validated repair/image identity.
+
+Running `--restart-from-job` on `job_project_build` or an upstream planning job invokes
+`prepare_topological_restart`, unlinking `current` on `job_project_build` and transitive
+descendants (such as `job_language_build` and downstream analyzers) while preserving historical
+`attempt_<NNNN>` directories for forensics and keeping valid upstream `*/current` symlinks intact.
+See [jobs and runtime](../architecture/jobs-and-runtime.md),
+[recovery and repair](recovery-repair.md), [signing](signing.md),
+[job-local operational tuning](job-tuning.md) and [project-build](project-build.md).
 ## Model usage
 
 The current `build_job` handlers do **not** call `infer`. `_infer_repair` is reached only from

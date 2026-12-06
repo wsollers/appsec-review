@@ -11,7 +11,7 @@ from appsec_review.interchange import producer_gap, validate_unit_output
 from appsec_review.jobs.job_target_acquisition.job import TargetAcquisitionFailed
 from appsec_review.runtime.launch import SYSTEM_ENVIRONMENT
 from tests.unit.job_target_acquisition.support import (
-    ACQUISITION, ATTEMPT, CONFIGURATION, PUBLICATION, SCHEMA, SELECTION, SYSTEM_SCHEMA,
+    ACQUISITION, ATTEMPT, CONFIGURATION, MANIFEST_CONFIGURATION, PUBLICATION, SCHEMA, SELECTION, SYSTEM_SCHEMA,
     artifact_document, backend_result, fake_backend, frozen_text, handler, plan, unit_context,
 )
 
@@ -22,11 +22,11 @@ def test_resolve_without_a_request_publishes_only_the_frozen_configuration_ident
     assert result == {"schema": SCHEMA, "artifact": result["artifact"], "requested": False, "system_id": None}
     assert artifact_document(unit, result["artifact"]) == {
         "schema": SCHEMA, "configuration": {
-            "path": CONFIGURATION, "sha256": hashlib.sha256(frozen_text().encode()).hexdigest(),
+            "path": CONFIGURATION, "sha256": hashlib.sha256((unit.job.run_root / CONFIGURATION).read_bytes()).hexdigest(),
         }, "requested": False, "system_id": None,
     }
     assert result["artifact"]["path"] == (
-        f"{ATTEMPT}/steps/selection/tasks/resolve_system/target-acquisition-plan.json"
+        f"{ATTEMPT}/out/target_acquisition_plan/target-acquisition-plan.json"
     )
     assert events == []
     assert not (tmp_path / "checkouts").exists()
@@ -57,14 +57,14 @@ def test_resolve_refuses_an_unknown_system_before_writing_a_plan(tmp_path):
     unit, events = unit_context(tmp_path, SELECTION)
     with pytest.raises(ValueError, match=r"not configured under \[\[target_acquisition.systems\]\]: unknown$"):
         handler(SELECTION, environ={SYSTEM_ENVIRONMENT: "unknown"})(unit)
-    assert list(unit.unit_root.iterdir()) == [] and events == []
+    assert not (unit.job.attempt_root / "out").exists() and events == []
 
 
 def test_resolve_refuses_a_target_other_than_the_requested_composed_root(tmp_path):
     unit, events = unit_context(tmp_path, SELECTION, target_root=tmp_path / "checkouts" / "other")
     with pytest.raises(ValueError, match="the review target is not the composed root of the requested system"):
         handler(SELECTION, environ={SYSTEM_ENVIRONMENT: "sys"})(unit)
-    assert list(unit.unit_root.iterdir()) == [] and events == []
+    assert not (unit.job.attempt_root / "out").exists() and events == []
 
 
 def test_acquire_not_requested_never_reads_configuration_or_calls_the_backend(tmp_path, monkeypatch):
@@ -72,7 +72,7 @@ def test_acquire_not_requested_never_reads_configuration_or_calls_the_backend(tm
 
     selected = plan(requested=False, system_id=None)
     unit, events = unit_context(tmp_path, ACQUISITION, outputs={SELECTION: selected})
-    (unit.job.run_root / CONFIGURATION).unlink()
+    (unit.job.run_root / MANIFEST_CONFIGURATION).unlink()
 
     def forbidden(**kwargs):
         pytest.fail("unrequested acquisition reached the source-control boundary")
@@ -133,7 +133,7 @@ def test_acquire_passes_frozen_settings_environment_and_fetcher_and_records_exac
         }),
     ]
     assert result["artifact"]["path"] == (
-        f"{ATTEMPT}/steps/acquisition/tasks/acquire_components/target-acquisition-result.json"
+        f"{ATTEMPT}/out/target_acquisition_result/target-acquisition-result.json"
     )
     validate_unit_output(result, unit_id=ACQUISITION, strict_gaps=True)
 
@@ -175,7 +175,7 @@ def test_acquire_does_not_invent_a_manifest_copy(tmp_path, monkeypatch, has_refe
         (records / "manifest.json").write_bytes(b"not to be read")
     result = handler(ACQUISITION, environ={})(unit)
     assert result["manifest"] is None
-    assert sorted(path.name for path in unit.unit_root.iterdir()) == ["target-acquisition-result.json"]
+    assert not (unit.job.attempt_root / "out" / "target_acquisition_system_manifest").exists()
     assert artifact_document(unit, result["artifact"])["manifest"] == backend["manifest"]
 
 
@@ -189,8 +189,8 @@ def test_acquire_copies_verified_manifest_bytes_without_reserializing(tmp_path, 
     (records / "manifest.json").write_bytes(data)
     result = handler(ACQUISITION, environ={})(unit)
     assert result["manifest"] == {
-        "name": "system-manifest.json", "sha256": digest,
-        "path": f"{ATTEMPT}/steps/acquisition/tasks/acquire_components/system-manifest.json",
+        "name": "system-manifest.json", "sha256": digest, "size_bytes": len(data),
+        "path": f"{ATTEMPT}/out/target_acquisition_system_manifest/system-manifest.json",
     }
     assert (unit.job.run_root / result["manifest"]["path"]).read_bytes() == data
     assert artifact_document(unit, result["manifest"])["schema"] == SYSTEM_SCHEMA
@@ -205,10 +205,10 @@ def test_acquire_refuses_manifest_hash_drift_but_preserves_the_result_evidence(t
     (records / "manifest.json").write_bytes(b'{"changed": true}\n')
     with pytest.raises(RuntimeError, match="the system manifest changed while it was being recorded"):
         handler(ACQUISITION, environ={})(unit)
-    document = json.loads((unit.unit_root / "target-acquisition-result.json").read_text())
+    document = json.loads((unit.job.attempt_root / "out" / "target_acquisition_result" / "target-acquisition-result.json").read_text())
     assert document["system_id"] == "sys"
     assert document["manifest_sha256"] == "0" * 64
-    assert not (unit.unit_root / "system-manifest.json").exists()
+    assert not (unit.job.attempt_root / "out" / "target_acquisition_system_manifest" / "system-manifest.json").exists()
     assert [event for event, _ in events] == ["TARGET_ACQUISITION_STARTED"]
 
 
@@ -229,9 +229,9 @@ def test_acquire_unavailable_system_fails_typed_after_writing_scoped_evidence(
         f"target acquisition of system sys is {status}: "
         + ("fixture refused" if explicit_error else "no component is available"),
         "library: FAILED: revision unavailable",
-        f"acquisition record: {unit.unit_root / 'target-acquisition-result.json'}",
+        f"acquisition record: {unit.job.attempt_root / 'out' / 'target_acquisition_result' / 'target-acquisition-result.json'}",
     ]
-    document = json.loads((unit.unit_root / "target-acquisition-result.json").read_text())
+    document = json.loads((unit.job.attempt_root / "out" / "target_acquisition_result" / "target-acquisition-result.json").read_text())
     assert document["status"] == status and document["system_id"] == "sys"
     [gap] = document["gaps"]
     assert (gap["code"], gap["scope_id"], gap["unit_id"], gap["retryable"]) == (
@@ -240,7 +240,7 @@ def test_acquire_unavailable_system_fails_typed_after_writing_scoped_evidence(
     assert document["components"]["library"]["failure_record"] == "library-failure.json"
     assert events[-1] == ("TARGET_ACQUISITION_FAILED", {
         "unit_id": ACQUISITION, "system_id": "sys", "status": status,
-        "record": f"{ATTEMPT}/steps/acquisition/tasks/acquire_components/target-acquisition-result.json",
+        "record": f"{ATTEMPT}/out/target_acquisition_result/target-acquisition-result.json",
     })
     assert len(events) == 2
 
@@ -250,7 +250,7 @@ def test_acquire_handles_minimal_failed_backend_result_without_optional_fields(t
     fake_backend(monkeypatch, unit, {"status": "FAILED"})
     with pytest.raises(TargetAcquisitionFailed, match="system sys is FAILED: no component is available"):
         handler(ACQUISITION, environ={})(unit)
-    document = json.loads((unit.unit_root / "target-acquisition-result.json").read_text())
+    document = json.loads((unit.job.attempt_root / "out" / "target_acquisition_result" / "target-acquisition-result.json").read_text())
     assert document["components"] == {} and document["gaps"] == []
     assert document["acquisition_gaps"] == [] and document["error"] is None
     assert events[-1][0] == "TARGET_ACQUISITION_FAILED" and events[-1][1]["system_id"] == "sys"
@@ -270,7 +270,7 @@ def test_acquire_passes_through_backend_exceptions_without_fabricating_success(t
     with pytest.raises(AcquisitionError, match="sys: fixture source refused") as caught:
         handler(ACQUISITION, environ={})(unit)
     assert caught.value is failure
-    assert list(unit.unit_root.iterdir()) == []
+    assert not (unit.job.attempt_root / "out").exists()
     assert [event for event, _ in events] == ["TARGET_ACQUISITION_STARTED"]
 
 
@@ -280,7 +280,7 @@ def test_handlers_refuse_missing_dependency_outputs(tmp_path, unit_id, dependenc
     unit, events = unit_context(tmp_path, unit_id)
     with pytest.raises(KeyError, match=f"unit output is unavailable: {dependency}"):
         handler(unit_id, environ={})(unit)
-    assert events == [] and list(unit.unit_root.iterdir()) == []
+    assert events == [] and not (unit.job.attempt_root / "out").exists()
 
 
 @pytest.mark.parametrize("requested", [False, True], ids=["not-requested", "partial"])
@@ -311,7 +311,7 @@ def test_publish_preserves_evidence_and_gaps_in_the_document_but_never_duplicate
         "gaps": [], "terminal_status": "SUCCEEDED",
     }
     assert result["artifact"]["path"] == (
-        f"{ATTEMPT}/steps/publication/tasks/publish_handoff/target-acquisition-handoff.json"
+        f"{ATTEMPT}/out/target_acquisition/target-acquisition-handoff.json"
     )
     assert acquired["gaps"] == document["gaps"] and acquired["ignored"] == "internal"
     assert events == []

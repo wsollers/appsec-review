@@ -8,22 +8,30 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.codeql.runtime import load_asset_lock
 from appsec_review.config import load_config
 from appsec_review.indexing.input_matrix import INPUT_SOURCES
+from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, CODEQL_CACHE_INITIALIZATION, CODEQL_DATABASE
 import appsec_review.jobs.job_codeql_analysis as codeql_pkg
-from appsec_review.jobs.job_codeql_analysis import CodeQLPlan, CodeQLScope, build_codeql_plan, build_job
-from appsec_review.jobs.job_codeql_analysis.datasets import CONSUMES, CONTRACT, DATASETS
+from appsec_review.jobs.job_codeql_analysis import (
+    CONSUMES,
+    CodeQLPlan,
+    CodeQLScope,
+    PRODUCES,
+    SCHEMA,
+    build_codeql_plan,
+    build_job,
+)
 from appsec_review.jobs.job_codeql_analysis.job import (
     FrameworkIntegrityError,
-    SCHEMA,
+    SCHEDULE_AFTER,
     _validate_config,
     _validate_scope_assets,
     publication_status,
 )
 from appsec_review.jobs.job_codeql_analysis.planning import SCOPE_SCHEMA
-from appsec_review.codeql.runtime import load_asset_lock
 from appsec_review.orchestration.topology import describe_wave1
-from appsec_review.runtime.contracts import DispatchClass, EvidenceAuthority, TargetAccess
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 
 
@@ -31,13 +39,22 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_package_exports_and_registry_topology_parity() -> None:
-    assert set(codeql_pkg.__all__) == {"CodeQLPlan", "CodeQLScope", "build_codeql_plan", "build_job"}
+    assert set(codeql_pkg.__all__) == {
+        "CONSUMES",
+        "CodeQLPlan",
+        "CodeQLScope",
+        "PRODUCES",
+        "SCHEMA",
+        "build_codeql_plan",
+        "build_job",
+    }
     assert CodeQLPlan is not None and CodeQLScope is not None and build_codeql_plan is not None
 
     config = load_config(REPO_ROOT / "appsec-review.toml")
     registry = builtin_registry()
     registry.require_matches(config.jobs, surface="central configuration")
     job = registry.build("job_codeql_analysis")
+    validate_job_artifacts(job)
     assert job.job_id == "job_codeql_analysis"
     assert job.name == "codeql_analysis"
     assert job.schema_identity == SCHEMA
@@ -67,29 +84,32 @@ def test_package_exports_and_registry_topology_parity() -> None:
 
 
 def test_contract_and_dataset_declarations() -> None:
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-    assert CONSUMES == CONTRACT.consumes
-    assert "job_target_catalog" in CONSUMES
-    assert "job_language_build" in CONSUMES
+    job = build_job()
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.CHECKOUT
+    assert job.always_execute is False
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
+    assert job.schedule_after == SCHEDULE_AFTER
+    assert ARTIFACTS_BY_JOB["job_codeql_analysis"] == PRODUCES
 
-    by_producer = {}
-    for req in CONTRACT.inputs:
-        by_producer.setdefault(req.producer, set()).add(req.authority)
-    assert by_producer["job_change_context_analysis"] == {EvidenceAuthority.ROUTING_CONTEXT}
-    assert by_producer["job_language_build"] == {EvidenceAuthority.PRODUCER_EVIDENCE}
+    upstream_jobs = {a.job for a in CONSUMES}
+    assert "job_target_catalog" in upstream_jobs
+    assert "job_language_build" in upstream_jobs
+    assert "job_change_context_analysis" in upstream_jobs
 
-    kinds = [d.output_kind for d in DATASETS]
-    assert kinds == [
+    names = [a.name for a in PRODUCES]
+    assert names == [
+        "codeql_database",
         "codeql_predecessor_import",
         "codeql_graph_export",
         "codeql_observations",
         "codeql_plan_and_summary",
         "codeql_cache_initialization",
-        "codeql_scope_material",
     ]
+    assert CODEQL_DATABASE.kind == "dir"
+    assert CODEQL_DATABASE.disposition == "protected"
+    assert CODEQL_CACHE_INITIALIZATION.disposition == "artifact_only"
 
 
 def test_validate_config_rejects_mismatched_steps_tasks_and_workers() -> None:

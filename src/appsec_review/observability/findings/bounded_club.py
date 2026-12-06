@@ -19,6 +19,25 @@ def _check(ok: bool, message: str) -> None:
         raise IntegrityError(f"bounded club: {message}")
 
 
+def _resolve_attempt_dir(handoff: Mapping[str, Any]) -> PurePosixPath:
+    resolving = handoff.get("resolving_paths") or {}
+    raw_attempt = resolving.get("attempt")
+    if raw_attempt is None and isinstance(resolving.get("status"), str):
+        raw_attempt = PurePosixPath(resolving["status"]).parent.as_posix()
+    _check(isinstance(raw_attempt, str) and bool(raw_attempt), "missing attempt directory")
+    attempt_dir = PurePosixPath(raw_attempt)
+    legacy = PurePosixPath("data/jobs") / _JOB / "attempts" / str(handoff["attempt_id"])
+    modern = (
+        len(attempt_dir.parts) == 4
+        and attempt_dir.parts[0] == "jobs"
+        and attempt_dir.parts[1] == _JOB
+        and attempt_dir.parts[2] not in ("", ".", "..")
+        and attempt_dir.parts[3] in (str(handoff["attempt_id"]), "current")
+    )
+    _check(attempt_dir == legacy or modern, "attempt directory mismatch")
+    return attempt_dir
+
+
 def inspect(run_root: Path, question_id: str | None = None) -> dict[str, Any]:
     root = Path(run_root).resolve()
     accepted = accepted_handoff(root, _JOB)
@@ -26,13 +45,25 @@ def inspect(run_root: Path, question_id: str | None = None) -> dict[str, Any]:
         raise IntegrityError("bounded club: no accepted inference review for this run")
     handoff = accepted.handoff
     _check(handoff["run_id"] == root.name and handoff["job_id"] == _JOB, "foreign accepted handoff")
-    attempt_dir = PurePosixPath("data/jobs") / _JOB / "attempts" / handoff["attempt_id"]
-    _check(str(attempt_dir) == handoff["resolving_paths"]["attempt"], "attempt directory mismatch")
-    published = read_bound_json(root, handoff["outputs"]["publication.publish_handoff"]["artifact"])
+    attempt_dir = _resolve_attempt_dir(handoff)
+    pub_output = (handoff.get("outputs") or {}).get("publication.publish_handoff")
+    if isinstance(pub_output, Mapping) and "artifact" in pub_output:
+        published = read_bound_json(root, pub_output["artifact"])
+    else:
+        handoff_art = next(
+            (ref for ref in handoff.get("artifacts", ())
+             if isinstance(ref, Mapping) and "/out/review_handoff/" in str(ref.get("path", ""))
+             and str(ref.get("path", "")).endswith(".json")),
+            None,
+        )
+        if handoff_art is None:
+            return {"available": False, "reason": "not_published", "run_id": root.name}
+        published = read_bound_json(root, handoff_art)
     _check(published["run_id"] == root.name, "foreign review")
     if "bounded_club_report" not in published:
         return {"available": False, "reason": "not_published", "run_id": root.name}
-    directory = attempt_dir / "artifacts" / "bounded-club"
+    out_bc = attempt_dir / "out" / "bounded_club_report"
+    directory = out_bc if (root / out_bc).is_dir() else attempt_dir / "artifacts" / "bounded-club"
     members = {ref["path"]: ref["sha256"] for ref in handoff["artifacts"]}
 
     def read(reference: Mapping[str, Any], filename: str) -> dict[str, Any]:

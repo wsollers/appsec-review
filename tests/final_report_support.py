@@ -15,13 +15,24 @@ import json
 import os
 from pathlib import Path
 import shutil
-from typing import Any, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
 from appsec_review.config import load_config
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
+from appsec_review.runtime.artifacts import (
+    resolve_current_attempt,
+    seal_tree,
+    unit_step_dir,
+    unseal_tree,
+)
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import canonical_json
-from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config, write_overlay, write_scenario
-from tests.fixtures.inference_review.builder import FixtureRun, build_accepted_index_set
+
+if TYPE_CHECKING:
+    from tests.fixtures.inference_review.builder import FixtureRun
+
+ROOT = Path(__file__).resolve().parents[1]
+JOB = "job_inference_security_review"
 
 GATE = "job_final_publication_gate"
 REPORT = "job_final_report_publication"
@@ -40,6 +51,7 @@ def job_tables(job_id: str) -> str:
 
 
 def write_chain_config(base: Path, runs_dir: Path) -> Path:
+    from tests.fixtures.inference_review.acceptance import write_config
     return write_config(base, runs_dir, extra=job_tables(GATE) + job_tables(REPORT))
 
 
@@ -64,7 +76,12 @@ def run_job(config: Path, job: Any, run_id: str, upstream: Mapping[str, str] | N
         claim = runner.begin_attempt(job, run_id=run_id, upstream_handoffs=dict(upstream or {}))
         for unit in job.units:
             runner.execute_or_reuse_unit(job, claim, unit.unit_id)
-        return runner.finalize_attempt(job, claim)
+        outcome = dict(runner.finalize_attempt(job, claim))
+        if "handoff" not in outcome:
+            bound = accepted_handoff_binding(runner.runs.resolve(str(outcome.get("run_id") or claim["run_id"])), job.job_id)
+            if bound is not None:
+                outcome["handoff"] = dict(bound[0].handoff)
+        return outcome
 
 
 def gate_job():
@@ -96,6 +113,9 @@ class Chain:
         return self.fixture.run_root
 
     def unit_file(self, job_id: str, unit: str, name: str) -> Path:
+        cur = resolve_current_attempt(self.run_root, job_id, "default")
+        if cur is not None:
+            return unit_step_dir(cur, unit) / name
         attempts = self.run_root / "data" / "jobs" / job_id / "attempts"
         step, task = unit.split(".")
         return sorted(attempts.iterdir())[-1] / "steps" / step / "tasks" / task / name
@@ -104,16 +124,21 @@ class Chain:
         return json.loads(self.unit_file(job_id, unit, name).read_text(encoding="utf-8"))
 
     def handoff(self, job_id: str) -> dict[str, Any]:
-        pointer = json.loads((self.run_root / "data" / "jobs" / job_id / "latest.json").read_text(encoding="utf-8"))
-        return json.loads((self.run_root / pointer["handoff_path"]).read_text(encoding="utf-8"))
+        bound = accepted_handoff_binding(self.run_root, job_id)
+        if bound is None:
+            raise FileNotFoundError(f"no accepted handoff for {job_id}")
+        return dict(bound[0].handoff)
 
     def pointer_sha(self, job_id: str) -> str:
-        return json.loads((self.run_root / "data" / "jobs" / job_id / "latest.json").read_text(
-            encoding="utf-8"))["handoff_sha256"]
+        bound = accepted_handoff_binding(self.run_root, job_id)
+        if bound is None:
+            raise FileNotFoundError(f"no accepted handoff for {job_id}")
+        return bound[1]["sha256"]
 
     def upstream(self, job_id: str) -> dict[str, str]:
         """The upstream binding a graph run would pass; empty when the upstream has no accepted handoff."""
-        return {job_id: self.pointer_sha(job_id)} if (self.run_root / "data" / "jobs" / job_id / "latest.json").exists() else {}
+        bound = accepted_handoff_binding(self.run_root, job_id)
+        return {job_id: bound[1]["sha256"]} if bound is not None else {}
 
     def run_gate(self) -> Mapping[str, Any]:
         return run_job(self.config, gate_job(), self.fixture.run_id, self.upstream(JOB), self.env)
@@ -125,13 +150,20 @@ class Chain:
         """Put the run tree back exactly as it was when the chain finished (after a tamper test)."""
         assert self.snapshot is not None
         gc.collect()
-        shutil.rmtree(self.base)
-        shutil.copytree(self.snapshot, self.base)
+        if self.base.exists():
+            unseal_tree(self.base)
+            shutil.rmtree(self.base)
+        shutil.copytree(self.snapshot, self.base, symlinks=True)
 
 
 def run_review_chain(base: Path, logs: Path, *, scenario: Mapping[str, Any] | None = None, teams: int = 1) -> Chain:
     """Inference review (scripted), then the gate and the report, with a snapshot for tamper tests."""
-    shutil.rmtree(base, ignore_errors=True)
+    from tests.fixtures.inference_review.acceptance import write_overlay, write_scenario
+    from tests.fixtures.inference_review.builder import build_accepted_index_set
+
+    if base.exists():
+        unseal_tree(base)
+        shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
     logs.mkdir(parents=True, exist_ok=True)
     config = write_chain_config(base, base / "runs")
@@ -148,7 +180,10 @@ def run_review_chain(base: Path, logs: Path, *, scenario: Mapping[str, Any] | No
     chain.run_gate()
     chain.run_report()
     chain.snapshot = base.parent / f"{base.name}-snapshot"
-    shutil.copytree(base, chain.snapshot)
+    if chain.snapshot.exists():
+        unseal_tree(chain.snapshot)
+        shutil.rmtree(chain.snapshot, ignore_errors=True)
+    shutil.copytree(base, chain.snapshot, symlinks=True)
     return chain
 
 
@@ -183,6 +218,10 @@ def repin(attempt: Path, changed: Mapping[Path, bytes]) -> None:
                 touched = update(value) or touched
         return touched
 
+    unseal_tree(attempt)
+    for path in changed:
+        if path.exists():
+            unseal_tree(path.parent)
     for path, payload in changed.items():
         write(path, payload)
     while True:
@@ -193,4 +232,6 @@ def repin(attempt: Path, changed: Mapping[Path, bytes]) -> None:
                 write(path, canonical_json(document))
                 rewritten = True
         if not rewritten:
+            if (attempt / "out").is_dir():
+                seal_tree(attempt / "out")
             return

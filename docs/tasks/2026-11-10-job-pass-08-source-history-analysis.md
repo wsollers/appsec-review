@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "scanners and evidence collection"
 status: "historical"
 jobs: ["job_ci_configuration_analysis", "job_source_history_analysis"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Job pass 08 - `job_source_history_analysis`
 

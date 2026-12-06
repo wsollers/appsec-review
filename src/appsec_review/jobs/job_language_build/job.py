@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections.abc import Collection, Mapping, Sequence
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -33,6 +31,32 @@ from appsec_review.container_runtime.build_capture import REQUIRED_EVENT_KINDS
 from appsec_review.container_runtime.project_images import (
     derived_base_image_id, node_dependency_root, project_recipe_identity,
 )
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BINARY_EVIDENCE,
+    BUILD_ACTIONS,
+    BUILD_ENVIRONMENT,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    IMAGE_BUILD_STREAMS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    MODEL_PREFLIGHT,
+    PLANNING_FEEDBACK_CACHE,
+    PROBE_WORKSPACES,
+    PROJECT_BUILD_DISPATCH,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.build_discovery import (
     copied_source_symlink, ensure_declared_build_dir, recipe_execution_cwd, validate_build_recipe,
 )
@@ -54,6 +78,7 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.storage import FileLock, atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.swift_policy import reject_swift_derived, swift_enabled_from_run
 
@@ -71,7 +96,66 @@ from appsec_review.jobs.build_iterations import (
 from appsec_review.jobs.build_workspace import BuildWorkspace, ProductSpec, WorkspacePaths
 from appsec_review.observability.spans import operation_phase
 from appsec_review.config.build_outputs import BuildOutputPolicy
-from appsec_review.jobs.job_language_build.datasets import CONTRACT, DATASETS
+
+
+PRODUCES = (
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+)
+
+CONSUMES = (
+    BUILD_ENVIRONMENT,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    PROJECT_BUILD_DISPATCH,
+    PROBE_WORKSPACES,
+    IMAGE_BUILD_STREAMS,
+    MODEL_PREFLIGHT,
+    BINARY_EVIDENCE,
+    REVIEW_INTAKE,
+    PLANNING_FEEDBACK_CACHE,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+_ATTEMPT_DIR_RE = re.compile(r"^attempt_\d{4,}$")
+
+
+def _active_language_attempt_id(unit: UnitContext) -> str:
+    name = unit.job.attempt_root.name
+    if _ATTEMPT_DIR_RE.fullmatch(name):
+        return name
+    return unit.job.attempt_id
+
+
+def _unit_workspace_root(unit: UnitContext, build_unit_id: str, lane: str) -> Path:
+    slug = sanitize_instance_slug(str(build_unit_id))
+    if unit.job.config.job_id == "job_project_build":
+        root = unit.job.output_dir(PROBE_WORKSPACES, instance=slug) / f"{lane}-{unit.job.attempt_id}"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    lang_attempt = _active_language_attempt_id(unit)
+    root = (
+        unit.job.run_root
+        / "jobs"
+        / "job_language_build"
+        / slug
+        / lang_attempt
+        / "out"
+        / BUILD_WORKSPACES.name
+        / f"{lane}-{unit.job.attempt_id}"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 SCHEMA = "appsec-review/language-build-handoff/2"
@@ -118,8 +202,9 @@ class FrameworkIntegrityError(ValueError):
     """A changed accepted identity or run-owned artifact; publication must stop."""
 
 
-def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
-    path = unit.job.attempt_root / "artifacts" / "language-build" / name
+def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
+              *, spec: Artifact = LANGUAGE_BUILD_RECEIPTS) -> dict[str, Any]:
+    path = unit.job.output_file(spec, name)
     identity = write_json(path, value)
     identity["path"] = path.relative_to(unit.job.run_root).as_posix()
     return identity
@@ -142,16 +227,27 @@ def load_accepted_language_build(run_root: Path, *, for_execution: bool = False,
     input (the attack-chain derivation): an unsupplied build is then an ordinary ``ValueError`` the caller
     treats as "no accepted build", not a recorded input-contract violation of the reading unit.
     """
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, "job_language_build", required=required)
+    del required
+    accepted = accepted_handoff(run_root, "job_language_build")
     if accepted is None:
         raise ValueError("accepted job_language_build handoff is required")
     handoff = accepted.handoff
     published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
     identity = published.get("artifact") if isinstance(published, Mapping) else None
-    if not isinstance(identity, Mapping):
-        raise ValueError("language-build handoff does not publish its receipt set")
-    document = _safe_artifact(run_root, identity)
+    if isinstance(identity, Mapping):
+        document = _safe_artifact(run_root, identity)
+    else:
+        resolved = resolve_artifact_inputs(run_root, LANGUAGE_BUILD_RECEIPTS)
+        entry = next(
+            (item for item in resolved if item.path.name == "accepted-language-builds.json"),
+            resolved[0] if resolved else None,
+        )
+        if entry is None:
+            raise ValueError("language-build handoff does not publish its receipt set")
+        path = entry.path.resolve()
+        if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
+            raise ValueError("accepted language-build artifact path is invalid")
+        document = json.loads(path.read_text(encoding="utf-8"))
     if document.get("schema") != SCHEMA:
         raise ValueError("language-build handoff schema is unsupported")
     if type(for_execution) is not bool:
@@ -302,7 +398,7 @@ def _copy_source(unit: UnitContext, dispatch: Mapping[str, Any], workspace: Path
     ensure_declared_build_dir(workspace, recipe)
 
 
-def _snapshot(root: Path, limit: int) -> dict[str, str]:
+def _snapshot(root: Path, limit: int | None = None) -> dict[str, str]:
     values: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         try:
@@ -311,7 +407,7 @@ def _snapshot(root: Path, limit: int) -> dict[str, str]:
         except OSError:
             continue
         values[path.relative_to(root).as_posix()] = file_sha256(path)
-        if len(values) > limit:
+        if limit is not None and len(values) > limit:
             raise ValueError("language-build workspace file-count bound exceeded")
     return values
 
@@ -350,7 +446,7 @@ def _kind(path: Path, family: str = "native", *, relative: str = "",
     return None
 
 
-def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int,
+def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int | None,
              build_unit_id: str, family: str = "native",
              exclusions: BookkeepingExclusions | None = None, *,
              dispositions: BuildOutputDispositions | None = None,
@@ -407,7 +503,7 @@ def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: 
                                 loader_soname=facts["soname"], loader_run_paths=facts["run_paths"],
                                 loader_parser=elf.PARSER_IDENTITY)
         artifacts.append(artifact)
-        if len(artifacts) >= limit:
+        if limit is not None and len(artifacts) >= limit:
             gaps.append("artifact catalog truncated at configured count bound")
             break
     if vendored is not None:
@@ -688,7 +784,7 @@ def _fingerprint(dispatch: Mapping[str, Any], accepted: Mapping[str, Any],
         "preparation": dispatch.get("preparation_identity", dispatch.get("probe_identity")),
         "upstream_handoff": input_handoff_sha256 or accepted["project_build_handoff_sha256"],
         "limits": ({key: settings[key] for key in
-                    ("command_timeout_seconds", "output_bytes", "artifact_count_limit")}
+                    ("command_timeout_seconds", "output_bytes") if key in settings}
                    if settings is not None else {}),
         "processing_modes": {
             "build_execution_capture": capture.get("mode", "required")
@@ -1069,7 +1165,7 @@ def _production_iteration(unit: UnitContext, request: Mapping[str, Any], dagster
                 request["dispatch"]["family"] != "native"
                 or bool((request["dispatch"].get("recipe") or {}).get("network_required"))
             ) else "none",
-            lease_directory=unit.job.run_root / "data/build/iterations/leases" / request["attempt_id"])
+            lease_directory=unit.unit_root / "leases" / str(request["attempt_id"]))
         return CapturedExecutor(executor)
 
     dispatch = {**request["dispatch"], "validation_unit": next(
@@ -1142,8 +1238,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
                                input_handoff_sha256=input_handoff_sha256)
     fingerprint = hashlib.sha256(canonical_json({"build": fingerprint, "interfaces": list(interfaces)})).hexdigest()
     owner = "probes" if unit.job.config.job_id == "job_project_build" else family
-    root = (unit.job.run_root / "data" / "build" / owner / "units" / build_unit_id /
-            "attempts" / unit.job.attempt_id)
+    root = _unit_workspace_root(unit, build_unit_id, owner)
     workspace = shared_paths.target if shared_paths is not None else root / "workspace"
     namespace = hashlib.sha256(str(unit.job.run_root.resolve()).encode()).hexdigest()
     cache = unit.job.metadata_root / "language-builds" / namespace / fingerprint / "accepted.json"
@@ -1257,7 +1352,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
             and _build_output_policy(unit).discovery.cmake_file_api):
         # A stateless client query CMake answers on configure; it is a job-prepared input.
         file_api_query = write_cmake_file_api_query(workspace, str(recipe["build_dir"]))
-    before = _snapshot(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+    before = _snapshot(workspace, None)
     profile = BuildProfile(family, str(image["image_tag"]), str(image["image_id"]), str(image["user"]),
                            derived_from_image_id=derived_base_image_id(image))
     executor = executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
@@ -1329,7 +1424,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
         elif family == "php":
             environment.update({"COMPOSER_NO_INTERACTION": "1",
                                 "COMPOSER_PROCESS_TIMEOUT": str(unit.job.config.settings["command_timeout_seconds"])})
-        command_before = (_snapshot(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+        command_before = (_snapshot(workspace, None)
                           if family == "node" else {})
         command_started = time.monotonic()
         capture_identity: dict[str, Any] | None = None
@@ -1406,7 +1501,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
                 except (ValueError, UnicodeDecodeError):
                     gaps.append("go package relationship catalog was truncated, redacted, or not parseable")
         elif family == "node":
-            command_after = _snapshot(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+            command_after = _snapshot(workspace, None)
             observed, observed_gaps = node.invocation_rows(
                 workspace, str(recipe["source_dir"]), result.argv, success=not failed,
                 before=command_before, after=command_after,
@@ -1450,18 +1545,18 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
                 file_api_query=file_api_query)
         if family == "php":
             artifacts, catalog_gaps = php.catalog(unit.job.run_root, workspace, before,
-                int(unit.job.config.settings["artifact_count_limit"]), build_unit_id,
+                None, build_unit_id,
                 str(dispatch.get("build_system", "composer")), dispositions=dispositions)
         elif family == "node":
             artifacts, catalog_gaps = node.catalog(
                 unit.job.run_root, workspace, before,
-                int(unit.job.config.settings["artifact_count_limit"]), build_unit_id,
+                None, build_unit_id,
                 package_facts=[fact for row in node_rows if row.get("origin") == "accepted-recipe"
                                for fact in row.get("package_integrity", ())],
                 dispositions=dispositions)
         else:
             artifacts, catalog_gaps = _catalog(unit.job.run_root, workspace, before,
-                                               int(unit.job.config.settings["artifact_count_limit"]), build_unit_id,
+                                               None, build_unit_id,
                                                family, bookkeeping, dispositions=dispositions,
                                                tagged_outputs=(native_classification.tagged_outputs
                                                                if native_classification is not None else None))
@@ -1600,7 +1695,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
                                           if "argv" in row else row["argv_sha256"])}
                          for row in [*compile_rows, *link_rows]]
     workspace_manifest_path = root / "workspace-manifest.json"
-    workspace_files = _snapshot(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+    workspace_files = _snapshot(workspace, None)
     atomic_json(workspace_manifest_path, {"schema": "appsec-review/build-workspace-manifest/1",
                 "build_unit_id": build_unit_id, "files": workspace_files})
     output_gaps = []
@@ -1744,7 +1839,7 @@ def _validate_config(context, _result) -> None:
     for step, tasks in expected.items():
         if tuple(context.config.step(step).tasks) != tasks:
             raise ValueError(f"language-build task order mismatch: {step}")
-    for key in ("command_timeout_seconds", "output_bytes", "artifact_count_limit"):
+    for key in ("command_timeout_seconds", "output_bytes"):
         if type(context.config.settings.get(key)) is not int or context.config.settings[key] < 1:
             raise ValueError(f"language-build bound is invalid: {key}")
     if context.config.build_capture is None:
@@ -1796,10 +1891,8 @@ def _validate_config(context, _result) -> None:
     jvm.validate_jvm_settings(context.config.settings)
     from . import wasm
     wasm_settings = context.config.settings.get("wasm")
-    if not isinstance(wasm_settings, Mapping) or set(wasm_settings) != {"workspace_file_limit", "producers"}:
+    if not isinstance(wasm_settings, Mapping) or set(wasm_settings) != {"producers"}:
         raise ValueError("language-build WASM settings are invalid")
-    if type(wasm_settings["workspace_file_limit"]) is not int or wasm_settings["workspace_file_limit"] < 1:
-        raise ValueError("language-build WASM workspace bound is invalid")
     wasm._producer_rules(wasm_settings)
 
 
@@ -1827,8 +1920,7 @@ def _finalize_jvm_receipts(unit: UnitContext, receipts: list[Mapping[str, Any]])
     # Validate execution evidence before replacing its index projection. This diagnostic
     # manifest is never linked as an accepted ancestor of the final manifest.
     digest = hashlib.sha256(canonical_json([asdict(value) for _, value in sorted(observed.items())])).hexdigest()
-    path = (unit.job.run_root / "data" / "indices" / "manifests" /
-            f"language-build-jvm-observed-{unit.job.attempt_id}-{digest}.json")
+    path = unit.unit_root / f"language-build-jvm-observed-{unit.job.attempt_id}-{digest}.json"
     write_manifest(path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                    target_root=unit.job.target_root or Path(), indexes=observed.values())
     load_verified_manifest(unit.job.run_root, path, file_sha256(path))
@@ -1851,7 +1943,10 @@ def _publish_build_index(unit: UnitContext, receipts: list[Mapping[str, Any]]) -
         producer_artifacts=producer, tool_identity={"executor": EXECUTOR_IDENTITY},
         parser_identity="language-build-command-artifact/1", normalizer_identity="sanitized-build-evidence/1",
         mapping_identity="workspace-artifact/1", upstream_manifests=(prior_sha,))
-    path = unit.job.run_root / "data" / "indices" / "build" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"language-build-{unit.job.attempt_id}-{fingerprint}.sqlite"
+    path = unit.job.open_sqlite_output(
+        BUILD_ACTIONS,
+        f"language-build-{unit.job.attempt_id}-{fingerprint}.sqlite",
+    )
     builder = IndexBuilder(path, name="build", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id="language-build")
     for receipt in receipts:
@@ -1918,7 +2013,7 @@ def _publish_build_index(unit: UnitContext, receipts: list[Mapping[str, Any]]) -
                and not (value.name == "build" and value.shard_id == "language-build")]
     indexes.extend(specialized.values())
     indexes.append(identity)
-    manifest = unit.job.run_root / "data" / "indices" / "manifests" / f"language-build-{unit.job.attempt_id}.json"
+    manifest = unit.unit_root / f"language-build-{unit.job.attempt_id}.json"
     write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                    target_root=unit.job.target_root or Path(), indexes=indexes,
                    upstream_manifests=({"path": prior_path.relative_to(unit.job.run_root).as_posix(),
@@ -2325,6 +2420,15 @@ def build_job(*, executor_factory=None) -> Job:
                     "gaps": unique_gaps([*unit.output("iterations.dispatch").get("gaps", ()), *unsupported_gaps,
                         *(gap for result in executions for gap in result["gaps"])])}
         document["receipts"] = _finalize_jvm_receipts(unit, document["receipts"])
+        unit.job.write_json(
+            LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+            "topology-refinement-inputs.json",
+            {
+                "schema": "appsec-review/language-topology-refinement/1",
+                "source_fingerprint": unit.job.source_fingerprint,
+                "execution_graph": document["execution_graph"],
+            },
+        )
         artifact = _artifact(unit, "accepted-language-builds.json", document)
         unit.job.events.write("LANGUAGE_BUILDS_RECORDED", unit_id=unit.unit_id,
             receipt=artifact, build_count=len(document["receipts"]),
@@ -2368,4 +2472,4 @@ def build_job(*, executor_factory=None) -> Job:
     return Job("job_language_build", "language_build", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=implementation, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+               produces=PRODUCES, consumes=CONSUMES)

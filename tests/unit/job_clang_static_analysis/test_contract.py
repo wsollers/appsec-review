@@ -1,4 +1,4 @@
-"""Contract, registry, topology, dataset, and config-validator tests for job_clang_static_analysis."""
+"""Contract, registry, topology, Artifact, and config-validator tests for job_clang_static_analysis."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,17 +6,22 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import Artifact
 from appsec_review.jobs.engineering_contracts import CLANG_STATIC_HANDOFF_SCHEMA
 from appsec_review.jobs.job_clang_static_analysis import JOB_ID, TOOL_ID, build_job
-from appsec_review.jobs.job_clang_static_analysis.datasets import CONSUMES, CONTRACT, DATASETS
 from appsec_review.jobs.job_clang_static_analysis.job import (
     ADAPTER,
+    CONSUMES,
     ENGINES,
     OUTPUT_SCHEMA,
+    PRODUCES,
     _validate,
     _validated_settings,
 )
-from appsec_review.runtime.contracts import Availability, DispatchClass, MissingPolicy, TargetAccess
+from appsec_review.jobs.job_cpp_compiled_analysis.job import PRODUCES as CPP_PRODUCES
+from appsec_review.jobs.job_evidence_collection.job import PRODUCES as EVIDENCE_PRODUCES
+from appsec_review.jobs.job_target_catalog.job import PRODUCES as CATALOG_PRODUCES
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 
 from .support import SETTINGS
@@ -42,34 +47,40 @@ def test_job_identity_and_unit_dag() -> None:
 
 
 def test_datasets_and_contract_declarations() -> None:
-    by_id = {ds.output_kind: ds for ds in DATASETS}
-    assert set(by_id) == {
+    assert all(isinstance(a, Artifact) and a.job == JOB_ID for a in PRODUCES)
+    by_name = {a.name: a for a in PRODUCES}
+    assert set(by_name) == {
         "clang_static_observations",
         "clang_static_scope_coverage",
         "clang_static_summary",
         "clang_static_raw",
     }
-    assert by_id["clang_static_observations"].disposition == "indexed"
-    assert by_id["clang_static_scope_coverage"].disposition == "indexed"
-    assert by_id["clang_static_summary"].disposition == "artifact_only"
-    assert by_id["clang_static_raw"].disposition == "protected"
+    assert by_name["clang_static_observations"].disposition == "indexed"
+    assert by_name["clang_static_scope_coverage"].disposition == "indexed"
+    assert by_name["clang_static_summary"].disposition == "artifact_only"
+    assert by_name["clang_static_raw"].disposition == "protected"
 
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-    assert CONTRACT.schedule_after == ("job_cpp_compiled_analysis",)
-    assert len(CONTRACT.inputs) == 21
-    assert CONSUMES == CONTRACT.consumes == (
+    job = build_job()
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.CHECKOUT
+    assert job.always_execute is False
+    assert job.strict_gaps is False
+    assert job.schedule_after == ("job_cpp_compiled_analysis",)
+    assert len(CONSUMES) == 18
+    assert job.upstream_jobs == (
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_target_catalog",
     )
-    required = [req for req in CONTRACT.inputs if req.availability == Availability.REQUIRED]
-    assert len(required) == 1
-    assert required[0].producer == "job_cpp_compiled_analysis"
-    assert required[0].output_kind == "handoff"
-    assert required[0].missing == MissingPolicy.REJECT
+    producer_map = {
+        "job_cpp_compiled_analysis": {a.name: a for a in CPP_PRODUCES},
+        "job_evidence_collection": {a.name: a for a in EVIDENCE_PRODUCES},
+        "job_target_catalog": {a.name: a for a in CATALOG_PRODUCES},
+    }
+    for consumed in CONSUMES:
+        assert consumed == producer_map[consumed.job][consumed.name]
 
 
 def test_registry_and_central_config_parity() -> None:
@@ -79,6 +90,7 @@ def test_registry_and_central_config_parity() -> None:
     job_cfg = config.job(JOB_ID)
     _validate(SimpleNamespace(config=job_cfg), {})
     assert job.consumes == CONSUMES
+    assert job.produces == PRODUCES
 
 
 def _fake_config(steps: dict[str, tuple[str, ...]], settings: dict | None = None):

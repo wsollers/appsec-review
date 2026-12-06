@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_openvex_export", "job_poc_generation", "job_review_intake", "job_target_acquisition"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # OpenVEX findings export
 

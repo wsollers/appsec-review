@@ -5,12 +5,14 @@ from .alternate_cpg import (
     find_interprocedural_paths,
     synthesize_alternate_cpg,
 )
-from .job import JOB_ID, SCHEMA, build_job
+from .job import CONSUMES, JOB_ID, PRODUCES, SCHEMA, build_job
 
 __all__ = [
     "ALTERNATE_CPG_SCHEMA",
     "AlternateCpgSettings",
+    "CONSUMES",
     "JOB_ID",
+    "PRODUCES",
     "SCHEMA",
     "build_job",
     "compute_cpg_slice",

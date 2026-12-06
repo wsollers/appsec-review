@@ -56,7 +56,7 @@ def _docker_available() -> bool:
 
 
 def _cataloged_docker_available() -> bool:
-    return IMAGE == DEFAULT_IMAGE and _docker_available()
+    return IMAGE == DEFAULT_IMAGE and (ROOT / "deploy" / "dagster" / "host-pins.toml").is_file() and _docker_available()
 
 
 def test_live_container_parses_mult_project_multilanguage_fixture_and_proves_identity(tmp_path: Path) -> None:
@@ -66,7 +66,7 @@ def test_live_container_parses_mult_project_multilanguage_fixture_and_proves_ide
     cataloged = next(item for item in catalog["images"] if item["id"] == "tool-tree-sitter")
     inspected = subprocess.run(["docker", "image", "inspect", IMAGE, "--format", "{{.Id}}"],
                                capture_output=True, text=True, check=True).stdout.strip()
-    if IMAGE == DEFAULT_IMAGE:
+    if IMAGE == DEFAULT_IMAGE and "image_id" in cataloged:
         assert inspected == cataloged["image_id"]
     cases = [("C", "native/main.c"), ("C++", "native/main.cpp"),
              ("Rust", "rust/src/main.rs"), ("Go", "go/main.go"),

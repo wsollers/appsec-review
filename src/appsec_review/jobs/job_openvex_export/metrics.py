@@ -64,7 +64,7 @@ def _configuration(
     manifest, _ = _bounded_json(run_root, "data/configuration/manifest.json", _CONFIG_BYTES)
     resolved, payload = _bounded_json(run_root, "data/configuration/resolved.json", _CONFIG_BYTES)
     base_sha = manifest.get("resolved_sha256")
-    if (manifest.get("schema") != "appsec-review/run-configuration/2"
+    if (manifest.get("schema") not in {"appsec-review/run-configuration/2", "appsec-review/run-configuration/3"}
             or not isinstance(base_sha, str)
             or hashlib.sha256(payload).hexdigest() != base_sha):
         raise ValueError("OpenVEX frozen configuration integrity mismatch")

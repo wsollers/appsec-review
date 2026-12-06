@@ -40,6 +40,7 @@ def work(lane, index, severity=None):
 ])
 def test_exploration_balances_population_and_reassigns_unused_slots(profile, medium, low, expected):
     leads = [SimpleNamespace(effective_severity=severity, effective_from="reported", kev_listed=False,
+                             reported_severity=severity, assessed_value=None,
                              observation_id=f"{severity}-{index:03d}")
              for severity, count in (("medium", medium), ("low", low)) for index in range(count)]
     collection = LeadCollection(tuple(reversed(leads)), (), {}, None)

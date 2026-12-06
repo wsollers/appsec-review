@@ -9,8 +9,8 @@ from appsec_review.config.remediation import RemediationPlanningSettings
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.build_discovery import build_recipe_inference_policy, required_image_profile
 from appsec_review.jobs.job_target_analysis_plan.planning import summarize_catalog
+from appsec_review.runtime.artifacts import GapStreamWriter, flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
-from tests.handoff_fixture import write_fixture_handoff
 from tests.review.accepted_competence_review import publish_review
 from tests.review.test_prompt_competence import ROOT, accepted_corpus, Corpus
 from tests.test_build_topology_feedback import _inputs
@@ -74,20 +74,23 @@ def remediation_corpus(directory: Path, *, build: bool = True, wrong_build: bool
                        independent: bool = True, candidates: int = 1) -> RemediationCorpus:
     corpus = accepted_corpus(directory, NATIVE_CASE, source_files=True)
     run_root = corpus.core.run_root
-    workspace = run_root / "data" / "build" / "f08" / "workspace"
+    instance_dir = run_root / "jobs" / "job_language_build" / "default"
+    attempt_dir = instance_dir / "attempt_0001"
+    workspace = attempt_dir / "workspace"
     manifest = {}
     for source in NATIVE_CASE["sources"]:
         path = workspace / source["path"]
         text = source["text"] + ("\n// Different build bytes.\n" if wrong_build else "")
         atomic_bytes(path, text.encode())
         manifest[source["path"]] = file_sha256(path)
-    base = workspace.parent
     if build:
-        manifest_path = base / "workspace-manifest.json"
+        receipts_dir = attempt_dir / "out" / "language_build_receipts"
+        manifest_path = receipts_dir / "workspace-manifest.json"
         atomic_json(manifest_path, {"files": manifest})
-        commands = base / "compile-commands.json"
+        commands = receipts_dir / "compile-commands.json"
         atomic_json(commands, {"schema": "appsec-review/protected-compile-commands/1", "rows": [{
             "tool_kind": "compiler", "argv": ["/usr/bin/clang", "-c", "/workspace/native/decode.c"],
+            "working_directory": "/workspace",
             "inputs": [{"workspace_path": "native/decode.c"}],
         }]})
         receipt = {
@@ -100,12 +103,37 @@ def remediation_corpus(directory: Path, *, build: bool = True, wrong_build: bool
                       "user": "10001:10001"},
             "recipe": {"build_dir": "native/build"}, "artifacts": [],
         }
-        receipts = base / "receipt-set.json"
+        receipts = receipts_dir / "accepted-language-builds.json"
         atomic_json(receipts, {"schema": "appsec-review/language-build-handoff/2", "receipts": [receipt]})
-        handoff = run_root / "data" / "jobs" / "job_language_build" / "attempts" / "attempt_0001" / "handoff.json"
-        write_fixture_handoff(run_root, handoff, {"job_id": "job_language_build", "outputs": {
-            "acceptance.publish_handoff": {"artifact": artifact_ref(run_root, receipts)}}})
-        atomic_json(run_root / "data" / "jobs" / "job_language_build" / "latest.json", {
-            "handoff_path": handoff.relative_to(run_root).as_posix(), "handoff_sha256": file_sha256(handoff)})
+        outputs = {"acceptance.publish_handoff": {"artifact": artifact_ref(run_root, receipts)}}
+        snapshot = str(corpus.core.manifest["target_snapshot"])
+        atomic_json(attempt_dir / "claim.json", {
+            "schema": "appsec-review/attempt-claim/2",
+            "run_id": run_root.name,
+            "job_id": "job_language_build",
+            "instance": "default",
+            "attempt_id": "attempt_0001",
+            "attempt_path": attempt_dir.relative_to(run_root).as_posix(),
+            "source_fingerprint": snapshot,
+            "evidence_target_snapshot": snapshot,
+            "job_config_sha256": "0" * 64,
+            "upstream_attempts": {},
+        })
+        GapStreamWriter(attempt_dir / "gaps.jsonl", job_id="job_language_build").close()
+        atomic_json(attempt_dir / "result.json", {"schema": "appsec-review/unit-execution/2", "status": "SUCCEEDED", "outputs": outputs})
+        write_instance_status(
+            attempt_dir,
+            run_id=run_root.name,
+            job_id="job_language_build",
+            instance="default",
+            attempt_id="attempt_0001",
+            terminal_status="SUCCEEDED",
+            source_fingerprint=snapshot,
+            job_config_sha256="0" * 64,
+            started_at="2026-01-01T00:00:00Z",
+            completed_at="2026-01-01T00:00:01Z",
+            duration_ms=1000,
+        )
+        flip_current_symlink(instance_dir, "attempt_0001")
     review = publish_review(corpus, REMEDIATION_SETTINGS.bounds, independent=independent, candidates=candidates)
     return RemediationCorpus(corpus, review, workspace, manifest, review["packages"][0])

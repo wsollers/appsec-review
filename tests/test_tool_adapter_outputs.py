@@ -28,7 +28,10 @@ from appsec_review.jobs.job_target_analysis_plan import build_job as build_analy
 from appsec_review.jobs.job_target_catalog import build_job as build_catalog
 from appsec_review.jobs.job_third_party_data_sync.publication import publish_snapshot
 from appsec_review.osv_offline import offline_database_mounts, snapshot_ecosystems
-from appsec_review.runtime import GraphRunner
+from dataclasses import replace
+from appsec_review.container_runtime import load_catalog
+from appsec_review.runtime import GraphRunner, JobRunner
+import tests.unit.job_evidence_collection.conftest  # noqa: F401
 from appsec_review.tool_inputs import (
     osv_ecosystem, osv_missing_ecosystems, partition_artifacts, partition_formats,
 )
@@ -85,20 +88,54 @@ def test_blint_report_reads_findings_json_and_per_binary_metadata(tmp_path: Path
         "analyzed"] == []
 
 
-def test_artifact_blint_findings_parse_and_unanalyzed_binary_is_a_gap(tmp_path: Path) -> None:
+def _prepare_asa_job(monkeypatch, job, run_root, run_id, fingerprint):
+    from dataclasses import replace as _replace
+    from appsec_review.runtime.runner import JobRunner as _JR
+    real_ctx = _JR._context
+    def _ctx(self, *a, **kw):
+        c = real_ctx(self, *a, **kw)
+        if c.source_fingerprint == "none":
+            return _replace(c, source_fingerprint=str(fingerprint))
+        return c
+    monkeypatch.setattr(_JR, "_context", _ctx)
+    by_id = {u.unit_id: u for u in job.units}
+    def closure(uid):
+        seen = []
+        for d in by_id[uid].dependencies:
+            for td in closure(d):
+                if td not in seen:
+                    seen.append(td)
+            if d not in seen:
+                seen.append(d)
+        return tuple(seen)
+    return _replace(
+        job,
+        consumes=tuple(a for a in job.consumes if a.job == "job_artifact_indexing"),
+        units=tuple(_replace(u, dependencies=closure(u.unit_id)) for u in job.units),
+    )
+
+
+def test_artifact_blint_findings_parse_and_unanalyzed_binary_is_a_gap(tmp_path: Path, monkeypatch) -> None:
     for name, analyzed in (("found", True), ("missing", False)):
         case = tmp_path / name
         case.mkdir()
-        config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(case, payload=ELF)
+        config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
+            case, payload=ELF, seed_accepted=True)
         payload = json.dumps(blint_report.assemble(_blint_reports(
             case / "reports", findings=analyzed, metadata=analyzed))).encode()
 
-        def scanner(capability, path, artifact, timeout, limit, payload=payload):
+        import hashlib as _hashlib
+        _rp = run_root / "data/artifact_security/receipt.json"
+        _rp.parent.mkdir(parents=True, exist_ok=True)
+        _rp.write_bytes(b"{}")
+        exec_receipt = {"path": "data/artifact_security/receipt.json", "sha256": _hashlib.sha256(b"{}").hexdigest()}
+        def scanner(capability, path, artifact, timeout, limit, payload=payload, exec_receipt=exec_receipt):
             return {"stdout": "╔══ BLint Findings ══╗".encode(), "stderr": b"", "exit_code": 0,
                     "payload": payload if capability == "blint" else b"{}",
-                    "tool_identity": {"scanner": capability, "image": "fixture", "rules": "fixture"}}
+                    "tool_identity": {"scanner": capability, "image": "fixture", "rules": "fixture"}, "execution_receipt": exec_receipt}
 
-        GraphRunner(config, [build_artifact_security(scanner_runner=scanner)]).run(
+        JobRunner(config).run(
+            _prepare_asa_job(monkeypatch, build_artifact_security(scanner_runner=scanner), run_root, run_id, fingerprint),
             target_root=target, source_fingerprint=fingerprint, run_id=run_id)
         blint = load_accepted_artifact_security_analysis(run_root)["capabilities"]["blint"]
         assert not any("could not be parsed" in gap for gap in blint["gaps"]), blint["gaps"]
@@ -160,9 +197,9 @@ def test_osv_missing_offline_database_is_parsed_from_stderr() -> None:
     assert osv_missing_ecosystems(b"No package sources found") == ()
 
 
-def test_artifact_osv_missing_ecosystem_gap_names_the_data_coverage(tmp_path: Path) -> None:
+def test_artifact_osv_missing_ecosystem_gap_names_the_data_coverage(tmp_path: Path, monkeypatch) -> None:
     config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
-        tmp_path, payload=b'version = 3\n', name="Cargo.lock", kind="generated-output")
+        tmp_path, payload=b'version = 3\n', name="Cargo.lock", kind="generated-output", seed_accepted=True)
 
     def scanner(capability, path, artifact, timeout, limit):
         stderr = (b"Scanned /target/Cargo.lock file and found 1 package\n"
@@ -170,7 +207,8 @@ def test_artifact_osv_missing_ecosystem_gap_names_the_data_coverage(tmp_path: Pa
         return {"stdout": b"", "stderr": stderr, "exit_code": 127 if capability == "osv" else 0,
                 "payload": b"{}", "tool_identity": {"scanner": capability, "image": "f", "rules": "f"}}
 
-    GraphRunner(config, [build_artifact_security(scanner_runner=scanner)]).run(
+    JobRunner(config).run(
+        _prepare_asa_job(monkeypatch, build_artifact_security(scanner_runner=scanner), run_root, run_id, fingerprint),
         target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     gaps = load_accepted_artifact_security_analysis(run_root)["capabilities"]["osv"]["gaps"]
     assert len(gaps) == 2, gaps
@@ -208,6 +246,7 @@ def test_offline_database_mounts_expose_every_synchronized_ecosystem(tmp_path: P
 
 def test_artifact_runner_withholds_lockfile_whose_ecosystem_is_not_synchronized(tmp_path: Path) -> None:
     runner = object.__new__(ContainerScannerRunner)
+    runner.catalog = load_catalog(ROOT)
     runner.scratch_root = tmp_path / "scratch"
     runner._identities = {"osv": {"scanner": "tool-osv-scanner", "adapter": "fixture"}}
     runner._osv_ecosystems = {"PyPI": tmp_path / "PyPI.zip"}
@@ -240,7 +279,14 @@ class RecordingExecutor(evidence_tests.FakeExecutor):
 
 
 def test_evidence_osv_selects_every_lockfile_in_any_root_and_names_unsynchronized_ecosystems(
-        tmp_path: Path) -> None:
+        tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("os.fsync", lambda _fd: None)
+    from appsec_review.jobs.job_build_environment_analysis import job as env_job
+    real_ec = env_job.environment_contract
+    monkeypatch.setattr(
+        env_job, "environment_contract",
+        lambda cfg, orch, up: real_ec(cfg, orch, {k: "0" * 64 for k in up} if isinstance(up, set) else up),
+    )
     config, target = evidence_tests.fixture(tmp_path)
     lockfiles = {"services/billing/Cargo.lock": 'version = 3\n', "web/package-lock.json": "{}",
                  "web/admin/yarn.lock": "# yarn\n", "tools/requirements.txt": "requests==2.19.0\n",
@@ -259,8 +305,14 @@ def test_evidence_osv_selects_every_lockfile_in_any_root_and_names_unsynchronize
     history: list = []
     factory = lambda unit: RecordingExecutor(unit.job.repository_root, unit.job.run_root, calls, requests,
                                              history)
-    outcome = GraphRunner(config, [build_intake(), build_catalog(), build_analysis_plan(),
-                                   build_evidence(executor_factory=factory)]).run(
+    subgraph = [build_intake(), build_catalog(), build_analysis_plan(), build_evidence(executor_factory=factory)]
+    present = {j.job_id for j in subgraph}
+    subgraph = [
+        replace(j, consumes=tuple(a for a in j.consumes if a.job in present),
+                schedule_after=tuple(d for d in j.schedule_after if d in present))
+        for j in subgraph
+    ]
+    outcome = GraphRunner(config, subgraph).run(
         target_root=target, source_fingerprint=fingerprint)
     # One launch per project (web/admin has no manifest of its own, so it belongs to web); a
     # lockfile outside every project groups by its directory. Each mounts only what it needs.

@@ -264,15 +264,17 @@ def test_jvm_failure_isolated_and_success_checkpoint_detects_tampering(tmp_path:
     receipts = load_accepted_language_build(config.runtime.runs_dir / run_id)["receipts"]
     assert {item["root"]: item["terminal_status"] for item in receipts} == {
         "maven": "SUCCEEDED", "sibling": "FAILED"}
-    from appsec_review.runtime.handoff import verify_handoff_integrity
+    from appsec_review.runtime.artifacts import resolve_current_attempt, unseal_tree
     run_root = config.runtime.runs_dir / run_id
-    latest = json.loads((run_root / "data" / "jobs" / "job_language_build" / "latest.json").read_text())
-    first_handoff = json.loads((run_root / latest["handoff_path"]).read_text())
+    first_attempt = resolve_current_attempt(run_root, "job_language_build", "default")
+    assert first_attempt is not None
+    first_result_bytes = (first_attempt / "result.json").read_bytes()
     GraphRunner(config, [build_language(executor_factory=lambda unit, profile: JvmExecutor([]))]).run(
         target_root=target, source_fingerprint=fingerprint, run_id=run_id,
         force_from="job_language_build")
     resumed = load_accepted_language_build(config.runtime.runs_dir / run_id)["receipts"]
-    verify_handoff_integrity(run_root, first_handoff)
+    assert (first_attempt / "result.json").read_bytes() == first_result_bytes
+    assert resolve_current_attempt(run_root, "job_language_build", "default") != first_attempt
     assert next(item for item in resumed if item["root"] == "maven")["checkpoint_reused"] is True
     first_by_root = {item["root"]: item for item in receipts}
     second_by_root = {item["root"]: item for item in resumed}
@@ -281,6 +283,7 @@ def test_jvm_failure_isolated_and_success_checkpoint_detects_tampering(tmp_path:
     assert second_by_root["sibling"]["attempt_id"] != first_by_root["sibling"]["attempt_id"]
     successful = next(item for item in resumed if item["root"] == "maven")
     artifact = config.runtime.runs_dir / run_id / successful["artifacts"][0]["path"]
+    unseal_tree(artifact.parent)
     artifact.write_bytes(b"tampered")
     from appsec_review.jobs.build_workspace import ReconstructionMiss
     with pytest.raises(ReconstructionMiss, match="retained file is missing or changed"):
@@ -303,14 +306,8 @@ def test_jvm_build_index_is_mcp_queryable_without_protected_streams(tmp_path: Pa
                    indexes=(identity,))
     manifest_artifact = {"path": manifest.relative_to(run_root).as_posix(),
         "sha256": file_sha256(manifest), "size_bytes": manifest.stat().st_size}
-    handoff = run_root / "data" / "jobs" / "job_language_build" / "attempts" / "jvm-index" / "handoff.json"
-    from tests.handoff_fixture import write_fixture_handoff
-    write_fixture_handoff(run_root, handoff, {"source_fingerprint": fingerprint, "status": "ACCEPTED",
-        "job_id": "job_language_build", "attempt_id": "jvm-index", "artifacts": [manifest_artifact],
-        "outputs": {}})
-    atomic_json(run_root / "data" / "indices" / "accepted.json", {
+    atomic_json(run_root / "data" / "indexes" / "latest.json", {
         "schema": "appsec-review/accepted-index-set/1", "run_id": run_id,
-        "handoff_path": handoff.relative_to(run_root).as_posix(), "handoff_sha256": file_sha256(handoff),
         "manifest_path": manifest_artifact["path"], "manifest_sha256": manifest_artifact["sha256"]})
     response = RetrievalMcpAdapter(RetrievalCore(config.runtime.runs_dir, run_id)).call(
         "search", {"query": "jar app.jar", "indexes": ["build"], "limit": 10})

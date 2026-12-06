@@ -63,10 +63,62 @@ class Evidence:
 
 
 class Attempt:
-    """Only records listed by the run's accepted, hash-pinned handoff may be read."""
+    """Only records listed by the run's accepted, hash-pinned handoff or immutable instance may be read."""
 
     def __init__(self, evidence: Evidence, job: str):
+        from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
+        from appsec_review.runtime.artifacts import completed_instances
+        from appsec_review.storage import file_sha256
+
         self.evidence = evidence
+        self.job = job
+        self._immutable = False
+        instances = completed_instances(evidence.root, job)
+        if instances:
+            self._immutable = True
+            primary_inst, primary_dir, _ = next(
+                ((i, d, s) for i, d, s in instances if i == "default"),
+                instances[0],
+            )
+            root_resolved = evidence.root.resolve()
+            primary_resolved = primary_dir.resolve()
+            self.prefix = primary_resolved.relative_to(root_resolved).as_posix() + "/"
+            dir_artifact_names = {
+                a.name for a in ARTIFACTS_BY_JOB.get(job, ()) if a.kind == "dir"
+            }
+            self.pins = {}
+            target: Any = None
+            for _inst, inst_dir, _ in instances:
+                inst_resolved = inst_dir.resolve()
+                status_rel = (inst_resolved / "status.json").relative_to(root_resolved).as_posix()
+                st = evidence.doc(status_rel)
+                require(
+                    st.get("schema") == "appsec-review/instance-status/1"
+                    and st.get("job_id") == job
+                    and st.get("run_id", evidence.root.name) == evidence.root.name
+                    and str(st.get("terminal_status") or "").upper()
+                    in ("SUCCEEDED", "COMPLETED_WITH_GAPS", "SKIPPED_NOT_APPLICABLE"),
+                    "instance status identity or acceptance mismatch",
+                )
+                if is_digest(st.get("source_fingerprint")):
+                    target = st["source_fingerprint"]
+                for sub in sorted(inst_resolved.rglob("*")):
+                    if not sub.is_file() or sub.is_symlink():
+                        continue
+                    rel_to_inst = sub.relative_to(inst_resolved).parts
+                    if len(rel_to_inst) >= 2 and rel_to_inst[0] == "out" and rel_to_inst[1] in dir_artifact_names:
+                        continue
+                    rel = sub.relative_to(root_resolved).as_posix()
+                    self.pins[rel] = file_sha256(sub)
+            if not is_digest(target) and (evidence.root / "run.json").is_file():
+                run_meta = evidence.doc("run.json")
+                if run_meta.get("run_id", evidence.root.name) == evidence.root.name:
+                    target = run_meta.get("source_fingerprint")
+            require(is_digest(target) and evidence.target_snapshot in (None, target), "foreign handoff target snapshot")
+            evidence.target_snapshot = target
+            _ = primary_inst
+            return
+
         base = f"data/jobs/{job}"
         latest = evidence.doc(f"{base}/latest.json")
         attempt = latest.get("attempt_id")
@@ -83,8 +135,24 @@ class Attempt:
         self.pins = {a["path"]: a["sha256"] for a in h["artifacts"]}
         require(len(self.pins) == len(h["artifacts"]), "duplicate artifact path")
 
-    def read(self, name: str, pin: str | None = None) -> bytes:
+    def _resolve_rel(self, name: str) -> str:
         rel = self.prefix + name
+        if rel in self.pins or not self._immutable:
+            return rel
+        stripped = re.sub(r"^steps/([^/]+)/tasks/([^/]+)/", r"\1/\2/", name)
+        if self.prefix + stripped in self.pins:
+            return self.prefix + stripped
+        suffix_matches = [p for p in sorted(self.pins) if p.endswith("/" + name.lstrip("/")) or p.endswith("/" + stripped.lstrip("/"))]
+        if len(suffix_matches) == 1:
+            return suffix_matches[0]
+        base = Path(name).name
+        base_matches = [p for p in sorted(self.pins) if p.endswith("/" + base)]
+        if len(base_matches) == 1:
+            return base_matches[0]
+        return rel
+
+    def read(self, name: str, pin: str | None = None) -> bytes:
+        rel = self._resolve_rel(name)
         expected = self.pins.get(rel)
         require(is_digest(expected) and (pin is None or pin == expected), f"unbound artifact: {name}")
         return self.evidence.read(rel, pin=expected)

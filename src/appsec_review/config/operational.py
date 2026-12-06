@@ -142,8 +142,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_code_graph_index', ('settings', 'graph', 'export_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_code_graph_index', ('settings', 'graph', 'max_export_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_code_graph_index', ('settings', 'graph', 'max_facts_per_family_per_scope'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_codeql_analysis', ('settings', 'database_bytes_limit'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_codeql_analysis', ('settings', 'database_file_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'max_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'row_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'output_bytes'), category='coverage', value_type='positive_integer'),
@@ -321,7 +319,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_leads'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_reason_chars'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_language_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'go', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'jvm', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'jvm', 'provenance_count_limit'), category='coverage', value_type='positive_integer'),
@@ -331,7 +328,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_language_build', ('settings', 'php', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'python', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'rust', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_language_build', ('settings', 'wasm', 'workspace_file_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_openvex_export', ('settings', 'max_action_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_openvex_export', ('settings', 'max_bindings'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_openvex_export', ('settings', 'max_document_bytes'), category='coverage', value_type='positive_integer'),
@@ -388,7 +384,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_profile_data', ('settings', 'bounds', 'max_frames_per_sample'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_profile_data', ('settings', 'bounds', 'max_line_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_profile_data', ('settings', 'bounds', 'max_rows_per_artifact'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_project_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'model', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'model', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_project_build', ('settings', 'model', 'retries'), category='coverage', value_type='nonnegative_integer'),
@@ -448,8 +443,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_review_prioritization', ('settings', 'max_import_records'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_review_prioritization', ('settings', 'max_semantic_paths'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_review_prioritization', ('settings', 'max_signals_per_file'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_sanitizer_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_sanitizer_build', ('settings', 'max_units'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_sanitizer_build', ('settings', 'output_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_security_tagging', ('settings', 'collation', 'max_files_per_component'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_security_tagging', ('settings', 'collation', 'max_source_bytes_per_file'), category='coverage', value_type='positive_integer'),
@@ -698,16 +691,23 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_tree_sitter_ast', ('settings', 'max_cfg_edges_per_function'), category='coverage', value_type='positive_integer'),
 )
 
-# Operational settings retired from shipped TOML in 8a016cff (T-5028/T-5035). Not configurable on new runs,
-# but admitted when comparing pre-8a016cff immutable run snapshots during parent-linked recovery.
+# Operational settings retired from shipped TOML in 8a016cff (T-5028/T-5035) and immutable-pipeline AAA migration.
+# Not configurable on new runs, but admitted when comparing prior immutable run snapshots.
 RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
+    OperationalSetting('job_codeql_analysis', ('settings', 'database_bytes_limit'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_codeql_analysis', ('settings', 'database_file_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_challenge_cells'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_queries'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_language_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_language_build', ('settings', 'wasm', 'workspace_file_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_openvex_export', ('settings', 'max_artifact_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_openvex_export', ('settings', 'max_total_input_bytes'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_project_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_remediation_planning', ('settings', 'bounds', 'max_workspace_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_remediation_planning', ('settings', 'bounds', 'max_workspace_files'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_sanitizer_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_sanitizer_build', ('settings', 'max_units'), category='coverage', value_type='positive_integer'),
 )
 
 # Existing operational settings whose default values were newly materialized in resolved_document.

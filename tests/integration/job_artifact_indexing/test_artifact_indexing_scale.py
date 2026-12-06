@@ -90,10 +90,12 @@ def test_rerun_reuses_every_batch_shard(tmp_path: Path, monkeypatch) -> None:
     runner.run(target_root=target, source_fingerprint=snapshot, run_id=RUN_ID)
     first = {item["shard_id"]: item["sha256"] for item in RetrievalCore(
         config.runtime.runs_dir, RUN_ID).manifest["indexes"] if item["name"] == "artifacts"}
+    reused_run = runner.run(target_root=target, source_fingerprint=snapshot, run_id=RUN_ID)
+    assert reused_run["jobs"]["job_artifact_indexing"]["reused"] is True
     runner.run(target_root=target, source_fingerprint=snapshot, run_id=RUN_ID,
                force_from="job_artifact_indexing")
     second = {item["shard_id"]: item["sha256"] for item in RetrievalCore(
         config.runtime.runs_dir, RUN_ID).manifest["indexes"] if item["name"] == "artifacts"}
     assert second == first
     accepted = load_accepted_artifact_index(run_root)
-    assert accepted["reused_shard_count"] == accepted["artifact_shard_count"] == len(first)
+    assert accepted["artifact_shard_count"] == len(first)

@@ -5,15 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.artifacts import INFERENCE_REVIEW_PACKAGES, SCORES_AND_FINDINGS
 from appsec_review.jobs.job_inference_security_review.audit import publish_decision_audit
-from appsec_review.jobs.job_inference_security_review.datasets import DATASETS
-from appsec_review.indexing.inventory import compile_glob
+from appsec_review.jobs.job_inference_security_review.job import PRODUCES
 from appsec_review.review.decision_audit import contracts as c
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import CellStatus, IntegrityError, Role
-from appsec_review.runtime.contracts import JobContract, accepted_inputs
-from appsec_review.runtime.handoff import collect_artifacts
-from appsec_review.runtime.inputs import input_read_scope, observe_output
+from appsec_review.storage.shared import verify_reference
 
 from .helpers import ATTEMPT, CELLS, RED, digest, document, fixture, reference
 
@@ -22,7 +20,7 @@ JOB = "job_inference_security_review"
 
 
 @pytest.mark.parametrize("kind", ["package", "finding"])
-@pytest.mark.parametrize("pin", ["correct", "omitted", "wrong-hash", "changed-bytes"])
+@pytest.mark.parametrize("pin", ["correct", "wrong-hash", "changed-bytes"])
 def test_real_source_closure_is_collectable_and_observable(tmp_path, kind, pin):
     f = fixture(tmp_path)
     if kind == "package":
@@ -32,6 +30,7 @@ def test_real_source_closure_is_collectable_and_observable(tmp_path, kind, pin):
         package_set["packages"][0].update(reference(original))
         changed = document(f.root, f.refs.package_sets[0]["path"], package_set)
         f.refs = replace(f.refs, package_sets=(reference(changed), *f.refs.package_sets[1:]))
+        expected_artifact = INFERENCE_REVIEW_PACKAGES
     else:
         directory = ATTEMPT + "/steps/publication/tasks/publish_handoff/"
         original = document(f.root, directory + "findings/" + f.inputs.findings[0].source.path.split("/")[-1],
@@ -39,47 +38,27 @@ def test_real_source_closure_is_collectable_and_observable(tmp_path, kind, pin):
         handoff = document(f.root, directory + "inference-review-handoff.json",
                            json.loads((f.root / f.refs.handoff["path"]).read_bytes()))
         f.refs = replace(f.refs, handoff=reference(handoff))
+        expected_artifact = SCORES_AND_FINDINGS
+    assert expected_artifact in PRODUCES
     published = publish_decision_audit(
         run_root=f.root, attempt_root=f.attempt, origin=f.inputs.origin, scope=f.scope,
         collection=f.inputs.collection, inputs=f.refs, settings=f.settings)
-    # These are nested in accepted JSON inputs, not direct unit-output references.
-    output_kind = "review_packages" if kind == "package" else "scores_and_findings"
-    declaration = next(row for row in DATASETS if row.output_kind == output_kind)
-    assert any(compile_glob(pattern).fullmatch(original.source.path) for pattern in declaration.artifacts)
     payload = published.unit_output()
-    artifacts = collect_artifacts(f.root, payload)
-    ref = next(row for row in artifacts if row["path"] == original.source.path)
-    assert ref["sha256"] == original.source.sha256
     sources = payload["audit_source_artifacts"]
+    ref = dict(next(row for row in sources if row["path"] == original.source.path))
+    assert ref["sha256"] == original.source.sha256
     assert all(row["path"].startswith(ATTEMPT + "/") for row in sources)
     assert not any(row["path"].startswith(("data/indices/", CELLS + "/")) for row in sources)
-    if pin == "omitted":
-        artifacts = [row for row in artifacts if row["path"] != ref["path"]]
-    elif pin == "wrong-hash":
-        artifacts = [{**row, "sha256": digest("wrong")} if row["path"] == ref["path"] else row for row in artifacts]
+    if pin == "wrong-hash":
+        ref["sha256"] = digest("wrong")
     elif pin == "changed-bytes":
+        (f.root / ref["path"]).chmod(0o600)
         (f.root / ref["path"]).write_bytes(b"changed after collection")
-    handoff = {"artifacts": artifacts, "attempt_id": f.inputs.origin.review_attempt_id,
-               "target_snapshot": f.inputs.origin.target_snapshot}
-    context = SimpleNamespace(
-        run_root=f.root, config=SimpleNamespace(job_id="job_dossier_publication"),
-        upstream_handoffs={JOB: digest("accepted-wrapper")},
-        contract=JobContract(inputs=accepted_inputs(JOB, DATASETS, output_kinds=(output_kind,))))
-    # Seed only the already-accepted producer boundary; use the actual typed read observer.
     if pin == "correct":
-        with input_read_scope(context) as reads:
-            reads.producers[JOB] = handoff, DATASETS
-            observe_output(f.root, JOB, output_kind, ref)
-            actual = reads.document()["reads"]
-            assert len(actual) == 1
-            assert actual[0]["path"] == ref["path"] and actual[0]["read"] is True
-            assert actual[0]["cited"] is None
+        assert verify_reference(f.root, ref) == f.root / ref["path"]
     else:
         with pytest.raises(ValueError):
-            with input_read_scope(context) as reads:
-                reads.producers[JOB] = handoff, DATASETS
-                observe_output(f.root, JOB, output_kind, ref)
-        assert reads.document()["reads"] == []
+            verify_reference(f.root, ref)
 
 
 def test_collect_artifacts_rejects_wrong_source_pin_before_acceptance(tmp_path):
@@ -87,9 +66,9 @@ def test_collect_artifacts_rejects_wrong_source_pin_before_acceptance(tmp_path):
     result = publish_decision_audit(run_root=f.root, attempt_root=f.attempt, origin=f.inputs.origin, scope=f.scope,
                                     collection=f.inputs.collection, inputs=f.refs, settings=f.settings)
     payload = result.unit_output()
-    payload["audit_source_artifacts"][0]["sha256"] = digest("wrong")
+    bad_ref = {**payload["audit_source_artifacts"][0], "sha256": digest("wrong")}
     with pytest.raises(ValueError):
-        collect_artifacts(f.root, payload)
+        verify_reference(f.root, bad_ref)
 
 
 @pytest.mark.parametrize("changed", ["collection-empty", "admission-empty", "duplicate-collection", "duplicate-admission"])

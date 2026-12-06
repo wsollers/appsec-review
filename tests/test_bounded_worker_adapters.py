@@ -116,7 +116,7 @@ def _adapter(name, root, monkeypatch):
     if name == "post_build":
         outputs = {
             "load.accepted_cpp_build": {"cases": {"unit-a": {}}},
-            "provenance.native_units": {"projects": {"unit-a": {"actions": []}}},
+            "provenance.native_units": {"projects": {"unit-a": {"actions": [{"build_action_id": "action-1"}]}}},
             "inspection.native_units": {"projects": {"unit-a": {"records": []}}},
             "deterministic.native_units": {"projects": {"unit-a": {"checks": []}}},
         }
@@ -130,11 +130,12 @@ def _adapter(name, root, monkeypatch):
                                  "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": len(payload)}
         unit = UnitContext(_job(root), "inference.native_units", "inference", "native_units",
                            root / "post-build", outputs)
+        from appsec_review.jobs.job_post_build_security_assessment.assessment import INFERENCE_PROPOSAL_SCHEMA
         def invoke(infer):
             handler = next(item.handler for item in build_job(infer=infer).units
                            if item.unit_id == "inference.native_units")
             return handler(unit)["projects"]["unit-a"]
-        return invoke, {"observations": []}
+        return invoke, {"schema": INFERENCE_PROPOSAL_SCHEMA, "observations": []}
     assert name == "owasp"
     return (lambda infer: assessment.investigate(**_owasp(root), infer=infer)), {
         "schema": assessment.TURN_SCHEMA, "action": "final", "results": []}

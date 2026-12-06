@@ -12,7 +12,7 @@ import pytest
 from appsec_review.interchange import producer_gap, validate_unit_output
 from appsec_review.jobs.job_model_connectivity.job import ModelConnectivityBlocked, _pairs
 
-from .support import PUBLISH, RESOLVE, SCHEMA, VERIFY, context, handler, model, serving, write_configuration
+from .support import PUBLISH, RESOLVE, SCHEMA, VERIFY, artifact_path, context, handler, model, serving, write_configuration
 
 
 @pytest.mark.parametrize(("items", "expected"), [
@@ -61,7 +61,7 @@ def test_resolve_classifies_disabled_jobs_settings_nested_and_shared_pairs(tmp_p
         ],
         "model_count": 2, "not_required_count": 2,
     }
-    assert unit.job.events.records == [] and not unit.unit_root.exists()
+    assert unit.job.events.records == [] and not unit.unit_root.exists() and not (unit.job.attempt_root / "out").exists()
 
 
 @pytest.mark.parametrize("document", [{}, {"jobs": {}}, {"jobs": {"job_a": {"settings": {"limit": 1}}}}],
@@ -80,7 +80,7 @@ def test_resolve_refuses_a_configuration_changed_after_its_manifest(tmp_path: Pa
     (unit.job.run_root / "data/configuration/resolved.json").write_text('{"jobs":{"job_tampered":{}}}')
     with pytest.raises(ValueError, match="^run-owned resolved configuration hash mismatch$"):
         handler(RESOLVE)(unit)
-    assert not unit.unit_root.exists() and unit.job.events.records == []
+    assert not unit.unit_root.exists() and not (unit.job.attempt_root / "out").exists() and unit.job.events.records == []
 
 
 @pytest.mark.parametrize("missing", ["manifest.json", "resolved.json"], ids=["manifest", "resolved"])
@@ -111,7 +111,7 @@ def test_verify_checks_all_pairs_once_per_provider_and_sorts_the_summary(tmp_pat
     calls = []
     unit = context(tmp_path, VERIFY, {RESOLVE: resolved}, timeout=600)
     result = handler(VERIFY, check_models=serving(calls))(unit)
-    document = json.loads((unit.unit_root / "model-connectivity.json").read_bytes())
+    document = json.loads((artifact_path(unit, "model-connectivity.json")).read_bytes())
     assert calls == [("a", ("alpha", "beta"), 600), ("z", ("later", "off"), 600)]
     assert result == {
         "schema": SCHEMA, "artifact": result["artifact"],
@@ -148,7 +148,7 @@ def test_verify_unavailable_optional_model_yields_a_retryable_scoped_gap(
         }}
 
     result = handler(VERIFY, check_models=check)(unit)
-    document = json.loads((unit.unit_root / "model-connectivity.json").read_bytes())
+    document = json.loads((artifact_path(unit, "model-connectivity.json")).read_bytes())
     assert calls == [("p", ["live", "off"], 37)]
     expected_gap = producer_gap(
         "producer_blocked", "p/off unavailable (not listed); configured by disabled job_off",
@@ -196,7 +196,7 @@ def test_verify_required_failures_keep_all_evidence_and_emit_counts_before_raisi
         "model connectivity blocked the review: a/missing (a/missing down); z/missing (z/missing down)"
     )
     assert calls == [("a", ["missing", "optional"], 37), ("z", ["missing"], 37)]
-    document = json.loads((unit.unit_root / "model-connectivity.json").read_bytes())
+    document = json.loads((artifact_path(unit, "model-connectivity.json")).read_bytes())
     assert document["schema"] == SCHEMA
     assert document["unavailable"] == [
         {"provider": "a", "model": "missing", "detail": "a/missing down", "jobs": ["job_a", "job_shared"]},
@@ -212,7 +212,7 @@ def test_verify_required_failures_keep_all_evidence_and_emit_counts_before_raisi
         "unit_id": VERIFY, "provider_count": 2, "model_count": 3,
         "unavailable_count": 2, "unavailable_not_required_count": 1,
     })]
-    assert not (unit.unit_root / "model-connectivity-handoff.json").exists()
+    assert not (artifact_path(unit, "model-connectivity-handoff.json")).exists()
 
 
 @pytest.mark.parametrize(("report", "detail"), [
@@ -241,7 +241,7 @@ def test_verify_missing_or_failed_provider_reports_preserve_model_scope_and_fail
             ("producer_blocked", VERIFY, "p/m"),
         ]
         validate_unit_output(result, unit_id=VERIFY, strict_gaps=True)
-    document = json.loads((unit.unit_root / "model-connectivity.json").read_bytes())
+    document = json.loads((artifact_path(unit, "model-connectivity.json")).read_bytes())
     assert document["providers"] == {"p": report}
     assert document["unavailable" if required else "unavailable_not_required"] == [
         {"provider": "p", "model": "m", "detail": detail, "jobs": ["job_a"]},
@@ -282,14 +282,14 @@ def test_verify_propagates_a_raised_provider_error_without_fabricating_evidence(
         handler(VERIFY, check_models=check)(unit)
     assert error.value is failure
     assert str(error.value) == "provider p unavailable while checking m"
-    assert not unit.unit_root.exists() and unit.job.events.records == []
+    assert not unit.unit_root.exists() and not (unit.job.attempt_root / "out").exists() and unit.job.events.records == []
 
 
 def test_verify_unwired_direct_handler_fails_before_writing_evidence(tmp_path: Path) -> None:
     unit = context(tmp_path, VERIFY, {RESOLVE: {"required": [], "not_required": []}})
     with pytest.raises(AssertionError):
         handler(VERIFY)(unit)
-    assert unit.unit_id == VERIFY and not unit.unit_root.exists()
+    assert unit.unit_id == VERIFY and not unit.unit_root.exists() and not (unit.job.attempt_root / "out").exists()
     assert unit.job.events.records == []
 
 
@@ -300,7 +300,7 @@ def test_handler_missing_upstream_output_names_the_dependency(tmp_path: Path, un
     with pytest.raises(KeyError) as error:
         handler(unit_id, check_models=object())(unit)
     assert error.value.args == (f"unit output is unavailable: {dependency}",)
-    assert not unit.unit_root.exists() and unit.job.events.records == []
+    assert not unit.unit_root.exists() and not (unit.job.attempt_root / "out").exists() and unit.job.events.records == []
 
 
 @pytest.mark.parametrize("with_gap", [False, True], ids=["success", "gap"])
@@ -319,7 +319,7 @@ def test_publish_preserves_the_verified_summary_without_duplicating_observed_gap
     original = deepcopy(verified)
     unit = context(tmp_path, PUBLISH, {VERIFY: verified})
     result = handler(PUBLISH)(unit)
-    path = unit.unit_root / "model-connectivity-handoff.json"
+    path = artifact_path(unit, "model-connectivity-handoff.json")
     data = path.read_bytes()
     document = json.loads(data)
     assert document == {
@@ -354,15 +354,15 @@ def test_handler_write_failure_propagates_the_file_scope_without_completion(
                  "unavailable_not_required": []},
     }
     unit = context(tmp_path, unit_id, outputs)
-    failure = PermissionError(13, "fixture write denied", str(unit.unit_root / filename))
+    failure = PermissionError(13, "fixture write denied", str(artifact_path(unit, filename)))
 
     def write(path, document):
-        assert path == unit.unit_root / filename and document["schema"] == SCHEMA
+        assert path == artifact_path(unit, filename) and document["schema"] == SCHEMA
         raise failure
 
     monkeypatch.setattr(connectivity, "write_json", write)
     with pytest.raises(PermissionError) as error:
         handler(unit_id, check_models=serving([]))(unit)
     assert error.value is failure
-    assert error.value.filename == str(unit.unit_root / filename)
-    assert unit.job.events.records == [] and not unit.unit_root.exists()
+    assert error.value.filename == str(artifact_path(unit, filename))
+    assert unit.job.events.records == [] and not unit.unit_root.exists() and not (unit.job.attempt_root / "out").exists()

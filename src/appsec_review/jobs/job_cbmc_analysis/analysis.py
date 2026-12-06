@@ -13,6 +13,7 @@ from typing import Any
 from appsec_review.config.cbmc import CbmcSettings
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
 from appsec_review.container_runtime.executor import ImageUnavailableError, Mount
+from appsec_review.jobs.artifacts import CBMC_RAW
 from appsec_review.jobs.cpp_index_scopes import IndexScope
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.storage import file_sha256, run_artifact, verify_run_artifact
@@ -166,13 +167,52 @@ def map_native_locations(result: dict[str, Any], scope: IndexScope, target: Path
         result["retry_unwind"] = False
 
 
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
 class Analysis:
     def __init__(self, unit: Any, settings: CbmcSettings, *,
                  executor_factory: Callable[..., Any] | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.unit, self.settings, self.factory, self.clock = unit, settings, executor_factory, clock
         self.deadline = clock() + settings.total_timeout_seconds
-        self.root = unit.job.attempt_root / "artifacts" / "cbmc"
+        self.root = _job_output_dir(unit.job, CBMC_RAW)
         self.calls: list[dict[str, Any]] = []
         self.function_count = 0
         self.counter = 0

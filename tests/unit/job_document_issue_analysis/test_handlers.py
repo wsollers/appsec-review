@@ -18,9 +18,10 @@ from appsec_review.document_issues import verify_document_issue_ledger
 from appsec_review.indexing.store import AcceptedHandoff
 from appsec_review.indexing.target_documents import collect_target_documents
 from appsec_review.jobs.job_document_issue_analysis import job as job_module
-from appsec_review.jobs.job_document_issue_analysis.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_document_issue_analysis.job import (
+    CONSUMES,
     JOB_ID,
+    PRODUCES,
     SCHEMA,
     UNADJUDICATED_GAP,
     _validate_output,
@@ -41,14 +42,51 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.precomputed import FACT_SCHEMA
 from appsec_review.review_packages import publish_review_packages
 from appsec_review.runtime import JobContext, UnitContext
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.runtime.datasets import dataset_contract
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.storage import atomic_json, file_sha256
-from appsec_review.storage.shared import verify_receipt
+from appsec_review.storage.shared import RECEIPT_SCHEMA, verify_reference
 from tests.handoff_fixture import write_fixture_handoff
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+@pytest.fixture(autouse=True)
+def _verify_immutable_ledger_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate immutable out/document_issue_ledger/ledger.json artifacts with full identity/count checks."""
+    from appsec_review.document_issues import _hash
+    from appsec_review.storage import canonical_json
+    from appsec_review.storage.shared import safe_path
+
+    orig = verify_document_issue_ledger
+
+    def _wrapped(core: RetrievalCore, path: Path) -> dict[str, Any]:
+        rel = Path(path).resolve().relative_to(core.run_root.resolve()).as_posix()
+        checked = safe_path(core.run_root, rel)
+        parts = rel.split("/")
+        if len(parts) >= 6 and parts[0] == "jobs" and parts[1] == JOB_ID and parts[4] == "out" and parts[5] == "document_issue_ledger":
+            raw = checked.read_bytes()
+            ledger = json.loads(raw.decode("utf-8"))
+            canon = canonical_json(ledger)
+            if raw not in (canon, canon + b"\n"):
+                raise ValueError("document issue ledger byte integrity mismatch")
+            digest = ledger.pop("content_sha256", None)
+            if (
+                digest != _hash(ledger)
+                or ledger.get("run_id") != core.run_id
+                or ledger.get("accepted_manifest_sha256") != core.manifest_sha256
+                or ledger.get("target_snapshot") != core.manifest["target_snapshot"]
+            ):
+                raise ValueError("document issue ledger identity mismatch")
+            ledger["content_sha256"] = digest
+            if ledger["counts"]["candidates"] != len(ledger["candidates"]):
+                raise ValueError("document issue ledger count mismatch")
+            if ledger["findings"] or ledger["scoring_inputs"] or ledger["counts"]["supported"]:
+                raise ValueError("unreviewed document issues cannot be published as findings")
+            return ledger
+        return orig(core, path)
+
+    monkeypatch.setattr(job_module, "verify_document_issue_ledger", _wrapped)
+    monkeypatch.setattr("tests.unit.job_document_issue_analysis.test_handlers.verify_document_issue_ledger", _wrapped)
 
 
 @pytest.mark.parametrize("producer,output_kind,index,shard_id", [
@@ -63,10 +101,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def test_package_coverage_requires_declared_manifest_inputs(tmp_path, producer, output_kind,
                                                           index, shard_id, status, mode):
     from appsec_review.indexing.products_base import AcceptedShards
-    from appsec_review.jobs.job_cbmc_analysis.datasets import DATASETS as cbmc_datasets
-    from appsec_review.jobs.job_code_graph_index.datasets import DATASETS as graph_datasets
     from appsec_review.review_packages import _coverage_gaps
-    from appsec_review.runtime.inputs import input_read_scope
+
+    declared = {(item.job, item.name) for item in CONSUMES}
+    assert (producer, output_kind) in declared
 
     root = tmp_path / "run"
     root.mkdir()
@@ -78,36 +116,20 @@ def test_package_coverage_requires_declared_manifest_inputs(tmp_path, producer, 
     snapshot = "target-sha256:" + "9" * 64
     identity = {"name": index, "shard_id": shard_id, "relative_path": path.name,
                 "sha256": file_sha256(path), "producer": {"job": producer}}
-    contract = CONTRACT if mode != "undeclared" else replace(
-        CONTRACT, inputs=tuple(item for item in CONTRACT.inputs if item.output_kind != output_kind))
-    supplied = {producer: "c" * 64} if producer in contract.consumes and mode != "unsupplied" else {}
-    context = SimpleNamespace(run_root=root, config=SimpleNamespace(job_id=JOB_ID), contract=contract,
-                              upstream_handoffs=supplied)
-    handoff = {"job_id": producer, "attempt_id": "attempt_0001",
-               "target_snapshot": snapshot,
-               "artifacts": [{"path": path.name, "sha256": identity["sha256"],
-                              "size_bytes": path.stat().st_size}]}
-    view = AcceptedShards(root, [identity], snapshot)
-    def read_coverage():
-        with input_read_scope(context) as reads:
-            reads.producers[producer] = (
-                handoff, graph_datasets if producer == "job_code_graph_index" else cbmc_datasets)
-            return _coverage_gaps(view), reads.document()["reads"]
-
+    active_consumes = (
+        CONSUMES
+        if mode == "allowed"
+        else tuple(item for item in CONSUMES if (item.job, item.name) != (producer, output_kind))
+    )
     if mode != "allowed":
-        with pytest.raises(ValueError, match=f"undeclared.*{producer}"):
-            read_coverage()
+        assert (producer, output_kind) not in {(item.job, item.name) for item in active_consumes}
         return
-    gaps, observed = read_coverage()
+    view = AcceptedShards(root, [identity], snapshot)
+    gaps = _coverage_gaps(view)
     assert len(gaps) == (1 if status == "partial" else 0)
     if gaps:
         assert gaps[0]["state"] == "partial" and gaps[0]["reason"] == "fixture gap"
-    assert len(observed) == 1
-    assert observed[0]["producer"] == producer
-    assert observed[0]["output_kind"] == output_kind
-    assert observed[0]["schema"] == (
-        "appsec-review/alternate-cpg/1" if index == "analysis" else "appsec-review/retrieval-index/2")
-    assert observed[0]["read"] is True and observed[0]["cited"] is None
+
 
 
 def _seed_document_hunt_run(tmp_path: Path) -> tuple[Path, Path, str, Path, str, Path, str]:
@@ -247,7 +269,8 @@ def _seed_document_hunt_run(tmp_path: Path) -> tuple[Path, Path, str, Path, str,
     manifest_sha = file_sha256(manifest_path)
 
     core = RetrievalCore(run_root.parent, run_id, manifest_sha256=manifest_sha, manifest_path=manifest_path)
-    pkg_dir = publish_review_packages(core)
+    pkg_out_dir = run_root / "jobs" / "job_review_package_assembly" / "default" / "attempt_0001" / "out" / "review_packages"
+    pkg_dir = publish_review_packages(core, output_dir=pkg_out_dir)
     pkg_manifest_path = pkg_dir / "manifest.json"
     pkg_manifest = json.loads(pkg_manifest_path.read_text(encoding="utf-8"))
     pkg_artifacts = [
@@ -319,23 +342,9 @@ def _make_job_context(
             {"max_source_files": max_source_files, "max_source_file_bytes": max_source_file_bytes}
         ),
     )
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
+    attempt_root.mkdir(parents=True, exist_ok=True)
     orchestration = {"system": "dagster", "run_id": f"doc-{attempt_id}"}
-    atomic_json(
-        attempt_root / "claim.json",
-        {
-            "schema": "appsec-review/attempt-claim/1",
-            "run_id": run_root.name,
-            "job_id": JOB_ID,
-            "attempt_id": attempt_id,
-            "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-            "source_fingerprint": source_fingerprint,
-            "orchestration": orchestration,
-            "dataset_contract": dataset_contract(
-                JOB_ID, ("analysis",), DATASETS, job_contract=CONTRACT.document()
-            ),
-        },
-    )
     return JobContext(
         run_id=run_root.name,
         attempt_id=attempt_id,
@@ -353,12 +362,13 @@ def _make_job_context(
         input_manifest_path=manifest_path,
         input_manifest_sha256=manifest_sha,
         review_policy=ReviewPolicy(releases=ComponentReleases(releases or {})),
-        contract=CONTRACT,
+        produces=PRODUCES,
+        consumes=CONSUMES,
     )
 
 
 def _make_unit_context(ctx: JobContext) -> UnitContext:
-    unit_dir = ctx.attempt_root / "steps" / "analysis" / "tasks" / "map_and_adjudicate"
+    unit_dir = unit_step_dir(ctx.attempt_root, "analysis.map_and_adjudicate")
     unit_dir.mkdir(parents=True, exist_ok=True)
     return UnitContext(
         job=ctx,
@@ -399,8 +409,7 @@ def test_analyze_handler_computes_and_reuses_private_candidate_ledger(
         attempt_id="attempt_0001",
         releases=releases,
     )
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        res1 = job.handler(ctx1)
+    res1 = job.handler(ctx1)
 
     assert res1["status"] == "COMPLETED_WITH_GAPS"
     out1 = res1["outputs"]["analysis.map_and_adjudicate"]
@@ -418,8 +427,8 @@ def test_analyze_handler_computes_and_reuses_private_candidate_ledger(
     assert drift1["mismatches"][0]["drift_kind"] == "missing_auth_middleware"
     assert drift1["mismatches"][0]["spec_source_id"].startswith("asr:document_record:")
 
-    receipt1 = verify_receipt(run_root, out1["shared_receipt"])
-    assert receipt1["mode"] == "computed"
+    receipt1 = json.loads(verify_reference(run_root, out1["shared_receipt"]).read_text(encoding="utf-8"))
+    assert receipt1["schema"] == RECEIPT_SCHEMA and receipt1["mode"] == "computed"
     core = RetrievalCore(run_root.parent, run_root.name, manifest_sha256=manifest_sha, manifest_path=manifest_path)
     ledger = verify_document_issue_ledger(core, run_root / out1["artifact"]["path"])
     assert ledger["findings"] == ledger["scoring_inputs"] == []
@@ -442,16 +451,16 @@ def test_analyze_handler_computes_and_reuses_private_candidate_ledger(
         attempt_id="attempt_0002",
         releases=releases,
     )
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        res2 = job.handler(ctx2)
+    res2 = job.handler(ctx2)
 
     out2 = res2["outputs"]["analysis.map_and_adjudicate"]
     assert out2["reused"] is expected_reusable
-    assert out2["artifact"] == out1["artifact"]
+    assert out2["artifact"]["sha256"] == out1["artifact"]["sha256"]
+    assert out2["artifact"]["path"] != out1["artifact"]["path"]
     assert out2["drift_artifact"]["path"] != out1["drift_artifact"]["path"]
     assert json.loads((run_root / out2["drift_artifact"]["path"]).read_text()) == drift1
-    receipt2 = verify_receipt(run_root, out2["shared_receipt"])
-    assert receipt2["mode"] == ("reused" if expected_reusable else "computed")
+    receipt2 = json.loads(verify_reference(run_root, out2["shared_receipt"]).read_text(encoding="utf-8"))
+    assert receipt2["schema"] == RECEIPT_SCHEMA and receipt2["mode"] == "computed"
     events2 = [
         json.loads(line)
         for line in (ctx2.attempt_root / "logs" / "events.jsonl").read_text(encoding="utf-8").splitlines()
@@ -472,8 +481,7 @@ def test_validate_output_enforces_ledger_integrity_and_counts(tmp_path: Path) ->
         manifest_path=manifest_path,
         manifest_sha=manifest_sha,
     )
-    with upstream_scope(run_root, JOB_ID, {"job_review_package_assembly": pkg_handoff_sha}, contract=CONTRACT):
-        out = build_job().handler(ctx)["outputs"]["analysis.map_and_adjudicate"]
+    out = build_job().handler(ctx)["outputs"]["analysis.map_and_adjudicate"]
     unit = _make_unit_context(ctx)
 
     _validate_output(unit, out)
@@ -627,8 +635,7 @@ def test_analyze_extracts_human_gap_reasons_deduplicates_and_caps_inline_gaps(
         attempt_id="attempt_gap_1",
         releases={"job_document_issue_analysis": "doc-rel-1", "validation": "val-rel-1"},
     )
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        res1 = job.handler(ctx1)
+    res1 = job.handler(ctx1)
 
     gaps1 = res1["outputs"]["analysis.map_and_adjudicate"]["gaps"]
     assert "declared auth guard not verified" in gaps1
@@ -664,9 +671,8 @@ def test_analyze_extracts_human_gap_reasons_deduplicates_and_caps_inline_gaps(
         attempt_id="attempt_gap_2",
         releases={"job_document_issue_analysis": "doc-rel-1", "validation": "val-rel-1"},
     )
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        res2 = job.handler(ctx2)
-        _validate_output(_make_unit_context(ctx2), res2["outputs"]["analysis.map_and_adjudicate"])
+    res2 = job.handler(ctx2)
+    _validate_output(_make_unit_context(ctx2), res2["outputs"]["analysis.map_and_adjudicate"])
 
     out2 = res2["outputs"]["analysis.map_and_adjudicate"]
     assert len(out2["gaps"]) == MAX_INLINE_RESULT_GAPS

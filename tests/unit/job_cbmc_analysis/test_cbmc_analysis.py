@@ -245,10 +245,6 @@ def test_function_budget_records_omitted_entry(tmp_path):
 
 def admitted_fixture(tmp_path, monkeypatch, *, wrong_seed_hash=False):
     from appsec_review.jobs.job_cbmc_analysis import job as module
-    from appsec_review.jobs.job_evidence_collection.datasets import DATASETS as SAST_DATASETS
-    from appsec_review.indexing import store as store_module
-    from appsec_review.runtime.datasets import dataset_contract
-    from appsec_review.storage import atomic_json
     from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest
     scope, row, unit = fixture(tmp_path)
     job = unit.job
@@ -282,18 +278,23 @@ def admitted_fixture(tmp_path, monkeypatch, *, wrong_seed_hash=False):
     summary_path.write_text(json.dumps({"schema": "appsec-review/cpp-compiled-analysis/2"}))
     summary_ref = run_artifact(job.run_root, summary_path)
     supplied = SimpleNamespace(handoff={
-        "outputs": {"acceptance.publish_handoff": {"artifact": summary_ref}}, "artifacts": [summary_ref]})
-    contract = dataset_contract("job_evidence_collection", sorted({item.step for item in SAST_DATASETS}),
-                                SAST_DATASETS)
-    producer_attempt = job.run_root / "data/jobs/job_evidence_collection/attempts/attempt_0001"
-    atomic_json(producer_attempt / "claim.json", {"dataset_contract": contract})
+        "completion_status": "SUCCEEDED",
+        "outputs": {"acceptance.publish_handoff": {"artifact": summary_ref}},
+        "artifacts": [summary_ref]})
+    shard_ref = run_artifact(job.run_root, shard)
     evidence = SimpleNamespace(handoff={
-        "job_id": "job_evidence_collection", "dataset_contract_sha256": contract["sha256"],
-        "resolving_paths": {"attempt": producer_attempt.relative_to(job.run_root).as_posix()}})
+        "completion_status": "SUCCEEDED",
+        "job_id": "job_evidence_collection",
+        "artifacts": [shard_ref]})
     monkeypatch.setattr(module, "accepted_cpp_scopes", lambda _: (accepted, [scope], {}))
-    monkeypatch.setattr(module, "accepted_upstream", lambda *_args, **_kwargs: supplied)
-    monkeypatch.setattr(store_module, "accepted_handoff",
-                        lambda _root, producer: evidence if producer == "job_evidence_collection" else None)
+    monkeypatch.setattr(
+        module, "_accepted_upstream_handoff",
+        lambda _root, producer, **_kw: (
+            supplied if producer == "job_cpp_compiled_analysis"
+            else evidence if producer == "job_evidence_collection"
+            else None
+        ),
+    )
     return module, scope, row, unit
 
 
@@ -355,8 +356,8 @@ def test_native_result_publication_requires_active_shared_owner(tmp_path, monkey
     with pytest.raises(ValueError, match="native provenance requires a run-owned publication attempt"):
         module.publish(unit, analyzed, run_artifact(unit.job.run_root, plan_path),
                        run_artifact(unit.job.run_root, result_path))
-    assert not (unit.unit_root / "summary.json").exists()
-    assert not (unit.job.run_root / "data/indices/manifests/cbmc-attempt_0001.json").exists()
+    assert not (unit.job.attempt_root / "out/cbmc_summary/summary.json").exists()
+    assert not (unit.job.attempt_root / "out/cbmc_summary/index-manifest.json").exists()
 
 
 def test_foreign_seed_bytes_and_changed_manifest_are_rejected(tmp_path, monkeypatch):
@@ -392,7 +393,8 @@ def test_registry_topology_contracts_and_disabled_projection():
     from appsec_review.config import load_config
     from appsec_review.runtime.registry import builtin_registry
     from appsec_review.orchestration.topology import wave1_dependencies, upstream_closure
-    from appsec_review.runtime.datasets import shard_owner
+    from appsec_review.jobs.artifacts import Artifact
+    from appsec_review.jobs.job_cbmc_analysis.job import CONSUMES, PRODUCES
     root = Path(__file__).resolve().parents[3]
     registry = builtin_registry()
     registry.require_matches(load_config(root / "appsec-review.toml").jobs, surface="CBMC unit")
@@ -403,9 +405,17 @@ def test_registry_topology_contracts_and_disabled_projection():
     disabled = wave1_dependencies(jobs - {"job_cbmc_analysis"})
     assert "job_cbmc_analysis" not in disabled
     job = registry.build("job_cbmc_analysis")
-    assert job.strict_gaps and job.contract.target_access.value == "accepted_evidence"
-    assert shard_owner(job.datasets, "observations", "cbmc-results-attempt_1").output_kind == "cbmc_results"
-    assert shard_owner(job.datasets, "observations", "cbmc-coverage-attempt_1").output_kind == "cbmc_coverage"
+    assert job.strict_gaps and job.target_access.value == "accepted_evidence"
+    assert job.produces == PRODUCES and job.consumes == CONSUMES
+    assert all(isinstance(a, Artifact) and a.job == "job_cbmc_analysis" for a in PRODUCES)
+    assert {a.name: a.disposition for a in PRODUCES} == {
+        "cbmc_plan": "artifact_only", "cbmc_results": "indexed",
+        "cbmc_coverage": "indexed", "cbmc_summary": "artifact_only", "cbmc_raw": "protected",
+    }
+    assert set(job.upstream_jobs) == {
+        "job_target_catalog", "job_cpp_compiled_analysis", "job_evidence_collection",
+        "job_codeql_analysis", "job_clang_static_analysis",
+    }
 
 
 def test_native_trace_preview_is_bounded_and_preserves_failure():
@@ -518,9 +528,11 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
     """Publish inert upstream evidence through the real runner; fake only the CBMC container."""
     from appsec_review.config import load_config
     from appsec_review.jobs.job_cbmc_analysis.job import build_job
-    from appsec_review.jobs.job_cpp_compiled_analysis.datasets import DATASETS as CPP_DATASETS
-    from appsec_review.jobs.job_evidence_collection.datasets import DATASETS as SAST_DATASETS
-    from appsec_review.jobs.job_clang_static_analysis.datasets import DATASETS as CLANG_DATASETS
+    from appsec_review.jobs.artifacts import (
+        CLANG_STATIC_OBSERVATIONS, CLANG_STATIC_SCOPE_COVERAGE, CLANG_STATIC_SUMMARY,
+        CPP_CASE_MATERIAL, CPP_PLAN_AND_SUMMARY, STATIC_TOOL_OBSERVATIONS,
+    )
+    from appsec_review.runtime.contracts import TargetAccess
     from appsec_review.retrieval import (
         EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
     )
@@ -556,9 +568,9 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
 
     def cpp_catalog(unit):
         root = unit.job.run_root
-        case = root / "data/cpp/projects/case"
+        case = unit.job.output_dir(CPP_CASE_MATERIAL) / "case"
         source = case / "source/main.c"
-        source.parent.mkdir(parents=True)
+        source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes((scope.case_root / "source/main.c").read_bytes())
         commands = [{"target_path": "native/main.c", "directory": "/scratch/source",
                      "arguments": ["clang", "-c", "/scratch/source/main.c", "-o", "old.o"]}]
@@ -575,9 +587,9 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
 
     def cpp_publish(unit):
         root = unit.job.run_root
-        summary = unit.unit_root / "summary.json"
+        summary = unit.job.output_file(CPP_PLAN_AND_SUMMARY, "summary.json")
         atomic_json(summary, {"schema": "appsec-review/cpp-compiled-analysis/2"})
-        manifest = root / "data/indices/manifests/cpp.json"
+        manifest = unit.job.output_file(CPP_PLAN_AND_SUMMARY, "cpp.json")
         write_manifest(manifest, run_id=unit.job.run_id, target_snapshot="f" * 64,
                        target_root=scope.case_root, indexes=[])
         return {"artifact": run_artifact(root, summary), "index_manifest": run_artifact(root, manifest)}
@@ -585,14 +597,14 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
     cpp = Job("job_cpp_compiled_analysis", "fixture_cpp", lambda _: {},
               units=(Unit("catalog.projects", cpp_catalog),
                      Unit("acceptance.publish_handoff", cpp_publish, ("catalog.projects",))),
-              datasets=tuple(d for d in CPP_DATASETS if d.output_kind in {
-                  "cpp_plan_and_summary", "cpp_case_material"}))
+              produces=(CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL),
+              target_access=TargetAccess.CHECKOUT)
     accepted_cpp = runner.run(cpp, target_root=scope.case_root, source_fingerprint="f" * 64)
     run_id = accepted_cpp["status"]["run_id"]
 
     def sast_publish(unit):
         root = unit.job.run_root
-        shard = root / "data/indices/observations/seeds.sqlite"
+        shard = unit.job.open_sqlite_output(STATIC_TOOL_OBSERVATIONS, "seeds.sqlite")
         builder = IndexBuilder(shard, name="observations", fingerprint="a" * 64,
                                target_snapshot="f" * 64, shard_id="seeds")
         if not no_work and clang_findings is None:
@@ -607,26 +619,35 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
         index = IndexIdentity("observations", "appsec-review/retrieval-index/2", digest, "a" * 64,
                               shard.relative_to(root).as_posix(),
                               {"job": "job_evidence_collection"}, (), "seeds")
-        manifest = root / "data/indices/manifests/sast.json"
+        manifest = unit.unit_root / "sast.json"
         write_manifest(manifest, run_id=run_id, target_snapshot="f" * 64,
                        target_root=scope.case_root, indexes=[index])
         return {"index_manifest": run_artifact(root, manifest)}
 
     sast = Job("job_evidence_collection", "fixture_sast", lambda _: {},
                units=(Unit("evidence_publication.publish", sast_publish),),
-               datasets=tuple(d for d in SAST_DATASETS if d.output_kind == "static_tool_observations"))
+               produces=(STATIC_TOOL_OBSERVATIONS,))
     accepted_sast = runner.run(sast, run_id=run_id, target_root=scope.case_root, source_fingerprint="f" * 64)
     run_root = config.runtime.runs_dir / run_id
     executor = FakeExecutor(run_root, responses, discovery_response=discovery_response)
     job = build_job(executor_factory=lambda *_: executor)
-    upstream = {"job_cpp_compiled_analysis": accepted_cpp["handoff_sha256"],
-                "job_evidence_collection": accepted_sast["handoff_sha256"]}
+    for stub_id in ("job_target_catalog", "job_codeql_analysis"):
+        runner.run(Job(stub_id, "fixture", lambda _: {}, units=(Unit("noop", lambda _: {}),)),
+                   run_id=run_id)
+    upstream = {"job_cpp_compiled_analysis": accepted_cpp.get("handoff_sha256", ""),
+                "job_evidence_collection": accepted_sast.get("handoff_sha256", "")}
+    if clang_findings is None:
+        runner.run(Job("job_clang_static_analysis", "fixture_clang", lambda _: {},
+                       units=(Unit("noop", lambda _: {}),)), run_id=run_id)
     if clang_findings is not None:
         def clang_publish(unit):
             indexes = []
             for label in ("findings", "coverage"):
                 shard_id = "clang-static-" + ("coverage-" if label == "coverage" else "") + "fixture"
-                path = unit.job.run_root / "data/indices/observations" / (shard_id + ".sqlite")
+                art = CLANG_STATIC_SCOPE_COVERAGE if label == "coverage" else CLANG_STATIC_OBSERVATIONS
+                path = (unit.job.open_sqlite_output(art, shard_id + ".sqlite")
+                        if art.kind == "sqlite"
+                        else unit.job.output_file(art, shard_id + ".sqlite"))
                 builder = IndexBuilder(path, name="observations", fingerprint="b" * 64,
                                        target_snapshot="f" * 64, shard_id=shard_id)
                 if label == "findings" and clang_findings:
@@ -644,19 +665,18 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
                 indexes.append(IndexIdentity("observations", "appsec-review/retrieval-index/2",
                                              digest, "b" * 64, path.relative_to(unit.job.run_root).as_posix(),
                                              {"job": "job_clang_static_analysis"}, (), shard_id))
-            manifest = unit.job.run_root / "data/indices/manifests/clang.json"
+            manifest = unit.job.output_file(CLANG_STATIC_SUMMARY, "clang.json")
             write_manifest(manifest, run_id=run_id, target_snapshot="f" * 64,
                            target_root=scope.case_root, indexes=indexes)
             return {"index_manifest": run_artifact(unit.job.run_root, manifest)}
 
         clang = Job("job_clang_static_analysis", "fixture_clang", lambda _: {},
                     units=(Unit("acceptance.publish_handoff", clang_publish),),
-                    datasets=tuple(d for d in CLANG_DATASETS if d.output_kind in {
-                        "clang_static_observations", "clang_static_scope_coverage"}))
+                    produces=(CLANG_STATIC_OBSERVATIONS, CLANG_STATIC_SCOPE_COVERAGE, CLANG_STATIC_SUMMARY))
         published_clang = runner.run(clang, run_id=run_id, target_root=scope.case_root,
                                      source_fingerprint="f" * 64)
-        upstream["job_clang_static_analysis"] = published_clang["handoff_sha256"]
-    claim = runner.begin_attempt(job, run_id=run_id, upstream_handoffs=upstream)
+        upstream["job_clang_static_analysis"] = published_clang.get("handoff_sha256", "")
+    claim = runner.begin_attempt(job, run_id=run_id)
     return SimpleNamespace(runner=runner, job=job, claim=claim, executor=executor,
                            root=run_root, upstream=upstream, config=config)
 
@@ -668,22 +688,22 @@ def run_units(harness):
 
 @pytest.mark.parametrize("findings", [True, False], ids=["findings-and-coverage", "empty-findings-and-coverage"])
 def test_clang_seed_selection_excludes_coverage_under_real_contract(tmp_path, findings):
-    from appsec_review.runtime.inputs import read_input_observations
-
     harness = runtime_fixture(tmp_path, clang_findings=findings)
     run_units(harness)
     accepted = harness.runner.finalize_attempt(harness.job, harness.claim)
-    assert accepted["handoff"]["status"] == "ACCEPTED"
+    assert accepted["status"]["terminal_status"] in {"SUCCEEDED", "NOT_APPLICABLE"}
+    assert (harness.root / "jobs/job_cbmc_analysis/default/current").is_symlink()
     plan_ref = accepted["result"]["outputs"]["load.accepted_inputs"]["artifact"]
     selected = json.loads((harness.root / plan_ref["path"]).read_bytes())
     assert len(selected["work"]) == int(findings)
     if findings:
         assert selected["work"][0]["seeds"][0]["observation_ids"] == SEED["observation_ids"]
-    reads = read_input_observations(harness.root, accepted["handoff"])
-    assert reads is not None
-    clang_reads = [row for row in reads["reads"] if row["producer"] == "job_clang_static_analysis"]
-    assert {row["output_kind"] for row in clang_reads} == {"handoff", "clang_static_observations"}
-    assert all(row["cited"] is None for row in clang_reads)
+    input_manifest = json.loads((harness.root / harness.claim["input_manifest_path"]).read_bytes())
+    clang_shards = [row for row in input_manifest["indexes"]
+                    if row["producer"].get("job") == "job_clang_static_analysis"]
+    assert [row["shard_id"] for row in clang_shards] == ["clang-static-fixture"]
+    assert any(a.name == "clang_static_observations" for a in harness.job.consumes)
+    assert not any(a.name == "clang_static_scope_coverage" for a in harness.job.consumes)
 
 
 @pytest.mark.parametrize("planning_gap,execution_gap", [(True, False), (False, True), (True, True)],
@@ -693,8 +713,8 @@ def test_runtime_accepts_canonical_planning_and_execution_gaps(tmp_path, plannin
                               responses=[(124, [])])
     run_units(harness)
     accepted = harness.runner.finalize_attempt(harness.job, harness.claim)
-    assert accepted["handoff"]["status"] == "ACCEPTED"
-    assert accepted["handoff"]["completion_status"] == "COMPLETED_WITH_GAPS"
+    from appsec_review.runtime.artifacts import iter_instance_gaps
+    assert accepted["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
     outputs = accepted["result"]["outputs"]
     planning = outputs["load.accepted_inputs"]["gaps"]
     executed = outputs["analyze.bounded_checks"]["gaps"]
@@ -703,19 +723,10 @@ def test_runtime_accepts_canonical_planning_and_execution_gaps(tmp_path, plannin
     assert len(executed) == int(planning_gap) + int(execution_gap)
     assert all(gap in executed for gap in planning) and executed == published
     assert all(gap["unit_id"] is None for gap in published)
-    outcomes = json.loads((Path(accepted["attempt_root"]) / "outcomes.json").read_bytes())
-    canonical = [gap for gap in outcomes["gaps"] if gap["unit_id"] is None]
-    synthesized = [gap for gap in outcomes["gaps"] if gap["unit_id"] is not None]
-    assert {gap["gap_id"] for gap in canonical} == {gap["gap_id"] for gap in published}
-    expected_units = {
-        unit_id for unit_id, output in outputs.items()
-        if output.get("coverage_disposition") == "unavailable"
-    }
-    assert {gap["unit_id"] for gap in synthesized} == expected_units
-    assert all(
-        gap["reason"] == "producer status: COMPLETED_WITH_GAPS; coverage disposition: unavailable"
-        for gap in synthesized
-    )
+    recorded = list(iter_instance_gaps(Path(accepted["attempt_root"])))
+    recorded_messages = {gap.reason for gap in recorded}
+    assert {gap["reason"] for gap in published}.issubset(recorded_messages)
+    assert accepted["status"]["gap_count"] == len(recorded) >= len(published)
 
 
 @pytest.mark.parametrize("failure", ["timeout", "malformed"], ids=["timeout", "malformed"])
@@ -728,7 +739,7 @@ def test_failed_unwind_retry_preserves_round_provenance(tmp_path, failure):
     harness = runtime_fixture(tmp_path, responses=[
         (10, outcome("FAILURE", name="f.unwind.0", trace=True)), retry])
     run_units(harness)
-    analysis_path = harness.root / harness.claim["attempt_path"] / "artifacts/cbmc/analysis.json"
+    analysis_path = harness.root / harness.claim["attempt_path"] / "out/cbmc_raw/analysis.json"
     analysis = json.loads(analysis_path.read_bytes())
     result = analysis["results"][0]
     assert result["unwind_limits_attempted"] == [8, 32]
@@ -774,19 +785,26 @@ def test_runtime_rejects_damaged_raw_closure(tmp_path, raw_path, damage, phase):
     harness = runtime_fixture(tmp_path)
     run_units(harness)
     accepted = None
+    import os
+    current_link = harness.root / "jobs/job_cbmc_analysis/default/current"
     if phase == "reuse":
         accepted = harness.runner.finalize_attempt(harness.job, harness.claim)
-        reasons, _ = ResumePlanner(harness.config, harness.root, [harness.job], "none")._accepted(
-            harness.job, harness.upstream)
+        reasons, _ = ResumePlanner(
+            harness.config, harness.root, [harness.job], "none",
+            dependencies={harness.job.job_id: tuple(harness.job.upstream_jobs)},
+        ).accepted(harness.job)
         assert not reasons
-    analysis_path = harness.root / harness.claim["attempt_path"] / "artifacts/cbmc/analysis.json"
+    analysis_path = harness.root / harness.claim["attempt_path"] / "out/cbmc_raw/analysis.json"
     analysis_bytes = analysis_path.read_bytes()
     analysis = json.loads(analysis_bytes)
     raw = (harness.root / analysis["source_artifacts"][0]["path"] if raw_path == "source" else
            analysis_path.parent / "executions" / raw_path)
+    if phase == "reuse":
+        assert not os.access(raw, os.W_OK) and not os.access(raw.parent, os.W_OK)
     original = raw.read_bytes()
     changed = bytes(byte ^ 1 for byte in original) if original else b"changed"
     if damage == "delete":
+        raw.parent.chmod(0o755)
         raw.unlink()
     else:
         raw.chmod(0o644)
@@ -794,14 +812,16 @@ def test_runtime_rejects_damaged_raw_closure(tmp_path, raw_path, damage, phase):
     if phase == "acceptance":
         with pytest.raises(ValueError):
             harness.runner.finalize_attempt(harness.job, harness.claim)
-        assert not (harness.root / "data/jobs/job_cbmc_analysis/latest.json").exists()
+        assert not current_link.exists()
     else:
-        before = (harness.root / "data/jobs/job_cbmc_analysis/latest.json").read_bytes()
-        reasons, _ = ResumePlanner(harness.config, harness.root, [harness.job], "none")._accepted(
-            harness.job, harness.upstream)
-        assert reasons and any("artifact" in reason or "integrity" in reason for reason in reasons)
-        assert (harness.root / "data/jobs/job_cbmc_analysis/latest.json").read_bytes() == before
-        assert (Path(accepted["attempt_root"]) / "handoff.json").is_file()
+        status_path = Path(accepted["attempt_root"]) / "status.json"
+        before = status_path.read_bytes()
+        context = harness.runner._context(harness.job, harness.claim)
+        with pytest.raises(ValueError):
+            for validator in harness.job.output_validators:
+                validator(context, accepted["result"])
+        assert status_path.read_bytes() == before
+        assert current_link.is_symlink()
     assert analysis_path.read_bytes() == analysis_bytes
     assert raw.read_bytes() == changed if damage == "change" else not raw.exists()
     assert len(harness.executor.requests) == 3
@@ -836,20 +856,23 @@ def test_discovery_failure_retains_goto_and_execution_artifacts(tmp_path):
     harness = runtime_fixture(tmp_path, discovery_response=(124, []))
     run_units(harness)
     accepted = harness.runner.finalize_attempt(harness.job, harness.claim)
-    assert accepted["handoff"]["completion_status"] == "COMPLETED_WITH_GAPS"
+    assert accepted["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
     analysis_ref = accepted["result"]["outputs"]["analyze.bounded_checks"]["artifact"]
     analysis = json.loads((harness.root / analysis_ref["path"]).read_bytes())
     assert len(analysis["executions"]) == 2 and analysis["results"][0]["property_count"] == 0
-    artifacts = {ref["path"]: ref for ref in accepted["handoff"]["artifacts"]}
+    artifacts = {ref["path"]: ref for ref in accepted["result"]["outputs"]["acceptance.publish_handoff"]["artifacts"]}
     goto = analysis["executions"][0]["goto"]
     assert artifacts[goto["path"]] == goto
     for execution in analysis["executions"]:
         for kind in ("stdout", "stderr", "receipt"):
             assert artifacts[execution[kind]["path"]] == execution[kind]
-    (harness.root / goto["path"]).unlink()
-    reasons, _ = ResumePlanner(harness.config, harness.root, [harness.job], "none")._accepted(
-        harness.job, harness.upstream)
-    assert reasons and any("artifact" in reason or "integrity" in reason for reason in reasons)
+    goto_path = harness.root / goto["path"]
+    goto_path.parent.chmod(0o755)
+    goto_path.unlink()
+    context = harness.runner._context(harness.job, harness.claim)
+    with pytest.raises(ValueError):
+        for validator in harness.job.output_validators:
+            validator(context, accepted["result"])
     assert len(harness.executor.requests) == 2
 
 
@@ -1007,8 +1030,10 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
     from appsec_review.config import load_config
     from appsec_review.indexing.store import ShardSet
     from appsec_review.jobs.job_cbmc_analysis.job import build_job
-    from appsec_review.jobs.job_cpp_compiled_analysis.datasets import DATASETS as CPP_DATASETS
-    from appsec_review.jobs.job_evidence_collection.datasets import DATASETS as SAST_DATASETS
+    from appsec_review.jobs.artifacts import (
+        CPP_CASE_MATERIAL, CPP_PLAN_AND_SUMMARY, STATIC_TOOL_OBSERVATIONS,
+    )
+    from appsec_review.runtime.contracts import TargetAccess
     from appsec_review.retrieval import (
         EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
     )
@@ -1049,7 +1074,7 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
 
     def cpp_catalog(unit):
         root = unit.job.run_root
-        case = root / "data/cpp/projects/case"
+        case = unit.job.output_dir(CPP_CASE_MATERIAL) / "case"
         files = []
         commands = []
         artifacts = []
@@ -1098,9 +1123,9 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
 
     def cpp_publish(unit):
         root = unit.job.run_root
-        summary = unit.unit_root / "summary.json"
+        summary = unit.job.output_file(CPP_PLAN_AND_SUMMARY, "summary.json")
         atomic_json(summary, {"schema": "appsec-review/cpp-compiled-analysis/2"})
-        manifest = root / "data/indices/manifests/cpp.json"
+        manifest = unit.job.output_file(CPP_PLAN_AND_SUMMARY, "cpp.json")
         write_manifest(manifest, run_id=unit.job.run_id, target_snapshot="f" * 64,
                        target_root=target_dir, indexes=[])
         return {"artifact": run_artifact(root, summary), "index_manifest": run_artifact(root, manifest)}
@@ -1108,14 +1133,14 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
     cpp = Job("job_cpp_compiled_analysis", "fixture_cpp", lambda _: {},
               units=(Unit("catalog.projects", cpp_catalog),
                      Unit("acceptance.publish_handoff", cpp_publish, ("catalog.projects",))),
-              datasets=tuple(d for d in CPP_DATASETS if d.output_kind in {
-                  "cpp_plan_and_summary", "cpp_case_material"}))
+              produces=(CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL),
+              target_access=TargetAccess.CHECKOUT)
     accepted_cpp = runner.run(cpp, target_root=target_dir, source_fingerprint="f" * 64)
     run_id = accepted_cpp["status"]["run_id"]
 
     def sast_publish(unit):
         root = unit.job.run_root
-        shard = root / "data/indices/observations/seeds.sqlite"
+        shard = unit.job.open_sqlite_output(STATIC_TOOL_OBSERVATIONS, "seeds.sqlite")
         builder = IndexBuilder(shard, name="observations", fingerprint="a" * 64,
                                target_snapshot="f" * 64, shard_id="seeds")
         seeded = (
@@ -1135,14 +1160,14 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
         digest = builder.build()
         index = IndexIdentity("observations", "appsec-review/retrieval-index/2", digest, "a" * 64,
                               shard.relative_to(root).as_posix(), {"job": "job_evidence_collection"}, (), "seeds")
-        manifest = root / "data/indices/manifests/sast.json"
+        manifest = unit.unit_root / "sast.json"
         write_manifest(manifest, run_id=run_id, target_snapshot="f" * 64,
                        target_root=target_dir, indexes=[index])
         return {"index_manifest": run_artifact(root, manifest)}
 
     sast = Job("job_evidence_collection", "fixture_sast", lambda _: {},
                units=(Unit("evidence_publication.publish", sast_publish),),
-               datasets=tuple(d for d in SAST_DATASETS if d.output_kind == "static_tool_observations"))
+               produces=(STATIC_TOOL_OBSERVATIONS,))
     accepted_sast = runner.run(sast, run_id=run_id, target_root=target_dir, source_fingerprint="f" * 64)
     run_root = config.runtime.runs_dir / run_id
 
@@ -1176,14 +1201,15 @@ def test_plan_rejects_cpp17_units_without_starving_c_units_or_seeds(tmp_path):
 
     executor = MultiCExecutor(run_root)
     job = build_job(executor_factory=lambda *_: executor)
-    upstream = {"job_cpp_compiled_analysis": accepted_cpp["handoff_sha256"],
-                "job_evidence_collection": accepted_sast["handoff_sha256"]}
-    claim = runner.begin_attempt(job, run_id=run_id, upstream_handoffs=upstream)
+    for stub_id in ("job_target_catalog", "job_codeql_analysis", "job_clang_static_analysis"):
+        runner.run(Job(stub_id, "fixture", lambda _: {}, units=(Unit("noop", lambda _: {}),)),
+                   run_id=run_id)
+    claim = runner.begin_attempt(job, run_id=run_id)
     for unit_def in job.units:
         runner.execute_or_reuse_unit(job, claim, unit_def.unit_id)
     accepted = runner.finalize_attempt(job, claim)
 
-    assert accepted["handoff"]["completion_status"] == "COMPLETED_WITH_GAPS"
+    assert accepted["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
     summary_ref = accepted["result"]["outputs"]["acceptance.publish_handoff"]["artifact"]
     summary = json.loads((run_root / summary_ref["path"]).read_bytes())
     plan_doc = json.loads((run_root / summary["plan"]["path"]).read_bytes())

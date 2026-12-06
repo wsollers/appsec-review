@@ -522,7 +522,7 @@ def test_packages_observation_and_archive_risks_handle_ar_static_libraries(tmp_p
         + _ar_entry("//", long_table)
         + _ar_entry("/0", b"\x7fELFadler")
         + _ar_entry("/13", b"\x7fELFcompress")
-        + _ar_entry(f"#1/{len(b'crc32.c.o\x00\x00')}", bsd_member)
+        + _ar_entry(f"#1/{11}", bsd_member)
         # Duplicate object basenames from distinct source subdirectories are valid in ar static libs.
         + _ar_entry("util.o/", b"\x7fELFutil1")
         + _ar_entry("util.o/", b"\x7fELFutil2")
@@ -802,7 +802,7 @@ def test_single_file_compressed_streams_and_freeciv_bz2_assets_emit_zero_readerr
         ]
         rows = []
         for idx, (fname, data, kind) in enumerate(specs):
-            p = run_root / "data" / "build" / "mixed" / fname
+            p = run_root / "jobs" / "job_language_build" / "build-unit-fixture" / "attempt_0001" / "out" / "build_workspaces" / "mixed" / fname
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
             rows.append(
@@ -822,7 +822,7 @@ def test_single_file_compressed_streams_and_freeciv_bz2_assets_emit_zero_readerr
     job_dir = tmp_path / "job_run"
     job_dir.mkdir()
     config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
-        job_dir, artifacts_factory=make_artifacts
+        job_dir, artifacts_factory=make_artifacts, seed_accepted=True
     )
     scanner_calls: list[tuple[str, str]] = []
 
@@ -836,14 +836,29 @@ def test_single_file_compressed_streams_and_freeciv_bz2_assets_emit_zero_readerr
             "tool_identity": {"scanner": capability, "image": "fixture", "rules": "fixture"},
         }
 
-    GraphRunner(
-        config,
-        [
-            recorded_job(run_root, "job_language_build"),
-            recorded_job(run_root, "job_artifact_indexing"),
-            build_job(scanner_runner=fake_scanner),
-        ],
-    ).run(target_root=target, source_fingerprint=fingerprint, run_id=run_id)
+    from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
+    from .test_job_graph import _unit_context
+
+    job = build_job(scanner_runner=fake_scanner)
+    outputs: dict[str, dict] = {}
+    for unit in job.units:
+        ctx, _ = _unit_context(
+            run_root,
+            unit_id=unit.unit_id,
+            source_fingerprint=fingerprint,
+            outputs=outputs,
+        )
+        with publication_scope_for_owner(SharedArtifacts.for_job(ctx.job)):
+            outputs[unit.unit_id] = dict(unit.handler(ctx))
+    asa_tests._stage_completed_instance(
+        run_root,
+        "job_artifact_security_analysis",
+        run_root / "jobs/job_artifact_security_analysis/default/attempt_0001",
+        artifact_ref=outputs["acceptance.publish_handoff"]["artifact"],
+        manifest_ref=outputs["acceptance.publish_handoff"]["index_manifest"],
+        gaps=outputs["acceptance.publish_handoff"]["gaps"],
+        fingerprint=fingerprint,
+    )
 
     accepted = load_accepted_artifact_security_analysis(run_root)
     # Media .bz2 assets never invoke external catalogers/scanners.
@@ -874,7 +889,7 @@ def test_single_file_compressed_streams_and_freeciv_bz2_assets_emit_zero_readerr
     import json as _json
 
     shard_by_name = {}
-    for shard_file in (run_root / "data/artifact-security/shards/inventory").glob("*/result.json"):
+    for shard_file in (run_root / "jobs/job_artifact_security_analysis/default/attempt_0001/out/artifact_security_results/inventory").glob("*/result.json"):
         doc = _json.loads(shard_file.read_text(encoding="utf-8"))
         fname = Path(doc["artifact"]["workspace_path"]).name
         shard_by_name[fname] = doc

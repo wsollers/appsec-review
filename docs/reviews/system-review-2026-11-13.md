@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "overview"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # Appsec-review system review, 2026-11-13
@@ -3708,7 +3708,7 @@ All 47 registered jobs in `docs/generated/inventory.json` (`2` `keep`, `38` `rew
 - **Post-anchor commits on `main` (`f29ee4c688..35aa97b3f`) credited inline:**
   - `04afb24c6` (`T-148`/`T-163`): Resolved `C01-F05` via AST import-walk job release closures in `runtime/release.py`.
   - `5f56d7a20` & `a3d4831c0`: Partially addressed `C01-F03` by re-attesting reused Stage 1/2 index shards.
-  - `8c4f1b763` (`T-146`/`T-161`) & `11e71fb0c` (`T-147`/`T-162`): Added `REVALIDATE` on content-equivalent upstream handoffs (`handoff-content/2`) and scoped dataset-contract repair refusal.
+  - `8c4f1b763` (`T-146`/`T-161`) & `11e71fb0c` (`T-147`/`T-162`): Added `REVALIDATE` on content-equivalent upstream handoffs (<!-- historical:begin -->`handoff-content/2`<!-- historical:end -->) and scoped dataset-contract repair refusal.
   - `69693d133`, `2c9f26f35`, `2780018a6`: Resolved `C03-F08` live Dagster stop-receipt and stale resource-lease handling.
   - `43ac5c7fe`: Partially addressed `C06-F01` by skipping symlinks/FIFOs/special files in `/capture/traces` (explicitly citing `C06-F01` and noting `C06-F07` forged regular trace files remain open).
   - `9c41d5e45` & `8e5cd496c`: Closed `T-114` (`C08-F10`) and hardened ELF segment mapping and typed build causes (`C06-F02` partial).

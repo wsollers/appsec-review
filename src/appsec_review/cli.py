@@ -82,32 +82,22 @@ def parser() -> argparse.ArgumentParser:
     plan = commands.add_parser("plan-resume", help="explain review resume decisions")
     plan.add_argument("--run-id", required=True)
     target_choice(plan)
-    plan.add_argument("--force-from", choices=(*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
+    plan.add_argument("--restart-from-job", "--force-from", dest="restart_from_job",
+                      choices=(*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS),
+                      help="unlink current symlinks at this job and its transitive DAG descendants, then run forward")
 
     resume = commands.add_parser("resume", help="resume the deterministic review graph")
     resume.add_argument("--run-id", required=True)
     target_choice(resume)
-    resume.add_argument("--force-from", choices=(*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
+    resume.add_argument("--restart-from-job", "--force-from", dest="restart_from_job",
+                        choices=(*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS),
+                        help="unlink current symlinks at this job and its transitive DAG descendants, then run forward")
 
-    repair = commands.add_parser("plan-repair", help="explain immutable repair, stop and unit-reuse admission")
+    repair = commands.add_parser("plan-repair", help="inspect topological recovery and restart plan")
     repair.add_argument("--run-id", required=True)
     repair.add_argument("--target", type=Path, required=True)
-    repair.add_argument("--force-from", choices=(*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
-    repair.add_argument("--historical-rerun", action="store_true",
-                        help="explicitly refuse all unverified historical successes")
-    repair.add_argument("--successor", action="store_true",
-                        help="prepare a new run; retain old evidence without importing unverified successes")
-    admit = commands.add_parser("admit-repair", help="admit an inspected repair plan; does not execute jobs")
-    admit.add_argument("--run-id", required=True)
-    admit.add_argument("--target", type=Path, required=True)
-    admit.add_argument("--plan", type=Path, required=True)
-    stopped = commands.add_parser("verify-repair-stop", help="verify a terminal Dagster worker; never cancel it")
-    stopped.add_argument("--run-id", required=True)
-    stopped.add_argument("--dispatch-id", required=True)
-    failure = commands.add_parser("failure-replay", help="print bounded, redacted references; never execute commands")
-    failure.add_argument("--run-id", required=True)
-    failure.add_argument("--job-id", required=True)
-    failure.add_argument("--attempt-id", required=True)
+    repair.add_argument("--restart-from-job", "--force-from", dest="restart_from_job",
+                        choices=(*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
     selection = commands.add_parser("select-job-tests", help="print explicit test selectors without executing tests")
     selection.add_argument("--job", action="append", required=True)
     selection.add_argument("--kind", choices=("unit", "integration", "acceptance", "live"), default="unit")
@@ -218,8 +208,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if socket.gethostname().partition(".")[0].casefold() == "wsollers1":
             args.profile = "wsollers1-dev"
     compiler = getattr(args, "compiler_target", None)
-    if args.command in {"run", "plan-resume", "resume", "plan-repair", "admit-repair", "verify-repair-stop",
-                        "failure-replay", "build-failure-context", "check-dev-input",
+    if args.command in {"run", "plan-resume", "resume", "plan-repair",
+                        "build-failure-context", "check-dev-input",
                         "replay-build-recipe", "promote-build-recipe"} and getattr(args, "run_id", None):
         preliminary = load_config(args.config, profile=args.profile)
         manifest_path = (preliminary.runtime.runs_dir / args.run_id /
@@ -242,42 +232,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                                  else {"truncated": True, "chars": len(text), "head": text[:args.max_chars]})
         print(json.dumps(outcome, sort_keys=True, indent=2))
         return 0 if outcome["status"] == "returned" else 1
-    if args.command == "verify-repair-stop":
-        from appsec_review.runtime.repair import verify_dispatch_stop
-        from appsec_review.storage import RunStore
-        print(json.dumps(verify_dispatch_stop(
-            config, RunStore(config.runtime.runs_dir).resolve(args.run_id), args.dispatch_id), sort_keys=True))
-        return 0
-    if args.command == "failure-replay":
-        from appsec_review.runtime.failure_replay import failure_manifest
-        from appsec_review.storage import RunStore
-        document = failure_manifest(config, RunStore(config.runtime.runs_dir).resolve(args.run_id),
-                                    args.job_id, args.attempt_id)
-        print(json.dumps(document, sort_keys=True, indent=2))
-        return 0
-    if args.command in {"plan-repair", "admit-repair"}:
-        from appsec_review.runtime.repair import admit_repair, plan_repair
-        from appsec_review.runtime.release import read_document
+    if args.command == "plan-repair":
+        from appsec_review.runtime.repair import plan_repair
         from appsec_review.storage import RunStore
         run_root = RunStore(config.runtime.runs_dir).resolve(args.run_id)
         registry = builtin_registry()
         registry.require_matches(config.jobs, surface="repair CLI")
         selected = active_job_ids(config, (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
-        if getattr(args, "force_from", None) and args.force_from not in selected:
-            raise ValueError(f"cannot force from disabled job: {args.force_from}")
+        if getattr(args, "restart_from_job", None) and args.restart_from_job not in selected:
+            raise ValueError(f"cannot restart from disabled job: {args.restart_from_job}")
         jobs = [registry.build(job_id) for job_id in selected]
         fingerprint = source_fingerprint(args.target)
-        if args.command == "plan-repair":
-            document = plan_repair(config, run_root, jobs, fingerprint, target_root=args.target,
-                                   force_from=args.force_from, historical_rerun=args.historical_rerun,
-                                   successor=args.successor)
-        else:
-            plan = read_document(args.plan)
-            if plan.get("run_id") != args.run_id or plan.get("source_fingerprint") != fingerprint:
-                raise ValueError("repair plan run or target differs from requested admission")
-            document = admit_repair(config, run_root, jobs, plan, target_root=args.target)
+        document = plan_repair(
+            config, run_root, jobs, fingerprint, target_root=args.target,
+            restart_from_job=args.restart_from_job,
+        )
         print(json.dumps(document, sort_keys=True, indent=2))
-        return 2 if document.get("admissible") is False else 0
+        return 0
     if args.command in {"build-failure-context", "replay-build-recipe", "promote-build-recipe"}:
         from appsec_review.jobs.build_iterations import (
             captured_replay, decode_replay_context, failure_context, read_reference, select_promotion,
@@ -423,8 +394,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         registry = builtin_registry()
         registry.require_matches(config.jobs, surface="CLI")
         selected = active_job_ids(config, (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
-        if getattr(args, "force_from", None) and args.force_from not in selected:
-            raise ValueError(f"cannot force from disabled job: {args.force_from}")
+        restart_from = getattr(args, "restart_from_job", None)
+        if restart_from and restart_from not in selected:
+            raise ValueError(f"cannot restart from disabled job: {restart_from}")
         jobs = [registry.build(job_id) for job_id in selected]
         if args.system is not None:
             from appsec_review.runtime.launch import SYSTEM_ENVIRONMENT
@@ -443,17 +415,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             fingerprint = source_fingerprint(args.target)
         graph = GraphRunner(config, jobs)
         if args.command == "plan-resume":
-            decisions = graph.plan(args.run_id, fingerprint, force_from=args.force_from,
+            decisions = graph.plan(args.run_id, fingerprint, restart_from_job=restart_from,
                                    target_root=args.target)
             print(json.dumps([item.as_dict() for item in decisions], sort_keys=True, indent=2))
             return 0
         outcome = graph.run(target_root=args.target, source_fingerprint=fingerprint,
                             run_id=getattr(args, "run_id", None),
-                            force_from=getattr(args, "force_from", None))
+                            restart_from_job=restart_from)
         summary = {"run_id": outcome["run_id"], "status": outcome["status"],
                    "decisions": outcome["decisions"],
                    "jobs": {job_id: {"attempt_id": value.get("attempt_id") or value.get("status", {}).get("attempt_id"),
-                                      "handoff_sha256": value.get("handoff_sha256"),
                                       "decision": value["decision"]}
                             for job_id, value in outcome["jobs"].items()}}
         print(json.dumps(summary, sort_keys=True))
@@ -461,14 +432,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if not job_is_enabled(config, args.job_id) and args.job_id not in MANUAL_JOB_IDS:
         raise ValueError(f"job is disabled by configuration: {args.job_id}")
-    from appsec_review.orchestration.topology import accepted_upstream_handoffs, describe_wave1
+    from appsec_review.orchestration.topology import describe_wave1, verify_completed_upstreams
     from appsec_review.runtime.launch import configured_target, launch, launch_inputs
     from appsec_review.storage import RunStore
 
     registry = builtin_registry()
     registry.require_matches(config.jobs, surface="CLI")
     job = registry.build(args.job_id)
-    upstream: dict[str, str] = {}
     if args.upstream_from_run:
         if not args.run_id:
             parser().error("--upstream-from-run requires --run-id")
@@ -479,8 +449,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                       if item["job_id"] == args.job_id), None)
         if entry is None:
             raise ValueError(f"job is not in wave1_review: {args.job_id}")
-        upstream = accepted_upstream_handoffs(RunStore(config.runtime.runs_dir).resolve(args.run_id),
-                                              entry["upstream_handoffs"])
+        verify_completed_upstreams(RunStore(config.runtime.runs_dir).resolve(args.run_id),
+                                   entry["upstream_jobs"])
     if args.job_id == "job_build_iteration":
         if not args.run_id or not args.iteration_request:
             parser().error("job_build_iteration requires --run-id and --iteration-request")
@@ -497,8 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.iteration_request:
             parser().error("--iteration-request is only valid for job_build_iteration")
         inputs = launch_inputs(job, target=args.target or configured_target(
-                                   config.runtime.repository_root, config.target_acquisition.targets_dir),
-                               upstream_handoffs=upstream)
+                                   config.runtime.repository_root, config.target_acquisition.targets_dir))
         outcome = launch(JobRunner(config), job, inputs, run_id=args.run_id, trigger=args.trigger)
     print(json.dumps(outcome, sort_keys=True))
     return 0

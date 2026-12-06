@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Independent Review Club operations
 
@@ -82,8 +82,10 @@ participants), whereas `dev` (`appsec-review.toml`), `prod` (`profiles/prod.toml
 
 Configuring a profile, registering a CLI command, or enabling `job_independent_review_club` in
 `wave1_review` defines a **supported route**, never proof that the job ran, claimed an area, or
-delivered evidence to a worker. Always verify `runs/<run-id>/data/jobs/job_independent_review_club/latest.json`,
-its `handoff.json` (`terminal_status` and `artifacts` digests), `accounting`, and `timeline`.
+delivered evidence to a worker. Always verify
+`runs/<run-id>/jobs/job_independent_review_club/default/current/status.json`
+(`appsec-review/instance-status/1`), `current/gaps.jsonl`, and `current/out/` artifacts
+(`club_handoff`, `cohort_accounting`, `club_metrics`, and `club_timeline`).
 
 ### 1. Full-graph execution (Dagster `wave1_review` and direct CLI)
 
@@ -92,19 +94,20 @@ and direct `appsec-review start --target <path>`, `job_independent_review_club` 
 `job_review_data_indexing` and non-SAST producers and before `job_inference_security_review` (see
 [`wave1-review.md`](wave1-review.md)).
 
-### 2. Direct single-job dispatch against accepted upstream handoffs
+### 2. Direct single-job dispatch against completed upstream `current` outputs
 
 To run `job_independent_review_club` standalone on a run whose non-SAST upstream jobs already have
-accepted handoffs:
+completed `jobs/<upstream>/<instance>/current/` outputs:
 
 ```sh
 .venv/bin/appsec-review --config appsec-review.toml run job_independent_review_club \
   --run-id "$RUN_ID" --target "$TARGET_PATH" --upstream-from-run
 ```
 
-`--upstream-from-run` binds only declared accepted upstream handoffs through
-`runtime.consume.accepted_upstream`; it never reads unaccepted attempt files or bypasses
-`sast_blind`.
+`--upstream-from-run` resolves only the job's declared `Job.consumes` `Artifact` contracts
+(`src/appsec_review/jobs/artifacts.py`) through `runtime.artifacts.resolve_artifact_inputs` over
+completed upstream `current/out/<artifact_name>/` directories; it never reads unlinked `attempt_*`
+directories, never consumes SAST alert artifacts, and never bypasses `sast_blind`.
 
 ### 3. Read-only operator inspection (`observability.findings independent-club`)
 
@@ -135,7 +138,7 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | Field | Type / domain | Denominator & interpretation rule |
 | --- | --- | --- |
 | `schema` | `"appsec-review/independent-club-accounting/1"` | Closed accounting contract version |
-| `run_id`, `attempt_id`, `target_snapshot`, `manifest_sha256`, `read_view_sha256` | strings / 64-hex digests | Must match the accepted `handoff.json` and non-SAST `IndexSelection` view identity |
+| `run_id`, `attempt_id`, `target_snapshot`, `manifest_sha256`, `read_view_sha256` | strings / 64-hex digests | Must match `current/status.json` (`appsec-review/instance-status/1`), `INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`), and the non-SAST `IndexSelection` view identity |
 | `cohort` | `"independent_review_club"` | Attribution cohort key across downstream verification and scorecards |
 | `sast_blind`, `leaked_sast_fields` | `bool`, `list[str]` | Must be `true` and `[]`; any non-empty `leaked_sast_fields` invalidates blind-discovery credit |
 | `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams` (`2` or `4`) and `1 + 4 * teams` logical actors |

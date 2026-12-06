@@ -24,14 +24,14 @@ def test_existing_syft_image_converts_and_enriches_spdx(tmp_path: Path) -> None:
         pytest.skip("SPDX image validation unavailable: Docker is not installed")
     probe = subprocess.run(["docker", "image", "inspect", "appsec-review/tool-syft:1.52.0"],
                            capture_output=True, timeout=30, check=False)
-    if probe.returncode:
-        pytest.skip("SPDX image validation unavailable: Docker daemon or pinned Syft image is missing")
+    if probe.returncode or not (ROOT / "deploy" / "dagster" / "host-pins.toml").is_file():
+        pytest.skip("SPDX image validation unavailable: Docker daemon, pinned Syft image, or host-pins.toml is missing")
     from appsec_review.jobs.job_dependency_intelligence.sbom import build_spdx, validate_spdx
     config = load_config(ROOT / "appsec-review.toml")
     root = tmp_path / "run"
     root.mkdir()
-    attempt = root / "data" / "jobs" / "job_dependency_intelligence" / "attempts" / "attempt_0001"
-    unit_root = attempt / "steps" / "publication" / "tasks" / "publish_sbom"
+    attempt = root / "jobs" / "job_dependency_intelligence" / "default" / "attempt_0001"
+    unit_root = attempt / "publish_sbom" / "publication"
     unit_root.mkdir(parents=True)
     source = root / "syft.json"
     atomic_json(source, {

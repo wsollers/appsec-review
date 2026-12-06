@@ -8,7 +8,8 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.orchestration.topology import describe_wave1
 from appsec_review.runtime import active_job_ids
-from appsec_review.runtime.launch import TARGET_INDEPENDENT_JOBS, TARGET_JOBS, launch_inputs
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.runtime.launch import launch_inputs
 from appsec_review.runtime.registry import builtin_registry
 
 
@@ -71,15 +72,15 @@ def test_export_defaults_are_typed_automatic_and_have_no_target_access(profile):
     assert isinstance(job.typed_settings, OpenVexExportSettings)
     assert job.typed_settings == OpenVexExportSettings()
     assert EXPORT in active_job_ids(config, config.jobs)
-    jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
+    registry = builtin_registry()
+    jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     assert jobs[EXPORT]["dependencies"] == [GATE]
     assert jobs[REPORT]["dependencies"] == [GATE]
     assert EXPORT not in cli.MANUAL_JOB_IDS
-    assert EXPORT in TARGET_INDEPENDENT_JOBS and EXPORT not in TARGET_JOBS
-    inputs = launch_inputs(builtin_registry().build(EXPORT), target=ROOT / "not-a-target",
-                           upstream_handoffs={GATE: "a" * 64})
+    built_export = registry.build(EXPORT)
+    assert built_export.target_access is not TargetAccess.CHECKOUT
+    inputs = launch_inputs(built_export, target=ROOT / "not-a-target", upstream_handoffs={GATE: "a" * 64})
     assert inputs.target_root is None and inputs.source_fingerprint == "none"
-    assert inputs.upstream_handoffs == {GATE: "a" * 64}
 
 
 @pytest.mark.parametrize("prerequisite,missing", [(GATE, False), (GATE, True), (REVIEW, True)])
@@ -102,9 +103,9 @@ def test_enabled_export_is_post_gate_in_both_drivers_without_changing_gate_only_
     described = describe_wave1(config, registry)
     entries = {item["job_id"]: item for item in described["jobs"]}
     assert entries[EXPORT]["dependencies"] == [GATE]
-    assert {GATE, REVIEW} <= set(entries[EXPORT]["upstream_handoffs"])
+    assert {GATE, REVIEW} <= {item["job"] for item in entries[EXPORT]["consumes"]}
     assert entries[REPORT]["dependencies"] == [GATE]
-    assert registry.build(REPORT).consumes == (GATE,)
+    assert registry.build(REPORT).consumed_jobs == (GATE,)
     direct = active_job_ids(config, (*cli.GRAPH_JOB_IDS, *cli.POST_INDEX_JOB_IDS))
     assert direct.index(GATE) < direct.index(EXPORT) < direct.index(REPORT)
     if poc_enabled:
@@ -113,19 +114,21 @@ def test_enabled_export_is_post_gate_in_both_drivers_without_changing_gate_only_
 
 
 def test_export_is_a_declared_protected_downstream_dataset_not_an_index_input():
-    from appsec_review.jobs.job_openvex_export.datasets import DATASETS
+    from appsec_review.jobs.job_openvex_export.job import CONSUMES, PRODUCES
     from appsec_review.jobs.job_review_data_indexing.job import DOWNSTREAM_JOBS
 
     registry = builtin_registry()
-    assert registry.build(EXPORT).consumes == ("job_dependency_intelligence", GATE, REVIEW, "job_review_intake")
-    assert registry.build(REPORT).consumes == (GATE,)
+    assert set(registry.build(EXPORT).consumed_jobs) >= {
+        "job_dependency_intelligence", GATE, REVIEW, "job_review_intake",
+    }
+    assert set(registry.build(EXPORT).consumed_jobs) == {a.job for a in CONSUMES}
+    assert registry.build(REPORT).consumed_jobs == (GATE,)
     assert EXPORT in DOWNSTREAM_JOBS
-    assert {item.output_kind for item in DATASETS} == {
+    assert {item.name for item in PRODUCES} == {
         "openvex_verified_inputs", "openvex_documents", "openvex_export_accounting",
         "openvex_dependency_documents", "openvex_dependency_accounting",
     }
-    assert all(item.disposition == "protected" and item.sensitivity == "sensitive"
-               and item.family == "inference_review" and item.query_route for item in DATASETS)
+    assert all(item.job == EXPORT and item.kind == "json" for item in PRODUCES)
 
 
 def test_cli_refuses_explicitly_disabled_export_before_creating_a_run(tmp_path, monkeypatch):

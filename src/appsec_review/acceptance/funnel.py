@@ -206,11 +206,39 @@ class _Location:
     producer: str
 
 
+def _completed_sqlite_shards(run_root: Path, *, job_filter: str | None = None,
+                             artifact_filter: str | None = None) -> list[str]:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    shards: list[str] = []
+    jobs_root = run_root / "jobs"
+    if not jobs_root.is_dir():
+        return shards
+    job_dirs = (
+        [jobs_root / job_filter]
+        if job_filter is not None and (jobs_root / job_filter).is_dir()
+        else sorted(path for path in jobs_root.iterdir() if path.is_dir())
+    )
+    for job_dir in job_dirs:
+        for _inst, attempt_dir, _status in completed_instances(run_root, job_dir.name):
+            target_dir = (
+                attempt_dir / "out" / artifact_filter
+                if artifact_filter is not None
+                else attempt_dir / "out"
+            )
+            if target_dir.is_dir():
+                shards.extend(sorted(str(path) for path in target_dir.glob("**/*.sqlite")))
+    return shards
+
+
 def _load_locations(run_root: Path) -> dict[str, list[_Location]]:
     """Every located entity of every published index shard, by entity id (read-only, immutable open)."""
 
     located: dict[str, list[_Location]] = {}
-    for name in sorted(glob.glob(str(run_root / "data" / "indices" / "**" / "*.sqlite"), recursive=True)):
+    shard_names = _completed_sqlite_shards(run_root)
+    if not shard_names:
+        shard_names = sorted(glob.glob(str(run_root / "data" / "indices" / "**" / "*.sqlite"), recursive=True))
+    for name in shard_names:
         database = None
         try:
             database = sqlite3.connect(f"file:{name}?mode=ro&immutable=1", uri=True)
@@ -238,7 +266,14 @@ def _load_locations(run_root: Path) -> dict[str, list[_Location]]:
 
 def _catalog_paths(run_root: Path) -> set[str]:
     paths: set[str] = set()
-    for name in sorted(glob.glob(str(run_root / "data" / "indices" / "source" / "**" / "*.sqlite"), recursive=True)):
+    shard_names = _completed_sqlite_shards(
+        run_root, job_filter="job_target_catalog", artifact_filter="source_files"
+    )
+    if not shard_names:
+        shard_names = sorted(
+            glob.glob(str(run_root / "data" / "indices" / "source" / "**" / "*.sqlite"), recursive=True)
+        )
+    for name in shard_names:
         database = None
         try:
             database = sqlite3.connect(f"file:{name}?mode=ro&immutable=1", uri=True)
@@ -251,7 +286,26 @@ def _catalog_paths(run_root: Path) -> set[str]:
     return paths
 
 
-def _latest_attempt(job_root: Path) -> Path | None:
+def _latest_attempt(job_root: Path, *, run_root: Path | None = None, job_id: str | None = None) -> Path | None:
+    if run_root is not None and job_id is not None:
+        from appsec_review.runtime.artifacts import completed_instances
+
+        completed = completed_instances(run_root, job_id)
+        if completed:
+            for inst, attempt_dir, _status in completed:
+                if inst == "default":
+                    return attempt_dir
+            return completed[-1][1]
+        jobs_job = run_root / "jobs" / job_id
+        if jobs_job.is_dir():
+            imm_attempts = sorted(
+                path
+                for inst_dir in sorted(p for p in jobs_job.iterdir() if p.is_dir())
+                for path in inst_dir.glob("attempt_*")
+                if path.is_dir()
+            )
+            if imm_attempts:
+                return imm_attempts[-1]
     pointer = _mapping(_json(job_root / "latest.json"))
     handoff = pointer.get("handoff_path")
     if isinstance(handoff, str):
@@ -259,7 +313,7 @@ def _latest_attempt(job_root: Path) -> Path | None:
         candidate = job_root / "attempts" / Path(handoff).parent.name
         if candidate.is_dir():
             return candidate
-    attempts = sorted(path for path in (job_root / "attempts").glob("attempt_*") if path.is_dir())
+    attempts = sorted(path for path in (job_root / "attempts").glob("attempt_*") if path.is_dir()) if (job_root / "attempts").is_dir() else []
     return attempts[-1] if attempts else None
 
 
@@ -318,7 +372,7 @@ class _Run:
     def __init__(self, run_root: Path) -> None:
         self.root = Path(run_root)
         self.job_root = self.root / "data" / "jobs" / INFERENCE_JOB
-        self.attempt = _latest_attempt(self.job_root)
+        self.attempt = _latest_attempt(self.job_root, run_root=self.root, job_id=INFERENCE_JOB)
         self.present = self.attempt is not None
         self.located = _load_locations(self.root)
         self.catalog = _catalog_paths(self.root)
@@ -340,8 +394,8 @@ class _Run:
     def _events(self) -> list[dict[str, Any]]:
         if self.attempt is None:
             return []
-        paths = sorted(glob.glob(str(self.attempt / "steps" / "*" / "tasks" / "*" / "ledger.jsonl")))
-        paths += sorted(glob.glob(str(self.attempt / "steps" / "*" / "tasks" / "*" / "claim-ledger.jsonl")))
+        paths = sorted(glob.glob(str(self.attempt / "**" / "ledger.jsonl"), recursive=True))
+        paths += sorted(glob.glob(str(self.attempt / "**" / "claim-ledger.jsonl"), recursive=True))
         seen: set[str] = set()
         events = []
         for name in paths:
@@ -370,15 +424,20 @@ class _Run:
     def receipts(self, cell_id: str) -> list[dict[str, Any]]:
         if cell_id not in self._receipts:
             found = []
-            cells_root = (
-                self.attempt / "cells"
-                if self.attempt is not None and (self.attempt / "cells").is_dir()
-                else self.job_root / "cells"
-            )
-            for path in (cells_root / cell_id).glob("attempt-*.json"):
-                document = _json(path)
-                if isinstance(document, dict):
-                    found.append(document)
+            candidate_roots: list[Path] = []
+            if self.attempt is not None:
+                candidate_roots.extend([
+                    self.attempt / "cells",
+                    self.attempt / "out" / "review_cells",
+                    self.attempt.parent / "cells",
+                ])
+            candidate_roots.append(self.job_root / "cells")
+            cells_root = next((root for root in candidate_roots if root.is_dir()), self.job_root / "cells")
+            if (cells_root / cell_id).is_dir():
+                for path in (cells_root / cell_id).glob("attempt-*.json"):
+                    document = _json(path)
+                    if isinstance(document, dict):
+                        found.append(document)
             self._receipts[cell_id] = sorted(found, key=lambda item: _int(item.get("attempt")) or 0)
         return self._receipts[cell_id]
 
@@ -394,16 +453,31 @@ class _Run:
     # -- packages
     def _packages(self) -> None:
         if self.attempt is not None:
-            files = glob.glob(str(self.attempt / "steps" / "packages" / "tasks" / "assemble_*_packages" / "assembly"
-                                  / "packages" / "*.json"))
+            files = glob.glob(
+                str(self.attempt / "**" / "assembly" / "packages" / "*.json"),
+                recursive=True,
+            )
+            if not files and (self.attempt / "out").is_dir():
+                files = glob.glob(str(self.attempt / "out" / "**" / "*.json"), recursive=True)
             self.lead_packages = _read_packages((Path(name) for name in files), self.located, "inference")
             queues: dict[str, set[str]] = {}
-            for name in sorted(glob.glob(str(self.attempt / "lanes" / "*.json"))):
+            lane_files = sorted(glob.glob(str(self.attempt / "lanes" / "*.json")))
+            if not lane_files:
+                lane_files = sorted(glob.glob(str(self.attempt / "**" / "lanes" / "*.json"), recursive=True))
+            for name in lane_files:
                 document = _mapping(_json(Path(name)))
                 if isinstance(document.get("lane"), str):
                     queues[document["lane"]] = {str(item) for item in _sequence(document.get("package_ids"))}
             self.queues = queues or None
-        review = glob.glob(str(self.root / "data" / "review-packages" / "*" / "*.json"))
+        from appsec_review.runtime.artifacts import completed_instances
+
+        review: list[str] = []
+        for _inst, pkg_attempt, _st in completed_instances(self.root, "job_review_package_assembly"):
+            out_pkg = pkg_attempt / "out" / "assembled_review_packages"
+            if out_pkg.is_dir():
+                review.extend(glob.glob(str(out_pkg / "**" / "*.json"), recursive=True))
+        if not review:
+            review = glob.glob(str(self.root / "data" / "review-packages" / "*" / "*.json"))
         self.review_packages = _read_packages((Path(name) for name in review), self.located, "review")
 
     def admitted(self, package: _Package) -> bool:
@@ -433,7 +507,11 @@ class _Run:
 
     def _publication_file(self, name: str) -> Path:
         assert self.attempt is not None
-        return self.attempt / "steps" / "publication" / "tasks" / "publish_claim_ledger" / name
+        legacy = self.attempt / "steps" / "publication" / "tasks" / "publish_claim_ledger" / name
+        if legacy.is_file():
+            return legacy
+        matches = sorted(Path(p) for p in glob.glob(str(self.attempt / "**" / name), recursive=True))
+        return matches[-1] if matches else legacy
 
     def claim_locations(self, claim: Mapping[str, Any]) -> list[_Location]:
         return [place for entity in _sequence(claim.get("affected_entities")) for place in self.located.get(str(entity), ())]
@@ -465,9 +543,21 @@ class _Run:
     # -- report
     def _report(self) -> dict[str, tuple[str, str | None]] | None:
         """claim id -> (bucket, ship status) from the final report; None when the run has no report."""
+        from appsec_review.runtime.artifacts import completed_instances
 
-        names = sorted(glob.glob(str(self.root / "data" / "jobs" / REPORT_JOB / "attempts" / "*" / "steps" / "report"
-                                     / "tasks" / "assemble" / "final-report.json")))
+        names: list[str] = []
+        for _inst, rep_attempt, _st in completed_instances(self.root, REPORT_JOB):
+            out_dir = rep_attempt / "out"
+            if out_dir.is_dir():
+                names.extend(sorted(glob.glob(str(out_dir / "**" / "final-report.json"), recursive=True)))
+                if not names:
+                    names.extend(sorted(glob.glob(str(out_dir / "final_report" / "*.json"))))
+        if not names:
+            names = sorted(glob.glob(str(self.root / "jobs" / REPORT_JOB / "*" / "attempt_*" / "**" / "final-report.json"),
+                                     recursive=True))
+        if not names:
+            names = sorted(glob.glob(str(self.root / "data" / "jobs" / REPORT_JOB / "attempts" / "*" / "steps" / "report"
+                                         / "tasks" / "assemble" / "final-report.json")))
         document = _mapping(_json(Path(names[-1]))) if names else {}
         if not document:
             return None
@@ -484,7 +574,12 @@ class _Run:
     # -- recordings
     def _recordings(self) -> list[Mapping[str, Any]]:
         found = []
-        for name in sorted(glob.glob(str(self.root / "data" / "inference-recordings" / INFERENCE_JOB / "*.json"))):
+        recording_paths = sorted(glob.glob(str(self.root / "data" / "inference-recordings" / INFERENCE_JOB / "*.json")))
+        if self.attempt is not None and (self.attempt / "out").is_dir():
+            recording_paths += sorted(
+                glob.glob(str(self.attempt / "out" / "inference_recordings" / "*.json"))
+            )
+        for name in recording_paths:
             document = _json(Path(name))
             if isinstance(document, dict):
                 found.append(document)
@@ -879,7 +974,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     args = parser.parse_args(argv)
     run_root = resolve_run(args.run, repo_root)
-    if not (run_root / "data").is_dir():
+    if not ((run_root / "data").is_dir() or (run_root / "run.json").is_file() or (run_root / "jobs").is_dir()):
         print(f"funnel: no run tree at {run_root}", file=sys.stderr)
         return 2
     _corpus, defects = load_answer_key(args.expectations)

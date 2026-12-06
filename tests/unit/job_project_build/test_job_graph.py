@@ -47,8 +47,8 @@ def test_job_identity_and_contract() -> None:
     job = build_job()
     assert (job.job_id, job.name, job.schema_identity) == ("job_project_build", "project_build", SCHEMA)
     assert job.strict_gaps is True and job.input_validators == (_validate_config,)
-    assert job.contract is not None and job.consumes == job.contract.consumes
-    assert "job_target_analysis_plan" in job.consumes
+    assert job.produces == project_job.PRODUCES and job.consumes == project_job.CONSUMES
+    assert "job_target_analysis_plan" in job.upstream_jobs
 
 
 def test_every_handler_scopes_its_gaps_to_the_unit_or_the_named_build_unit(tmp_path: Path) -> None:
@@ -167,8 +167,15 @@ def _publish_context(tmp_path: Path, *, image_gaps=(), probe_receipts=(), build_
                                                "gaps": []}
     for lane in STATIC_LANES:
         outputs[f"static_dispatch.{lane}"] = {"dispatches": list(static) if lane == "global" else [], "gaps": []}
+    from appsec_review.runtime.job import JobContext
     run_root = tmp_path / "run"
-    job = SimpleNamespace(run_root=run_root, attempt_root=run_root / "attempt", source_fingerprint="f" * 40)
+    job = JobContext(
+        run_id="run", attempt_id="attempt_0001", trigger="test",
+        repository_root=ROOT, run_root=run_root, attempt_root=run_root / "attempt",
+        metadata_root=tmp_path / "meta", orchestration={}, config=build_job(), events=None,
+        source_fingerprint="f" * 40,
+        produces=project_job.PRODUCES, consumes=project_job.CONSUMES,
+    )
     return SimpleNamespace(job=job, unit_id="acceptance.publish_handoff", outputs=outputs,
                            output=lambda key: outputs[key])
 
@@ -183,7 +190,7 @@ def test_publish_aggregates_images_probes_and_dispatches_into_one_artifact(tmp_p
     assert (result["probe_count"], result["probe_reused_count"]) == (1, 1)
     assert (result["static_dispatch_count"], result["build_dispatch_count"]) == (1, 1)
     artifact = result["artifact"]
-    assert artifact["path"] == "attempt/artifacts/project-build/accepted-project-build-dispatch.json"
+    assert artifact["path"] == "attempt/out/project_build_dispatch/accepted-project-build-dispatch.json"
     document = json.loads((tmp_path / "run" / artifact["path"]).read_text(encoding="utf-8"))
     assert document["schema"] == SCHEMA and document["execution_mode"] == "iterative"
     assert document["source_fingerprint"] == "f" * 40
@@ -292,10 +299,11 @@ def test_image_dict_exposes_every_slot_plus_the_user_and_a_clean_status() -> Non
                                                   "user": "65532:65532", "terminal_status": "SUCCEEDED", "gaps": []}
 
 
-def test_control_dispositions_map_processing_gap_and_skips_without_synthetic_producer_failed() -> None:
-    from appsec_review.interchange import ArtifactReference, ExecutionStatus, GapCode, ProducerStatus
+def test_control_dispositions_map_processing_gap_and_skips_without_synthetic_producer_failed(tmp_path: Path) -> None:
+    from appsec_review.interchange import GapCode, ProducerStatus
     from appsec_review.jobs.job_project_build.job import _control_dispositions
-    from appsec_review.runtime.handoff import _producer_outcome
+    from appsec_review.runtime.job import JobContext
+    from appsec_review.runtime.units import Unit, UnitExecutor
 
     decisions = [
         {
@@ -336,22 +344,34 @@ def test_control_dispositions_map_processing_gap_and_skips_without_synthetic_pro
     ]
     for item in dispositions:
         ProducerStatus(item["terminal_status"])
-    unit_outcome, declared_gaps = _producer_outcome(
-        "publish",
-        ExecutionStatus.SUCCEEDED,
-        {
-            "terminal_status": "COMPLETED_WITH_GAPS",
-            "dispositions": dispositions,
-            "gaps": ["build-unit-90c78897d49545054a9f: build-output-capture-incomplete"],
-        },
-        None,
-        ArtifactReference(
-            path="data/jobs/job_project_build/attempts/attempt_0001/control/status.json",
-            sha256="0" * 64,
-            size_bytes=128,
-        ),
+    ctx = JobContext(
+        run_id="run", attempt_id="attempt_0001", trigger="test",
+        repository_root=ROOT, run_root=tmp_path / "run", attempt_root=tmp_path / "run" / "attempt",
+        metadata_root=tmp_path / "meta", orchestration={}, config=build_job(), events=None,
+        produces=project_job.PRODUCES, consumes=project_job.CONSUMES,
     )
-    assert unit_outcome.coverage_disposition.value == "partial"
-    assert all(not gap.retryable for gap in declared_gaps.values())
-    assert all(gap.code is not GapCode.PRODUCER_FAILED for gap in declared_gaps.values())
-    assert len(declared_gaps) == 1
+    for gap in project_job.scoped_gaps(
+        ["build-unit-90c78897d49545054a9f: build-output-capture-incomplete"], "acceptance.publish_handoff"
+    ):
+        ctx.record_gap(gap, unit_id="acceptance.publish_handoff")
+    ctx.close_gap_streams()
+    summary = UnitExecutor.summarize(
+        (Unit("acceptance.publish_handoff", lambda _u: {}),),
+        {"acceptance.publish_handoff": {"status": "SUCCEEDED"}},
+        {
+            "acceptance.publish_handoff": {
+                "terminal_status": "COMPLETED_WITH_GAPS",
+                "dispositions": dispositions,
+                "gaps": ["build-unit-90c78897d49545054a9f: build-output-capture-incomplete"],
+            }
+        },
+    )
+    assert summary["status"] == "COMPLETED_WITH_GAPS"
+    written = [
+        json.loads(line)
+        for line in (ctx.attempt_root / "gaps.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(written) == 1
+    assert all(not gap.get("retryable", False) for gap in written)
+    assert all(gap.get("code") != GapCode.PRODUCER_FAILED.value for gap in written)

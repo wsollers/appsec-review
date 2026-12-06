@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
+from appsec_review.jobs.artifacts import ASSEMBLED_REVIEW_PACKAGES
+from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.review_packages import (
     parse_review_package_bounds,
     publish_review_packages,
@@ -16,14 +18,16 @@ from appsec_review.review_packages import (
     verify_review_packages,
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import file_sha256
-
-from .datasets import CONTRACT, DATASETS
 
 
 JOB_ID = "job_review_package_assembly"
 SCHEMA = "appsec-review/review-package-assembly/1"
 TOPOLOGY = {"publication": ("publish_packages",)}
+
+PRODUCES = (ASSEMBLED_REVIEW_PACKAGES,)
+CONSUMES = SOURCE_CONTEXT_ARTIFACTS
 
 
 def _validate_config(context, _result) -> None:
@@ -57,7 +61,7 @@ def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> Non
     core, manifest_path, manifest_sha = _core(unit)
     if manifest_sha != str(result["accepted_manifest_sha256"]):
         raise ValueError("review package publication used a different input manifest")
-    directory = (unit.job.run_root / str(result["package_directory"])).resolve()
+    directory = unit.job.run_root / str(result["package_directory"])
     bounds = parse_review_package_bounds(unit.job.config.settings)
     manifest = verify_review_packages(core, directory, bounds=bounds)
     manifest_path = directory / "manifest.json"
@@ -76,16 +80,25 @@ def build_job() -> Job:
             raise ValueError("review package target snapshot differs from the graph target")
         handoff = accepted_handoff(run_root, "job_review_data_indexing")
         input_manifest = json.loads(accepted_path.read_text(encoding="utf-8"))
-        bound = {(item.get("path"), item.get("sha256"))
-                 for item in handoff.handoff.get("artifacts", ())} if handoff is not None else set()
-        lineage = {(item.get("path"), item.get("sha256"))
-                   for item in input_manifest.get("upstream_manifests", ())}
-        if handoff is None or not (bound & (lineage | {
-                (accepted_path.relative_to(run_root).as_posix(), accepted_sha)})):
+        bound = {
+            ((run_root / str(item["path"])).resolve(), item.get("sha256"))
+            for item in (handoff.handoff.get("artifacts", ()) if handoff is not None else ())
+            if item.get("path")
+        }
+        lineage = {
+            ((run_root / str(item["path"])).resolve(), item.get("sha256"))
+            for item in input_manifest.get("upstream_manifests", ())
+            if item.get("path")
+        }
+        if handoff is None or not (bound & (lineage | {(accepted_path.resolve(), accepted_sha)})):
             raise ValueError("review packages require the accepted review-data-indexing manifest")
         bounds = parse_review_package_bounds(unit.job.config.settings)
+        out_dir = unit.job.output_dir(ASSEMBLED_REVIEW_PACKAGES)
         directory, manifest = publish_review_packages_with_manifest(
-            core, max_page_size=unit.job.config.settings["max_page_size"], bounds=bounds
+            core,
+            max_page_size=unit.job.config.settings["max_page_size"],
+            bounds=bounds,
+            output_dir=out_dir,
         )
         gaps = manifest["coverage_gaps"]
         manifest_path = directory / "manifest.json"
@@ -121,7 +134,12 @@ def build_job() -> Job:
     return Job(JOB_ID, "review_package_assembly", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                units=units, strict_gaps=True,
-               datasets=DATASETS, contract=CONTRACT)
+               produces=PRODUCES, consumes=CONSUMES,
+               schedule_after=("job_review_data_indexing",),
+               dispatch=DispatchClass.REVIEW_GRAPH,
+               target_access=TargetAccess.CHECKOUT,
+               always_execute=False,
+               propagate_handoff=True)
 
 
-__all__ = ["JOB_ID", "SCHEMA", "TOPOLOGY", "build_job", "publish_review_packages"]
+__all__ = ["CONSUMES", "JOB_ID", "PRODUCES", "SCHEMA", "TOPOLOGY", "build_job", "publish_review_packages"]

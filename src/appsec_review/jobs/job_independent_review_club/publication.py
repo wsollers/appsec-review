@@ -1,9 +1,8 @@
-"""Immutable dataset publication and handoff validation for ``job_independent_review_club``."""
+"""Immutable artifact publication and handoff validation for ``job_independent_review_club``."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 import hmac
-import json
 from pathlib import Path
 from typing import Any
 
@@ -108,7 +107,7 @@ def publish_club_artifacts(
     attempt_root: Path,
     state_doc: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Write all immutable ``artifacts/*.json`` datasets and return their verified hash bindings."""
+    """Write all immutable ``out/<artifact>/*.json`` outputs and return their verified hash bindings."""
     if state_doc.get("schema") != CLUB_RUN_STATE_SCHEMA:
         raise IntegrityError("unsupported club_run_state schema")
     audit_published_sast_blindness(state_doc, label="club_run_state")
@@ -119,8 +118,8 @@ def publish_club_artifacts(
     manifest_sha256 = str(state_doc["manifest_sha256"])
     read_view_sha256 = str(state_doc["read_view_sha256"])
 
-    artifacts_dir = Path(attempt_root).resolve() / "artifacts"
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    out_root = Path(attempt_root).resolve() / "out"
+    out_root.mkdir(parents=True, exist_ok=True)
 
     board_doc = dict(state_doc["board_document"])
     if board_doc.get("schema") != BOARD_SCHEMA:
@@ -214,23 +213,33 @@ def publish_club_artifacts(
         raise IntegrityError("timeline_document schema mismatch")
 
     files_to_write = (
-        ("board", "board.json", board_doc),
-        ("sealed_observations", "sealed-observations.json", sealed_doc),
-        ("reconciliations", "reconciliations.json", reconciliations_doc),
-        ("blue_challenges", "blue-challenges.json", challenges_doc),
-        ("followup_ledger", "followup-ledger.json", followup_doc),
-        ("verifier_handoffs", "verifier-handoffs.json", verifier_doc),
-        ("accounting", "accounting.json", accounting_doc),
-        ("metrics", "metrics.json", metrics_doc),
-        ("timeline", "timeline.json", timeline_doc),
+        ("board", "club_board_and_coverage", "board.json", board_doc),
+        ("sealed_observations", "sealed_observations", "sealed-observations.json", sealed_doc),
+        ("reconciliations", "sealed_observations", "reconciliations.json", reconciliations_doc),
+        ("blue_challenges", "embedded_blue_challenges", "blue-challenges.json", challenges_doc),
+        ("followup_ledger", "autonomous_followup_ledger", "followup-ledger.json", followup_doc),
+        ("verifier_handoffs", "verifier_handoffs", "verifier-handoffs.json", verifier_doc),
+        ("accounting", "club_accounting_and_metrics", "accounting.json", accounting_doc),
+        ("metrics", "club_accounting_and_metrics", "metrics.json", metrics_doc),
+        ("timeline", "club_operator_timeline", "timeline.json", timeline_doc),
     )
 
     refs: dict[str, dict[str, Any]] = {}
-    for key, filename, doc in files_to_write:
+    for key, artifact_dir_name, filename, doc in files_to_write:
         audit_published_sast_blindness(doc, label=filename)
-        target_path = artifacts_dir / filename
+        artifact_dir = out_root / artifact_dir_name
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        target_path = artifact_dir / filename
         atomic_json(target_path, doc)
         refs[key] = artifact_ref(run_root, target_path)
+
+    coord_db = Path(attempt_root).resolve() / "coordination" / "club_board.sqlite3"
+    if coord_db.is_file():
+        import shutil
+
+        store_dir = out_root / "club_coordination_store"
+        store_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(coord_db, store_dir / "club_board.sqlite")
 
     return {
         "schema": PUBLISHED_REFS_SCHEMA,

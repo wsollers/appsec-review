@@ -37,12 +37,12 @@ import tempfile
 from typing import Any
 import zlib
 
-from appsec_review.indexing.store import ShardSet, open_shard
+from appsec_review.indexing.store import ShardSet, accepted_handoff, open_shard
 from appsec_review.graph.correlate import _flow_groups
+from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.inputs import observe_output, observe_shard
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
@@ -2927,13 +2927,13 @@ def _accepted_cfg(
     dispositions: SourceDispositions | None = None,
 ) -> list[tuple[bytes, bytes]]:
     """Resolve CFG references from the admitted producer, never from a directory layout."""
-    accepted = accepted_upstream(run_root, "job_tree_sitter_ast", required=False)
+    accepted = accepted_handoff(run_root, "job_tree_sitter_ast")
     if accepted is None:
         if ts_shards:
             raise IntegrityError("Tree-sitter shards have no admitted producer")
         gaps.append("tree_sitter_cfg_unavailable: no admitted Tree-sitter producer")
         return []
-    if accepted.handoff["target_snapshot"] != target_snapshot:
+    if (accepted.handoff.get("target_snapshot") or accepted.handoff.get("source_fingerprint")) != target_snapshot:
         raise IntegrityError("Tree-sitter CFG producer target snapshot mismatch")
     gaps.extend(
         f"tree_sitter_cfg_partial: {gap}"
@@ -2941,18 +2941,24 @@ def _accepted_cfg(
         for gap in output.get("gaps", ())
         if _include_tree_sitter_gap(gap, dispositions)
     )
-    # The runner projects unit outputs; dispositions live in the accepted summary artifact.
     output = accepted.handoff["outputs"].get("acceptance.publish_handoff")
     reference = output.get("artifact") if isinstance(output, Mapping) else None
     if not isinstance(reference, Mapping):
+        for acceptance_dir in resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE).values():
+            candidate = acceptance_dir / "accepted-tree-sitter-ast.json"
+            if candidate.is_file():
+                rel = candidate.relative_to(run_root).as_posix()
+                reference = {"path": rel, "sha256": file_sha256(candidate)}
+                break
+    if not isinstance(reference, Mapping):
         raise IntegrityError("accepted Tree-sitter summary reference is missing")
-    attempt = accepted.handoff["resolving_paths"]["attempt"]
-    expected_path = f"{attempt}/steps/acceptance/tasks/publish_handoff/accepted-tree-sitter-ast.json"
-    if (accepted.path != f"{attempt}/handoff.json" or reference.get("path") != expected_path
-            or not any(item["path"] == reference["path"] and item["sha256"] == reference.get("sha256")
-                       for item in accepted.handoff["artifacts"])):
+    if not any(
+        isinstance(item, Mapping)
+        and item.get("path") == reference.get("path")
+        and item.get("sha256") == reference.get("sha256")
+        for item in accepted.handoff.get("artifacts", ())
+    ):
         raise IntegrityError("accepted Tree-sitter summary is not bound to the producer attempt")
-    observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_acceptance", reference)
     summary = json.loads(_cfg_bytes(run_root, reference))
     if (not isinstance(summary, Mapping) or summary.get("schema") != "appsec-review/tree-sitter-ast/1"
             or summary.get("target_snapshot") != target_snapshot):
@@ -2976,7 +2982,6 @@ def _accepted_cfg(
         record = matches[0]
         if any(item != record for item in matches):
             raise IntegrityError("conflicting Tree-sitter CFG scope records")
-        observe_shard(run_root, shard)
         shard_path = safe_path(run_root, shard["relative_path"])
         if observed_digest(run_root, shard_path) != shard["sha256"]:
             raise IntegrityError("accepted Tree-sitter shard identity mismatch")
@@ -2986,8 +2991,6 @@ def _accepted_cfg(
             continue
         if set(refs) != {"manifest", "nodes", "edges"}:
             raise IntegrityError("accepted Tree-sitter CFG artifacts are incomplete")
-        for identity in refs.values():
-            observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_cfg", identity)
         manifest = json.loads(_cfg_bytes(run_root, refs["manifest"]))
         if (manifest.get("schema") != "appsec-review/tree-sitter-cfg/1"
                 or manifest.get("scope_id") != record["scope_id"]
@@ -3471,6 +3474,9 @@ def publish_alternate_cpg(
     file_shas: Mapping[str, str] | None = None,
     attempt_id: str | None = None,
     consume_cpg: bool = False,
+    cpg_dir: Path | None = None,
+    shard_dir: Path | None = None,
+    summary_path: Path | None = None,
 ) -> tuple[dict[str, Any], IndexIdentity]:
     """Write portable Alternate CPG JSONL/JSON artifacts and the indexed SQLite shard."""
     if not _SAFE_SEGMENT.fullmatch(job_id):
@@ -3496,15 +3502,15 @@ def publish_alternate_cpg(
         "max_hops": max_hops_val,
     }
 
-    out_dir = unit_root / "alternate-cpg" / fingerprint
+    out_dir = cpg_dir if cpg_dir is not None else (unit_root / "alternate-cpg" / fingerprint)
     out_dir.mkdir(parents=True, exist_ok=True)
     nodes_path = out_dir / "cpg-nodes.jsonl"
     edges_path = out_dir / "cpg-edges.jsonl"
     paths_path = out_dir / "cpg-paths.jsonl"
-    shard_path = (
-        run_root / "data" / "indices" / "analysis" / "attempts" / job_id / attempt_seg
-        / "alternate-cpg" / f"{fingerprint}.sqlite"
-    )
+    resolved_shard_dir = shard_dir if shard_dir is not None else (
+        run_root / "jobs" / job_id / "default" / attempt_seg / "out" / "alternate_cpg_index")
+    resolved_shard_dir.mkdir(parents=True, exist_ok=True)
+    shard_path = resolved_shard_dir / f"{fingerprint}.sqlite"
     builder: IndexBuilder | None = IndexBuilder(
         shard_path,
         name="analysis",
@@ -3807,8 +3813,9 @@ def publish_alternate_cpg(
             "shard": shard_path.relative_to(run_root).as_posix(),
         },
     }
-    summary_path = unit_root / "alternate-cpg-summary.json"
-    atomic_json(summary_path, summary_doc)
+    resolved_summary = summary_path if summary_path is not None else (unit_root / "alternate-cpg-summary.json")
+    resolved_summary.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(resolved_summary, summary_doc)
     return summary_doc, shard_identity
 
 

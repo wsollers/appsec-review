@@ -123,12 +123,12 @@ def test_direct_graph_routes_enabled_owasp_after_tags_and_before_hunting(
         def __init__(self, _config, selected_jobs):
             captured_jobs.extend(job.job_id for job in selected_jobs)
 
-        def plan(self, *_args, force_from=None, **_kwargs):
-            captured_force.append(force_from)
+        def plan(self, *_args, restart_from_job=None, force_from=None, **_kwargs):
+            captured_force.append(restart_from_job if restart_from_job is not None else force_from)
             return ()
 
-        def run(self, *, force_from=None, **_kwargs):
-            captured_force.append(force_from)
+        def run(self, *, restart_from_job=None, force_from=None, **_kwargs):
+            captured_force.append(restart_from_job if restart_from_job is not None else force_from)
             return {"run_id": "r", "status": "SUCCEEDED", "decisions": [], "jobs": {}}
 
     monkeypatch.setattr(cli, "load_config", lambda *_args, **_kwargs: config)
@@ -166,7 +166,7 @@ def test_direct_graph_cannot_force_a_disabled_owasp_or_tagging_job(
     jobs = dict(config.jobs)
     jobs[job_id] = replace(jobs[job_id], settings={**jobs[job_id].settings, "enabled": False})
     monkeypatch.setattr(cli, "load_config", lambda *_args, **_kwargs: replace(config, jobs=jobs))
-    with pytest.raises(ValueError, match=f"cannot force from disabled job: {job_id}"):
+    with pytest.raises(ValueError, match=f"cannot restart from disabled job: {job_id}"):
         main([command, "--run-id", "r", "--target", str(tmp_path), "--force-from", job_id])
 
 

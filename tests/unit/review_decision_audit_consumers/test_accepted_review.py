@@ -6,7 +6,7 @@ import pytest
 
 from appsec_review.config.inference_review import DecisionAuditSettings
 from appsec_review.indexing.store import accepted_handoff
-from appsec_review.jobs.accepted_review import load_accepted_review
+from appsec_review.jobs.accepted_review import accepted_handoff_binding, load_accepted_review
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_dossier_publication.inputs import load_inputs, verify_snapshot
 from appsec_review.jobs.job_dossier_publication.job import build_job
@@ -14,16 +14,14 @@ from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRE
 from appsec_review.review.decision_audit import contracts as c
 from appsec_review.review.decision_audit.metadata import build_publication, policy_document
 from appsec_review.review.decision_audit.reader import REVIEW_JOB, expected_origin, load_decision_audit
-from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.inputs import producer_contract
 from appsec_review.observability import EventLog
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import UnitContext
+from appsec_review.runtime.artifacts import unseal_tree
+from appsec_review.storage import atomic_bytes, atomic_json
 from tests.dossier_fixture import settings as dossier_settings
 from tests.downstream_contract_fixture import fixture as review_fixture
 from tests.handoff_fixture import write_fixture_handoff
-from .helpers import audit_declarations
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -39,9 +37,10 @@ def accepted_case(tmp_path):
         load_inputs(case.root, original.document, dossier_settings())
     before_bytes = (case.root / legacy.document["inputs"]["review_handoff"]["path"]).read_bytes()
 
-    accepted = accepted_handoff(case.root, REVIEW_JOB)
+    accepted, _ = accepted_handoff_binding(case.root, REVIEW_JOB)
     outputs = dict(accepted.handoff["outputs"])
-    attempt = case.root / accepted.handoff["resolving_paths"]["attempt"]
+    attempt = (case.root / accepted.handoff["resolving_paths"]["status"]).parent
+    unseal_tree(attempt)
     directory = attempt / "steps/consumer-fixture"
     copies = []
 
@@ -66,9 +65,13 @@ def accepted_case(tmp_path):
              "shards": [{key: row.get(key, "default") for key in ("name", "shard_id", "sha256")}
                         for row in manifest["indexes"]]}
     atomic_json(directory / "scope.json", scope)
-    outputs["scope.accept_manifest"] = {"artifact": artifact_ref(case.root, directory / "scope.json")}
+    scope_ref = artifact_ref(case.root, directory / "scope.json")
+    copies.append(scope_ref)
+    outputs["scope.accept_manifest"] = {"artifact": scope_ref}
     atomic_json(directory / "adjudications.json", {"adjudications": []})
-    outputs["adjudicate.apply_policy"] = {"artifact": artifact_ref(case.root, directory / "adjudications.json")}
+    adj_ref = artifact_ref(case.root, directory / "adjudications.json")
+    copies.append(adj_ref)
+    outputs["adjudicate.apply_policy"] = {"artifact": adj_ref}
     frozen = json.loads((case.root / "data/configuration/resolved.json").read_bytes())
     settings = DecisionAuditSettings.from_mapping(frozen["jobs"][REVIEW_JOB]["settings"]["decision_audit"], "audit")
     publication = {**outputs["publication.publish_handoff"], "artifact": review_ref}
@@ -81,21 +84,20 @@ def accepted_case(tmp_path):
     ref = c.ManifestRef.of((audit_dir / "manifest.json").relative_to(case.root).as_posix(), audit_manifest)
     atomic_json(audit_dir / "publication.json", build_publication(origin, settings=settings, manifest=ref))
     publication["metadata_path"] = (audit_dir / "publication.json").relative_to(case.root).as_posix()
+    publication["audit_metadata_artifact"] = artifact_ref(case.root, audit_dir / "publication.json")
+    publication["audit_artifacts"] = [artifact_ref(case.root, audit_dir / "manifest.json")]
+    publication["audit_source_artifacts"] = list(copies)
     outputs["publication.publish_handoff"] = publication
-    declarations = (*producer_contract(case.root, accepted.handoff),
-                    *audit_declarations(attempt.relative_to(case.root).as_posix()))
-    claim = json.loads((attempt / "claim.json").read_bytes())
-    claim["dataset_contract"] = dataset_contract(REVIEW_JOB, tuple(sorted({row.step for row in declarations})),
-                                                declarations)
-    atomic_json(attempt / "claim.json", claim)
-    (attempt / "result.json").unlink()
-    path = write_fixture_handoff(case.root, attempt / "handoff.json", {
-        "job_id": REVIEW_JOB, "target_snapshot": case.snapshot, "source_fingerprint": case.snapshot,
-        "outputs": outputs, "upstream_handoff_sha256": accepted.handoff["upstream_handoff_sha256"],
+    legacy_claim = case.root / f"data/jobs/{REVIEW_JOB}/attempts/{accepted.handoff['attempt_id']}/claim.json"
+    legacy_claim.unlink(missing_ok=True)
+    (attempt / "result.json").unlink(missing_ok=True)
+    (attempt / "status.json").unlink(missing_ok=True)
+    write_fixture_handoff(case.root, attempt / "handoff.json", {
+        "job_id": REVIEW_JOB, "attempt_id": accepted.handoff["attempt_id"],
+        "target_snapshot": case.snapshot, "source_fingerprint": case.snapshot,
+        "outputs": outputs, "upstream_handoff_sha256": accepted.handoff.get("upstream_handoff_sha256", {}),
         "artifacts": [*copies, artifact_ref(case.root, audit_dir / "manifest.json"),
                       artifact_ref(case.root, audit_dir / "publication.json")]})
-    atomic_json(attempt.parent.parent / "latest.json",
-                {"handoff_path": path.relative_to(case.root).as_posix(), "handoff_sha256": file_sha256(path)})
     return case, schemas, original, ref, before_bytes, review_ref
 
 
@@ -121,7 +123,7 @@ def test_dossier_units_reverify_the_sidecar_and_reject_a_substituted_reference(t
     case, _, _, reference, _, _ = accepted_case(tmp_path)
     directory = case.root / "data/jobs/job_dossier_publication/attempts/attempt_0001"
     events = EventLog(directory / "events.jsonl")
-    context = SimpleNamespace(run_root=case.root, repository_root=ROOT, events=events,
+    context = SimpleNamespace(run_root=case.root, attempt_root=directory, repository_root=ROOT, events=events,
                               config=SimpleNamespace(settings=dossier_settings(render_pdf=False).identity()))
 
     class Core:
@@ -153,7 +155,7 @@ def test_dossier_units_reverify_the_sidecar_and_reject_a_substituted_reference(t
 def test_legacy_dossier_input_snapshot_keeps_original_rendering(tmp_path, monkeypatch):
     case, _, _, _, _, _ = accepted_case(tmp_path)
     directory = case.root / "data/jobs/job_dossier_publication/attempts/attempt_0001"
-    context = SimpleNamespace(run_root=case.root, repository_root=ROOT, events=EventLog(directory / "events.jsonl"),
+    context = SimpleNamespace(run_root=case.root, attempt_root=directory, repository_root=ROOT, events=EventLog(directory / "events.jsonl"),
                               config=SimpleNamespace(settings=dossier_settings(render_pdf=False).identity()))
     core = SimpleNamespace(read_excerpt=lambda **_: {"results": [], "truncated": False})
 
@@ -176,24 +178,30 @@ def test_legacy_dossier_input_snapshot_keeps_original_rendering(tmp_path, monkey
 
 def test_fresh_unavailable_audit_retains_its_reason_in_the_protected_dossier(tmp_path):
     case, _, _, reference, _, _ = accepted_case(tmp_path)
-    accepted = accepted_handoff(case.root, REVIEW_JOB)
+    accepted, _ = accepted_handoff_binding(case.root, REVIEW_JOB)
     publication = accepted.handoff["outputs"]["publication.publish_handoff"]
     frozen = json.loads((case.root / "data/configuration/resolved.json").read_bytes())
     settings = DecisionAuditSettings.from_mapping(frozen["jobs"][REVIEW_JOB]["settings"]["decision_audit"], "audit")
+    attempt = (case.root / accepted.handoff["resolving_paths"]["status"]).parent
+    unseal_tree(attempt)
     atomic_json(case.root / publication["metadata_path"], build_publication(
         reference.origin, settings=settings, unavailable_reason="input_unavailable"))
-    attempt = case.root / accepted.handoff["resolving_paths"]["attempt"]
+    new_outputs = dict(accepted.handoff["outputs"])
+    new_pub = dict(publication)
+    new_pub["audit_metadata_artifact"] = artifact_ref(case.root, case.root / publication["metadata_path"])
+    new_pub["audit_artifacts"] = []
+    new_outputs["publication.publish_handoff"] = new_pub
     artifacts = [artifact_ref(case.root, case.root / row["path"]) for row in accepted.handoff["artifacts"]
                  if row["path"] != (attempt / "result.json").relative_to(case.root).as_posix()]
-    (attempt / "result.json").unlink()
-    path = write_fixture_handoff(case.root, attempt / "handoff.json", {
-        "job_id": REVIEW_JOB, "target_snapshot": case.snapshot, "source_fingerprint": case.snapshot,
-        "outputs": accepted.handoff["outputs"], "artifacts": artifacts,
-        "upstream_handoff_sha256": accepted.handoff["upstream_handoff_sha256"]})
-    atomic_json(attempt.parent.parent / "latest.json",
-                {"handoff_path": path.relative_to(case.root).as_posix(), "handoff_sha256": file_sha256(path)})
+    (attempt / "result.json").unlink(missing_ok=True)
+    (attempt / "status.json").unlink(missing_ok=True)
+    write_fixture_handoff(case.root, attempt / "handoff.json", {
+        "job_id": REVIEW_JOB, "attempt_id": accepted.handoff["attempt_id"],
+        "target_snapshot": case.snapshot, "source_fingerprint": case.snapshot,
+        "outputs": new_outputs, "artifacts": artifacts,
+        "upstream_handoff_sha256": accepted.handoff.get("upstream_handoff_sha256", {})})
     directory = case.root / "data/jobs/job_dossier_publication/attempts/attempt_0001"
-    context = SimpleNamespace(run_root=case.root, repository_root=ROOT, events=EventLog(directory / "events.jsonl"),
+    context = SimpleNamespace(run_root=case.root, attempt_root=directory, repository_root=ROOT, events=EventLog(directory / "events.jsonl"),
                               config=SimpleNamespace(settings=dossier_settings(render_pdf=False).identity()))
     core = SimpleNamespace(read_excerpt=lambda **_: {"results": [], "truncated": False})
     job = build_job(repository_root=ROOT, core_factory=lambda *_: core)

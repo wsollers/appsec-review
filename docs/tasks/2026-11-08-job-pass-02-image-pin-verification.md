@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "images and deployment"
 status: "historical"
 jobs: ["job_image_pin_verification", "job_review_intake", "job_target_acquisition"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Job pass 02 — `job_image_pin_verification`
 

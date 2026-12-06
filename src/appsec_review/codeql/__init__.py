@@ -2,10 +2,10 @@
 
 from .runtime import (
     CodeQLExecution, CodeQLExecutor, CodeQLImage, CodeQLImageResolver,
-    load_sarif, tree_manifest,
+    load_sarif,
 )
 
 __all__ = [
     "CodeQLExecution", "CodeQLExecutor", "CodeQLImage", "CodeQLImageResolver",
-    "load_sarif", "tree_manifest",
+    "load_sarif",
 ]

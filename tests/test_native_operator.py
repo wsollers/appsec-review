@@ -19,6 +19,7 @@ from appsec_review.orchestration.dagster.native_lifecycle import NativeSuperviso
 from appsec_review.runtime import launch, resources
 from tests.test_native_dagster_process import configuration, save_config
 from tests.test_native_engine_broker import native, create_payload  # noqa: F401
+_IMPORTED_FIXTURES = (native,)
 from tests.test_bounded_image_build_service import forbid_real_execution  # noqa: F401
 
 
@@ -178,13 +179,17 @@ def test_registered_operator_reaches_run_child_broker_and_owned_cleanup(native, 
                                                   native.context.events, require_container_removal=True), \
                     native_client.native_engine_scope(native.context), \
                     resources.reserve_execution(cpu="2", memory="4g", action="native.integration", timeout_seconds=30):
-                outcome = _default_runner(tool, 30)
+                no_sock = tmp_path / "no-docker.sock"
+                no_cgroup = tmp_path / "no-cgroup"
+                outcome = _default_runner(tool, 30, cgroup_root=no_cgroup, docker_socket=no_sock)
                 assert outcome.exit_code == 0
                 name = tool[tool.index("--name") + 1]
                 native.engine.confirmed = failure != "engine-cleanup"
-                assert _default_runner(("docker", "rm", "--force", name), 30).exit_code == 0
+                assert _default_runner(("docker", "rm", "--force", name), 30,
+                                       cgroup_root=no_cgroup, docker_socket=no_sock).exit_code == 0
                 assert _default_runner(("docker", "container", "inspect", name,
-                                        "--format", "{{.State.Running}}"), 30).exit_code == 1
+                                        "--format", "{{.State.Running}}"), 30,
+                                       cgroup_root=no_cgroup, docker_socket=no_sock).exit_code == 1
                 resources.container_stopped(name)
             return {"run_id": kwargs["run_id"]}
 

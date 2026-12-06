@@ -29,6 +29,12 @@ def delivery(run: Path, key_sha: str) -> dict:
     for job in ("job_final_publication_gate", "job_final_report_publication"):
         Attempt(ev, job)
     pointer_pins = {k.split("/")[2]: v for k, v in ev.sources.items() if k.endswith("/handoff.json")}
+    if not pointer_pins:
+        pointer_pins = {
+            k.split("/")[1]: v
+            for k, v in ev.sources.items()
+            if k.startswith("jobs/") and len(k.split("/")) == 5 and k.endswith("/status.json")
+        }
     telemetry = ev.run_doc("data/telemetry/summary.json", "appsec-review/run-metrics/7")
     require(telemetry.get("event_counts", {}).get("RUN_COMPLETED", 0) > 0, "missing completed-run telemetry")
     return {"run_id": run.name, "repository": repo, "revision": rev, "target_snapshot": ev.target_snapshot,

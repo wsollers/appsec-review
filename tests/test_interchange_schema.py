@@ -98,7 +98,8 @@ def test_documented_constructor_examples_remain_executable_and_schema_valid():
     with redirect_stdout(output):
         exec(compile(example.group(1), "job-interchange.md", "exec"), {})
     records = json.loads(output.getvalue())
-    assert set(records) == {"diagnostic_handoff", "accepted_handoff", "outcomes", "native_result",
+    assert set(records) == {"instance_status", "gap_jsonl_line", "native_result",
                             "common_observation"}
-    for record in records.values():
-        VALIDATOR.validate(record)
+    assert records["instance_status"]["schema"] == "appsec-review/instance-status/1"
+    for key in ("gap_jsonl_line", "native_result", "common_observation"):
+        VALIDATOR.validate(records[key])

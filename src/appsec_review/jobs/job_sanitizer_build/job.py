@@ -30,19 +30,42 @@ from appsec_review.jobs.build_output_scope import BuildOutputDispositions
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
 from appsec_review.jobs.job_codeql_analysis.planning import replay_commands
-from appsec_review.jobs.job_language_build import elf as elf_reader
+from appsec_review.jobs.artifacts import (
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    SANITIZER_BUILD_INDEX,
+    SANITIZER_BUILD_SUMMARY,
+    SANITIZER_BUILD_WORKSPACES,
+)
 from appsec_review.jobs.build_outcome import build_succeeded
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_language_build.job import _build_output_policy, _copy_source, _kind, _snapshot
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.storage import atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.storage.shared import safe_path
-from .datasets import CONTRACT, DATASETS
 from .evidence import (
     CATALOGED_KINDS, LINKED_KINDS, any_referenced, referenced, runtime_evidence,
 )
 from .settings import (
     SanitizerBuildSettings, adapt_command_arguments, argument_conflicts, instrumented_environment,
+)
+
+PRODUCES = (
+    SANITIZER_BUILD_SUMMARY,
+    SANITIZER_BUILD_INDEX,
+    SANITIZER_BUILD_WORKSPACES,
+)
+
+CONSUMES = (
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
 )
 
 
@@ -193,9 +216,6 @@ def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], receipt
         if reason is not None:
             dispositions.record_bookkeeping(reason, relative)
             continue
-        if len(outputs) == settings.artifact_count_limit:
-            gaps.append("instrumented output catalog truncated at the configured count bound")
-            break
         evidence = runtime_evidence(path, kind)
         outputs.append({
             "path": path.relative_to(run_root).as_posix(), "workspace_path": relative, "sha256": digest,
@@ -305,7 +325,13 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
     build_unit_id = str(receipt["build_unit_id"])
     recipe = receipt.get("recipe") if isinstance(receipt.get("recipe"), Mapping) else {}
     image = receipt.get("image") if isinstance(receipt.get("image"), Mapping) else {}
-    root = safe_path(run_root, "/".join((*OUTPUT_ROOT, "attempts", unit.job.attempt_id, build_unit_id)))
+    slug = sanitize_instance_slug(build_unit_id)
+    base = (
+        unit.job.output_dir(SANITIZER_BUILD_WORKSPACES, instance=slug)
+        if SANITIZER_BUILD_WORKSPACES in unit.job.produces
+        else safe_path(run_root, f"jobs/{JOB_ID}/{slug}/{unit.job.attempt_id}/out/{SANITIZER_BUILD_WORKSPACES.name}")
+    )
+    root = base / "rebuild"
     result: dict[str, Any] = {
         "schema": UNIT_SCHEMA, "build_unit_id": build_unit_id, "family": receipt.get("family"),
         "root": receipt.get("root"), "build_system": receipt.get("build_system"),
@@ -373,10 +399,7 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
         "access": "run-owned-protected"})
     result["replay"] = _artifact(run_root, replay)
 
-    try:
-        before = _snapshot(workspace, settings.artifact_count_limit * 10)
-    except ValueError as exc:
-        return gap(f"the accepted source exceeds the workspace file bound: {exc}")
+    before = _snapshot(workspace, None)
     try:
         profile = BuildProfile(str(receipt.get("family")), str(image["image_tag"]), str(image["image_id"]),
                                str(image["user"]), derived_from_image_id=derived_base_image_id(image))
@@ -440,19 +463,11 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
         result["gaps"] = _bounded([*catalog_gaps, *verdict_gaps])
         result["instrumented"] = bool(outputs) and not result["gaps"]
         result["terminal_status"] = "SUCCEEDED" if result["instrumented"] else "COMPLETED_WITH_GAPS"
-    try:
-        files = _snapshot(workspace, settings.artifact_count_limit * 10)
-    except ValueError as exc:
-        # Without a complete manifest the tree is not hash-bound, so the unit cannot be called instrumented.
-        files = None
-        result["instrumented"] = False
-        gap(f"the instrumented workspace exceeds the file bound, so it has no manifest: {exc}",
-            "FAILED" if result["terminal_status"] == "FAILED" else "COMPLETED_WITH_GAPS")
-    if files is not None:
-        manifest = root / "workspace-manifest.json"
-        atomic_json(manifest, {"schema": "appsec-review/build-workspace-manifest/1",
-                               "build_unit_id": build_unit_id, "files": files})
-        result["workspace_manifest"] = _artifact(run_root, manifest)
+    files = _snapshot(workspace, None)
+    manifest = root / "workspace-manifest.json"
+    atomic_json(manifest, {"schema": "appsec-review/build-workspace-manifest/1",
+                           "build_unit_id": build_unit_id, "files": files})
+    result["workspace_manifest"] = _artifact(run_root, manifest)
     result["duration_ms"] = int((time.monotonic() - started) * 1000)
     result["completed_at"] = datetime.now(timezone.utc).isoformat()
     unit.job.events.write("SANITIZER_BUILD_COMPLETED", unit_id=unit.unit_id, build_unit_id=build_unit_id,
@@ -490,7 +505,7 @@ def _skip_reason(item: Mapping[str, Any]) -> str:
 
 def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | None = None) -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
-        settings = _settings(unit)
+        _settings(unit)
         accepted = load_accepted_language_build(unit.job.run_root)
         if accepted.get("source_fingerprint") != unit.job.source_fingerprint:
             raise FrameworkIntegrityError("sanitizer-build target snapshot differs from the accepted language build")
@@ -504,8 +519,8 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
         row = lambda item: {"build_unit_id": item["build_unit_id"], "family": item.get("family"),
                             "root": item.get("root"), "build_system": item.get("build_system"),
                             "receipt_fingerprint": item.get("fingerprint")}
-        planned = [row(item) for item in native[:settings.max_units]]
-        omitted = [row(item) for item in native[settings.max_units:]]
+        planned = [row(item) for item in native]
+        omitted: list[dict[str, Any]] = []
         not_applicable = [
             {**row(item),
              "reason": (f"family {item.get('family')!r} has no native sanitizer rebuild"
@@ -528,8 +543,6 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
         with ThreadPoolExecutor(max_workers=max(1, settings.workers)) as pool:
             units = list(pool.map(lambda receipt: _build_unit(unit, receipt, settings, executor_factory), planned))
         gaps = [f"{item['build_unit_id']}: {gap}" for item in units for gap in item["gaps"]]
-        gaps.extend(f"{item['build_unit_id']}: unit bound of {settings.max_units} reached; "
-                    "this native build unit was not rebuilt" for item in loaded["omitted"])
         incomplete = [item for item in units if not item["instrumented"]]
         status = ("NOT_APPLICABLE" if not units and not loaded["omitted"] else
                   "SUCCEEDED" if not incomplete and not loaded["omitted"] else "COMPLETED_WITH_GAPS")
@@ -543,7 +556,11 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
                   "instrumented_units": sum(1 for item in built["units"] if item["instrumented"]),
                   "not_applicable_units": len(loaded["not_applicable"]),
                   "instrumented_outputs": len(outputs), "gap_count": len(built["gaps"])}
-        summary = unit.unit_root / "sanitizer-build-summary.json"
+        summary = (
+            unit.job.output_file(SANITIZER_BUILD_SUMMARY, "sanitizer-build-summary.json")
+            if SANITIZER_BUILD_SUMMARY in unit.job.produces
+            else unit.unit_root / "sanitizer-build-summary.json"
+        )
         atomic_json(summary, {
             "schema": SANITIZER_BUILD_HANDOFF_SCHEMA, "run_id": unit.job.run_root.name,
             "attempt_id": unit.job.attempt_id, "source_fingerprint": unit.job.source_fingerprint,
@@ -562,9 +579,8 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
         Unit("build.units", build, ("load.accepted_native",)),
         Unit("acceptance.publish_handoff", publish, ("load.accepted_native", "build.units")),
     )
-    package = Path(__file__).parent
     implementation = None
     return Job(JOB_ID, "sanitizer_build", UnitExecutor(units).execute,
                input_validators=(_validate,), schema_identity=SANITIZER_BUILD_HANDOFF_SCHEMA,
                implementation_identity=implementation, validation_identity=implementation,
-               units=units, datasets=DATASETS, contract=CONTRACT)
+               units=units, produces=PRODUCES, consumes=CONSUMES)

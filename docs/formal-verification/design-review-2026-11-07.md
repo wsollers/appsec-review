@@ -4,7 +4,7 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_cpp_compiled_analysis", "job_review_data_indexing", "job_tree_sitter_ast"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Design Review: Formal Verification Docs (2026-11-07)
 

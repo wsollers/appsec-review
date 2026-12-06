@@ -366,7 +366,7 @@ def test_checkpoint_cache_miss_allocates_fresh_raw_generation(tmp_path: Path, in
     from appsec_review.storage import verify_run_artifact
     root, accepted, executor, first = _run(tmp_path)
     first_scratch = executor.requests[0].scratch_root
-    checkpoints = list((root / "data" / "svf").rglob("checkpoint.json"))
+    checkpoints = list(root.rglob("checkpoint.json"))
     assert len(checkpoints) == 1
     checkpoint = checkpoints[0]
     if invalidation == "delete":
@@ -414,7 +414,7 @@ def test_scope_control_flow_is_not_converted_into_a_module_gap(tmp_path: Path, s
     root = tmp_path / "run"
     with pytest.raises(error):
         _run(tmp_path, ReplayExecutor(root, raise_error=error()))
-    assert not list((root / "data" / "svf").rglob("checkpoint.json"))
+    assert not list(root.rglob("checkpoint.json"))
 
 
 @pytest.mark.parametrize("mutation", [
@@ -579,7 +579,7 @@ def test_central_configuration_declares_the_job_disabled_by_default() -> None:
     _validated_settings(job["settings"])
     assert tuple(job["steps"]) == ("load", "analyze", "acceptance")
     built = build_job()
-    assert built.job_id == JOB_ID and {item.output_kind for item in built.datasets} >= {"svf_alias_sets"}
+    assert built.job_id == JOB_ID and {item.name for item in built.produces} >= {"svf_alias_sets"}
 
 
 # --------------------------------------------------------------------------- memory-object fan-in
@@ -843,7 +843,7 @@ def test_compile_unit_failures_empty_scope_and_build_job_pipeline(monkeypatch, t
     manifest_file = pipe_root / "manifest.json"
     manifest_file.write_text("{}", encoding="utf-8")
     manifest_id = {"path": "manifest.json", "sha256": file_sha256(manifest_file), "size_bytes": 2}
-    monkeypatch.setattr(module, "publish_scope_indexes", lambda *_a, **_kw: manifest_id)
+    monkeypatch.setattr(module, "_publish_scope_artifacts", lambda *_a, **_kw: manifest_id)
     pub_ctx = UnitContext(
         pipe_ctx.job, "acceptance.publish_handoff", "acceptance", "publish_handoff", pipe_ctx.unit_root,
         MappingProxyType({"load.accepted_cpp": {**loaded, "unavailable": unavail}, "analyze.scopes": analyzed}),

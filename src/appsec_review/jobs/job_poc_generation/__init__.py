@@ -1,6 +1,6 @@
 """Proof-of-concept unit-test functions for findings the judge agreed are correct (compile-checked, never run)."""
 
-from .job import JOB_ID, build_job
+from .job import CONSUMES, JOB_ID, PRODUCES, build_job
 from .poc_execution_gate import (
     GENERATED_CODE_EXECUTION_POLICY,
     POC_EXECUTION_BLOCKED_CODE,
@@ -17,10 +17,12 @@ from .static_compile_check import (
 )
 
 __all__ = [
+    "CONSUMES",
     "GENERATED_CODE_EXECUTION_POLICY",
     "JOB_ID",
     "POC_COMPILE_CHECK_SCHEMA",
     "POC_EXECUTION_BLOCKED_CODE",
+    "PRODUCES",
     "PocExecutionBlockedByPolicyError",
     "SUPPORTED_POC_LANGUAGES",
     "StaticPocCompileCheckResult",

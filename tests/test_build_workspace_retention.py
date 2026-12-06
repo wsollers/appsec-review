@@ -10,6 +10,23 @@ from appsec_review.storage.lock import FileLock, LockUnavailable
 from tests.test_build_workspace import binding, build_a, make_workspace
 
 
+@pytest.fixture(autouse=True)
+def _monotonic_terminal_time_ns(monkeypatch):
+    import time
+    import appsec_review.jobs.build_workspace as bw
+
+    orig = time.time_ns
+    last = 0
+
+    def _mono_ns() -> int:
+        nonlocal last
+        now = orig()
+        last = now if now > last else last + 1_000_000
+        return last
+
+    monkeypatch.setattr(bw.time, "time_ns", _mono_ns)
+
+
 def terminal_runs(tmp_path, count=4):
     runs = [make_workspace(tmp_path, f"run-{index}") for index in range(1, count + 1)]
     for workspace, _, _ in runs:

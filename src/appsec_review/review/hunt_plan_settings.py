@@ -25,7 +25,7 @@ class BriefBounds:
     max_leads: int = 60
 
     def __post_init__(self) -> None:
-        for name, low, high in (("max_functions", 1, 10_000), ("max_files", 1, 5_000), ("max_leads", 0, 2_000)):
+        for name, low, high in (("max_functions", 1, 500_000), ("max_files", 1, 500_000), ("max_leads", 0, 500_000)):
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"hunting.brief_bounds.{name} must be an integer between {low} and {high}")
@@ -62,8 +62,8 @@ class HuntingSettings:
         if not isinstance(self.enabled, bool):
             raise ValueError("hunting.enabled must be a Boolean")
         for name, low, high in (
-            ("agents", 1, 64),
-            ("max_areas", 1, 64),
+            ("agents", 1, 512),
+            ("max_areas", 1, 1024),
             ("max_mission_chars", 16, 4096),
             ("max_text_chars", 16, 8192),
         ):

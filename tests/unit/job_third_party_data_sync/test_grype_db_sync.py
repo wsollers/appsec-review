@@ -278,8 +278,8 @@ def test_grype_is_an_independent_maintenance_branch_and_scanning_stays_disabled(
     registry = builtin_registry()
     registry.require_matches(config.jobs, surface="grype-unit")
     assert tuple(unit.unit_id for unit in registry.build(job.job_id).units) == tuple(unit.unit_id for unit in job.units)
-    assert job.contract.dispatch == DispatchClass.MAINTENANCE
-    assert job.contract.target_access == TargetAccess.NONE and job.always_execute
+    assert job.dispatch == DispatchClass.MAINTENANCE
+    assert job.target_access == TargetAccess.NONE and job.always_execute
     assert job.strict_gaps and config.tools.disable_grype
     units = {unit.unit_id: unit for unit in job.units}
     assert units["grype_db_sync.fetch"].dependencies == ()

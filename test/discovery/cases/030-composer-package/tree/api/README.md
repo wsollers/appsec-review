@@ -1,3 +1,0 @@
-# acme/api
-
-composer install

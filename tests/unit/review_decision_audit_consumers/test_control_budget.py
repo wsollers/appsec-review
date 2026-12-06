@@ -8,9 +8,6 @@ from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.decision_audit.reader import AuditBoundExceeded, REVIEW_JOB, verify_decision_audit
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.contracts import InputRequirement, JobContract
-from appsec_review.runtime.inputs import input_read_scope
-from types import SimpleNamespace
 
 from .helpers import Fixture
 
@@ -149,12 +146,6 @@ def test_unavailable_does_not_bypass_tampered_control_or_original_anchor_pins(tm
 def test_unavailable_control_retains_symlink_custody_and_runtime_permissions(tmp_path, monkeypatch):
     fixture = fixture_with_small_payload_budget(tmp_path)
     arguments = verified_inputs(fixture)
-    context = SimpleNamespace(run_root=fixture.root, config=SimpleNamespace(job_id="job_poc_generation"),
-        upstream_handoffs={REVIEW_JOB: arguments["accepted"].sha256},
-        contract=JobContract(inputs=(InputRequirement(REVIEW_JOB, "handoff", "appsec-review/job-handoff/2"),)))
-    with pytest.raises(ValueError, match="undeclared consumption.*review_audit_metadata"):
-        with input_read_scope(context):
-            verify_decision_audit(fixture.root, **arguments)
     metadata = fixture.root / fixture.audit_root / "publication.json"
     copied = metadata.with_name("descriptor-copy.json")
     copied.write_bytes(metadata.read_bytes())

@@ -56,9 +56,22 @@ def trusted_origin(unit: UnitContext, scope: AcceptedScope, handoff: Mapping[str
     """
     job = unit.job
     root = Path(job.run_root).absolute()
-    attempt = f"data/jobs/job_inference_security_review/attempts/{job.attempt_id}"
+    legacy_attempt = f"data/jobs/job_inference_security_review/attempts/{job.attempt_id}"
+    try:
+        attempt = Path(job.attempt_root).absolute().relative_to(root).as_posix()
+    except ValueError as exc:
+        raise IntegrityError("cannot verify decision audit publication identity") from exc
+    attempt_parts = attempt.split("/")
+    is_modern_attempt = (
+        len(attempt_parts) == 4
+        and attempt_parts[0] == "jobs"
+        and attempt_parts[1] == "job_inference_security_review"
+        and attempt_parts[2] not in ("", ".", "..")
+        and attempt_parts[3] == job.attempt_id
+    )
     try:
         if (root != root.resolve() or root.name != job.run_id or scope.run_root != root
+                or (not is_modern_attempt and attempt != legacy_attempt)
                 or Path(job.attempt_root).absolute() != root / attempt
                 or job.config.job_id != "job_inference_security_review"):
             raise IntegrityError("audit context has a foreign run or attempt")
@@ -72,22 +85,27 @@ def trusted_origin(unit: UnitContext, scope: AcceptedScope, handoff: Mapping[str
             raise IntegrityError("audit control anchor is not a regular file")
         claim = read_document(claim_path)
         manifest = read_document(manifest_path)
-        expected = {
-            "schema": "appsec-review/attempt-claim/1", "run_id": job.run_id,
-            "job_id": job.config.job_id, "attempt_id": job.attempt_id, "attempt_path": attempt,
-            "repository_root": str(job.repository_root), "source_fingerprint": job.source_fingerprint,
-            "upstream_handoffs": dict(job.upstream_handoffs),
+        expected: dict[str, Any] = {
+            "schema": "appsec-review/attempt-claim/2" if is_modern_attempt else "appsec-review/attempt-claim/1",
+            "run_id": job.run_id,
+            "job_id": job.config.job_id,
+            "attempt_id": job.attempt_id,
+            "attempt_path": attempt,
+            "repository_root": str(job.repository_root),
+            "source_fingerprint": job.source_fingerprint,
         }
+        if not is_modern_attempt:
+            expected["upstream_handoffs"] = dict(job.upstream_handoffs)
         if any(claim.get(key) != value for key, value in expected.items()):
             raise IntegrityError("audit attempt claim differs from executing context")
         target = job.evidence_target_snapshot or job.source_fingerprint
         if (claim.get("evidence_target_snapshot", claim["source_fingerprint"]) != target
                 or (scope.run_id, scope.target_snapshot) != (job.run_id, target)):
             raise IntegrityError("audit scope differs from the claimed target")
-        manifest_path = scope.manifest_path.relative_to(root).as_posix()
+        manifest_rel = scope.manifest_path.relative_to(root).as_posix()
         if (job.input_manifest_path != scope.manifest_path
                 or job.input_manifest_sha256 != scope.manifest_sha256
-                or claim.get("input_manifest_path") != manifest_path
+                or claim.get("input_manifest_path") != manifest_rel
                 or claim.get("input_manifest_sha256") != scope.manifest_sha256):
             raise IntegrityError("audit scope differs from the attempt's admitted manifest")
         config_ref = {"path": (snapshot.directory / "resolved.json").relative_to(root).as_posix(),
@@ -111,7 +129,7 @@ def trusted_origin(unit: UnitContext, scope: AcceptedScope, handoff: Mapping[str
         accepted = reader.json(scope_ref)
         if (accepted["schema"] != "appsec-review/inference-review-accepted-scope/1"
                 or (accepted["run_id"], accepted["target_snapshot"], accepted["manifest_sha256"],
-                    accepted["manifest_path"]) != (job.run_id, target, scope.manifest_sha256, manifest_path)):
+                    accepted["manifest_path"]) != (job.run_id, target, scope.manifest_sha256, manifest_rel)):
             raise IntegrityError("audit scope artifact differs from accepted scope")
         body = reader.json(handoff)
         if (body["schema"] != "appsec-review/inference-review-handoff/3"
@@ -327,8 +345,6 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
             if shard is None:
                 raise IntegrityError("lead provenance names an unaccepted shard")
             reader.read({"path": shard["relative_path"], "sha256": shard["sha256"]})
-            from appsec_review.runtime.inputs import observe_shard
-            observe_shard(run_root, shard)
             lead_sources[lead.observation_id] = c.SourceRef(origin.run_id, shard["relative_path"], shard["sha256"],
                                                             link(lead.observation_id), (c.EvidenceUse.READ,))
     result = project(ProjectionInputs(

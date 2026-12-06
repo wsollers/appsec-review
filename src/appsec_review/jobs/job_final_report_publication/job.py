@@ -21,6 +21,12 @@ from typing import Any, Mapping
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.artifacts import (
+    FINAL_REPORT_PUBLICATIONS,
+    FINAL_REPORT_SARIF,
+    FINAL_REPORT_SARIF_ACCOUNTING,
+    PUBLICATION_GATE_DECISIONS,
+)
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
 from appsec_review.jobs.engineering_contracts import (
     FINAL_REPORT_HANDOFF_SCHEMA, FINAL_REPORT_SCHEMA,
@@ -42,11 +48,12 @@ from appsec_review.reporting.executive_report import render_executive_html
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact
 from appsec_review.runtime.configuration import configuration_snapshot
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json
 
 from .contracts import FINAL_REPORT_SCHEMA_SHA256
-from .datasets import CONTRACT, DATASETS
 from .pdf import (
     SOURCE_DATE_EPOCH,
     ExecutorFactory,
@@ -60,10 +67,11 @@ from .pdf import (
 )
 from .render import render_markdown
 from .report import build_report, report_schema_name
-from .settings import FinalReportSettings
 from .sarif import chain_manifest_items, gate_sarif
+from .settings import FinalReportSettings
 
 JOB_ID = "job_final_report_publication"
+SCHEMA = FINAL_REPORT_HANDOFF_SCHEMA
 GATE_JOB = "job_final_publication_gate"
 SCHEMA_ROOT = Path("docs") / "schemas" / "final-report"
 TOPOLOGY = {"load": ("accepted_gate",), "report": ("assemble", "render", "render_pdf"),
@@ -73,6 +81,16 @@ REPORT_JSON = "final-report.json"
 REPORT_MARKDOWN = "final-report.md"
 REPORT_HTML = "final-report.html"
 PDF_RECEIPT = "final-report-pdf-receipt"
+
+PRODUCES: tuple[Artifact, ...] = (
+    FINAL_REPORT_PUBLICATIONS,
+    FINAL_REPORT_SARIF,
+    FINAL_REPORT_SARIF_ACCOUNTING,
+)
+
+CONSUMES: tuple[Artifact, ...] = (
+    PUBLICATION_GATE_DECISIONS,
+)
 
 
 def _configuration_profile(run_root: Path, resolved_config_sha256: str | None = None) -> Mapping[str, Any]:
@@ -154,11 +172,13 @@ def build_job(*, repository_root: Path | None = None,
                                   unit.job.run_root, unit.job.resolved_config_sha256),
                               chain_manifest_items=chain_manifest_items(unit.job.run_root, gate))
         _check(_schemas(unit), report_schema_name(report), report)
-        path = unit.unit_root / REPORT_JSON
+        pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
+        path = pub_dir / REPORT_JSON
         atomic_json(path, report)
         sarif = gate_sarif(unit.job.run_root, gate, report)
         _check(_schemas(unit), "sarif-export-result", sarif.result)
-        sarif_path, sarif_result_path = unit.unit_root / SARIF_DOCUMENT_NAME, unit.unit_root / SARIF_RESULT_NAME
+        sarif_path = unit.job.output_dir(FINAL_REPORT_SARIF) / SARIF_DOCUMENT_NAME
+        sarif_result_path = unit.job.output_dir(FINAL_REPORT_SARIF_ACCOUNTING) / SARIF_RESULT_NAME
         atomic_bytes(sarif_path, sarif.sarif_bytes)
         atomic_json(sarif_result_path, sarif.result)
         tracker = report.get("radar_tracker") or {}
@@ -202,6 +222,7 @@ def build_job(*, repository_root: Path | None = None,
     def render(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
         root = unit.job.run_root
+        pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
         report = read_bound_json(root, unit.output("report.assemble")["artifact"])
         gate = read_bound_json(root, unit.output("load.accepted_gate")["gate_document"])
         dossiers = bind_dossiers(root, report, gate["bindings"])
@@ -214,8 +235,8 @@ def build_job(*, repository_root: Path | None = None,
         html_text = render_executive_html(report, dossiers)
         if html_text != render_executive_html(report, dossiers):
             raise IntegrityError("executive HTML rendering is not deterministic")
-        path = unit.unit_root / REPORT_MARKDOWN
-        html_path = unit.unit_root / REPORT_HTML
+        path = pub_dir / REPORT_MARKDOWN
+        html_path = pub_dir / REPORT_HTML
         atomic_bytes(path, text.encode("utf-8"))
         atomic_bytes(html_path, html_text.encode("utf-8"))
         candidate_refs: dict[str, dict[str, dict[str, str]]] = {}
@@ -232,8 +253,8 @@ def build_job(*, repository_root: Path | None = None,
             cand_html = render_executive_candidate_html(doc_one)
             if cand_html != render_executive_candidate_html(doc_two):
                 raise IntegrityError(f"executive candidate {cid} HTML rendering is not deterministic")
-            cand_md_path = unit.unit_root / f"executive-report-candidate-{cid}.md"
-            cand_html_path = unit.unit_root / f"executive-report-candidate-{cid}.html"
+            cand_md_path = pub_dir / f"executive-report-candidate-{cid}.md"
+            cand_html_path = pub_dir / f"executive-report-candidate-{cid}.html"
             atomic_bytes(cand_md_path, cand_md.encode("utf-8"))
             atomic_bytes(cand_html_path, cand_html.encode("utf-8"))
             candidate_refs[cid] = {
@@ -256,11 +277,12 @@ def build_job(*, repository_root: Path | None = None,
         repo_root = _root(unit)
         schemas = _schemas(unit)
         tpl_dir = template_dir(repo_root)
+        pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
         loaded, assembled = unit.output("load.accepted_gate"), unit.output("report.assemble")
         gate = read_bound_json(run_root, loaded["gate_document"])
         report = read_bound_json(run_root, assembled["artifact"])
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
-        result = render_executive_pdf(run_root, unit.unit_root, report, dossiers, report_ref=assembled["artifact"],
+        result = render_executive_pdf(run_root, pub_dir, report, dossiers, report_ref=assembled["artifact"],
                                       settings=settings, repository_root=repo_root, executor_factory=executor_factory)
         _check(schemas, PDF_RECEIPT, read_bound_json(run_root, result["files"]["receipt"]))
         unit.job.events.write("FINAL_REPORT_PDF_RENDERED", status=result["status"], findings=len(report["findings"]),
@@ -272,7 +294,7 @@ def build_job(*, repository_root: Path | None = None,
             cand_tex = render_executive_candidate_latex_bytes(cid, report, dossiers, tpl_dir)
             cand_res = render_executive_pdf(
                 run_root,
-                unit.unit_root,
+                pub_dir,
                 report,
                 dossiers,
                 report_ref=assembled["artifact"],
@@ -439,6 +461,19 @@ def build_job(*, repository_root: Path | None = None,
              ("load.accepted_gate", "report.assemble", "report.render", "report.render_pdf")),
     )
     implementation = None
-    return Job(JOB_ID, "final_report_publication", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=FINAL_REPORT_HANDOFF_SCHEMA, implementation_identity=implementation,
-               validation_identity=implementation, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "final_report_publication",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=FINAL_REPORT_HANDOFF_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=(GATE_JOB,),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        propagate_handoff=True,
+    )

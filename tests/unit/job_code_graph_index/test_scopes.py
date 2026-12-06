@@ -175,25 +175,32 @@ def test_load_codeql_inputs_legacy_and_all_integrity_error_branches(tmp_path: Pa
     with pytest.raises(IntegrityError, match="different target snapshot"):
         load_codeql_inputs(staged.run_root, "wrong-snapshot")
 
-    attempt = staged.run_root / "data" / "jobs" / "job_codeql_analysis" / "attempts" / "attempt_0001"
-    if not attempt.is_dir():
-        attempt = next((staged.run_root / "data" / "jobs" / "job_codeql_analysis" / "attempts").iterdir())
-    handoff_path = attempt / "handoff.json"
+    from appsec_review.indexing.store import accepted_handoff
+
+    attempt = staged.run_root / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001"
     result_path = attempt / "result.json"
-    latest_path = staged.run_root / "data" / "jobs" / "job_codeql_analysis" / "latest.json"
-    orig_ho = json.loads(handoff_path.read_text(encoding="utf-8"))
+    alt_exp_path = attempt / "out" / "codeql_graph_export" / "graph-exports.json"
+    acc = accepted_handoff(staged.run_root, "job_codeql_analysis")
+    assert acc is not None
+    orig_ho = json.loads(json.dumps(dict(acc.handoff)))
     orig_res = json.loads(result_path.read_text(encoding="utf-8"))
     exp_rel = orig_res["outputs"]["execution.scopes"]["graph_export_artifact"]["path"]
     exp_path = staged.run_root / exp_rel
     orig_exp = json.loads(exp_path.read_text(encoding="utf-8"))
 
-    def _apply(res_doc: dict[str, Any], ho_doc: dict[str, Any], exp_doc: dict[str, Any] | None = None) -> None:
-        import shutil
-        from tests.handoff_fixture import write_fixture_handoff
-
-        shutil.rmtree(staged.run_root / "data" / "shared", ignore_errors=True)
+    def _apply(res_doc: dict[str, Any], _ho_doc: dict[str, Any], exp_doc: dict[str, Any] | None = None) -> None:
         exp_to_write = orig_exp if exp_doc is None else exp_doc
+        if exp_path.exists():
+            exp_path.chmod(0o644)
         atomic_json(exp_path, exp_to_write)
+        if "execution.scopes" not in res_doc.get("outputs", {}) and "export.scopes" not in res_doc.get("outputs", {}):
+            if alt_exp_path.exists():
+                alt_exp_path.chmod(0o644)
+                alt_exp_path.unlink()
+        else:
+            if alt_exp_path.exists():
+                alt_exp_path.chmod(0o644)
+            atomic_json(alt_exp_path, exp_to_write)
         exp_sha = file_sha256(exp_path)
         res_doc = json.loads(json.dumps(res_doc))
         if isinstance(res_doc.get("outputs", {}).get("execution.scopes"), dict) and "graph_export_artifact" in res_doc["outputs"]["execution.scopes"]:
@@ -202,32 +209,9 @@ def test_load_codeql_inputs_legacy_and_all_integrity_error_branches(tmp_path: Pa
         if isinstance(res_doc.get("outputs", {}).get("export.scopes"), dict) and isinstance(res_doc["outputs"]["export.scopes"].get("artifact"), dict):
             res_doc["outputs"]["export.scopes"]["artifact"]["sha256"] = exp_sha
             res_doc["outputs"]["export.scopes"]["artifact"]["size_bytes"] = exp_path.stat().st_size
+        if result_path.exists():
+            result_path.chmod(0o644)
         atomic_json(result_path, res_doc)
-        res_sha = file_sha256(result_path)
-        arts = []
-        for art in ho_doc.get("artifacts", ()):
-            art_copy = dict(art)
-            src = staged.run_root / art_copy["path"]
-            art_copy["sha256"] = file_sha256(src)
-            art_copy["size_bytes"] = src.stat().st_size
-            arts.append(art_copy)
-        write_fixture_handoff(
-            staged.run_root,
-            handoff_path,
-            {
-                "job_id": "job_codeql_analysis",
-                "attempt_id": attempt.name,
-                "status": "ACCEPTED",
-                "completion_status": "SUCCEEDED",
-                "source_fingerprint": SNAPSHOT,
-                "outputs": {k: v for k, v in res_doc.get("outputs", {}).items() if isinstance(v, dict)},
-                "artifacts": arts,
-                "resolving_paths": dict(ho_doc["resolving_paths"]),
-            },
-        )
-        latest = json.loads(latest_path.read_text(encoding="utf-8"))
-        latest["handoff_sha256"] = file_sha256(handoff_path)
-        atomic_json(latest_path, latest)
 
     # Legacy export.scopes fallback succeeds.
     leg_res = json.loads(json.dumps(orig_res))
@@ -246,6 +230,7 @@ def test_load_codeql_inputs_legacy_and_all_integrity_error_branches(tmp_path: Pa
     # Missing both execution.scopes and export.scopes.
     no_scopes_out = json.loads(json.dumps(orig_res))
     no_scopes_out["outputs"].pop("execution.scopes", None)
+    no_scopes_out["outputs"]["export.scopes"] = None
     _apply(no_scopes_out, orig_ho)
     with pytest.raises(IntegrityError, match="publishes no graph export index"):
         load_codeql_inputs(staged.run_root, SNAPSHOT)
@@ -648,12 +633,12 @@ def test_checkpoints_seeded_coverage_database_card_and_publish_scope_edges(tmp_p
         )
 
     # save_checkpoint & reuse_checkpoint happy path and invalidations.
-    save_checkpoint(tmp_path, "cpp-s1", "ident-1", {"scope_id": "cpp-s1", "shards": shards})
+    cp_ref = save_checkpoint(tmp_path, "cpp-s1", "ident-1", {"scope_id": "cpp-s1", "shards": shards})
     reused = reuse_checkpoint(tmp_path, "cpp-s1", "ident-1")
     assert reused is not None and reused["checkpoint_reused"] is True
     assert reuse_checkpoint(tmp_path, "cpp-s1", "wrong-ident") is None
 
-    cp_file = scope_root(tmp_path, "cpp-s1") / "checkpoint.json"
+    cp_file = tmp_path / cp_ref["path"]
     cp_file.write_text("{bad-json", encoding="utf-8")
     assert reuse_checkpoint(tmp_path, "cpp-s1", "ident-1") is None
 

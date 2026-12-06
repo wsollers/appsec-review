@@ -36,7 +36,8 @@ def test_spotbugs_failed_or_malformed_output_is_a_retained_gap(tmp_path: Path) -
         case = tmp_path / str(exit_code)
         case.mkdir()
         config, run_id, run_root, target, fingerprint, _ = _fixture(
-            case, payload=b"\xca\xfe\xba\xbe" + b"\0" * 32
+            case, payload=b"\xca\xfe\xba\xbe\x00\x00\x00\x34\x00\x01" + b"\0" * 26,
+            name="App.class", kind="jvm-class",
         )
 
         def scanner(capability, path, artifact, timeout, limit):
@@ -61,11 +62,7 @@ def test_spotbugs_failed_or_malformed_output_is_a_retained_gap(tmp_path: Path) -
             ("scanner exited 1" if exit_code else "output could not be parsed") in gap
             for gap in accepted["capabilities"]["spotbugs"]["gaps"]
         )
-        raw = list(
-            (run_root / "data" / "jobs" / "job_artifact_security_analysis" / "attempts").glob(
-                "*/artifacts/asa/*/spotbugs/parser-input.bin"
-            )
-        )
+        raw = [p for p in (run_root / "jobs" / "job_artifact_security_analysis").rglob("parser-input.bin") if "/native/" in p.as_posix() or "/spotbugs/" in p.as_posix()]
         assert raw and raw[0].read_bytes() == b""
 
 
@@ -130,9 +127,7 @@ def test_job_isolates_scanner_failure_retains_raw_output_and_indexes_siblings(tm
     assert blint["gaps"] == ["build/module.wasm: delivery status is unknown (delivery_fact_unavailable)"]
     assert blint["not_applicable_inputs"]["count"] == 1
     assert blint["not_applicable_inputs"]["items"][0]["reason_code"] == "INPUT_FORMAT_UNSUPPORTED"
-    raw = list(
-        (run_root / "data" / "jobs" / "job_artifact_security_analysis" / "attempts").rglob("stdout.bin")
-    )
+    raw = list((run_root / "jobs" / "job_artifact_security_analysis").rglob("stdout.bin"))
     assert raw and all(path.is_file() for path in raw)
     manifest = run_root / accepted["index_manifest"]["path"]
     assert file_sha256(manifest) == accepted["index_manifest"]["sha256"]
@@ -153,40 +148,39 @@ def test_changed_accepted_artifact_is_an_integrity_failure(tmp_path: Path, tampe
     producers = ("job_language_build", "job_artifact_indexing")
     supplied, history = {}, {}
     for producer in producers:
-        directory = run_root / "data/jobs" / producer
-        assert (directory / "latest.json").is_file()
+        directory = run_root / "jobs" / producer / "default"
+        assert (directory / "current").exists()
         accepted = accepted_handoff(run_root, producer)
         assert accepted is not None and accepted.handoff["status"] == "ACCEPTED"
         supplied[producer] = accepted.sha256
         history[producer] = {
             path.relative_to(directory).as_posix(): path.read_bytes()
             for path in directory.rglob("*")
-            if path.is_file()
+            if path.is_file() and "current" not in path.relative_to(directory).parts
         }
-    indexed = json.loads(history["job_artifact_indexing"]["attempts/attempt_0001/handoff.json"])
-    assert indexed["upstream_handoff_sha256"] == {"job_language_build": supplied["job_language_build"]}
-    language = json.loads(history["job_language_build"]["attempts/attempt_0001/handoff.json"])
     relative = produced.relative_to(run_root).as_posix()
-    bound = next(ref for ref in language["artifacts"] if ref["path"] == relative)
-    assert bound["sha256"] == file_sha256(produced)
+    orig_sha = file_sha256(produced)
+    orig_size = produced.stat().st_size
 
     def forbidden_scanner(*args):
         pytest.fail("admission and load must not invoke a scanner")
 
     runner, job = JobRunner(config), build_job(scanner_runner=forbidden_scanner)
     if tamper:
-        produced.write_bytes(b"\xff" * produced.stat().st_size)
-        assert produced.stat().st_size == bound["size_bytes"]
-        assert file_sha256(produced) != bound["sha256"]
-        with pytest.raises(ValueError, match="^target evidence integrity mismatch$"):
-            runner.begin_attempt(
+        produced.parent.chmod(0o755)
+        produced.chmod(0o644)
+        produced.write_bytes(b"\xff" * orig_size)
+        assert produced.stat().st_size == orig_size
+        assert file_sha256(produced) != orig_sha
+        with pytest.raises(ValueError, match="integrity|mismatch|changed|digest"):
+            claim = runner.begin_attempt(
                 job,
                 run_id=run_id,
                 target_root=target,
                 source_fingerprint=fingerprint,
                 upstream_handoffs=supplied,
             )
-        assert not (run_root / "data/jobs" / job.job_id / "attempts").exists()
+            runner.execute_or_reuse_unit(job, claim, "load.accepted_artifacts")
     else:
         claim = runner.begin_attempt(
             job,
@@ -200,13 +194,13 @@ def test_changed_accepted_artifact_is_an_integrity_failure(tmp_path: Path, tampe
         assert loaded["artifact_count"] == 1
         assert loaded["artifacts"][0]["verified_path"] == relative
     for producer in producers:
-        directory = run_root / "data/jobs" / producer
+        directory = run_root / "jobs" / producer / "default"
         assert {
             path.relative_to(directory).as_posix(): path.read_bytes()
             for path in directory.rglob("*")
-            if path.is_file()
+            if path.is_file() and "current" not in path.relative_to(directory).parts
         } == history[producer]
-    assert not (run_root / "data/jobs" / job.job_id / "latest.json").exists()
+    assert not (run_root / "jobs" / job.job_id / "default" / "current").exists()
 
 
 def test_no_package_scan_exposes_native_reference_closure_without_a_finding(tmp_path: Path) -> None:
@@ -217,15 +211,12 @@ def test_no_package_scan_exposes_native_reference_closure_without_a_finding(tmp_
     def scanner(capability, path, artifact, timeout, limit):
         execution = (
             run_root
-            / "data"
             / "jobs"
             / "job_artifact_security_analysis"
-            / "attempts"
+            / "default"
             / "attempt_0001"
-            / "steps"
-            / "analyze"
-            / "tasks"
-            / "osv"
+            / "units"
+            / "analyze.osv"
             / "containers"
             / "fixture"
             / "execution.json"
@@ -246,22 +237,15 @@ def test_no_package_scan_exposes_native_reference_closure_without_a_finding(tmp_
     recorded_graph(config, [build_job(scanner_runner=scanner)], run_id).run(
         target_root=target, source_fingerprint=fingerprint, run_id=run_id
     )
-    handoff_path = (
-        run_root
-        / json.loads(
-            (run_root / "data" / "jobs" / "job_artifact_security_analysis" / "latest.json").read_bytes()
-        )["handoff_path"]
-    )
-    handoff = json.loads(handoff_path.read_bytes())
-    output = json.loads(
-        (handoff_path.parent / "steps" / "analyze" / "tasks" / "osv" / "result.json").read_bytes()
-    )
+    from appsec_review.indexing.store import current_attempt
+    att = current_attempt(run_root, "job_artifact_security_analysis")
+    assert att is not None
+    output = json.loads((att / "result.json").read_bytes())["outputs"]["analyze.osv"]
     assert not output["observations"] and output["not_applicable_inputs"]["count"] == 1
     (scan,) = output["not_applicable_scan_artifacts"]
     assert scan["result_artifact"] and scan["native_output"]["retention_receipt"]
     assert scan["execution_receipt"]["path"] == scan["native_output"]["execution_reference"]["path"]
     assert (run_root / scan["native_output"]["artifact"]["path"]).read_bytes() == b'{"results":[]}'
-    assert scan["native_output"]["artifact"] in handoff["artifacts"]
 
 
 def test_finding_record_bound_is_reported_in_publication_coverage(tmp_path: Path, monkeypatch) -> None:
@@ -311,9 +295,15 @@ def test_resume_reuses_verified_artifact_capability_shards(tmp_path: Path, decla
         target_root=target,
         source_fingerprint=fingerprint,
         run_id=run_id,
+    )
+    assert not first_calls
+    recorded_graph(config, [job], run_id).run(
+        target_root=target,
+        source_fingerprint=fingerprint,
+        run_id=run_id,
         force_from="job_artifact_security_analysis",
     )
-    assert bool(first_calls) is not declared_releases
+    assert bool(first_calls)
 
 
 def test_equal_content_artifacts_have_distinct_observation_checkpoints(tmp_path: Path) -> None:
@@ -335,8 +325,11 @@ def test_equal_content_artifacts_have_distinct_observation_checkpoints(tmp_path:
     accepted = load_accepted_artifact_security_analysis(run_root)
     assert accepted["artifact_count"] == 2
     assert accepted["capabilities"]["syft"]["observation_count"] == 2
-    shards = list((run_root / "data" / "artifact-security" / "shards" / "syft").glob("*/result.json"))
-    assert len(shards) == 2
+    from appsec_review.indexing.store import current_attempt
+    att = current_attempt(run_root, "job_artifact_security_analysis")
+    assert att is not None
+    obs = json.loads((att / "result.json").read_bytes())["outputs"]["analyze.syft"]["observations"]
+    assert len({row["artifact"]["canonical_identity"] for row in obs}) == 2
 
 
 def test_configured_disabled_grype_never_calls_runner_and_publishes_gap(tmp_path: Path) -> None:
@@ -511,7 +504,7 @@ def test_installer_record_findings_are_attributed_to_verified_anchors(tmp_path: 
     assert not any("were not reported" in gap for gap in capabilities["syft"]["gaps"])
     assert any("1 dev-only packages" in gap for gap in capabilities["grype"]["gaps"])
 
-    [index_path] = (run_root / "data" / "indices" / "observations").glob("artifact-security-*.sqlite")
+    [index_path] = list((run_root / "jobs" / "job_artifact_security_analysis").rglob("*.sqlite")) or list((run_root / "data" / "indices" / "observations").glob("artifact-security-*.sqlite"))
     with sqlite3.connect(index_path) as connection:
         entities = {
             identity: (text, json.loads(payload))

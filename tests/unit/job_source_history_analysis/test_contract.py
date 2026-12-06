@@ -1,53 +1,29 @@
-"""Exact input, dataset, graph and artifact contracts, without a graph execution."""
+"""Exact input, artifact, graph and document contracts, without a graph execution."""
 from __future__ import annotations
 
 import ast
-from dataclasses import asdict, replace
-from fnmatch import fnmatch
+from dataclasses import replace
 import inspect
 from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.artifacts import (
+    BINARY_EVIDENCE, BUILD_UNITS, CATALOG_DOCUMENTS, COMPONENTS, DECLARATION_SYMBOLS,
+    HISTORY_DOCUMENTS, HISTORY_SIGNALS, HISTORY_TOOL_IO, MODEL_PREFLIGHT, RAW_GIT_HISTORY,
+    REVIEW_INTAKE, SOURCE_FILES, TARGET_ARTIFACT_INPUTS, TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.job_source_history_analysis import job
-from appsec_review.jobs.job_source_history_analysis.datasets import CONTRACT, DATASETS
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from .support import artifact, context, document
 
 
-INPUTS = [
-    ("job_review_intake", "handoff", "appsec-review/job-handoff/2", "required", "reject"),
-    ("job_review_intake", "model_preflight", "appsec-review/model-preflight/1", "optional", "gap"),
-    ("job_review_intake", "binary_evidence", "appsec-review/binary-evidence-intake/1", "optional", "gap"),
-    ("job_review_intake", "review_intake", "appsec-review/review-intake/1", "optional", "gap"),
-    ("job_target_catalog", "handoff", "appsec-review/job-handoff/2", "required", "reject"),
-    ("job_target_catalog", "target_artifact_inputs", "appsec-review/target-artifact-intake/1", "optional", "gap"),
-    *[("job_target_catalog", name, "appsec-review/retrieval-index/2", "optional", "gap")
-      for name in ("source_files", "declaration_symbols", "components", "target_documents", "build_units")],
-    ("job_target_catalog", "catalog_documents", "appsec-review/target-catalog/1", "optional", "gap"),
-]
-A = "data/jobs/job_source_history_analysis/attempts/*"
-METADATA = "query_dataset_inventory (sanitized identity, hash, status and coverage only)"
-OUTPUTS = [
-    ("history_signals", "publish", "appsec-review/retrieval-index/2", "internal", "indexed",
-     "Change, file, symbol and component history signals and SII hotspots with pseudonymous authors, "
-     "and separately labelled change-log file signals.",
-     ("history",), ("git-history",), (),
-     "find/search/trace index=history; query_precomputed query_set=history_context", None),
-    ("history_documents", "publish", "appsec-review/source-history-analysis/2", "internal", "artifact_only",
-     "Normalized changes, classification, signals, line history, symbol spans, hotspots and "
-     "change-log signals (source: changelog, no names, addresses or message text).", (), (),
-     (A + "/steps/*/tasks/*/artifacts/*.json", A + "/steps/*/tasks/*/sources/*/artifacts/*.json"),
-     METADATA, "normalized inputs of the history shard; full per-change lists exceed retrieval bounds"),
-    ("raw_git_history", "acquire", "application/octet-stream", "sensitive", "protected",
-     "Raw git log and commit messages, including author e-mail addresses.", (), (),
-     (A + "/steps/acquire/tasks/git_history/protected/*",
-      A + "/steps/acquire/tasks/git_history/sources/*/protected/*"), METADATA,
-     "raw author identities and commit message text; only pseudonyms and classifications are indexed"),
-    ("history_tool_io", "analyze", "appsec-review/container-execution/1", "sensitive", "protected",
-     "Git and parser container scratch, including blame output and raw patches.", (), (),
-     (A + "/steps/*/tasks/*/scratch/**", A + "/steps/*/tasks/*/sources/*/scratch/**"), METADATA,
-     "raw tool streams and receipts may contain unredacted target content and host paths"),
-]
+EXPECTED_CONSUMES = (
+    MODEL_PREFLIGHT, BINARY_EVIDENCE, REVIEW_INTAKE,
+    TARGET_ARTIFACT_INPUTS, SOURCE_FILES, DECLARATION_SYMBOLS,
+    COMPONENTS, TARGET_DOCUMENTS, BUILD_UNITS, CATALOG_DOCUMENTS,
+)
+EXPECTED_PRODUCES = (HISTORY_SIGNALS, HISTORY_DOCUMENTS, RAW_GIT_HISTORY, HISTORY_TOOL_IO)
 GRAPH = {
     "resolve_sources.resolve_history_source": (),
     "resolve_sources.bind_snapshot": ("resolve_sources.resolve_history_source",),
@@ -111,35 +87,35 @@ READS = {
 
 
 def test_every_input_requirement_field_and_job_policy():
-    assert [asdict(item) for item in CONTRACT.inputs] == [
-        {"producer": producer, "output_kind": kind, "schema": schema, "availability": availability,
-         "missing": missing, "authority": "producer_evidence", "coverage": "allow_partial", "channel": "handoff"}
-        for producer, kind, schema, availability, missing in INPUTS]
-    assert CONTRACT.consumes == ("job_review_intake", "job_target_catalog")
-    assert CONTRACT.schedule_after == ("job_target_catalog",)
-    assert (CONTRACT.dispatch, CONTRACT.target_access, CONTRACT.always_execute, CONTRACT.propagate_handoff) == (
-        "review_graph", "checkout", False, True)
+    built = job.build_job()
+    assert built.consumes == job.CONSUMES == EXPECTED_CONSUMES
+    assert built.upstream_jobs == ("job_review_intake", "job_target_catalog")
+    assert (built.dispatch, built.target_access, built.always_execute, built.propagate_handoff) == (
+        DispatchClass.REVIEW_GRAPH, TargetAccess.CHECKOUT, False, True)
 
 
 def test_every_dataset_field():
-    assert [asdict(item) for item in DATASETS] == [
-        {"output_kind": kind, "step": step, "family": "history", "schema": schema, "sensitivity": sensitivity,
-         "disposition": disposition, "description": description, "indexes": indexes, "shard_prefixes": prefixes,
-         "shard_suffixes": (), "artifacts": artifacts, "query_route": route, "reason": reason, "required": False,
-         "store": "retrieval", "authority": "routing_context"}
-        for kind, step, schema, sensitivity, disposition, description, indexes, prefixes, artifacts, route, reason
-        in OUTPUTS]
+    assert job.PRODUCES == EXPECTED_PRODUCES
+    assert all(item.job == "job_source_history_analysis" for item in job.PRODUCES)
+    assert HISTORY_SIGNALS.indexes == ("history",)
+    assert HISTORY_DOCUMENTS.indexes == () and RAW_GIT_HISTORY.indexes == () and HISTORY_TOOL_IO.indexes == ()
+    assert (HISTORY_SIGNALS.schema, HISTORY_DOCUMENTS.schema, RAW_GIT_HISTORY.schema, HISTORY_TOOL_IO.schema) == (
+        "appsec-review/retrieval-index/2",
+        "appsec-review/source-history-analysis/2",
+        "application/octet-stream",
+        "appsec-review/container-execution/1",
+    )
 
 
 def test_graph_validators_schema_and_identity_transform(tmp_path):
     built = job.build_job()
     assert {unit.unit_id: unit.dependencies for unit in built.units} == GRAPH
     assert [unit.unit_id for unit in built.units] == list(GRAPH)
-    assert built.contract is CONTRACT and built.datasets is DATASETS
+    assert built.produces == job.PRODUCES and built.consumes == job.CONSUMES
     assert built.schema_identity == "appsec-review/source-history-analysis/2"
     assert built.input_validators == (job._validate,)
     assert built.output_validators == () and all(unit.output_validators == () for unit in built.units)
-    assert built.result_transform is None and built.strict_gaps is False
+    assert built.result_transform is None and built.strict_gaps is True
     result = {"outputs": {"publish.publish_handoff": {"schema": job.SCHEMA}}, "status": "SUCCEEDED"}
     assert built.finalize_result(context(tmp_path, "publish.publish_handoff").job, result) is result
 
@@ -178,35 +154,38 @@ def test_handlers_write_only_declared_document_names():
             if names:
                 reads[function.name] = names
     assert reads == READS
-    for names in WRITES.values():
-        for name in names:
-            assert fnmatch(f"data/jobs/job_source_history_analysis/attempts/attempt_0001/"
-                           f"steps/publish/tasks/publish_handoff/artifacts/{name}", DATASETS[1].artifacts[0])
 
 
 @pytest.mark.parametrize("damage", ["none", "schema", "snapshot", "acquisition"], ids=str)
 def test_accepted_inputs_read_exact_pinned_payloads(tmp_path, monkeypatch, damage):
     unit = context(tmp_path, "resolve_sources.resolve_history_source")
-    partition = artifact(unit, "partition.json", {
-        "files": [{"path": "a.py", "sha256": "a" * 64, "size_bytes": 4}],
-        "gaps": [{"path": "ChangeLog", "reason": "file_too_large"}, {"path": "image.png"}, None]})
-    components = artifact(unit, "components.json", {"components": [{"component_id": "c", "root": ""}]})
     acquisition = artifact(unit, "acquisition.json", {"schema": "appsec-review/target-acquisition/1"})
-    intake = {"schema": "appsec-review/review-intake/1", "fingerprint": {"sha256": "snapshot"}}
+    intake = {
+        "schema": "wrong" if damage == "schema" else "appsec-review/review-intake/1",
+        "fingerprint": {"sha256": "snapshot"},
+    }
     if damage == "acquisition":
         intake["fingerprint"]["acquisition"] = {
             "manifest": acquisition["path"], "manifest_sha256": acquisition["sha256"]}
-    catalog = {"schema": "wrong" if damage == "schema" else "appsec-review/target-catalog/1",
-               "source_fingerprint": "other" if damage == "snapshot" else "snapshot",
-               "artifacts": {"repository_discovery.partition_repository": partition,
-                             "component_discovery.catalog_components": components}}
-    upstream = {
-        "job_review_intake": ({"outputs": {"publish_intake.publish_handoff": {
-            "artifact": artifact(unit, "intake.json", intake)}}}, "intake-pin"),
-        "job_target_catalog": ({"outputs": {"publish_catalog.publish_handoff": {
-            "artifact": artifact(unit, "catalog.json", catalog)}}}, "catalog-pin")}
+    catalog = {
+        "source_fingerprint": "other" if damage == "snapshot" else "snapshot",
+        "catalog_handoff_sha256": "catalog-pin",
+        "files": [{"path": "a.py", "sha256": "a" * 64, "size_bytes": 4}],
+        "components": [{"component_id": "c", "root": ""}],
+        "gaps": [{"path": "ChangeLog", "reason": "file_too_large"}, {"path": "image.png"}, None],
+    }
     reads = []
-    monkeypatch.setattr(job, "_accepted_handoff", lambda root, key: reads.append((root, key)) or upstream[key])
+    monkeypatch.setattr(
+        job, "_accepted_handoff",
+        lambda root, key: reads.append((root, key)) or (
+            {"outputs": {"publish_intake.publish_handoff": {"artifact": artifact(unit, "intake.json", intake)}}},
+            "intake-pin",
+        ),
+    )
+    monkeypatch.setattr(
+        job, "load_accepted_catalog",
+        lambda root: reads.append((root, "job_target_catalog")) or catalog,
+    )
     if damage in {"schema", "snapshot"}:
         with pytest.raises(ValueError, match="unsupported schemas" if damage == "schema" else "identities disagree"):
             job._load_inputs(unit.job.run_root)
@@ -240,5 +219,7 @@ def test_artifact_writer_preserves_schema_and_declared_glob(tmp_path, name, sche
     reference = job._write(unit, name, value)
     assert document(unit, {"artifact": reference}) == value
     assert job._read(unit.job.run_root, reference) == value
-    assert any(fnmatch(reference["path"], pattern) for pattern in DATASETS[1].artifacts)
+    assert reference["path"].startswith(
+        "jobs/job_source_history_analysis/default/attempt_0001/out/history_documents/"
+    )
     assert reference["size_bytes"] > 0 and len(reference["sha256"]) == 64

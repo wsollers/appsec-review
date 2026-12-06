@@ -67,7 +67,7 @@ def test_claude_cli_sends_review_turns_with_no_tools(tmp_path: Path, monkeypatch
     assert argv[argv.index("--allowedTools") + 1] == ""
     assert argv[argv.index("--model") + 1] == request.model
     prompt = invocation["stdin"]
-    assert prompt["guidance"] == GUIDANCE and prompt["task_input"] == {"task": "hunt/sink_up"}
+    assert prompt["guidance"] == GUIDANCE and prompt["task_input"] == {"task": "hunt/sink_up", "turn_protocol": {"catalog_format": "full_schemas"}}
     assert prompt["transcript"][0]["turn"] == 1 and prompt["response_schema"] == TURN_SCHEMA
     assert prompt["repair"]["validation_errors"] == ["cites unseen identities"]
     assert "allowlists" not in prompt and "catalog_summary" not in prompt
@@ -102,7 +102,7 @@ def test_anthropic_api_sends_guidance_as_system_and_turn_data_as_user(monkeypatc
     assert result.proposal == TURN and result.input_tokens == 9
     assert body["system"] == GUIDANCE and "tools" not in body
     user = json.loads(body["messages"][0]["content"])
-    assert "guidance" not in user and user["task_input"] == {"task": "hunt/sink_up"}
+    assert "guidance" not in user and user["task_input"] == {"task": "hunt/sink_up", "turn_protocol": {"catalog_format": "full_schemas"}}
     assert user["transcript"][0]["from"] == "worker"
 
 

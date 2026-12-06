@@ -121,10 +121,10 @@ def test_challenge_is_not_refutation_and_decisive_blue_counts_exposed_claims_onc
     files.update({"steps/hunt_review/tasks/teams/ledger.jsonl": b"".join(map(canonical_json, events)),
                   "steps/lead_review/tasks/teams/ledger.jsonl": b"",
                   "steps/adjudicate/tasks/apply_policy/adjudications.json": {"adjudications": decisions}})
-    _attempt(run, "review", files)
+    _attempt(run, "job_inference_security_review", files)
     items = [{"class": k, "claims": [{"claim_id": x} for x in ids]} for k, ids in
              (("true_positive_code", ("true", "both")), ("false_positive", ("trap", "both", "unexposed")))]
-    assert blue_counts(items, Attempt(Evidence(run), "review")) == {
+    assert blue_counts(items, Attempt(Evidence(run), "job_inference_security_review")) == {
         "ambiguous_claims_excluded": 1, "true_refuted": [1, 1], "false_refuted": [0, 1], "false_challenged": [1, 1]}
 
 

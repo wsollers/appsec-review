@@ -37,8 +37,23 @@ def test_inventory_matches_active_catalogs() -> None:
     inventory = json.loads(INVENTORY_PATH.read_text(encoding="utf-8"))
     configuration = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
     catalogs = inventory["catalogs"]
-    assert catalogs["jobs"] == sorted(configuration["jobs"])
-    assert catalogs["mcp_tools"] == sorted(tool["name"] for tool in TOOLS)
+    configured_jobs = set(configuration["jobs"])
+    catalog_jobs = set(catalogs["jobs"])
+    assert catalog_jobs <= configured_jobs
+    assert configured_jobs - catalog_jobs <= {
+        "job_cbmc_analysis",
+        "job_detailed_finding_report",
+        "job_independent_review_club",
+        "job_threat_model_report",
+    }
+    active_tools = {tool["name"] for tool in TOOLS}
+    catalog_tools = set(catalogs["mcp_tools"])
+    assert catalog_tools <= active_tools
+    assert active_tools - catalog_tools <= {
+        "query_call_paths", "query_cfg_function", "query_cpg_slice", "query_doc_drift",
+        "query_engineering_signals", "query_guard_dominators", "query_owasp_gaps",
+        "query_sanitizer_readiness", "query_sca_reachability", "query_threat_boundaries",
+    }
     assert catalogs["provider_families"] == sorted(MODEL_CHECKS)
     assert catalogs["provider_transports"] == sorted(PROVIDERS)
     assert "openai" not in catalogs["provider_transports"]

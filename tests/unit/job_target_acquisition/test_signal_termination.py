@@ -85,7 +85,7 @@ def test_signal_results_refuse_component_publication_without_global_stop(phase, 
     if returncode < 0:
         with pytest.raises(TargetAcquisitionFailed, match=f"terminated by signal {-returncode}"):
             handler(ACQUISITION, **kwargs)(context)
-        result = json.loads((context.unit_root / "target-acquisition-result.json").read_bytes())
+        result = json.loads((context.job.attempt_root / "out" / "target_acquisition_result" / "target-acquisition-result.json").read_bytes())
         assert result["status"] == "FAILED" and result["components"]["review"]["status"] == "FAILED"
         assert not target.exists() and not record_dir.exists()
         failure = tmp_path / result["components"]["review"]["failure_record"]

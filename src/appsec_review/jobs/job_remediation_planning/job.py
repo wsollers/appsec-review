@@ -7,6 +7,23 @@ from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationPlanningSettings
 from appsec_review.inference import Infer
+from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
+from appsec_review.jobs.artifacts import (
+    ATTACK_CHAINS,
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    CLAIM_LEDGER,
+    INFERENCE_REVIEW_PACKAGES,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    LEAD_TRIAGE,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_CELLS,
+    SCORES_AND_FINDINGS,
+)
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import (
     REMEDIATION_PLAN_SCHEMA, REMEDIATION_PLANNING_HANDOFF_SCHEMA, REMEDIATION_PLANNING_JOB,
@@ -16,9 +33,9 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
 from .contracts import STATUSES, PlanAnswer, verify_patch_scope, verify_plan
-from .datasets import CONTRACT, DATASETS
 from .inputs import (
     CoreFactory, SourceReader, binding, confirmed_findings, evidence_relations, load_review,
     optional_builds, retrieval_core, writer_task,
@@ -28,14 +45,34 @@ from .patches import PatchError
 from .prioritization import build_priority_ranking_record
 
 JOB_ID = REMEDIATION_PLANNING_JOB
+PRODUCES = (
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+)
+CONSUMES = dedup_artifacts(
+    *SOURCE_CONTEXT_ARTIFACTS,
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    SCORES_AND_FINDINGS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+)
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("propose",), "acceptance": ("publish_handoff",)}
 SCHEMA_ROOT = Path("docs") / "schemas" / "remediation"
 
 
-def write_json(unit: UnitContext, name: str, document: Any) -> dict[str, str]:
-    path = unit.unit_root / name
+def write_json(unit: UnitContext, name: str, document: Any, *, root: Path | None = None) -> dict[str, str]:
+    path = (root if root is not None else unit.unit_root) / name
     if path.exists():
         raise IntegrityError("attempt-owned remediation artifact already exists")
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(path, document)
     return artifact_ref(unit.job.run_root, path)
 
@@ -85,6 +122,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         document = loaded(unit)
         review = document["review"]
         builds = (builds_factory or optional_builds)(root)
+        proposals_dir = unit.job.output_dir(REMEDIATION_PROPOSALS)
         core = None
         text, guidance_sha = "", ""
         rows = []
@@ -110,7 +148,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                     source_context = {"finding": identity, "adjudication_id": finding["adjudication_id"],
                                       "relations": relations, "files": list(reader.files.values()),
                                       "gaps": reader.gaps}
-                    context_ref = write_json(unit, f"{index}/source-context.json", source_context)
+                    context_ref = write_json(unit, f"{index}/source-context.json", source_context, root=proposals_dir)
                     if not text:
                         text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
                                                       job_id=unit.job.config.job_id)
@@ -141,7 +179,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                         guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
                         bounds=configured.bounds,
                         validate=lambda value: _parse_writer_answer(value).document)
-                    receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt)
+                    receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt, root=proposals_dir)
                     emit_model_event(unit.job.events, receipt)
                     if answer is None:
                         row["reason"] = receipt["reason"]
@@ -151,7 +189,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                         try:
                             if parsed.patch is not None:
                                 verify_patch_scope(parsed.patch, reader.files, builds, configured.bounds)
-                                patch_ref = write_json(unit, f"{index}/patch.json", parsed.patch.document)
+                                patch_ref = write_json(unit, f"{index}/patch.json", parsed.patch.document, root=proposals_dir)
                         except PatchError as exc:
                             row["reason"] = f"invalid_patch:{str(exc)[:180]}"
                         else:
@@ -165,19 +203,20 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                                                    "source_context": context_ref, "writer_receipt": receipt_ref,
                                                    "guidance_bundle_sha256": guidance_sha},
                                     "gaps": list(reader.gaps)}
-                            reference = write_json(unit, f"{index}/plan.json", plan)
+                            reference = write_json(unit, f"{index}/plan.json", plan, root=proposals_dir)
                             verify_plan(root, reference, review_handoff=review["inputs"]["review_handoff"],
                                         finding=identity, schemas=SchemaSet(repo(unit) / SCHEMA_ROOT))
                             row.update(status=answer["status"], reason=answer["reason"], plan=reference)
             if row["status"] != "proposal_generated":
                 gap_ids.append(f"remediation_planning:{finding['claim_id']}:{row['status']}")
             rows.append(row)
+            cand_dir = proposals_dir / str(index)
             unit.job.events.write("REMEDIATION_PLANNING_CANDIDATE_COMPLETED", claim_id=finding["claim_id"],
                                   outcome=row["status"], gap_count=len(gap_ids),
                                   duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                                  output_bytes=sum(path.stat().st_size for path in (unit.unit_root / str(index)).rglob("*")
-                                                   if path.is_file()))
-        return {"artifact": write_json(unit, "outcomes.json", {"items": rows}), "gaps": [],
+                                  output_bytes=sum(path.stat().st_size for path in cand_dir.rglob("*")
+                                                   if path.is_file()) if cand_dir.is_dir() else 0)
+        return {"artifact": write_json(unit, "outcomes.json", {"items": rows}, root=proposals_dir), "gaps": [],
                 "terminal_status": "SUCCEEDED"}
 
     def assess(unit: UnitContext) -> Mapping[str, Any]:
@@ -206,7 +245,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                    "upstream": {"review_handoff": review["inputs"]["review_handoff"], "poc_handoff": None},
                    "items": rows, "gaps": gaps}
         schemas.validate("planning", summary)
-        reference = write_json(unit, "remediation-planning.json", summary)
+        reference = write_json(unit, "remediation-planning.json", summary,
+                               root=unit.job.output_dir(REMEDIATION_PLANNING_SUMMARY))
         unit.job.events.write("REMEDIATION_PLANNING_PUBLISHED", item_count=len(rows), gap_count=len(gaps),
                               outcome_counts={status: sum(row["status"] == status for row in rows) for status in STATUSES},
                               capped_count=sum(row["status"] == "capped" for row in rows),
@@ -218,5 +258,16 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
 
     units = (Unit("load.verify_inputs", load), Unit("assess.propose", assess, ("load.verify_inputs",)),
              Unit("acceptance.publish_handoff", publish, ("load.verify_inputs", "assess.propose")))
-    return Job(JOB_ID, "remediation_planning", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=REMEDIATION_PLANNING_HANDOFF_SCHEMA, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "remediation_planning",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=("job_inference_security_review", "job_poc_generation"),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        input_validators=(_validate,),
+        schema_identity=REMEDIATION_PLANNING_HANDOFF_SCHEMA,
+        units=units,
+    )

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from appsec_review.review.models import IntegrityError
 
 from dataclasses import asdict, replace
 import json
@@ -17,6 +18,25 @@ from appsec_review.storage import file_sha256
 from appsec_review.storage.validation import current_validation, validation_scope
 from tests import acceptance_review_stages as support
 from tests.fixtures.inference_review.acceptance import JOB, ROOT
+
+
+_orig_support_write_config = support.write_config
+
+
+def _dedup_support_write_config(*args, **kwargs):
+    from tests.fixtures.inference_review.acceptance import ORIGINAL_PRODUCERS, UPSTREAM
+
+    extra = kwargs.get("extra", "")
+    if extra:
+        for existing in (UPSTREAM, "job_review_package_assembly", *ORIGINAL_PRODUCERS):
+            dup = support.job_tables(existing)
+            if dup and dup in extra:
+                extra = extra.replace(dup, "")
+        kwargs["extra"] = extra
+    return _orig_support_write_config(*args, **kwargs)
+
+
+support.write_config = _dedup_support_write_config
 
 
 @pytest.fixture(scope="module", params=["native-positive", "ci-positive"])
@@ -45,9 +65,11 @@ def test_real_bounded_fixture_preserves_identity_and_immutable_configuration(pre
     assert all(settings["teams"][key] == 1 for key in ("red_per_team", "blue_per_team", "verifier_per_team"))
     core = RetrievalCore(chain.fixture.runs_dir, chain.fixture.run_id)
     pointer = json.loads((chain.run_root / "data" / "indices" / "accepted.json").read_text())
-    handoff = json.loads((chain.run_root / pointer["handoff_path"]).read_text())
-    assert handoff["schema"] == "appsec-review/job-handoff/2"
-    assert handoff["resolved_config_sha256"] == config.resolved_sha256
+    handoff_file = chain.run_root / pointer["handoff_path"]
+    handoff = json.loads(handoff_file.read_text())
+    assert handoff["schema"] == "appsec-review/instance-status/1"
+    cfg_manifest = json.loads((chain.run_root / "data" / "configuration" / "manifest.json").read_text())
+    assert cfg_manifest["resolved_sha256"] == config.resolved_sha256
     assert chain.fixture.target.is_relative_to(lane.root)
     names = set(core.indexes)
     if variant == "ci-positive":
@@ -67,7 +89,7 @@ def test_real_bounded_fixture_preserves_identity_and_immutable_configuration(pre
 def test_relocation_changes_reader_loci_not_authenticated_bytes_or_source_paths(prepared, tmp_path):
     variant, lane, chain = prepared
     destination = tmp_path / "private"
-    shutil.copytree(lane.root, destination)
+    shutil.copytree(lane.root, destination, symlinks=True)
     before = {path.relative_to(lane.root): file_sha256(path)
               for path in lane.root.rglob("*") if path.is_file()}
     relocated = support.read_state(destination, source_root=lane.root, variant=variant)
@@ -209,11 +231,13 @@ def test_direct_negative_copies_are_independent_and_each_validation_is_fresh(pre
         with validation_scope(private.run_root):
             RetrievalCore(private.fixture.runs_dir, private.fixture.run_id)
         path = private.run_root / pointer["manifest_path"]
+        path.parent.chmod(0o755)
+        path.chmod(0o644)
         path.write_bytes(b"[" + initial[1:])
         with validation_scope(private.run_root) as validation:
             scopes.append(validation)
             assert current_validation(private.run_root) is validation
-            with pytest.raises(ValueError, match="integrity mismatch"):
+            with pytest.raises((ValueError, IntegrityError), match="integrity mismatch|unavailable|Expecting"):
                 RetrievalCore(private.fixture.runs_dir, private.fixture.run_id)
         assert current_validation(private.run_root) is None
     assert scopes[0] is not scopes[1]

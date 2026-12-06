@@ -4,13 +4,16 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_image_pin_verification", "job_independent_review_club", "job_owasp_control_assessment", "job_target_catalog", "job_third_party_data_sync"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Wave 1 review operations
 
-The direct CLI and Dagster share the application-owned job lifecycle, enabled review topology,
-receipts, validation, and accepted handoffs. The CLI runs a topological order linearly; Dagster
-can run independent branches concurrently.
+The direct CLI and Dagster share the application-owned immutable directory lifecycle
+(`appsec-review/immutable-directory/1`), first-class Python `Artifact` contracts
+(`src/appsec_review/jobs/artifacts.py`), enabled review topology, run metadata
+(`runs/<run_id>/run.json`, `appsec-review/run-metadata/1`), and atomic `current` instance outputs
+(`runs/<run_id>/jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl,out/<artifact_name>/}`).
+The CLI runs a topological order linearly; Dagster can run independent branches concurrently.
 
 The direct `start`, `plan-resume`, and `resume` commands derive their order from
 [`orchestration.topology`](../../src/appsec_review/orchestration/topology.py), not a second
@@ -81,34 +84,37 @@ It consumes zero SAST/scanner alert handoffs, feeds blinded `verifier_handoffs`
 supplies `autonomous_followup_ledger` (`appsec-review/independent-club-followup-ledger/1`) to
 `job_final_publication_gate`.
 
-Direct `start`, `resume` and `plan-resume` select this chain through the normal enabled-job filter.
-`resume`/`plan-resume --force-from` accept either tagging or OWASP when enabled and reject either
-when disabled. Set `jobs.job_owasp_control_assessment.settings.enabled = false` before freezing
-a run to opt out. Shared chain
-ordering does not add standalone third-party sync to the direct graph.
+Direct `start`, `resume`, and `plan-resume` select this chain through the normal enabled-job filter.
+`resume`/`plan-resume --restart-from-job` (`--force-from` alias) accept either tagging or OWASP when
+enabled and reject either when disabled. Set `jobs.job_owasp_control_assessment.settings.enabled = false`
+before freezing a run to opt out. Shared chain ordering does not add standalone third-party sync to
+the direct graph.
 
 The direct sequence includes the engineering-signal producers and the code-graph normalizer. It is
-linear for deterministic resume semantics: adjacency does not widen a job's declared inputs. In
-particular, coverage and profile ingestion consume accepted catalog/build/artifact handoffs;
-Clang consumes accepted C/C++ scopes; dependency intelligence consumes accepted catalog, build,
-artifact, and evidence handoffs (including compiler/linker/loader facts resolved from their
-hash-bound artifacts); and code-graph indexing consumes accepted CodeQL exports plus its declared
-cross-check inputs. Both surfaces apply the contract-derived dependency barriers when their
-branches are enabled; scheduling alone grants no additional accepted input.
+linear for deterministic resume semantics: adjacency does not widen a job's declared `Job.consumes`
+`Artifact` inputs (`src/appsec_review/jobs/artifacts.py`). In particular, coverage and profile
+ingestion consume declared catalog/build/artifact outputs; Clang consumes declared C/C++ build and
+scope outputs; dependency intelligence consumes declared catalog, build, artifact, and evidence
+outputs; and code-graph indexing consumes `CODEQL_GRAPH_EXPORT` plus its declared cross-check
+`Artifact` inputs. Both surfaces apply the `Artifact`-derived dependency barriers (`{a.job for a in
+job.consumes}`) when their branches are enabled; scheduling alone grants no additional input access.
 
 On both surfaces, `target_catalog.retrieval_indexes.build_target_documents` starts after
 `target_catalog.repository_discovery.partition_repository`. It selects Markdown design and threat
-documents, materialized OpenAPI JSON, Postman collections, and unit-test source from that accepted
-hash-pinned inventory. The resulting `documents` shard is published with the catalog handoff and
-carried into review-data indexing. The bounds live in `[jobs.job_target_catalog.settings]`.
+documents, materialized OpenAPI JSON, Postman collections, and unit-test source from that
+inventory. The resulting `documents` shard is published under
+`jobs/job_target_catalog/default/current/out/` and carried into review-data indexing. The bounds
+live in `[jobs.job_target_catalog.settings]`.
 Postman `*.postman_environment.json` exports remain in the source inventory but are not selected
 as collections: environment variables declare no requests. Malformed selected collections still
 produce explicit parse gaps. Collection request spans resolve by JSON member path, including
 inline/compact URL objects and string URLs; repeated requests retain distinct identities even on
 the same source line. Ambiguous duplicate JSON keys and exceeded parsing bounds remain parse gaps.
 
-In both surfaces, the application handoff is the checkpoint of record; Dagster metadata links to
-it but does not replace it. Target content, target guidance, configuration values, and generated
+In both surfaces, each job instance's `current/status.json` (`appsec-review/instance-status/1`),
+`current/gaps.jsonl`, and read-only `current/out/<artifact_name>/` tree under
+`runs/<run_id>/jobs/<job_id>/<instance>/` form the checkpoint of record; Dagster metadata links to
+it without replacing it. Target content, target guidance, configuration values, and generated
 evidence are data and cannot change worker authority or execution policy.
 
 From the repository root, with the package installed (or `PYTHONPATH=src` during development):
@@ -117,20 +123,22 @@ From the repository root, with the package installed (or `PYTHONPATH=src` during
 appsec-review start --target targets/appsec-multi-vuln
 appsec-review plan-resume --run-id 2026-10-08-0001 --target targets/appsec-multi-vuln
 appsec-review resume --run-id 2026-10-08-0001 --target targets/appsec-multi-vuln
-appsec-review resume --run-id 2026-10-08-0001 --target targets/appsec-multi-vuln --force-from job_target_catalog
+appsec-review resume --run-id 2026-10-08-0001 --target targets/appsec-multi-vuln --restart-from-job job_target_catalog
 ```
 
-`plan-resume` is read-only: the graph's planning path suppresses the execution planner's audit
-event. It explains `REUSE`, `RUN`, and downstream `INVALIDATE` and `REVALIDATE` decisions. A job
-is reused only when its configuration, implementation, schema, validator, target, upstream
-handoffs, accepted handoff, and run-owned artifacts resolve and match; a `REVALIDATE` job (an
-ancestor runs, everything of its own matches) is reused at dispatch only if every producer it
-pinned is equivalent to the one then accepted (same handoff, or equal evidence `content_sha256`),
-and runs otherwise.
+`plan-resume` is read-only: it inspects `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`)
+and `jobs/<job_id>/*/current/status.json` (`appsec-review/instance-status/1`) to explain `REUSE`
+and `RUN` decisions. Upstream of `--restart-from-job`, reusable `current` symlinks (`SUCCEEDED`,
+`COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`) with matching `config_sha256` and `source_fingerprint` are
+preserved; at `--restart-from-job` and its transitive DAG descendants (`Job.consumes` /
+`schedule_after`), `resume` unlinks `current` symlinks while keeping historical `attempt_0001`,
+`attempt_0002`, ... directories intact for forensics before executing fresh `attempt_NNNN/`
+directories.
 Source history analysis also recomputes its declared history identity over selected repository
 roots and Git metadata/configuration. That identity can change even when worktree bytes do not;
 it is separate from the ordinary source snapshot.
-Failed and interrupted attempts remain immutable; only a validated success updates `latest.json`.
+Failed and interrupted attempts remain untouched in their `attempt_NNNN/` directories; only a
+validated terminal completion atomically swaps the `current` symlink.
 
 Read the global log without `jq`:
 
@@ -165,11 +173,13 @@ docker compose --env-file deploy/dagster/.env -f deploy/dagster/compose.yaml exe
 python deploy/dagster/bin/verify.py --run-id $dagsterRunId
 ```
 
-To resume an existing application run through Dagster, launch the same job with
-`--tags '{"appsec/application_run_id":"<application-run-id>"}'`. A successful launch writes a new
-accepted manifest while preserving old attempt receipts and reusing unaffected producer checkpoints
-and shards. Dagster step selection can rerun a producer branch and its manifest/publication closure
-without rerunning independent branches.
+To resume an existing application run through Dagster, launch with `scripts/review-start.sh --run-id
+<application-run-id>` (or `--tags '{"appsec/application_run_id":"<application-run-id>"}'`). A
+resumed launch preserves existing `attempt_NNNN/` directories, reuses intact upstream
+`jobs/<job_id>/<instance>/current` instances, and writes a fresh `INDEX_MANIFEST`
+(`appsec-review/retrieval-manifest/2`) when indexing reruns. Passing `--restart-from-job <job_id>`
+unlinks `current` at `<job_id>` and its transitive DAG descendants without rerunning independent
+upstream branches.
 
 The configured Checkov adapter is bounded to typed Terraform/HCL, Dockerfile names (`Dockerfile`, `Dockerfile.*`,
 `*.dockerfile`, `Containerfile*`), structurally recognized GitHub Actions workflows, and

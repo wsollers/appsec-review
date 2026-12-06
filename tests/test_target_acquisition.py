@@ -521,7 +521,8 @@ def test_gitlab_review_export_feeds_change_context(workspace: Path, tmp_path: Pa
     assert problems == [] and list(records) == [head]
     record = records[head]
     assert record["pull_request"] == 7 and record["approved_by_other"] is True and record["self_merged"] is True
-    assert record["merged_at"] - record["created_at"] == 600 and record["complete"] is True
+    assert record["merged_at"] - record["created_at"] == 600 and record["complete"] is False
+    assert "review_records_incomplete" in record["gaps"]
     assert len(record["approvals"]) == 1
 
 
@@ -611,7 +612,8 @@ def test_azure_devops_review_export(workspace: Path, tmp_path: Path) -> None:
     records = json.loads((workspace / result["change_context"]["export_path"]).read_text(encoding="utf-8"))
     normalized, problems = review_records_from_export(records)
     assert problems == [] and normalized[head]["self_merged"] is False
-    assert len(normalized[head]["approvals"]) == 1 and normalized[head]["complete"] is True
+    assert len(normalized[head]["approvals"]) == 1 and normalized[head]["complete"] is False
+    assert "review_records_incomplete" in normalized[head]["gaps"]
 
 
 @needs_git

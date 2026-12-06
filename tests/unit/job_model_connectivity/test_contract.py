@@ -1,64 +1,60 @@
-"""Pin the no-upstream contract and the exact run-owned input/output file identities."""
+"""Pin the no-upstream Artifact contract and the exact run-owned input/output file identities."""
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from fnmatch import fnmatchcase
 import hashlib
 import json
 from pathlib import Path
 
-from appsec_review.jobs.job_model_connectivity.datasets import CONTRACT, CONSUMES, DATASETS
+from appsec_review.jobs.artifacts import MODEL_CONNECTIVITY
+from appsec_review.jobs.job_model_connectivity import CONSUMES, PRODUCES
 from appsec_review.jobs.job_model_connectivity.job import build_job
-from appsec_review.runtime.contracts import DispatchClass, TargetAccess
-from appsec_review.runtime.datasets import EvidenceAuthority
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 
-from .support import PUBLISH, RESOLVE, SCHEMA, VERIFY, context, handler, serving, write_configuration
+from .support import ATTEMPT, PUBLISH, RESOLVE, SCHEMA, VERIFY, context, handler, serving, write_configuration
 
 
-ATTEMPTS = "data/jobs/job_model_connectivity/attempts/*"
-ARTIFACTS = (
-    ATTEMPTS + "/steps/connectivity/tasks/verify_models/model-connectivity.json",
-    ATTEMPTS + "/steps/publication/tasks/publish_handoff/model-connectivity-handoff.json",
-)
+OUT_DIR = f"{ATTEMPT}/out/model_connectivity"
+VERIFY_REL = f"{OUT_DIR}/model-connectivity.json"
+PUBLISH_REL = f"{OUT_DIR}/model-connectivity-handoff.json"
 
 
 def test_contract_has_no_input_requirements_or_target_authority() -> None:
-    assert CONTRACT.inputs == ()
-    assert CONTRACT.schedule_after == ()
-    assert CONTRACT.consumes == CONSUMES == ()
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.NONE
-    assert CONTRACT.always_execute is True
-    assert CONTRACT.propagate_handoff is False
+    assert PRODUCES == (MODEL_CONNECTIVITY,)
+    assert CONSUMES == ()
     job = build_job()
-    assert job.contract is CONTRACT and job.datasets is DATASETS
+    validate_job_artifacts(job)
+    assert job.produces == (MODEL_CONNECTIVITY,)
     assert job.consumes == ()
+    assert job.upstream_jobs == ()
+    assert job.schedule_after == ()
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.NONE
+    assert job.always_execute is True
+    assert job.propagate_handoff is False
 
 
 def test_dataset_pins_every_field_and_both_artifact_globs() -> None:
-    assert [asdict(item) for item in DATASETS] == [{
-        "output_kind": "model_connectivity",
-        "step": "publication",
-        "family": "configuration",
-        "schema": "appsec-review/model-preflight/1",
-        "sensitivity": "internal",
-        "disposition": "artifact_only",
-        "description": "Fresh provider and model connectivity evidence for one graph dispatch.",
-        "indexes": (),
-        "shard_prefixes": (),
-        "shard_suffixes": (),
-        "artifacts": ARTIFACTS,
-        "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
-        "reason": "live provider readiness metadata; no target security evidence",
-        "required": False,
-        "store": "retrieval",
-        "authority": EvidenceAuthority.OPERATIONAL,
-    }]
-    assert not any(fnmatchcase(
-        "data/jobs/job_review_intake/attempts/attempt_0001/steps/connectivity/tasks/"
-        "verify_models/model-connectivity.json", pattern,
-    ) for pattern in ARTIFACTS)
+    assert MODEL_CONNECTIVITY.job == "job_model_connectivity"
+    assert MODEL_CONNECTIVITY.name == "model_connectivity"
+    assert MODEL_CONNECTIVITY.pattern == "*.json"
+    assert MODEL_CONNECTIVITY.kind == "json"
+    assert MODEL_CONNECTIVITY.optional is False
+    assert MODEL_CONNECTIVITY.step == "publication"
+    assert MODEL_CONNECTIVITY.family == "configuration"
+    assert MODEL_CONNECTIVITY.schema == "appsec-review/model-preflight/1"
+    assert MODEL_CONNECTIVITY.sensitivity == "internal"
+    assert MODEL_CONNECTIVITY.disposition == "artifact_only"
+    assert MODEL_CONNECTIVITY.description == "Model endpoint connectivity and capability verification summary."
+    assert MODEL_CONNECTIVITY.indexes == ()
+    assert MODEL_CONNECTIVITY.query_route == (
+        "query_dataset_inventory (sanitized identity, hash, status and coverage only)"
+    )
+    assert MODEL_CONNECTIVITY.store == "retrieval"
+    assert MODEL_CONNECTIVITY.authority == "operational"
+    assert fnmatchcase("model-connectivity.json", MODEL_CONNECTIVITY.pattern)
+    assert fnmatchcase("model-connectivity-handoff.json", MODEL_CONNECTIVITY.pattern)
 
 
 def test_resolve_reads_only_the_manifest_and_hash_pinned_resolved_configuration(
@@ -107,21 +103,19 @@ def test_each_published_file_matches_its_declared_glob_schema_and_content_hash(t
     publish_unit = context(tmp_path, PUBLISH, {VERIFY: verified})
     published = handler(PUBLISH)(publish_unit)
     run_root = verify_unit.job.run_root
-    expected_paths = [
-        pattern.replace("*", "attempt_0001") for pattern in ARTIFACTS
-    ]
+    expected_pairs = ((verified, VERIFY_REL), (published, PUBLISH_REL))
     assert sorted(path.relative_to(run_root).as_posix()
-                  for path in run_root.rglob("*") if path.is_file()) == expected_paths
-    for result, relative, pattern in zip((verified, published), expected_paths, ARTIFACTS, strict=True):
+                  for path in run_root.rglob("*") if path.is_file()) == sorted([VERIFY_REL, PUBLISH_REL])
+    for result, relative in expected_pairs:
         identity = result["artifact"]
         data = (run_root / relative).read_bytes()
         document = json.loads(data)
         assert identity == {
             "path": relative, "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data),
         }
-        assert fnmatchcase(relative, pattern)
-        assert document["schema"] == result["schema"] == DATASETS[0].schema == SCHEMA
-    verify_document = json.loads((run_root / expected_paths[0]).read_bytes())
+        assert fnmatchcase(Path(relative).name, MODEL_CONNECTIVITY.pattern)
+        assert document["schema"] == result["schema"] == MODEL_CONNECTIVITY.schema == SCHEMA
+    verify_document = json.loads((run_root / VERIFY_REL).read_bytes())
     assert verify_document == {
         "schema": SCHEMA, **resolved,
         "providers": {"p": {
@@ -130,7 +124,7 @@ def test_each_published_file_matches_its_declared_glob_schema_and_content_hash(t
         }},
         "unavailable": [], "unavailable_not_required": [], "gaps": [],
     }
-    assert json.loads((run_root / expected_paths[1]).read_bytes()) == {
+    assert json.loads((run_root / PUBLISH_REL).read_bytes()) == {
         "schema": SCHEMA, "artifact": verified["artifact"],
         "providers": ["p"], "verified": ["p/m"], "not_required": [], "unavailable_not_required": [],
     }

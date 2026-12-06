@@ -64,7 +64,7 @@ def test_native_target_is_proven_only_by_captured_execution(tmp_path, scenario, 
                    and gap["scope_id"] == receipt["build_unit_id"] for gap in receipt["gaps"])
     events = job_events(run, "job_project_build", "LANGUAGE_BUILD_COMPLETED")
     assert len(events) == 1 and events[0]["command_count"] == 2
-    attempt = run / "data/jobs/job_project_build/attempts/attempt_0001"
+    attempt = run / "jobs/job_project_build/default/attempt_0001"
     problems = project_build_content_problems(run, attempt)
     assert (not problems) is (reason is None or scenario == "direct"), problems
 
@@ -115,9 +115,9 @@ def test_capture_integrity_failure_retains_typed_evidence_and_resumes(tmp_path):
     with pytest.raises(RuntimeError, match="capture"):
         graph.run(target_root=target, source_fingerprint=fingerprint)
     run, = sorted(config.runtime.runs_dir.glob("20*-*-*-*"))
-    job = run / "data/jobs/job_project_build"
-    assert not (job / "latest.json").exists()
-    failure, = (job / "attempts/attempt_0001/steps/probe/tasks/native").glob("*/failure.json")
+    job = run / "jobs/job_project_build/default"
+    assert not (job / "current").exists()
+    failure, = (job / "attempt_0001/probe/native").glob("*/failure.json")
     evidence = json.loads(failure.read_bytes())
     assert evidence["gaps"][0]["code"] == "producer_failed"
     assert_job_lifecycle(run, "job_project_build", terminal="FAILED")
@@ -125,7 +125,7 @@ def test_capture_integrity_failure_retains_typed_evidence_and_resumes(tmp_path):
     control[0] = "cmake"
     graph.run(target_root=target, source_fingerprint=fingerprint,
               run_id=run.name, force_from="job_project_build")
-    assert (job / "latest.json").is_file()
+    assert (job / "current").is_symlink()
     assert_job_lifecycle(run, "job_project_build", terminal="SUCCEEDED", attempts=2)
     assert len(calls) == 3
 
@@ -133,8 +133,8 @@ def test_capture_integrity_failure_retains_typed_evidence_and_resumes(tmp_path):
 @pytest.mark.parametrize("scenario", ["cmake", "mixed"])
 def test_language_job_consumes_the_authoritative_project_capture(tmp_path, scenario):
     run, _, document, calls, _ = _run(tmp_path, scenario, consume=True)
-    accepted = json.loads((run / "data/jobs/job_language_build/attempts/attempt_0001/"
-                          "steps/execute/tasks/native/result.json").read_bytes())
+    accepted = json.loads((run / "jobs/job_language_build/default/attempt_0001/"
+                          "execute/native/result.json").read_bytes())
     assert len(calls) == 2
     assert accepted["receipts"] == document["probe_receipts"]
     if scenario == "cmake":
@@ -147,9 +147,11 @@ def test_language_job_consumes_the_authoritative_project_capture(tmp_path, scena
     assert any("mixed_targets_in_capture" in gap for gap in gaps) is (scenario == "mixed")
     from appsec_review.jobs.job_cpp_compiled_analysis.job import native_analysis_actions, _terminal_gap
     from appsec_review.jobs.job_codeql_analysis.planning import build_codeql_plan
-    from appsec_review.runtime.consume import accepted_upstream
+    from appsec_review.indexing.store import accepted_handoff
+    accepted_lb = accepted_handoff(run, "job_language_build")
+    assert accepted_lb is not None
     actions = native_analysis_actions({
-        **accepted, "language_build_handoff_sha256": accepted_upstream(run, "job_language_build").sha256,
+        **accepted, "language_build_handoff_sha256": accepted_lb.sha256,
     }, tmp_path / "target")
     assert actions[0]["receipt"] == accepted["receipts"][0]
     if scenario == "cmake":
@@ -169,8 +171,17 @@ def test_language_job_consumes_the_authoritative_project_capture(tmp_path, scena
 
 @pytest.mark.parametrize("scenario", ["cmake", "no-binary", "empty", "database-target"])
 def test_stepwise_check_and_accept_enforce_scoped_build_content(tmp_path, monkeypatch, scenario):
+    import importlib.util
+    from pathlib import Path
+    import sys
     from appsec_review.acceptance.state import StateError, StepwiseState
-    from tests.test_stepwise_rewind import stepwise
+    _bin = Path(__file__).resolve().parents[3] / "deploy/dagster/bin"
+    if str(_bin) not in sys.path:
+        sys.path.insert(0, str(_bin))
+    _spec = importlib.util.spec_from_file_location("stepwise_capture_acceptance", _bin / "stepwise.py")
+    assert _spec is not None and _spec.loader is not None
+    stepwise = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(stepwise)
     config, target, graph, _, _ = _setup(tmp_path, scenario)
     dispatch = str(UUID(int=10))
     result = graph.run(target_root=target, source_fingerprint=source_fingerprint(target),

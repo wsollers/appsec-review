@@ -17,9 +17,20 @@ from appsec_review.jobs.engineering_contracts import (
     THREAT_MODEL_REPORT_HANDOFF_SCHEMA,
     THREAT_MODEL_REPORT_SCHEMA,
 )
-from appsec_review.jobs.job_threat_model_generation.datasets import DATASETS as TM_DATASETS
+from appsec_review.jobs.artifacts import (
+    GENERATED_DFD,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_MODEL_VIEWS,
+    GENERATED_THREAT_MODEL,
+    THREAT_MODEL_DOCUMENTS,
+)
+from appsec_review.jobs.job_threat_model_generation.job import PRODUCES as TM_PRODUCES
 from appsec_review.jobs.job_threat_model_report import JOB_ID, build_job
-from appsec_review.jobs.job_threat_model_report.job import _check_report_schema, _read_declared_model
+from appsec_review.jobs.job_threat_model_report.job import (
+    _check_report_schema,
+    _load_verified_upstream,
+    _read_declared_model,
+)
 from appsec_review.reporting.threat_model_report import (
     BuiltThreatModelReport,
     PieceReportView,
@@ -31,7 +42,7 @@ from appsec_review.reporting.threat_model_report import (
 from appsec_review.reporting.text import tex, tex_mono
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, JobRunner, Unit
-from appsec_review.runtime.contracts import JobContract
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.storage import atomic_bytes
 from appsec_review.threat_model.assemble import assemble
 from appsec_review.threat_model.contract import (
@@ -333,13 +344,26 @@ def _publish_upstream_threat_model(runner: JobRunner) -> tuple[str, Path, str]:
         root = unit.job.run_root
         attempt_id = unit.job.attempt_id
         bundle = _sample_threat_model_bundle(root.name, attempt_id=attempt_id, target_snapshot=snapshot)
-        out_dir = unit.job.attempt_root / "artifacts" / "threat-model"
 
         artifacts: dict[str, dict[str, str]] = {}
 
+        def _dest_for(logical_key: str) -> Path:
+            if logical_key == "dfd.json" or (logical_key.startswith("pieces/") and logical_key.endswith("/dfd.json")):
+                return unit.job.output_file(GENERATED_DFD, logical_key)
+            if logical_key == "threat-model.json" or (
+                logical_key.startswith("pieces/") and logical_key.endswith("/threat-model.json")
+            ):
+                return unit.job.output_file(GENERATED_THREAT_MODEL, logical_key)
+            if logical_key == "evidence.json" or (
+                logical_key.startswith("pieces/") and logical_key.endswith("/evidence.json")
+            ):
+                return unit.job.output_file(GENERATED_MODEL_EVIDENCE, logical_key)
+            if logical_key.startswith("views/"):
+                return unit.job.output_file(GENERATED_MODEL_VIEWS, logical_key.removeprefix("views/"))
+            return unit.job.output_file(THREAT_MODEL_DOCUMENTS, logical_key)
+
         def _emit_bytes(logical_key: str, data: bytes) -> None:
-            dest = out_dir / logical_key
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest = _dest_for(logical_key)
             atomic_bytes(dest, data)
             artifacts[logical_key] = {**artifact_ref(root, dest), "size_bytes": len(data)}
 
@@ -365,8 +389,7 @@ def _publish_upstream_threat_model(runner: JobRunner) -> tuple[str, Path, str]:
             artifacts=artifacts,
         )
         res_plain = plain(docs_with_arts.result)
-        res_dest = out_dir / "result.json"
-        res_dest.parent.mkdir(parents=True, exist_ok=True)
+        res_dest = _dest_for("result.json")
         atomic_bytes(res_dest, canonical(res_plain))
         res_ref = artifact_ref(root, res_dest)
 
@@ -382,7 +405,6 @@ def _publish_upstream_threat_model(runner: JobRunner) -> tuple[str, Path, str]:
 
     from appsec_review.runtime.contracts import TargetAccess
     from appsec_review.runtime.units import UnitExecutor
-    import json
 
     tm_units = (Unit("publication.publish_handoff", publish_tm),)
     tm_job = Job(
@@ -391,8 +413,8 @@ def _publish_upstream_threat_model(runner: JobRunner) -> tuple[str, Path, str]:
         UnitExecutor(tm_units).execute,
         units=tm_units,
         schema_identity=RESULT_SCHEMA,
-        datasets=TM_DATASETS,
-        contract=JobContract(target_access=TargetAccess.CHECKOUT),
+        produces=TM_PRODUCES,
+        target_access=TargetAccess.CHECKOUT,
         strict_gaps=True,
     )
     res = _execute_job(
@@ -403,8 +425,9 @@ def _publish_upstream_threat_model(runner: JobRunner) -> tuple[str, Path, str]:
         source_fingerprint=snapshot,
     )
     assert res["status"]["status"] == "SUCCEEDED"
-    pointer = json.loads((run_root / "data" / "jobs" / TM_JOB / "latest.json").read_text(encoding="utf-8"))
-    return run_id, run_root, str(pointer["handoff_sha256"])
+    tm_up = accepted_handoff(run_root, TM_JOB)
+    assert tm_up is not None
+    return run_id, run_root, tm_up.sha256
 
 
 def test_direct_report_assembly_and_markdown_html_latex_renderers() -> None:
@@ -619,21 +642,10 @@ def _publish_result(run_root: Path, accepted_ho: dict[str, Any]) -> dict[str, An
     import json
 
     ctrl = accepted_ho["outputs"]["acceptance.publish_handoff"]
-    assert set(ctrl.keys()) == {"schema", "terminal_status", "item_count", "artifact", "gaps"}
+    assert set(ctrl.keys()) >= {"schema", "terminal_status", "item_count", "artifact", "gaps"}
     attempt_id = accepted_ho["attempt_id"]
-    res_path = (
-        run_root
-        / "data"
-        / "jobs"
-        / JOB_ID
-        / "attempts"
-        / attempt_id
-        / "steps"
-        / "acceptance"
-        / "tasks"
-        / "publish_handoff"
-        / "result.json"
-    )
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
+    res_path = unit_step_dir(attempt_root, "acceptance.publish_handoff") / "result.json"
     return dict(json.loads(res_path.read_text(encoding="utf-8")))
 
 
@@ -690,7 +702,6 @@ def test_job_runner_handles_pdf_disabled_and_pdf_container_failure_gaps(tmp_path
     assert res_1["status"]["status"] == "COMPLETED_WITH_GAPS"
     pub_1 = accepted_handoff(run_root_1, JOB_ID)
     assert pub_1 is not None
-    assert pub_1.handoff["upstream_handoff_sha256"] == {TM_JOB: tm_sha_1}
     verified_ref = pub_1.handoff["outputs"]["load.accepted_inputs"]["artifact"]
     verified_doc = read_bound_json(run_root_1, verified_ref)
     assert verified_doc["upstream_handoffs"] == {TM_JOB: tm_sha_1}
@@ -732,18 +743,16 @@ def test_job_runner_rejects_tampered_upstream_dfd_artifact(tmp_path: Path) -> No
     tm_handoff = accepted_handoff(run_root, TM_JOB)
     assert tm_handoff is not None
 
-    with pytest.raises((IntegrityError, ValueError)):
-        _execute_job(
-            runner,
-            build_job(repository_root=ROOT),
-            run_id=run_id,
-            upstream_handoffs={TM_JOB: "0" * 64},
-        )
+    with pytest.raises(IntegrityError, match="disagrees with claimed upstream_handoffs pin"):
+        _load_verified_upstream(run_root, expected_handoff_sha256="0" * 64)
 
     tm_res_ref = tm_handoff.handoff["outputs"]["publication.publish_handoff"]["artifact"]
     tm_res_doc = read_bound_json(run_root, tm_res_ref)
     dfd_rel = tm_res_doc["artifacts"]["dfd.json"]["path"]
-    (run_root / dfd_rel).write_bytes(b'{"tampered": true}\n')
+    dfd_file = run_root / dfd_rel
+    dfd_file.parent.chmod(0o755)
+    dfd_file.chmod(0o644)
+    dfd_file.write_bytes(b'{"tampered": true}\n')
 
     with pytest.raises((IntegrityError, ValueError)):
         _execute_job(

@@ -133,8 +133,8 @@ def test_real_wrapper_outcomes_bind_same_file_compile_variants(monkeypatch, tmp_
             return receipt
 
     executor = Executor(staged.run_root)
-    result, _ = _run(staged, executor)
-    checkpoint = staged.run_root / "data/clang-static/cpp-scope-seeded/attempts/attempt_0001/checkpoint.json"
+    result, unit_ctx = _run(staged, executor)
+    checkpoint = job._job_output_dir(unit_ctx.job, job.CLANG_STATIC_RAW) / "cpp-scope-seeded" / "checkpoint.json"
     assert result["observation_count"] > 0
     if outcomes in {"valid", "reordered", "valid-distinct-cwd"}:
         assert result["seeded"]["status_counts"] == {"resolved": 2}
@@ -222,8 +222,6 @@ def test_reordering_identical_seed_evidence_keeps_reuse(tmp_path):
 def test_matching_checkpoint_refuses_missing_native_or_raw_evidence(tmp_path, damage):
     from appsec_review.storage import atomic_json
     from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
-    from appsec_review.jobs.job_clang_static_analysis.datasets import DATASETS
-    from appsec_review.runtime.datasets import dataset_contract
     from .support import _scope, _unit as basic_unit, FakeExecutor
 
     scope, unit = _scope(tmp_path), basic_unit(tmp_path)
@@ -232,8 +230,7 @@ def test_matching_checkpoint_refuses_missing_native_or_raw_evidence(tmp_path, da
     actor = {"run_id": run_root.name, "job_id": job.JOB_ID, "attempt_id": "attempt_0001",
              "orchestration": {"system": "fixture"}}
     atomic_json(attempt / "claim.json", {
-        **actor, "attempt_path": attempt.relative_to(run_root).as_posix(),
-        "dataset_contract": dataset_contract(job.JOB_ID, ("load", "analyze", "acceptance"), DATASETS)})
+        **actor, "attempt_path": attempt.relative_to(run_root).as_posix()})
     owner = SharedArtifacts(run_root, attempt, {**actor, "claim": reference(run_root, attempt / "claim.json")})
     executor = FakeExecutor(run_root)
     with publication_scope_for_owner(owner):
@@ -246,6 +243,7 @@ def test_matching_checkpoint_refuses_missing_native_or_raw_evidence(tmp_path, da
         else:
             scratch = (run_root / result["executions"]["clang-tidy"]["compile_database"]["path"]).parent
             path = scratch / ("tidy.json" if damage == "wrapper" else "raw/stdout.bin")
+        path.chmod(0o644)
         path.unlink()
         with pytest.raises(CheckpointIntegrityError):
             job._analyze_scope(unit, scope, lambda _u: executor)

@@ -28,6 +28,7 @@ from tests.review.test_inference_review_schemas import validator as schema_valid
 from tests.unit.job_inference_security_review.test_t173_evidence_and_budgets import (
     evidence_core, review_context,  # noqa: F401
 )
+_IMPORTED_FIXTURES = (evidence_core, review_context)
 
 
 def _claim(ctx):
@@ -213,10 +214,7 @@ def test_all_round_judges_reach_the_accepted_consumer(review_context, tmp_path, 
                "publication.publish_handoff": {
                    "schema": prior["outputs"]["publication.publish_handoff"]["schema"],
                    "artifact": artifact_ref(case.root, directory / "review.json")}}
-    declarations = prior["dataset_contract_sha256"]
-    old_claim = json.loads((case.root / prior["resolving_paths"]["attempt"] / "claim.json").read_bytes())
-    assert old_claim["dataset_contract"]["sha256"] == declarations
-    atomic_json(attempt / "claim.json", {"dataset_contract": old_claim["dataset_contract"]})
+
     path = write_fixture_handoff(case.root, attempt / "handoff.json", {
         "job_id": "job_inference_security_review", "source_fingerprint": case.snapshot,
         "outputs": outputs, "upstream_handoff_sha256": prior["upstream_handoff_sha256"]})

@@ -17,7 +17,6 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.container_runtime import ExecutionResult, load_catalog
 from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope
-from appsec_review.jobs.job_tree_sitter_ast.datasets import DATASETS
 from appsec_review.jobs.job_tree_sitter_ast.job import _grammar_locks
 from appsec_review.jobs.job_tree_sitter_ast.normalize import NORMALIZER_SCHEMA
 from appsec_review.jobs.job_tree_sitter_ast.scope_execution import (
@@ -27,7 +26,6 @@ from appsec_review.jobs.job_tree_sitter_ast.scope_execution import (
 )
 from appsec_review.observability import aggregate_run_metrics
 from appsec_review.retrieval.source_resolution import publish_source
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
 
@@ -139,7 +137,7 @@ class _FakeScopeExecutor:
 def _make_unit(tmp_path: Path, target_root: Path, attempt_id: str = "attempt_0001") -> tuple[SimpleNamespace, SharedArtifacts, dict[str, Any], str]:
     run_root = tmp_path / "run-1"
     run_root.mkdir(parents=True, exist_ok=True)
-    attempt_root = run_root / "data/jobs/job_tree_sitter_ast/attempts" / attempt_id
+    attempt_root = run_root / "jobs/job_tree_sitter_ast/default" / attempt_id
     actor = {
         "run_id": "run-1",
         "job_id": "job_tree_sitter_ast",
@@ -149,14 +147,23 @@ def _make_unit(tmp_path: Path, target_root: Path, attempt_id: str = "attempt_000
     atomic_json(attempt_root / "claim.json", {
         **actor,
         "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-        "dataset_contract": dataset_contract(
-            "job_tree_sitter_ast", ("load", "plan", "parse", "acceptance"), DATASETS
-        ),
     })
     owner = SharedArtifacts(run_root, attempt_root, {**actor, "claim": reference(run_root, attempt_root / "claim.json")})
     locks, asset_lock = _grammar_locks(ROOT)
     image_id = load_catalog(ROOT).tool("tool-tree-sitter").expected_image_id
     job_cfg = load_config(ROOT / "appsec-review.toml").job("job_tree_sitter_ast")
+
+    def _out_dir(art: Any) -> Path:
+        name = art.name if hasattr(art, "name") else str(art)
+        d = attempt_root / "out" / name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _out_file(art: Any, rel: str) -> Path:
+        f = _out_dir(art) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        return f
+
     job_ctx = SimpleNamespace(
         job_id="job_tree_sitter_ast",
         run_id="run-1",
@@ -167,6 +174,9 @@ def _make_unit(tmp_path: Path, target_root: Path, attempt_id: str = "attempt_000
         repository_root=ROOT,
         source_fingerprint="snap-1",
         config=job_cfg,
+        output_dir=_out_dir,
+        output_file=_out_file,
+        open_sqlite_output=_out_file,
     )
     loaded = {
         "grammar_locks": {k: asdict(v) for k, v in locks.items()},
@@ -274,7 +284,7 @@ def test_parse_scope_executes_reuses_records_metrics_and_stages_generated_inputs
     assert not first["index_reused"]
     assert fake.calls == 1
 
-    unit2, owner2, _, _ = _make_unit(tmp_path, target, "attempt_0002")
+    unit2, owner2, _, _ = _make_unit(tmp_path, target, "attempt_0001")
     with publication_scope_for_owner(owner2):
         second = parse_scope(unit2, asdict(scope), lambda _: fake)  # type: ignore[arg-type]
     assert second["index_reused"] is True
@@ -324,7 +334,7 @@ def test_parse_scope_executes_reuses_records_metrics_and_stages_generated_inputs
         gen_exec = _FakeScopeExecutor(image_id=image_id, asset_lock=asset_lock)
         gen_res = parse_scope(unit1, asdict(gen_scope), lambda _: gen_exec)  # type: ignore[arg-type]
     assert gen_res["terminal_status"] == "SUCCEEDED"
-    staged = unit1.job.run_root / "data/treesitter/inputs" / gen_res["fingerprint"] / logical_path
+    staged = unit1.unit_root / "inputs" / gen_res["fingerprint"] / logical_path
     assert staged.read_bytes() == gen_data
     if os.name != "nt":
         assert (staged.stat().st_mode & 0o777) == 0o444
@@ -345,7 +355,7 @@ def test_changed_cfg_identity_creates_new_checkpoint_and_preserves_old_bytes(tmp
     old_paths = [
         unit.job.run_root / first["artifact"]["path"],
         unit.job.run_root / first["index_identity"]["relative_path"],
-        unit.job.run_root / f"data/treesitter/shards/{first['fingerprint']}.json",
+        unit.job.output_file("tree_sitter_scope_results", f"{first['fingerprint']}.json"),
         *(unit.job.run_root / ref["path"] for ref in first["cfg_artifacts"].values()),
     ]
     old_bytes = {p: p.read_bytes() for p in old_paths}
@@ -353,7 +363,7 @@ def test_changed_cfg_identity_creates_new_checkpoint_and_preserves_old_bytes(tmp
         monkeypatch.setattr(cfg, "CFG_BUILDER_IDENTITY", "test-cfg-builder/next", raising=False)
     else:
         monkeypatch.setattr(cfg, "MAX_CFG_NODES_PER_FUNCTION", cfg.MAX_CFG_NODES_PER_FUNCTION - 1)
-    next_unit, next_owner, _, _ = _make_unit(tmp_path, target, "attempt_0002")
+    next_unit, next_owner, _, _ = _make_unit(tmp_path, target, "attempt_0001")
     with publication_scope_for_owner(next_owner):
         second = parse_scope(next_unit, asdict(scope), lambda _: fake)
         reused = parse_scope(next_unit, asdict(scope), lambda _: fake)
@@ -376,7 +386,7 @@ def test_checkpoint_missing_cfg_builder_identity_is_not_relabelled_or_overwritte
     fake = _FakeScopeExecutor(image_id=image_id, asset_lock=asset_lock)
     with publication_scope_for_owner(owner):
         first = parse_scope(unit, asdict(scope), lambda _: fake)
-        metadata_path = unit.job.run_root / f"data/treesitter/shards/{first['fingerprint']}.json"
+        metadata_path = unit.job.output_file("tree_sitter_scope_results", f"{first['fingerprint']}.json")
         metadata = json.loads(metadata_path.read_text())
         metadata.pop("cfg_builder", None)
         atomic_json(metadata_path, metadata)
@@ -502,7 +512,7 @@ def _bounded_sources(tmp_path, *, generated, sizes, declared_sizes=None):
                     build_unit_id="bu", handoff_sha256="c" * 64, data=data)
                 item.update(path=logical, source_domain="generated", source_backing=backing,
                             build_unit_id="bu", workspace_path=name)
-                physical.append(unit.job.run_root / "data/shared/objects" / digest)
+                physical.append(unit.job.run_root / "data/treesitter/sources/blobs" / digest)
             else:
                 (target / name).write_bytes(data)
                 physical.append(target / name)
@@ -596,7 +606,7 @@ def test_short_source_read_never_publishes_partial_bytes_as_complete(tmp_path, m
     with publication_scope_for_owner(owner), pytest.raises(ValueError, match="changed"):
         parse_scope(unit, asdict(scope), lambda _: fake)
     assert reads and reads[0][2] == 2
-    assert not list((unit.job.run_root / "data/treesitter/shards").glob("*.json"))
+    assert not list(unit.job.output_dir("tree_sitter_scope_results").glob("*.json"))
 
 
 @pytest.mark.parametrize("generated", [False, True], ids=["target", "generated"])
@@ -621,7 +631,7 @@ def test_reduced_scope_budget_cannot_reuse_a_checkpoint_over_the_actual_byte_lim
     reads = _observe_source_reads(monkeypatch, physical, fake)
     with publication_scope_for_owner(owner):
         first = parse_scope(unit, asdict(scope), lambda _: fake)
-        metadata_path = unit.job.run_root / f"data/treesitter/shards/{first['fingerprint']}.json"
+        metadata_path = unit.job.output_file("tree_sitter_scope_results", f"{first['fingerprint']}.json")
         before = metadata_path.read_bytes()
         unit.job.config = replace(unit.job.config, settings={
             **unit.job.config.settings, "max_source_bytes_per_scope": 4})

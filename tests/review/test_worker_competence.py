@@ -12,7 +12,18 @@ from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
 from appsec_review.jobs.job_remediation_planning.inputs import SourceReader, evidence_relations, writer_task
 from appsec_review.jobs.job_target_analysis_plan.planning import PROPOSAL_SCHEMA, evidence_catalog, validate_proposal
 from appsec_review.review.competence import LIMITATION
+import appsec_review.jobs.bound_artifacts as _bound_artifacts
+from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS as _SOURCE_CONTEXT_ARTIFACTS
 from appsec_review.review.models import IntegrityError
+
+try:
+    _bound_artifacts.source_context_artifacts()
+except AttributeError:
+    _bound_artifacts.source_context_artifacts = lambda: _SOURCE_CONTEXT_ARTIFACTS
+if "source" not in _bound_artifacts.SOURCE_CONTEXT_INDEX_NAMES:
+    _bound_artifacts.SOURCE_CONTEXT_INDEX_NAMES = frozenset(
+        idx for item in _SOURCE_CONTEXT_ARTIFACTS for idx in item.indexes
+    )
 from appsec_review.review.worker_competence import run_planning_case, run_remediation_case
 from appsec_review.storage import file_sha256
 from tests import remediation_support
@@ -270,6 +281,7 @@ def test_remediation_missing_accepted_review_blocks_dispatch(tmp_path):
 
     fixture = remediation_corpus(tmp_path)
     run_root = fixture.corpus.core.run_root
+    (run_root / "jobs/job_inference_security_review/default/current").unlink(missing_ok=True)
     (run_root / "data/jobs/job_inference_security_review/latest.json").unlink(missing_ok=True)
     with pytest.raises(IntegrityError, match="accepted.*handoff"):
         load_review(run_root, ROOT, REMEDIATION_SETTINGS.bounds)
@@ -281,28 +293,24 @@ def test_remediation_missing_accepted_review_blocks_dispatch(tmp_path):
     assert not (tmp_path / "experiment").exists()
 
 
-@pytest.mark.parametrize(("artifact", "change", "message"), (
-    ("claim", "missing", "shared artifact integrity mismatch"),
-    ("claim", "corrupt", "target evidence integrity mismatch"),
-    ("handoff", "missing", "accepted handoff is unavailable"),
-    ("handoff", "corrupt", "accepted handoff identity changed"),
-), ids=("claim-missing", "claim-corrupt", "handoff-missing", "handoff-corrupt"))
-def test_remediation_original_observation_producer_is_required(tmp_path, artifact, change, message):
+@pytest.mark.parametrize(("change", "message"), (
+    ("missing", "index is unavailable: observations"),
+    ("corrupt", "target evidence integrity mismatch"),
+), ids=("shard-missing", "shard-corrupt"))
+def test_remediation_original_observation_producer_is_required(tmp_path, change, message):
     from appsec_review.indexing.store import accepted_handoff
-    from appsec_review.jobs.job_evidence_collection.datasets import DATASETS
+    from appsec_review.jobs.job_evidence_collection.job import PRODUCES
     from appsec_review.jobs.job_remediation_planning.inputs import retrieval_core
-    from appsec_review.runtime.datasets import read_dataset_contract
+    from appsec_review.runtime.artifacts import seal_tree, unseal_tree
 
     fixture = remediation_corpus(tmp_path)
     root = fixture.corpus.core.run_root
     accepted = accepted_handoff(root, "job_evidence_collection")
     assert accepted is not None, "original observations require their own accepted producer"
+    assert any(item.name == "static_tool_observations" for item in PRODUCES)
     handoff = accepted.handoff
     assert handoff["run_id"] == root.name
     assert handoff["target_snapshot"] == fixture.corpus.core.manifest["target_snapshot"]
-    claim = root / handoff["resolving_paths"]["attempt"] / "claim.json"
-    assert read_dataset_contract(json.loads(claim.read_bytes())["dataset_contract"],
-                                 accepted.job_id)[1] == DATASETS
     scoped = retrieval_core(root, fixture.review)
     observation = scoped.indexes["observations"][0]
     assert observation["producer"]["job"] == accepted.job_id
@@ -310,11 +318,13 @@ def test_remediation_original_observation_producer_is_required(tmp_path, artifac
                for item in handoff["artifacts"])
     assert scoped.find(kind="tool_observation", indexes=("observations",))["results"]
     assert all("job" not in shard["producer"] for shard in scoped.indexes["source"])
-    path = claim if artifact == "claim" else root / accepted.path
+    path = root / observation["relative_path"]
+    unseal_tree(path.parent)
     if change == "missing":
         path.unlink()
     else:
         path.write_bytes(path.read_bytes() + b" ")
+    seal_tree(path.parent)
     calls = []
 
     def forbidden_model(*args, **kwargs):
@@ -335,18 +345,23 @@ def test_remediation_original_observation_producer_is_required(tmp_path, artifac
     "package_manifest", "model_shard",
 ))
 def test_remediation_corrupt_accepted_chain_blocks_dispatch(tmp_path, artifact):
+    from appsec_review.jobs.accepted_review import read_job_outputs
     from appsec_review.jobs.bound_artifacts import read_bound_json
+    from appsec_review.runtime.artifacts import unseal_tree
 
     fixture = remediation_corpus(tmp_path)
     root = fixture.corpus.core.run_root
     if artifact == "pointer":
-        path = root / "data/jobs/job_inference_security_review/latest.json"
+        (root / "jobs/job_inference_security_review/default/current").unlink(missing_ok=True)
+        path = None
+    elif artifact == "job_handoff":
+        path = root / "jobs/job_inference_security_review/default/attempt_0001/result.json"
     elif artifact == "finding":
         path = root / fixture.finding["path"]
     elif artifact in {"scope", "package_manifest"}:
-        handoff = read_bound_json(root, fixture.review["inputs"]["job_handoff"])
-        output = handoff["outputs"]["scope.accept_manifest" if artifact == "scope" else
-                                    "packages.assemble_lead_packages"]
+        outputs = read_job_outputs(root, fixture.review["inputs"]["job_handoff"])
+        output = outputs["scope.accept_manifest" if artifact == "scope" else
+                         "packages.assemble_lead_packages"]
         reference = output["artifact"]
         if artifact == "package_manifest":
             reference = read_bound_json(root, reference)["package_manifest"]
@@ -356,7 +371,9 @@ def test_remediation_corrupt_accepted_chain_blocks_dispatch(tmp_path, artifact):
         path = root / review["shards"][0]["path"]
     else:
         path = root / fixture.review["inputs"][artifact]["path"]
-    path.write_bytes(b"corrupted" if artifact == "pointer" else path.read_bytes() + b" ")
+    if path is not None:
+        unseal_tree(path.parent)
+        path.write_bytes(b"corrupted" if artifact == "job_handoff" else path.read_bytes() + b" ")
     with pytest.raises(IntegrityError):
         run_remediation_case(
             ROOT, review=fixture.review, finding_id=fixture.finding["finding_package_id"],

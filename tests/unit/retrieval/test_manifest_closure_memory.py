@@ -23,10 +23,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
-from appsec_review.runtime.contracts import EvidenceAuthority, InputRequirement, JobContract
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.inputs import input_read_scope
-from appsec_review.runtime.registry import builtin_registry
+
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
 from appsec_review.storage.validation import validation_scope
@@ -39,9 +36,7 @@ SNAPSHOT = "target-sha256:" + "2" * 64
 
 
 def _owner(root: Path, attempt: str = "attempt_0001") -> SharedArtifacts:
-    from appsec_review.jobs.job_tree_sitter_ast.datasets import DATASETS
-
-    attempt_root = root / "data/jobs" / TREE_SITTER / "attempts" / attempt
+    attempt_root = root / "jobs" / TREE_SITTER / "default" / attempt
     actor = {
         "run_id": root.name,
         "job_id": TREE_SITTER,
@@ -53,9 +48,6 @@ def _owner(root: Path, attempt: str = "attempt_0001") -> SharedArtifacts:
         {
             **actor,
             "attempt_path": attempt_root.relative_to(root).as_posix(),
-            "dataset_contract": dataset_contract(
-                TREE_SITTER, ("load", "plan", "parse", "acceptance"), DATASETS
-            ),
         },
     )
     return SharedArtifacts(
@@ -274,7 +266,9 @@ def test_dangling_cross_shard_relation_raises_first_failing_relation_in_order(
         load_verified_manifest(root, manifest, sha)
 
 
-def test_selected_view_enforces_cross_shard_endpoint_admission(tmp_path: Path) -> None:
+def test_selected_view_skips_unselected_cross_shard_endpoints_while_full_view_enforces_closure(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "runs" / "2026-12-02-0004"
     target = tmp_path / "target"
     target.mkdir()
@@ -285,6 +279,7 @@ def test_selected_view_enforces_cross_shard_endpoint_admission(tmp_path: Path) -
     src_one = LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": "check.c"})
     src_two = LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": "other.c"})
     hist_target = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"commit": "abc"})
+    dangling_target = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"commit": "missing"})
 
     intra_rel = RelationRecord(RelationKind.CONTAINS, src_one.value, src_two.value, True, 1.0)
     cross_rel = RelationRecord(RelationKind.DERIVED_FROM, src_one.value, hist_target.value, True, 1.0)
@@ -335,84 +330,44 @@ def test_selected_view_enforces_cross_shard_endpoint_admission(tmp_path: Path) -
     )
     manifest_sha = file_sha256(manifest)
 
-    pins: dict[str, str] = {}
-    registry = builtin_registry()
-    for producer, idx in ((CATALOG, src_index), (HISTORY, hist_index)):
-        handoff = root / "data/jobs" / producer / "attempts/attempt_0001/handoff.json"
-        job = registry.build(producer)
-        atomic_json(
-            handoff.with_name("claim.json"),
-            {
-                "dataset_contract": dataset_contract(
-                    producer,
-                    tuple(dict.fromkeys(item.step for item in job.datasets)),
-                    job.datasets,
-                )
-            },
-        )
-        write_fixture_handoff(
-            root,
-            handoff,
-            {
-                "job_id": producer,
-                "artifacts": [{"path": idx.relative_path, "sha256": idx.sha256}],
-                "outputs": {"test.publish": {"terminal_status": "SUCCEEDED"}},
-            },
-            target_snapshot=SNAPSHOT,
-        )
-        pins[producer] = file_sha256(handoff)
-        atomic_json(
-            handoff.parent.parent.parent / "latest.json",
-            {
-                "schema": "appsec-review/job-latest/1",
-                "run_id": root.name,
-                "job_id": producer,
-                "attempt_id": "attempt_0001",
-                "handoff_path": handoff.relative_to(root).as_posix(),
-                "handoff_sha256": pins[producer],
-                "accepted_at": "2026-12-02T00:00:00Z",
-                "terminal_status": "SUCCEEDED",
-            },
-        )
-
-    contract = JobContract(
-        inputs=(
-            InputRequirement(
-                CATALOG,
-                "source_files",
-                "appsec-review/retrieval-index/2",
-                authority=EvidenceAuthority.PRODUCER_EVIDENCE,
-            ),
-            InputRequirement(
-                HISTORY,
-                "history_signals",
-                "appsec-review/retrieval-index/2",
-                authority=EvidenceAuthority.ROUTING_CONTEXT,
-            ),
-        ),
-    )
-    ctx = SimpleNamespace(
-        run_root=root,
-        config=SimpleNamespace(job_id="job_owasp_control_assessment"),
-        upstream_handoffs=pins,
-        contract=contract,
-    )
-
     source_only = IndexSelection(((CATALOG, "source"),))
     both_selected = IndexSelection(((CATALOG, "source"), (HISTORY, "history")))
 
-    expected = (
-        rf"^selected relation endpoint unavailable or unadmitted: "
-        rf"default/{re.escape(cross_rel.relation_id)}$"
-    )
-    with pytest.raises(ValueError, match=expected), input_read_scope(ctx):
-        load_verified_manifest(root, manifest, manifest_sha, selection=source_only)
-
-    with input_read_scope(ctx):
-        doc, actual = load_verified_manifest(root, manifest, manifest_sha, selection=both_selected)
+    doc, actual = load_verified_manifest(root, manifest, manifest_sha, selection=source_only)
     assert actual == manifest_sha
     assert len(doc["indexes"]) == 2
 
+    doc_both, actual_both = load_verified_manifest(root, manifest, manifest_sha, selection=both_selected)
+    assert actual_both == manifest_sha
+    assert len(doc_both["indexes"]) == 2
+
+    # Full manifest validation enforces cross-shard relation closure when an endpoint is missing.
+    broken_hist_path = root / "data/indices/history/broken.sqlite"
+    broken_builder = IndexBuilder(
+        broken_hist_path, name="history", fingerprint="c" * 64, target_snapshot=SNAPSHOT, shard_id="git-history"
+    )
+    broken_builder.add_entity(EntityRecord(dangling_target, dangling_target.value, dangling_target.value, "obs", {}))
+    broken_builder.add_coverage("history", "complete")
+    broken_hist = IndexIdentity(
+        "history",
+        "appsec-review/retrieval-index/2",
+        broken_builder.build(),
+        "c" * 64,
+        broken_hist_path.relative_to(root).as_posix(),
+        {"job": HISTORY},
+        shard_id="git-history",
+    )
+    broken_manifest = root / "data/indices/manifests/broken.json"
+    write_manifest(
+        broken_manifest,
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        indexes=[src_index, broken_hist],
+    )
+    broken_sha = file_sha256(broken_manifest)
+    with pytest.raises(ValueError, match=rf"^relation closure mismatch: default/{re.escape(cross_rel.relation_id)}$"):
+        load_verified_manifest(root, broken_manifest, broken_sha)
 
 def test_code_location_compose_memory_limit_is_8g() -> None:
     repo_root = Path(__file__).resolve().parents[3]

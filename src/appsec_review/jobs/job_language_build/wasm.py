@@ -64,8 +64,6 @@ def _runtime_settings(unit: UnitContext) -> dict[str, Any]:
     return {
         "command_timeout_seconds": unit.job.config.settings["command_timeout_seconds"],
         "stream_limit_bytes": unit.job.config.settings["output_bytes"],
-        "artifact_count_limit": unit.job.config.settings["artifact_count_limit"],
-        "workspace_file_limit": wasm["workspace_file_limit"],
         "producers": wasm["producers"],
         "processing_modes": {
             "build_execution_capture": capture.get("mode", "required"),
@@ -154,8 +152,8 @@ def _kind(path: Path) -> str | None:
     return None
 
 
-def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int,
-             build_unit_id: str) -> tuple[list[dict[str, Any]], list[str]]:
+def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int | None = None,
+             build_unit_id: str = "") -> tuple[list[dict[str, Any]], list[str]]:
     artifacts: list[dict[str, Any]] = []
     gaps: list[str] = []
     for path in sorted(workspace.rglob("*")):
@@ -175,7 +173,7 @@ def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: 
                           "sha256": digest, "size_bytes": path.stat().st_size, "kind": require_artifact_kind(kind),
                           "build_unit_id": build_unit_id, "mapping": "exact-workspace-path",
                           "mapping_confidence": 1.0, "artifact_origin": "build-output"})
-        if len(artifacts) >= limit:
+        if limit is not None and len(artifacts) >= limit:
             gaps.append("artifact catalog truncated at configured count bound")
             break
     return artifacts, gaps
@@ -261,7 +259,7 @@ def _fingerprint(dispatch: Mapping[str, Any], accepted: Mapping[str, Any], produ
                                for key in _RELEASE_COMPONENTS},
         "review_policy": {key: value for key, value in (policy or {}).items() if key != "releases"},
         "delivery_policy": POLICY_IDENTITY,
-        "capture_limit": settings["stream_limit_bytes"], "artifact_limit": settings["artifact_count_limit"],
+        "capture_limit": settings["stream_limit_bytes"],
         "processing_modes": settings["processing_modes"],
         "preparation": dispatch.get("preparation_identity", dispatch.get("probe_identity")),
         "upstream_handoff": accepted["project_build_handoff_sha256"],
@@ -275,6 +273,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
     if interfaces and shared_paths is None:
         raise ValueError("product-dependent execution requires an admitted shared workspace")
     from appsec_review.jobs.build_topology_artifacts import guard_cache_action as guard_action
+    from .job import _unit_workspace_root
     guard_action(unit.job.run_root, dispatch, releases=unit.job.review_policy.releases.view(),
                  interfaces=interfaces)
     build_unit_id, recipe, image = str(dispatch["build_unit_id"]), dispatch["recipe"], dispatch["image"]
@@ -284,8 +283,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
     fingerprint = _fingerprint(dispatch, accepted, producer, upstream, settings,
                                releases=releases, policy=unit.job.review_policy.view())
     fingerprint = hashlib.sha256(canonical_json({"build": fingerprint, "interfaces": list(interfaces)})).hexdigest()
-    root = (unit.job.run_root / "data" / "build" / "wasm" / "units" / build_unit_id /
-            "attempts" / unit.job.attempt_id)
+    root = _unit_workspace_root(unit, build_unit_id, "wasm")
     workspace = shared_paths.target if shared_paths else root / "workspace"
     namespace = hashlib.sha256(str(unit.job.run_root.resolve()).encode()).hexdigest()
     cache = unit.job.metadata_root / "wasm-builds" / namespace / fingerprint / "accepted.json"
@@ -323,7 +321,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
         _copy_source(unit, dispatch, workspace)
     else:
         ensure_declared_build_dir(workspace, recipe)
-    before = _snapshot(workspace, int(settings["workspace_file_limit"]))
+    before = _snapshot(workspace, None)
     profile = BuildProfile(str(dispatch["family"]), str(image["image_tag"]),
                            str(image["image_id"]), str(image["user"]),
                            derived_from_image_id=derived_base_image_id(image))
@@ -415,8 +413,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
             break
     if source_fingerprint(unit.job.target_root or Path()) != unit.job.source_fingerprint:
         raise ValueError("target changed during wasm output-family execution")
-    artifacts, catalog_gaps = _catalog(unit.job.run_root, workspace, before,
-        int(settings["artifact_count_limit"]), build_unit_id)
+    artifacts, catalog_gaps = _catalog(unit.job.run_root, workspace, before, None, build_unit_id)
     gaps.extend(catalog_gaps)
     gaps.extend(apply_scope(artifacts))
     native_database, native_gaps = native_components.publish(
@@ -446,7 +443,7 @@ def _execute_one(unit: UnitContext, dispatch: Mapping[str, Any], accepted: Mappi
         gaps.append("nested compiler/linker provenance was not emitted by the accepted producer")
     manifest_path = root / "workspace-manifest.json"
     manifest = {"schema": "appsec-review/build-workspace-manifest/1", "build_unit_id": build_unit_id,
-                "files": _snapshot(workspace, int(settings["workspace_file_limit"]))}
+                "files": _snapshot(workspace, None)}
     atomic_json(manifest_path, manifest)
     status = "FAILED" if any(gap.startswith("build command") for gap in gaps) else "SUCCEEDED"
     relationships = []

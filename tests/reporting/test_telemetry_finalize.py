@@ -67,8 +67,8 @@ def test_dagster_complete_op_reports_after_its_final_metrics() -> None:
     complete = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "complete")
     body = [ast.unparse(statement) for statement in complete.body]
     metrics = body.index("write_run_metrics(run_root)")
-    assert body[metrics + 1] == ("finalize_telemetry_report(run_root, config.telemetry_report, "
-                                 "repository_root=config.runtime.repository_root)")
+    assert body[metrics + 1] == ("finalize_telemetry_report(run_root, run_cfg.telemetry_report, "
+                                 "repository_root=run_cfg.runtime.repository_root)")
     assert _calls_in(complete).count("finalize_telemetry_report") == 1
     assert "telemetry_report=config.telemetry_report" in ast.unparse(tree)
 

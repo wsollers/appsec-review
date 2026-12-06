@@ -232,7 +232,7 @@ def test_document_index_binds_limits_releases_byte_spans_links_and_complete_cove
         *((f"target-documents:{kind}", "complete", None) for kind in REQUIRED_KINDS),
         ("target-documents", "complete", None)]
     assert result["index_identity"]["schema"] == "appsec-review/retrieval-index/2"
-    assert result["artifact"]["path"].startswith("data/indices/documents/")
+    assert result["artifact"]["path"].startswith("jobs/job_target_catalog/default/attempt_0001/out/target_documents/")
 
 
 def test_document_index_reports_missing_kinds_parser_and_inventory_gaps(tmp_path, monkeypatch):

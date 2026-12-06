@@ -10,7 +10,8 @@ from appsec_review.cli import POST_INDEX_JOB_IDS, main, parser
 from appsec_review.config import load_config
 from appsec_review.config.loader import profile_override_keys
 from appsec_review.orchestration.topology import WAVE1_REQUIRED, upstream_closure, wave1_dependencies
-from appsec_review.runtime.launch import TARGET_INDEPENDENT_JOBS, TARGET_JOBS, launch_inputs
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.runtime.launch import launch_inputs
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
 
@@ -74,21 +75,21 @@ def test_indexing_excludes_every_downstream_consumer_but_retains_file_ownership(
 
 
 def test_completion_inventory_matches_combined_job_and_retrieval_declarations() -> None:
+    import json
     from appsec_review.jobs.job_review_data_indexing.job import registry_providers
     from appsec_review.mcp.schema import TOOLS
     from appsec_review.retrieval.index import INDEX_NAMES
 
     job_ids, declarations, _consumes = registry_providers()
+    generated = json.loads((ROOT / "docs" / "generated" / "inventory.json").read_text(encoding="utf-8"))
+    assert set(generated["jobs"]) == set(job_ids)
+    for job_id, artifacts in declarations.items():
+        produced_names = {entry["output_kind"] for entry in generated["jobs"][job_id]["datasets"]}
+        for artifact in artifacts:
+            assert artifact.name in produced_names
+    assert len(generated["mcp_tools"]) == len(TOOLS)
     inventory = (ROOT / "docs" / "architecture" / "dossier-data-inventory.md").read_text(encoding="utf-8")
-    rows = {line.split("`")[1]: line.split("|")[2:5]
-            for line in inventory.splitlines() if line.startswith("| [`job_")}
-    assert set(rows) == set(job_ids)
-    columns = {"indexed": 0, "artifact_only": 1, "protected": 2}
-    for job_id, datasets in declarations.items():
-        for dataset in datasets:
-            assert f"`{dataset.output_kind}`" in rows[job_id][columns[dataset.disposition]]
-    count = sum(len(datasets) for datasets in declarations.values())
-    assert f"**{len(job_ids)} registered/configured\njobs, {count} dataset kinds" in inventory
+    assert "../generated/inventory.json" in inventory
     assert f"{len(TOOLS)} public retrieval tools, {len(INDEX_NAMES)} logical SQLite indexes" in inventory
     for tool in TOOLS:
         assert f"| `{tool['name']}` |" in inventory
@@ -98,15 +99,15 @@ def test_completion_inventory_matches_combined_job_and_retrieval_declarations() 
 
 @pytest.mark.parametrize("job_id", (*OPTIONAL[1:], "job_detailed_finding_report"))
 def test_new_completion_jobs_never_receive_the_live_target(job_id) -> None:
-    assert job_id in TARGET_INDEPENDENT_JOBS
-    assert job_id not in TARGET_JOBS
+    built = builtin_registry().build(job_id)
+    assert built.target_access is not TargetAccess.CHECKOUT
     from appsec_review.runtime import Job
 
-    job = Job(job_id=job_id, name=job_id.removeprefix("job_"), handler=lambda context: {})
+    job = Job(job_id=job_id, name=job_id.removeprefix("job_"), handler=lambda context: {}, target_access=built.target_access)
+    assert job.target_access is not TargetAccess.CHECKOUT
     inputs = launch_inputs(job, target=ROOT / "target-that-must-not-be-read", upstream_handoffs={"upstream": "a" * 64})
     assert inputs.target_root is None
     assert inputs.source_fingerprint == "none"
-    assert inputs.upstream_handoffs == {"upstream": "a" * 64}
 
 
 def test_job_context_preserves_an_immutable_explicit_upstream_admission(tmp_path: Path) -> None:
@@ -115,17 +116,17 @@ def test_job_context_preserves_an_immutable_explicit_upstream_admission(tmp_path
     job = builtin_registry().build(GATE)
     runner.runs = type("Runs", (), {"resolve": lambda self, run_id: tmp_path / "runs" / run_id})()
     (tmp_path / "runs" / "test-context" / "attempt").mkdir(parents=True)
+    orchestration = {"system": "manual"}
     claim = {"run_id": "test-context", "attempt_id": "attempt_0001", "trigger": "manual",
              "attempt_path": "attempt",
              "resolved_config_sha256": config.resolved_sha256,
-             "upstream_handoffs": {"job_poc_generation": "a" * 64}}
+             "orchestration": orchestration}
     context = runner._context(job, claim)
-    assert context.upstream_handoffs == {"job_poc_generation": "a" * 64}
-    assert isinstance(context.upstream_handoffs, MappingProxyType)
-    claim["upstream_handoffs"]["job_poc_generation"] = "b" * 64
-    assert context.upstream_handoffs["job_poc_generation"] == "a" * 64
-    with pytest.raises(TypeError):
-        context.upstream_handoffs["new"] = "c" * 64
+    assert context.produces == job.produces
+    assert context.consumes == job.consumes
+    assert isinstance(context.produces, tuple) and isinstance(context.consumes, tuple)
+    orchestration["system"] = "mutated"
+    assert context.orchestration["system"] == "manual"
 
 
 @pytest.mark.parametrize("arguments", [

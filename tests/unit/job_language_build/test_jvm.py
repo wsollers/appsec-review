@@ -211,7 +211,8 @@ def _isolated_jvm_action(tmp_path, monkeypatch, mode, *, missing=None):
     unit = SimpleNamespace(unit_id="execute.java", job=SimpleNamespace(
         config=config.job("job_language_build"), review_policy=policy, run_root=run_root,
         metadata_root=tmp_path / "metadata", target_root=target, source_fingerprint=dispatch["source_fingerprint"],
-        run_id="fixture-run", attempt_id="fixture-attempt",
+        run_id="fixture-run", attempt_id="attempt_0001",
+        attempt_root=run_root / "jobs" / "job_language_build" / "default" / "attempt_0001",
         events=SimpleNamespace(write=lambda event, **values: records.append((event, values)))))
 
     def copy_source(_unit, _dispatch, workspace):
@@ -229,8 +230,9 @@ def test_jvm_detached_instrumentation_is_not_hashed_on_publication_or_resume(tmp
     from appsec_review.jobs.job_language_build import job as generic, jvm
 
     unit, dispatch, accepted, calls, _events = _isolated_jvm_action(tmp_path, monkeypatch, mode)
-    supplied = (unit.job.run_root / "data" / "build" / "jvm" / "units" /
-                dispatch["build_unit_id"] / "attempts" / unit.job.attempt_id / "instrumentation")
+    supplied = (unit.job.run_root / "jobs" / "job_language_build" /
+                dispatch["build_unit_id"] / unit.job.attempt_id / "out" / "build_workspaces" /
+                f"jvm-{unit.job.attempt_id}" / "instrumentation")
     evidence = supplied.with_name("instrumentation-evidence")
     hashed = []
     original = file_sha256

@@ -18,10 +18,12 @@ import sys
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlparse
 
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from appsec_review.observability.monitor import poll_run
 from appsec_review.observability.monitor_inputs import read_json
-from appsec_review.runtime.consume import accepted_upstream
+from appsec_review.runtime.artifacts import completed_instances
+from appsec_review.storage import file_sha256
 
 from .dossiers import dossier_document
 from .html import _badge, _block, css as dossier_base_css
@@ -216,29 +218,37 @@ def _load_graphs(run_dir: Path, current_graph_sha: str | None) -> tuple[dict[str
     graphs_dir = run_dir / "data" / "configuration" / "graphs"
     merged: dict[str, list[str]] = {}
     current_jobs: set[str] = set()
-    if not graphs_dir.is_dir() or graphs_dir.is_symlink():
-        return merged, current_jobs
-    candidates: list[tuple[int, str, Mapping[str, Any]]] = []
-    try:
-        entries = sorted(graphs_dir.glob("*.json"))
-    except OSError:
-        return merged, current_jobs
-    for entry in entries:
-        rel = entry.relative_to(run_dir).as_posix()
-        doc = _safe_json(run_dir, rel)
-        if not isinstance(doc, Mapping) or not isinstance(doc.get("jobs"), Mapping):
-            continue
-        jobs = doc["jobs"]
-        sha = entry.stem
-        if current_graph_sha and sha == current_graph_sha:
-            current_jobs = {str(k) for k in jobs}
-        candidates.append((len(jobs), sha, jobs))
-    for _, _, jobs in sorted(candidates, key=lambda item: (-item[0], item[1])):
-        for job_id, parents in jobs.items():
-            name = str(job_id)
-            deps = [str(p) for p in parents] if isinstance(parents, list) else []
-            if name not in merged or len(deps) > len(merged[name]):
-                merged[name] = deps
+    if graphs_dir.is_dir() and not graphs_dir.is_symlink():
+        candidates: list[tuple[int, str, Mapping[str, Any]]] = []
+        try:
+            entries = sorted(graphs_dir.glob("*.json"))
+        except OSError:
+            entries = []
+        for entry in entries:
+            rel = entry.relative_to(run_dir).as_posix()
+            doc = _safe_json(run_dir, rel)
+            if not isinstance(doc, Mapping) or not isinstance(doc.get("jobs"), Mapping):
+                continue
+            jobs = doc["jobs"]
+            sha = entry.stem
+            if current_graph_sha and sha == current_graph_sha:
+                current_jobs = {str(k) for k in jobs}
+            candidates.append((len(jobs), sha, jobs))
+        for _, _, jobs in sorted(candidates, key=lambda item: (-item[0], item[1])):
+            for job_id, parents in jobs.items():
+                name = str(job_id)
+                deps = [str(p) for p in parents] if isinstance(parents, list) else []
+                if name not in merged or len(deps) > len(merged[name]):
+                    merged[name] = deps
+    if not merged and ((run_dir / "jobs").is_dir() or (run_dir / "run.json").is_file()):
+        try:
+            from appsec_review.runtime.registry import builtin_registry
+
+            registry = builtin_registry()
+            for job_id in registry.job_ids():
+                merged[job_id] = list(registry.build(job_id).upstream_jobs)
+        except Exception:
+            pass
     return merged, current_jobs
 
 
@@ -266,8 +276,39 @@ def _compute_waves(dependencies: Mapping[str, Sequence[str]], extra_jobs: Sequen
 
 def _accepted_jobs(run_dir: Path) -> dict[str, dict[str, Any]]:
     """Verify and read accepted per-job handoff metadata read-only."""
-    jobs_dir = run_dir / "data" / "jobs"
     accepted: dict[str, dict[str, Any]] = {}
+    immutable_dir = run_dir / "jobs"
+    if immutable_dir.is_dir() and not immutable_dir.is_symlink():
+        try:
+            imm_entries = sorted(immutable_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            imm_entries = []
+        for entry in imm_entries:
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            job_id = entry.name
+            instances = completed_instances(run_dir, job_id)
+            if not instances:
+                continue
+            record = accepted_handoff(run_dir, job_id)
+            starts = [s for _, _, st in instances if (s := event_timestamp(st.get("started_at"))) is not None]
+            ends = [e for _, _, st in instances if (e := event_timestamp(st.get("completed_at"))) is not None]
+            duration_ms: int | None = None
+            if starts and ends and max(ends) >= min(starts):
+                duration_ms = int((max(ends) - min(starts)).total_seconds() * 1000)
+            elif any(isinstance(st.get("duration_ms"), int) for _, _, st in instances):
+                duration_ms = sum(int(st["duration_ms"]) for _, _, st in instances if isinstance(st.get("duration_ms"), int))
+            term_statuses = [str(st.get("terminal_status") or "SUCCEEDED") for _, _, st in instances]
+            status = "SUCCEEDED" if all(s == "SUCCEEDED" for s in term_statuses) else term_statuses[-1]
+            last_attempt_dir, last_st = instances[-1][1], instances[-1][2]
+            accepted[job_id] = {
+                "attempt_id": str(last_st.get("attempt_id") or last_attempt_dir.name),
+                "status": status,
+                "duration_ms": duration_ms,
+                "handoff": record.handoff if record is not None else {},
+            }
+
+    jobs_dir = run_dir / "data" / "jobs"
     if not jobs_dir.is_dir() or jobs_dir.is_symlink():
         return accepted
     try:
@@ -275,16 +316,22 @@ def _accepted_jobs(run_dir: Path) -> dict[str, dict[str, Any]]:
     except OSError:
         return accepted
     for entry in entries:
-        if not entry.is_dir() or entry.is_symlink() or not (entry / "latest.json").is_file():
+        if entry.name in accepted or not entry.is_dir() or entry.is_symlink() or not (entry / "latest.json").is_file():
             continue
         job_id = entry.name
-        try:
-            record = accepted_upstream(run_dir, job_id, required=False)
-        except ValueError:
+        latest = _safe_json(run_dir, f"data/jobs/{job_id}/latest.json")
+        if not isinstance(latest, Mapping) or not isinstance(latest.get("handoff_path"), str):
             continue
-        if record is None:
+        handoff_rel = latest["handoff_path"]
+        handoff_path = (run_dir / handoff_rel).resolve()
+        if run_dir.resolve() not in handoff_path.parents or not handoff_path.is_file():
             continue
-        handoff = record.handoff
+        expected_sha = latest.get("handoff_sha256")
+        if isinstance(expected_sha, str) and expected_sha and file_sha256(handoff_path) != expected_sha:
+            continue
+        handoff = _safe_json(run_dir, handoff_rel)
+        if not isinstance(handoff, Mapping) or handoff.get("status") not in (None, "ACCEPTED"):
+            continue
         started = event_timestamp(handoff.get("started_at"))
         completed = event_timestamp(handoff.get("completed_at"))
         duration_ms = None
@@ -389,6 +436,35 @@ def _build_wave_rows(
 def _load_published_dossiers(run_dir: Path, accepted: Mapping[str, Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     """Map finding_package_id and claim_id to published dossier JSON documents if available."""
     by_key: dict[str, Mapping[str, Any]] = {}
+    for _, attempt_dir, _ in completed_instances(run_dir, "job_dossier_publication"):
+        out_dir = attempt_dir / "out"
+        if not out_dir.is_dir():
+            continue
+        for json_file in sorted(p for p in out_dir.rglob("*.json") if p.is_file()):
+            rel = json_file.relative_to(run_dir).as_posix()
+            doc = _safe_json(run_dir, rel)
+            if not isinstance(doc, Mapping):
+                continue
+            if doc.get("schema") == DOSSIER_SCHEMA:
+                if doc.get("finding_package_id"):
+                    by_key[str(doc["finding_package_id"])] = doc
+                if doc.get("claim_id"):
+                    by_key[str(doc["claim_id"])] = doc
+            elif isinstance(doc.get("items"), list):
+                for item in doc["items"]:
+                    if not isinstance(item, Mapping):
+                        continue
+                    json_ref = (item.get("files") or {}).get("json")
+                    if not isinstance(json_ref, Mapping) or not isinstance(json_ref.get("path"), str):
+                        continue
+                    d_doc = _safe_json(run_dir, json_ref["path"])
+                    if isinstance(d_doc, Mapping) and d_doc.get("schema") == DOSSIER_SCHEMA:
+                        if d_doc.get("finding_package_id"):
+                            by_key[str(d_doc["finding_package_id"])] = d_doc
+                        if d_doc.get("claim_id"):
+                            by_key[str(d_doc["claim_id"])] = d_doc
+    if by_key:
+        return by_key
     pub = accepted.get("job_dossier_publication")
     if pub is not None:
         outputs = (pub["handoff"].get("outputs") or {}).get("acceptance.publish_handoff") or {}
@@ -748,6 +824,64 @@ def _discover_findings(
                     "Source: accepted inference security review packages (downstream dossier/report jobs still pending).",
                     items,
                 )
+        imm_items: list[LiveFinding] = []
+        for _, attempt_dir, _ in completed_instances(run_dir, "job_inference_security_review"):
+            for proj_candidate in sorted(attempt_dir.rglob("projection.json")):
+                if not proj_candidate.is_file():
+                    continue
+                proj = _safe_json(run_dir, proj_candidate.relative_to(run_dir).as_posix())
+                if isinstance(proj, Mapping):
+                    for cl in proj.get("claims") or ():
+                        if isinstance(cl, Mapping) and cl.get("claim_id"):
+                            claims_by_id[str(cl["claim_id"])] = cl
+                    for rel in proj.get("evidence_relations") or ():
+                        if isinstance(rel, Mapping) and rel.get("claim_id"):
+                            rels_by_claim.setdefault(str(rel["claim_id"]), []).append(rel)
+            out_dir = attempt_dir / "out"
+            if not out_dir.is_dir():
+                continue
+            for json_file in sorted(p for p in out_dir.rglob("*.json") if p.is_file()):
+                doc = _safe_json(run_dir, json_file.relative_to(run_dir).as_posix())
+                if not isinstance(doc, Mapping):
+                    continue
+                if isinstance(doc.get("packages"), list) and any(
+                    isinstance(e, Mapping) and ("finding_package" in e or "finding_package_id" in e)
+                    for e in doc["packages"]
+                ):
+                    for pkg_entry in doc["packages"]:
+                        if not isinstance(pkg_entry, Mapping):
+                            continue
+                        if isinstance(pkg_entry.get("finding_package"), Mapping):
+                            ref_p = pkg_entry["finding_package"].get("path")
+                            pkg_doc = _safe_json(run_dir, str(ref_p)) if isinstance(ref_p, str) else None
+                        elif "finding_package_id" in pkg_entry:
+                            pkg_doc = pkg_entry
+                        else:
+                            pkg_doc = None
+                        if not isinstance(pkg_doc, Mapping):
+                            continue
+                        cid = str(pkg_doc.get("claim_id") or "")
+                        imm_items.append(_finding_from_package(
+                            pkg_doc,
+                            claim=claims_by_id.get(cid),
+                            relations=rels_by_claim.get(cid, ()),
+                        ))
+                elif "finding_package_id" in doc and ("claim_id" in doc or "state" in doc):
+                    cid = str(doc.get("claim_id") or "")
+                    imm_items.append(_finding_from_package(
+                        doc,
+                        claim=claims_by_id.get(cid),
+                        relations=rels_by_claim.get(cid, ()),
+                    ))
+        if imm_items:
+            deduped: dict[str, LiveFinding] = {}
+            for item in imm_items:
+                deduped.setdefault(item.identifier, item)
+            return (
+                "inference_security_review",
+                "Source: accepted inference security review packages (downstream dossier/report jobs still pending).",
+                list(deduped.values()),
+            )
 
     # 4. Mid-flight claim ledger shards (if job_inference_security_review is running/partial)
     ledger = reader.ledger()

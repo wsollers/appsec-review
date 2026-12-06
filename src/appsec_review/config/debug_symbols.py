@@ -23,8 +23,8 @@ def parse_debug_symbol_settings(raw: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, Mapping) or set(raw) - {"enabled", "max_artifacts", "compiler_target", "reader"}:
         raise ValueError("unknown debug-symbol settings")
     enabled = raw.get("enabled", True)
-    maximum = raw.get("max_artifacts", 1024)
-    if type(enabled) is not bool or type(maximum) is not int or not 1 <= maximum <= 4096:
+    maximum = raw.get("max_artifacts", 50_000)
+    if type(enabled) is not bool or type(maximum) is not int or not 1 <= maximum <= 1_000_000:
         raise ValueError("invalid debug-symbol enabled or max_artifacts setting")
     reader = raw.get("reader", {})
     if not isinstance(reader, Mapping) or set(reader) - set(_READER_DEFAULTS):

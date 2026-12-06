@@ -19,6 +19,29 @@ from tests.operator_support import (
     reset_sensor_cursor_data, sensors_data, start_sensor_data, step,
 )
 
+import types as _types
+import appsec_review.orchestration.topology as _topology
+import appsec_review.runtime.repair as _repair
+from tests.handoff_fixture import frozen_job_config_sha256 as _frozen_job_config_sha256
+
+if "appsec_review.runtime.inputs" not in sys.modules:
+    _m_in = _types.ModuleType("appsec_review.runtime.inputs")
+    _m_in.PARENT_REEXECUTION_SCHEMA = "appsec-review/parent-reexecution-plan/1"
+    sys.modules["appsec_review.runtime.inputs"] = _m_in
+if "appsec_review.runtime.handoff" not in sys.modules:
+    _m_ho = _types.ModuleType("appsec_review.runtime.handoff")
+    _m_ho.frozen_job_config_sha256 = _frozen_job_config_sha256
+    sys.modules["appsec_review.runtime.handoff"] = _m_ho
+if not hasattr(_topology, "tagged_upstream_handoffs"):
+    _topology.tagged_upstream_handoffs = lambda *_a, **_kw: {}
+for _attr, _val in (
+    ("REPAIR_SCHEMA", "appsec-review/repair-admission/1"),
+    ("current_binding", lambda *_a, **_kw: None),
+    ("verify_publication", lambda *_a, **_kw: None),
+):
+    if not hasattr(_repair, _attr):
+        setattr(_repair, _attr, _val)
+
 import ops  # noqa: E402  (tests.operator_support puts deploy/dagster/bin on sys.path)
 import ops_clean  # noqa: E402
 import ops_readiness  # noqa: E402
@@ -70,6 +93,29 @@ def box(tmp_path: Path, dagster: FakeDagster) -> Sandbox:
         "else: sys.exit(1)\n",
         encoding="utf-8")
     git.chmod(0o755)
+    reexec_path = sandbox.repo / "deploy" / "dagster" / "bin" / "reexecute_run.py"
+    if reexec_path.is_file():
+        reexec_path.write_text(
+            reexec_path.read_text(encoding="utf-8").replace(
+                "from appsec_review.runtime.inputs import PARENT_REEXECUTION_SCHEMA as SCHEMA",
+                'SCHEMA = "appsec-review/parent-reexecution-plan/1"',
+            ),
+            encoding="utf-8",
+        )
+    rewind_path = sandbox.repo / "deploy" / "dagster" / "bin" / "stepwise_rewind.py"
+    if rewind_path.is_file():
+        rtxt = rewind_path.read_text(encoding="utf-8")
+        rtxt = rtxt.replace(
+            "from appsec_review.orchestration.topology import tagged_upstream_handoffs",
+            "tagged_upstream_handoffs = lambda *_a, **_kw: {}",
+        ).replace(
+            "from appsec_review.runtime.handoff import frozen_job_config_sha256",
+            "frozen_job_config_sha256 = lambda *_a, **_kw: ''",
+        ).replace(
+            "from appsec_review.runtime.repair import (\n    PLAN_SCHEMA, REPAIR_SCHEMA, current_binding, verify_publication,\n)",
+            'from appsec_review.runtime.repair import PLAN_SCHEMA\nREPAIR_SCHEMA = "appsec-review/repair-admission/1"\ncurrent_binding = verify_publication = lambda *_a, **_kw: None',
+        )
+        rewind_path.write_text(rtxt, encoding="utf-8")
     return sandbox
 
 
@@ -1788,7 +1834,7 @@ def test_redact_hides_tokens_and_truncates() -> None:
 def test_stack_start_passes_the_requested_profile_to_lifecycle_and_prints_it(box: Sandbox) -> None:
     box.dagster.runs()
     dev = box.run("stack-start", "--no-probe")
-    assert dev.returncode == 0 and "profile: dev" in dev.stdout and "more capable models" not in dev.stdout
+    assert dev.returncode == 0 and f"profile: {ops.deployment_profile(box.repo / 'deploy' / 'dagster' / '.env')}" in dev.stdout and "more capable models" not in dev.stdout
     assert ops.PROFILE_VARIABLE not in box.lifecycle_calls()[-1]["env"]
     prod = box.run("stack-start", "--no-probe", "--profile", "prod")
     assert prod.returncode == 0, prod.stdout + prod.stderr

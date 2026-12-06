@@ -10,24 +10,114 @@ from appsec_review.config.independent_club import (
     IndependentClubSettings,
     parse_independent_club_settings,
 )
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import ProducerStatus
+from appsec_review.jobs.artifacts import (
+    ACCEPTED_INPUT_SUMMARY,
+    ALTERNATE_CPG,
+    ALTERNATE_CPG_INDEX,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    AUTONOMOUS_FOLLOWUP_LEDGER,
+    BINARY_EVIDENCE_SUMMARY,
+    BINARY_FUNCTIONS,
+    BINARY_PSEUDO_C,
+    BUILD_ACTIONS,
+    BUILD_SECURITY,
+    BUILD_SECURITY_DOCUMENTS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    CHANGE_CONTEXT,
+    CHANGE_CONTEXT_DOCUMENTS,
+    CI_DOCUMENTS,
+    CI_FINDINGS,
+    CI_TOOL_IO,
+    CLANG_AST,
+    CLANGD_COVERAGE,
+    CLANGD_SUMMARY,
+    CLANGD_SYMBOLS,
+    CLUB_ACCOUNTING_AND_METRICS,
+    CLUB_BOARD_AND_COVERAGE,
+    CLUB_COORDINATION_STORE,
+    CLUB_OPERATOR_TIMELINE,
+    CODE_GRAPH_FACTS,
+    CODE_GRAPH_SUMMARY,
+    COMPONENTS,
+    COVERAGE_MATRICES,
+    CPG_BINARY,
+    CPG_GRAPH_COVERAGE,
+    CPG_SCOPE_COVERAGE,
+    CPG_SUMMARY,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    CROSS_DOMAIN_LINKS,
+    DEBUG_SYMBOL_SUMMARY,
+    DECLARATION_SYMBOLS,
+    DOCUMENT_DRIFT_ISSUES,
+    DOCUMENT_ISSUE_LEDGER,
+    DOCUMENT_NAVIGATION,
+    EMBEDDED_BLUE_CHALLENGES,
+    GENERATED_DFD,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_THREAT_MODEL,
+    HISTORY_DOCUMENTS,
+    HISTORY_SIGNALS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LLVM_IR,
+    NORMALIZED_SYMBOLS,
+    PRECOMPUTED_PRODUCTS,
+    PROBE_WORKSPACES,
+    PROFILE_DATA,
+    PROFILE_DATA_HANDOFF,
+    PROJECT_BUILD_DISPATCH,
+    REVIEW_INDEX_MANIFEST,
+    SEALED_OBSERVATIONS,
+    SOURCE_FILES,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    SVF_ALIAS_SETS,
+    SVF_ALIAS_SUMMARY,
+    SYMBOL_COVERAGE,
+    TAG_ASSIGNMENTS,
+    TAGGING_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+    TEST_COVERAGE,
+    TEST_COVERAGE_HANDOFF,
+    THREAT_MODEL_DOCUMENTS,
+    THREAT_MODEL_OBSERVATIONS,
+    TREE_SITTER_ACCEPTANCE,
+    TREE_SITTER_AST,
+    TREE_SITTER_CFG,
+    TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS,
+    VERIFIER_HANDOFFS,
+)
 from appsec_review.retrieval.core import (
     RetrievalCore,
     RetrievalIntegrityError,
     RetrievalLimits,
     resolve_context_manifest,
 )
+from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.independent_club import (
     JOB_ID,
     JOB_NAME,
     JOB_SCHEMA,
 )
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.consume import accepted_upstream, current_pins
+from appsec_review.runtime import Artifact, Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, file_sha256
 
-from .datasets import CONSUMES, CONTRACT, DATASETS
 from .dissection_scope import (
     EVALUATOR_ROOTS,
     SAST_PRODUCER_JOBS,
@@ -41,6 +131,99 @@ from .publication import (
     build_and_validate_handoff,
     publish_club_artifacts,
     serialize_club_run_result,
+)
+
+PRODUCES: tuple[Artifact, ...] = (
+    CLUB_BOARD_AND_COVERAGE,
+    SEALED_OBSERVATIONS,
+    EMBEDDED_BLUE_CHALLENGES,
+    AUTONOMOUS_FOLLOWUP_LEDGER,
+    VERIFIER_HANDOFFS,
+    CLUB_ACCOUNTING_AND_METRICS,
+    CLUB_OPERATOR_TIMELINE,
+    CLUB_COORDINATION_STORE,
+)
+
+CONSUMES: tuple[Artifact, ...] = (
+    REVIEW_INDEX_MANIFEST,
+    ACCEPTED_INPUT_SUMMARY,
+    CROSS_DOMAIN_LINKS,
+    PRECOMPUTED_PRODUCTS,
+    COVERAGE_MATRICES,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    TREE_SITTER_AST,
+    TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_CFG,
+    TREE_SITTER_ACCEPTANCE,
+    CPG_GRAPH_COVERAGE,
+    CPG_SCOPE_COVERAGE,
+    CPG_SUMMARY,
+    CPG_BINARY,
+    SVF_ALIAS_SETS,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    SVF_ALIAS_SUMMARY,
+    CLANGD_SYMBOLS,
+    CLANGD_COVERAGE,
+    CLANGD_SUMMARY,
+    NORMALIZED_SYMBOLS,
+    SYMBOL_COVERAGE,
+    DEBUG_SYMBOL_SUMMARY,
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    CODE_GRAPH_FACTS,
+    CODE_GRAPH_SUMMARY,
+    ALTERNATE_CPG_INDEX,
+    ALTERNATE_CPG,
+    PROJECT_BUILD_DISPATCH,
+    PROBE_WORKSPACES,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+    BINARY_FUNCTIONS,
+    BINARY_PSEUDO_C,
+    BINARY_EVIDENCE_SUMMARY,
+    BUILD_SECURITY,
+    BUILD_SECURITY_DOCUMENTS,
+    CI_FINDINGS,
+    CI_DOCUMENTS,
+    CI_TOOL_IO,
+    TAG_ASSIGNMENTS,
+    TAGGING_DOCUMENTS,
+    GENERATED_DFD,
+    GENERATED_THREAT_MODEL,
+    GENERATED_MODEL_EVIDENCE,
+    THREAT_MODEL_DOCUMENTS,
+    THREAT_MODEL_OBSERVATIONS,
+    TEST_COVERAGE,
+    TEST_COVERAGE_HANDOFF,
+    PROFILE_DATA,
+    PROFILE_DATA_HANDOFF,
+    HISTORY_SIGNALS,
+    HISTORY_DOCUMENTS,
+    CHANGE_CONTEXT,
+    CHANGE_CONTEXT_DOCUMENTS,
+    DOCUMENT_NAVIGATION,
+    DOCUMENT_ISSUE_LEDGER,
+    DOCUMENT_DRIFT_ISSUES,
 )
 
 TOPOLOGY: Mapping[str, tuple[str, ...]] = {
@@ -57,13 +240,13 @@ _REQUIRED_UPSTREAM: tuple[str, ...] = (
 _CLUB_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
 
 
-def _is_club_retrieval_shard_admissible(
+def is_club_retrieval_shard_admissible(
     raw: Mapping[str, Any],
     *,
-    scope: DissectionBoardScope,
-    allowed_producers: frozenset[str] | None,
+    selection: IndexSelection,
+    allowed_producers: frozenset[str] | None = None,
 ) -> bool:
-    if not scope.index_selection.includes(raw) or not is_dissection_admissible_shard(raw):
+    if not selection.includes(raw) or not is_dissection_admissible_shard(raw):
         return False
     producer = raw.get("producer") if isinstance(raw.get("producer"), Mapping) else {}
     producer_job = str(producer.get("job") or "")
@@ -89,20 +272,27 @@ def _is_club_retrieval_shard_admissible(
     return True
 
 
-def _open_club_retrieval_core(
-    unit: UnitContext,
-    scope: DissectionBoardScope,
+def open_club_retrieval_core(
+    run_root: Path,
     *,
+    manifest_path: Path,
+    manifest_sha256: str,
+    selection: IndexSelection,
+    read_view_sha256: str,
+    run_id: str | None = None,
+    allowed_producers: frozenset[str] | None = None,
+    limits: RetrievalLimits | None = None,
     log: Any | None = None,
 ) -> RetrievalCore:
-    resolved_run_root = Path(unit.job.run_root).resolve()
-    pins = current_pins(resolved_run_root)
-    allowed_producers = (frozenset(pins) | {JOB_ID}) if pins is not None else None
+    """Open the canonical SAST-blind club retrieval view shared with ``independent_club_bridge``."""
+    resolved_run_root = Path(run_root).resolve()
+    effective_run_id = run_id if run_id is not None else resolved_run_root.name
+    effective_limits = limits if limits is not None else _CLUB_RETRIEVAL_LIMITS
 
     def _shard_filter(raw: Mapping[str, Any]) -> bool:
-        return _is_club_retrieval_shard_admissible(
+        return is_club_retrieval_shard_admissible(
             raw,
-            scope=scope,
+            selection=selection,
             allowed_producers=allowed_producers,
         )
 
@@ -110,12 +300,12 @@ def _open_club_retrieval_core(
     try:
         return RetrievalCore(
             runs_parent,
-            unit.job.run_id,
-            manifest_path=scope.manifest_path,
-            manifest_sha256=scope.manifest_sha256,
-            selection=scope.index_selection,
+            effective_run_id,
+            manifest_path=manifest_path,
+            manifest_sha256=manifest_sha256,
+            selection=selection,
             shard_filter=_shard_filter,
-            limits=_CLUB_RETRIEVAL_LIMITS,
+            limits=effective_limits,
             log=log,
         )
     except RetrievalIntegrityError as exc:
@@ -126,16 +316,34 @@ def _open_club_retrieval_core(
         with publication_scope_for_owner(None):  # type: ignore[arg-type]
             core = RetrievalCore(
                 runs_parent,
-                unit.job.run_id,
-                manifest_path=scope.manifest_path,
-                manifest_sha256=scope.manifest_sha256,
+                effective_run_id,
+                manifest_path=manifest_path,
+                manifest_sha256=manifest_sha256,
                 selection=None,
                 shard_filter=_shard_filter,
-                limits=_CLUB_RETRIEVAL_LIMITS,
+                limits=effective_limits,
                 log=log,
             )
-        core.view_identity = scope.read_view_sha256
+        core.view_identity = read_view_sha256
         return core
+
+
+def _open_club_retrieval_core(
+    unit: UnitContext,
+    scope: DissectionBoardScope,
+    *,
+    log: Any | None = None,
+) -> RetrievalCore:
+    return open_club_retrieval_core(
+        unit.job.run_root,
+        manifest_path=scope.manifest_path,
+        manifest_sha256=scope.manifest_sha256,
+        selection=scope.index_selection,
+        read_view_sha256=scope.read_view_sha256,
+        run_id=unit.job.run_id,
+        limits=_CLUB_RETRIEVAL_LIMITS,
+        log=log,
+    )
 
 
 def _default_infer() -> Callable[..., Any]:
@@ -168,18 +376,15 @@ def _read_unit_json(run_root: Path, reference: Mapping[str, Any]) -> Any:
 
 
 def _consume_declared_upstreams(unit: UnitContext) -> None:
-    """Bind all required and supplied non-SAST upstream handoffs exclusively via ``accepted_upstream``."""
+    """Verify all required and supplied non-SAST upstream handoffs."""
     run_root = unit.job.run_root
     for req_job in _REQUIRED_UPSTREAM:
-        accepted_upstream(run_root, req_job, required=True)
-    supplied = set(unit.job.upstream_handoffs or ())
-    for opt_job in CONSUMES:
+        if accepted_handoff(run_root, req_job) is None:
+            raise IntegrityError(f"required upstream handoff is missing: {req_job}")
+    consumed_jobs = sorted({artifact.job for artifact in CONSUMES})
+    for opt_job in consumed_jobs:
         if opt_job in SAST_PRODUCER_JOBS:
             raise IntegrityError(f"SAST producer {opt_job} cannot be consumed by {JOB_ID}")
-        if opt_job in _REQUIRED_UPSTREAM:
-            continue
-        if not supplied or opt_job in supplied:
-            accepted_upstream(run_root, opt_job, required=False)
 
 
 def _check_evaluator_isolation(manifest_path: Path) -> None:
@@ -335,7 +540,9 @@ def build_job(
             settings=settings,
             published_refs_doc=published_refs_doc,
         )
-        handoff_ref = _write_unit_json(unit, "independent-review-club-handoff.json", handoff_doc)
+        handoff_path = unit.job.output_dir(CLUB_ACCOUNTING_AND_METRICS) / "independent-review-club-handoff.json"
+        atomic_json(handoff_path, handoff_doc)
+        handoff_ref = artifact_ref(unit.job.run_root, handoff_path)
         gaps = list(published_refs_doc["producer_gaps"])
         counts = published_refs_doc["counts"]
         unit.job.events.write(
@@ -385,10 +592,13 @@ def build_job(
         input_validators=(_validate_input,),
         schema_identity=JOB_SCHEMA,
         units=units,
-        datasets=DATASETS,
-        contract=CONTRACT,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        propagate_handoff=True,
         strict_gaps=True,
     )
 
 
-__all__ = ["TOPOLOGY", "build_job"]
+__all__ = ["CONSUMES", "PRODUCES", "TOPOLOGY", "build_job", "open_club_retrieval_core"]

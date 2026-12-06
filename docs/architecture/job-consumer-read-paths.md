@@ -4,118 +4,114 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Job consumer read-path inventory
 
-This is a navigation/checking inventory of principal read families, not another runtime registry.
-`Job.contract`, its exact dataset requirements, and the admitted reader checks remain authoritative.
+This is a navigation inventory of principal read families across all 51 registered jobs, not a
+second runtime registry. First-class Python `Artifact` declarations in
+[`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py) and
+[`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`PRODUCES` /
+`Job.produces` and `CONSUMES` / `Job.consumes`), validated at import/build time by
+[`runtime/registry.py`](../../src/appsec_review/runtime/registry.py), remain authoritative.
+Downstream jobs read upstream outputs exclusively through [`JobContext`](../../src/appsec_review/runtime/job.py)
+consumer helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`,
+`iter_jsonl_inputs`, `sqlite_inputs`, `dir_inputs`, `upstream_statuses`, `iter_upstream_gaps`),
+which resolve `runs/<run_id>/jobs/<job_id>/*/current/out/<artifact_name>/` (`T-5275`).
 The [generated inventory](../generated/inventory.json) and [canonical job pages](../operations/README.md)
-own the complete current declarations.
-The inventory names the principal input access families; it is **not** exhaustive certification
-of every private reader, enabled-job combination, race or live tool path.
+own the complete serialized declarations (`appsec-review/job-contract/2`).
 
-| Job | Principal input/read boundary |
+| Job | Principal `Artifact` input and read boundary |
 |---|---|
-| `job_third_party_data_sync` | Frozen feed configuration, feed source transport and snapshot provenance; standalone fresh maintenance, not a required review handoff. |
-| `job_model_connectivity` | Frozen enabled model profiles; operational readiness, no target or upstream data grant. |
-| `job_image_pin_verification` | Frozen image catalog/pins; operational readiness, no target or upstream data grant. |
-| `job_target_acquisition` | Approved component acquisition configuration and acquisition records; no semantic graph handoff dependency. |
-| `job_review_intake` | Target/configuration plus immutable selected acquisition and binary-publication identities. |
-| `job_target_catalog` | Intake admission and target inventory; publishes original source, declaration and document shards. |
-| `job_build_environment_analysis` | Accepted catalog and bounded environment declarations. |
-| `job_source_history_analysis` | Accepted intake/catalog plus bounded Git/review metadata identity. |
-| `job_ci_configuration_analysis` | Accepted catalog/source context; static CI definitions. |
-| `job_target_analysis_plan` | Accepted catalog, history and environment; CI scheduling does not itself grant consumption. |
-| `job_project_build` | Accepted plan/catalog/environment and configured build profiles. |
-| `job_language_build` | Accepted project/plan/catalog/intake, the plan-bound environment publication, and exact build/workspace references. |
-| `job_build_iteration` | Immutable controller request and selected build inputs; internal transaction, never an unconditional review publisher. |
-| `job_tree_sitter_ast` | Accepted intake/catalog/language-build context and source/generated-source identity. |
-| `job_change_context_analysis` | Catalog/history/Tree-sitter handoffs and original shards. |
-| `job_artifact_indexing` | Accepted language build/catalog and exact artifact references. |
-| `job_debug_symbol_indexing` | Accepted artifact/language-build publications and symbol artifacts. |
-| `job_test_coverage` | Accepted catalog/build/artifacts; imported coverage, not test execution. |
-| `job_profile_data` | Accepted catalog/build/artifacts; imported workload observations. |
-| `job_artifact_security_analysis` | Accepted language build/artifact catalog and exact scanner inputs. |
-| `job_evidence_collection` | Catalog/intake/plan, the plan-bound environment publication, plus selected immutable local feed snapshots. |
-| `job_cpp_compiled_analysis` | Accepted native language build, catalog, plan and scanner seed context. |
-| `job_clang_static_analysis` | Accepted C++ scopes and original catalog/scanner seeds. |
-| `job_cbmc_analysis` | Accepted C/C++ source/compile case material and exact source-SAST, CodeQL and Clang seeds; no arbitrary target checkout or binary execution. |
-| `job_svf_alias_analysis` | Accepted C++ bitcode/scopes and original seed context; disabled selection stays explicit. |
-| `job_cpp_symbol_index` | Accepted C++ scopes and original catalog/scanner seed context. |
-| `job_cpg_analysis` | Accepted C++ scopes/seed context; deprecated/disabled coverage is not clean evidence. |
-| `job_sanitizer_build` | Accepted native language-build recipe/workspace; compilation only. |
-| `job_binary_evidence_indexing` | Intake-frozen binary publication references; the accepted catalog envelope for its retrieval manifest only. |
-| `job_post_build_security_assessment` | Accepted compiled/build/plan/catalog/environment properties. |
-| `job_dependency_intelligence` | Catalog/build/artifact/scanner/compiled inputs and selected feed snapshots. |
-| `job_codeql_analysis` | Accepted plan/build/catalog plus explicitly declared scanner, compiled, symbol and source context. |
-| `job_review_prioritization` | Original intake/catalog/syntax/history/scanner/CodeQL publications. |
-| `job_code_graph_index` | Accepted CodeQL exports and original catalog/AST/IR/clangd/SVF/analyzer/prioritization shards. |
-| `job_security_tagging` | Accepted original producer shards; tags remain routing context, not control proof. |
-| `job_owasp_control_assessment` | Declared original source/build/scanner/tag/graph context and selected reference inputs. |
-| `job_threat_model_generation` | Accepted catalog, artifact, build, graph, syntax, declaration, dependency, tagging, OWASP, CI, static-tool and prioritization shards through bounded index queries; no checkout. Enabled by default; when admitted, its output supplies bounded review-behavior routing context, not predicate proof. |
-| `job_review_data_indexing` | Accepted original handoffs/shards, exact file ownership, feed pins, bound OWASP publication, generated threat context and sanitizer summary; protected payload references do not grant reads. |
-| `job_review_package_assembly` | Accepted inventory/indexing publication plus original source/evidence shards; a manifest does not re-own them. |
-| `job_document_issue_analysis` | Accepted packages and original declared document/source context. |
-| `job_inference_security_review` | Accepted packages/original retrieval scope; run-pinned reference inputs bind to the accepted indexing summary. |
-| `job_poc_generation` | Accepted review/build plus the explicit downstream source-context dataset view for real package briefs. |
-| `job_remediation_planning` | Accepted review/build plus the explicit source-context view; `SourceReader.resolve` runs before model dispatch. |
-| `job_remediation_validation` | Accepted review/plans and exact baseline/patch/build references; it does not call the index-backed `SourceReader`. |
-| `job_dossier_publication` | Accepted review/engineering outcomes plus the source-context view for cited excerpts. |
-| `job_final_publication_gate` | Accepted review and enabled completion artifacts; optional language-build envelope is read only when an admitted PoC binds its hash. |
-| `job_final_report_publication` | Certified gate snapshot only; no rediscovery of original source/engineering heads. |
-| `job_openvex_export` | Certified gate and accepted review identities, plus separately admitted optional dependency reachability for its companion; no arbitrary source-index rescan. |
+| `job_third_party_data_sync` | Frozen feed configuration, feed source transport and snapshot provenance; standalone fresh maintenance (`CONSUMES = ()`). |
+| `job_model_connectivity` | Frozen enabled model profiles; operational readiness (`CONSUMES = ()`), no target or upstream data grant. |
+| `job_image_pin_verification` | Frozen image catalog/pins; operational readiness (`CONSUMES = ()`), no target or upstream data grant. |
+| `job_target_acquisition` | Approved component acquisition configuration and acquisition records (`CONSUMES = ()`); stages/verifies `targets/<system>/` before intake. |
+| `job_review_intake` | `MODEL_CONNECTIVITY`, `IMAGE_PIN_VERIFICATION`, optional `TARGET_ACQUISITION*`, plus target checkout and configured binary-publication identities. |
+| `job_target_catalog` | `MODEL_PREFLIGHT`, `BINARY_EVIDENCE`, `REVIEW_INTAKE`, and streaming target bytes (no `max_files`/`max_units` cap); partitions `SOURCE_FILES` (`appsec-review/retrieval-index/2`) into `FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, and `TEST`. |
+| `job_build_environment_analysis` | `SOURCE_FILES`, `CATALOG_DOCUMENTS`, and static environment files without executing them. |
+| `job_source_history_analysis` | `REVIEW_INTAKE`, `SOURCE_FILES`, `CATALOG_DOCUMENTS`, plus Git/review history metadata. |
+| `job_ci_configuration_analysis` | `SOURCE_FILES`, `CATALOG_DOCUMENTS`, and static CI workflow definitions. |
+| `job_target_analysis_plan` | `SOURCE_FILES`, `COMPONENTS`, `BUILD_UNITS`, `CATALOG_DOCUMENTS`, `BUILD_ENVIRONMENT`, and optional `HISTORY_SIGNALS` / `CI_DOCUMENTS`. |
+| `job_project_build` | `ANALYSIS_PLAN_DOCUMENTS`, `CATALOG_DOCUMENTS`, `BUILD_ENVIRONMENT`, and configured build profiles; publishes zero-copy `PROBE_WORKSPACES` (`kind="dir"`). |
+| `job_language_build` | `PROJECT_BUILD_DISPATCH`, `ANALYSIS_PLAN_DOCUMENTS`, `CATALOG_DOCUMENTS`, `REVIEW_INTAKE`, and optional `BUILD_ENVIRONMENT`; publishes zero-copy `BUILD_WORKSPACES` (`kind="dir"`). |
+| `job_build_iteration` | Immutable controller request plus `PROJECT_BUILD_DISPATCH` / `ANALYSIS_PLAN_DOCUMENTS` (`BUILD_CONTROLLER_CHILD` dispatch class). |
+| `job_tree_sitter_ast` | `REVIEW_INTAKE`, `SOURCE_FILES`, `CATALOG_DOCUMENTS`, and optional generated-source context from `LANGUAGE_BUILD_RECEIPTS` / `BUILD_WORKSPACES`. |
+| `job_change_context_analysis` | `SOURCE_FILES`, `CATALOG_DOCUMENTS`, `HISTORY_SIGNALS`, `HISTORY_DOCUMENTS`, and `TREE_SITTER_AST` shards via `sqlite_inputs` / `read_json_inputs`. |
+| `job_artifact_indexing` | `LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` (`dir_inputs`), and `CATALOG_DOCUMENTS` without `max_artifacts` or `artifact_count_limit` caps. |
+| `job_debug_symbol_indexing` | `ARTIFACT_CATALOG`, `ARTIFACT_INDEX_SUMMARY`, `LANGUAGE_BUILD_RECEIPTS`, and `BUILD_WORKSPACES` (`dir_inputs`). |
+| `job_test_coverage` | `SOURCE_FILES`, `CATALOG_DOCUMENTS`, and optional `LANGUAGE_BUILD_RECEIPTS` / `ARTIFACT_CATALOG`; imported coverage, not test execution. |
+| `job_profile_data` | `SOURCE_FILES`, `CATALOG_DOCUMENTS`, and optional `LANGUAGE_BUILD_RECEIPTS` / `ARTIFACT_CATALOG`; imported workload observations. |
+| `job_artifact_security_analysis` | `ARTIFACT_CATALOG`, `ARTIFACT_INDEX_SUMMARY`, `LANGUAGE_BUILD_RECEIPTS`, and `BUILD_WORKSPACES` (`dir_inputs`). |
+| `job_evidence_collection` | `REVIEW_INTAKE`, `SOURCE_FILES`, `CATALOG_DOCUMENTS`, `ANALYSIS_PLAN_DOCUMENTS`, optional `BUILD_ENVIRONMENT`, and pinned local feed snapshots. |
+| `job_cpp_compiled_analysis` | `LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` (`dir_inputs`), `CATALOG_DOCUMENTS`, `ANALYSIS_PLAN_DOCUMENTS`, and optional `STATIC_TOOL_OBSERVATIONS`; publishes zero-copy `CPP_CASE_MATERIAL` (`kind="dir"`). |
+| `job_clang_static_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and optional scanner seeds. |
+| `job_cbmc_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and exact `STATIC_TOOL_OBSERVATIONS` / `CLANG_STATIC_OBSERVATIONS` / `CODEQL_OBSERVATIONS` seeds; no target execution. |
+| `job_svf_alias_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `LLVM_IR`, `CPP_PLAN_AND_SUMMARY`, and seed context; disabled selection stays explicit. |
+| `job_cpp_symbol_index` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and optional scanner seeds. |
+| `job_cpg_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, and seed context; publishes `CPG_BINARY` (`kind="dir"`) when enabled. |
+| `job_sanitizer_build` | `LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` (`dir_inputs`), and `ANALYSIS_PLAN_DOCUMENTS`; publishes zero-copy `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`), compilation only. |
+| `job_binary_evidence_indexing` | `BINARY_EVIDENCE` and `CATALOG_DOCUMENTS` / `SOURCE_FILES` for retrieval-manifest composition (`appsec-review/retrieval-manifest/2`). |
+| `job_post_build_security_assessment` | `LANGUAGE_BUILD_RECEIPTS`, `BUILD_ACTIONS`, `CPP_PLAN_AND_SUMMARY`, `ARTIFACT_CATALOG`, `ANALYSIS_PLAN_DOCUMENTS`, and `BUILD_ENVIRONMENT`. |
+| `job_dependency_intelligence` | `SOURCE_FILES`, `COMPONENTS`, `BUILD_UNITS`, `LANGUAGE_BUILD_RECEIPTS`, `ARTIFACT_CATALOG`, `ARTIFACT_SECURITY_OBSERVATIONS`, `STATIC_TOOL_OBSERVATIONS`, and pinned feed snapshots (no `max_packages` cap). |
+| `job_codeql_analysis` | `ANALYSIS_PLAN_DOCUMENTS`, `CATALOG_DOCUMENTS`, `SOURCE_FILES`, `BUILD_WORKSPACES` (`dir_inputs`), `LANGUAGE_BUILD_RECEIPTS`, plus optional C++/symbol/scanner context; publishes zero-copy `CODEQL_DATABASE` (`kind="dir"`, `appsec-review/codeql-database-dir/1`) and mounts `database_source` read-only with writable container-local cache overlays. |
+| `job_review_prioritization` | `REVIEW_INTAKE`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `TREE_SITTER_AST`, `HISTORY_SIGNALS`, `CHANGE_CONTEXT`, `STATIC_TOOL_OBSERVATIONS`, and `CODEQL_OBSERVATIONS`. |
+| `job_code_graph_index` | `CODEQL_GRAPH_EXPORT`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `TREE_SITTER_AST`, and optional `CLANG_AST` / `LLVM_IR` / `CLANGD_SYMBOLS` / `SVF_ALIAS_SETS` / `PRIORITY_ITEMS` shards. |
+| `job_security_tagging` | Declared original `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `TREE_SITTER_AST`, `CODE_GRAPH_FACTS`, `STATIC_TOOL_OBSERVATIONS`, `CODEQL_OBSERVATIONS`, and `TARGET_DOCUMENTS` shards; tags remain routing context. |
+| `job_owasp_control_assessment` | Declared source, build, scanner, `TAG_ASSIGNMENTS`, `CODE_GRAPH_FACTS`, and reference context; publishes `OWASP_WORKBENCH` shards. |
+| `job_threat_model_generation` | Declared catalog, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CODE_GRAPH_FACTS`, `TREE_SITTER_AST`, `DEPENDENCY_CONTEXT`, `TAG_ASSIGNMENTS`, `OWASP_DOCUMENTS`, `CI_FINDINGS`, `STATIC_TOOL_OBSERVATIONS`, and `PRIORITY_ITEMS` shards via `RetrievalCore`; no checkout. |
+| `job_threat_model_report` | `GENERATED_DFD`, `GENERATED_THREAT_MODEL`, `GENERATED_MODEL_EVIDENCE`, `GENERATED_MODEL_VIEWS`, and `THREAT_MODEL_DOCUMENTS` from `jobs/job_threat_model_generation/*/current/out/`. |
+| `job_review_data_indexing` | Upstream `Artifact` outputs across all review-graph producers (`ARTIFACTS_BY_JOB`), feed pins, `OWASP_WORKBENCH`, generated threat context, and `SANITIZER_BUILD_SUMMARY`; publishes `DATASET_INVENTORY` (`appsec-review/dataset-inventory/1`), `DATASET_AUDIT_REPORT` (`appsec-review/dataset-audit/1`), and `REVIEW_INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`). |
+| `job_review_package_assembly` | `REVIEW_INDEX_MANIFEST`, `DATASET_INVENTORY`, `PRECOMPUTED_PRODUCTS`, `CROSS_DOMAIN_LINKS`, plus original source and observation `Artifact` shards without `max_units` / package-drop caps. |
+| `job_document_issue_analysis` | `REVIEW_PACKAGES`, `TARGET_DOCUMENTS`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `TREE_SITTER_AST`, and `CODE_GRAPH_FACTS`. |
+| `job_independent_review_club` | SAST-blind structural/source/build/graph/document `Artifact` shards (`SOURCE_FILES`, `TREE_SITTER_AST`, `CODE_GRAPH_FACTS`, `DEPENDENCY_CONTEXT`, `TARGET_DOCUMENTS`, `REVIEW_INDEX_MANIFEST`); never imports SAST observation artifacts. |
+| `job_inference_security_review` | `REVIEW_PACKAGES`, `REVIEW_INDEX_MANIFEST`, `DOCUMENT_ISSUE_LEDGER`, optional `VERIFIER_HANDOFFS`, and declared retrieval shards scoped to `FIRST_PARTY` via `SourceDispositions`. |
+| `job_poc_generation` | `SCORES_AND_FINDINGS`, `CLAIM_LEDGER`, `LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` (`dir_inputs`), plus the explicit downstream source-context `Artifact` set. |
+| `job_remediation_planning` | `SCORES_AND_FINDINGS`, `CLAIM_LEDGER`, `LANGUAGE_BUILD_RECEIPTS`, plus the explicit downstream source-context `Artifact` set (`SourceReader.resolve` runs before model dispatch). |
+| `job_remediation_validation` | `REMEDIATION_PLANNING_SUMMARY`, `REMEDIATION_PROPOSALS`, `SCORES_AND_FINDINGS`, `LANGUAGE_BUILD_RECEIPTS`, and `BUILD_WORKSPACES` (`dir_inputs`); never executes target code. |
+| `job_dossier_publication` | `SCORES_AND_FINDINGS`, `REVIEW_DECISION_AUDIT`, `POC_GENERATION_SUMMARY`, `REMEDIATION_PLANNING_SUMMARY`, `REMEDIATION_VALIDATION_SUMMARY`, plus the downstream source-context `Artifact` set for cited excerpts. |
+| `job_final_publication_gate` | `SCORES_AND_FINDINGS`, `REVIEW_DECISION_AUDIT`, and optional completion artifacts (`POC_GENERATION_SUMMARY`, `REMEDIATION_PLANNING_SUMMARY`, `REMEDIATION_VALIDATION_SUMMARY`, `DOSSIER_PUBLICATIONS`, `LANGUAGE_BUILD_RECEIPTS`). |
+| `job_final_report_publication` | Certified `PUBLICATION_GATE_DECISIONS` from `jobs/job_final_publication_gate/default/current/out/`; no rediscovery of upstream producer heads. |
+| `job_openvex_export` | Certified `PUBLICATION_GATE_DECISIONS` and `SCORES_AND_FINDINGS`, plus optional `SCA_REACHABILITY` / `DEPENDENCY_CONTEXT`; no arbitrary source-index rescan. |
+| `job_detailed_finding_report` | Certified `PUBLICATION_GATE_DECISIONS`, `SCORES_AND_FINDINGS`, `SOURCE_FILES`, `TREE_SITTER_CFG`, and `CODE_GRAPH_FACTS` for deterministic `3a`/`3b`/`3c` visual reports. |
 
 ## Downstream source-context view
 
-`jobs.bound_artifacts.source_context_datasets` selects explicit original output kinds for
+`jobs.bound_artifacts.source_context_datasets` selects explicit original `Artifact` declarations
+from [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) for
 catalog source/declarations/documents, syntax/compiled/symbol facts, scanner observations,
-graph facts, dependency context, tags/priorities and derived links/precomputed facts.
+graph facts, dependency context, tags/priorities, and derived links/precomputed facts.
 It is a finite semantic selection, not the scheduling closure or every output of those jobs.
-`source_context_inputs` builds the three consumers' typed requirements from those same declarations.
+`source_context_inputs` builds the downstream consumers' `CONSUMES: tuple[Artifact, ...]` tuples
+directly from those same `Artifact` objects.
 
-`source_context_core` verifies the original full manifest and preserves its hash, then restricts
-database queries to the selected original shard claims. It does not write a re-export or change
-producer identities. Operational inventory, history-only context, working artifacts and unrelated
-owners are not implicitly queried. Cursors/session identities include the selected shard view.
+`source_context_core` verifies `REVIEW_INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`) and
+restricts SQLite shard connections (`?mode=ro&immutable=1`) to shards published under the declared
+`Artifact` directories (`jobs/<job_id>/*/current/out/<artifact_name>/`). It does not write a
+re-export or change producer identities. Operational inventory, history-only context, working
+clumps, and undeclared `Artifact` outputs are not implicitly queried. Cursors and session
+identities bind the selected shard set.
 
-Source-view selection, admitted dataset availability and observed reads share
-`runtime.datasets.shard_owner`: a shard belongs to the unique most-specific matching declaration
-in its producer's **complete pinned output contract**, not any matching selected declaration.
-Within typed execution, source-view metadata uses the exact supplied handoff even if the producer's
-current pointer advances. Ambiguous or unclaimed shards fail; caught reader failures remain terminal.
+The view explicitly includes `TREE_SITTER_COVERAGE`, `CLANGD_COVERAGE`,
+`CLANG_STATIC_SCOPE_COVERAGE`, `CPG_SCOPE_COVERAGE`, `SVF_ALIAS_SCOPE_COVERAGE`, and
+`CPP_BLOCKED_BRANCHES`. Their unavailable/partial scopes and `appsec-review/producer-gap/1` records
+remain queryable. A coverage-only shard does not establish that the broader AST, symbol, or
+observation shard exists, and undeclared `Artifact` objects are rejected by `JobContext._check_consumes`
+(`ValueError`).
 
-The view explicitly includes `tree_sitter_coverage`, `clangd_coverage`,
-`clang_static_scope_coverage`, `cpg_scope_coverage`, `svf_alias_scope_coverage` and
-`cpp_blocked_branches`. Their unavailable/partial scopes and gap text remain queryable. A
-coverage-only shard does not establish that the broader AST, symbol or observation dataset exists.
-Other output kinds are not implicitly admitted merely because they share an index or producer.
+## Verification surfaces
 
-Provenance-unknown historical source views stay unknown and remain readable outside typed execution.
-Inside `JobRunner`, the unchanged observer still refuses a shard without an admitted original owner.
-Removing a required owner from the consumer contract remains a terminal read-contract violation;
-the view is not an observer bypass.
+Contract and read-path verification checks live in unit and integration suites that exercise the
+real `JobRunner`, `JobContext`, and `builtin_registry().validate_contracts()`:
 
-## Executed revision checks
-
-`tests/test_downstream_input_contracts.py` uses synthetic scanner/model inputs with real review
-adjudication/acceptance, exact producer-owned nonempty source/analysis/graph/link shards, real
-accepted-build readers, and real consumer units under `JobRunner`. Only model transport is scripted;
-no build, model provider, Docker or target execution is performed. It covers remediation before
-model dispatch, PoC `plan.briefs`, dossier excerpts, unrelated-history exclusion, undeclared/
-unknown-owner refusal, and the bound-PoC gate with no-binding/disabled controls.
-
-Fixtures pin complete real producer declarations, including required catalog/inventory outputs.
-`tests/test_shard_ownership.py` covers each coverage-only sibling, exact availability versus read
-accounting, ambiguous/unclaimed rejection at admission and both reader boundaries, sticky failures,
-and supplied-versus-current historical ownership. Combined six-producer cases execute the real
-`load.verify_inputs` and `assess.propose`, `plan.briefs` or `dossiers.create` units through the runner
-and inspect their actual result/observation receipts. They do not claim a partially executed fixture
-attempt is a published job. Separate full downstream cases retain publication coverage (including
-the Tree-sitter-only remediation regression) without duplicating unrelated publication work in each
-combined coverage-reader check.
-
-`tests/test_standalone_input_contracts.py` executes the actual Dagster begin op on an existing
-fixture run. Untagged single-job supply remains unspecified (`None`) so the same enabled-contract
-selection as direct `JobRunner` applies. Tagged `{}` and composite supply remain explicitly empty.
-These are offline unit checks, not permission to execute a live Dagster review.
+- Import/build-time registry validation (`runtime/registry.py`) proves every `Artifact` in every
+  job's `CONSUMES` is an exact member of `producer.produces`, every artifact name is unique within
+  its producer, and the resulting 51-job dependency graph is acyclic.
+- `JobContext` unit tests verify that undeclared `Artifact` reads fail immediately with `ValueError`,
+  in-progress or failed `attempt_<NNNN>` directories without a `current` symlink are invisible to
+  downstream `inputs()` / `sqlite_inputs()` / `dir_inputs()`, and `seal_tree` marks published files
+  read-only (`0o444`/`0o555`) before `flip_current_symlink` atomically publishes `current`.
+- Downstream consumer tests (`job_poc_generation`, `job_remediation_planning`,
+  `job_dossier_publication`, `job_final_publication_gate`, `job_detailed_finding_report`) run real
+  units with scripted model boundaries over immutable `jobs/<job_id>/<instance>/current/out/`
+  fixtures without Docker, live model calls, or target code execution.

@@ -32,7 +32,7 @@ def test_central_toml_declares_exactly_the_implemented_parser_versions() -> None
     {"extra_rule": "1"}, "drop",
 ])
 def test_input_validation_refuses_a_stale_or_foreign_declared_version(change) -> None:
-    from tests.test_owasp_assessment_job import _base_app_config
+    from tests.unit.job_owasp_control_assessment.support import _base_app_config
     config = _base_app_config().job("job_owasp_control_assessment")
     versions = dict(config.settings["parser_versions"])
     if change == "drop":

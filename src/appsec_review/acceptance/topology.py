@@ -576,7 +576,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "score":
             from .funnel import resolve_run
             run_root = resolve_run(args.run, REPOSITORY)
-            if not (run_root / "data").is_dir():
+            if not ((run_root / "run.json").is_file() or (run_root / "jobs").is_dir() or (run_root / "data").is_dir()):
                 print(f"topology: no run tree at {run_root}", file=sys.stderr)
                 return 2
             plan = load_run_plan(run_root)

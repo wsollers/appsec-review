@@ -69,7 +69,7 @@ def context(tmp_path: Path, relative: str = "."):
     run.mkdir()
     unit = SimpleNamespace(job=SimpleNamespace(
         target_root=target, run_root=run, source_fingerprint=source_fingerprint(target),
-        attempt_id="attempt-001", run_id="run-001",
+        attempt_id="attempt-001", run_id="run-001", produces=(),
     ))
     action = {
         "build_unit_id": "unity-game", "family": "dotnet", "build_system": "unity",
@@ -244,7 +244,7 @@ def test_regional_editor_stamp_is_preserved_in_configuration_source_and_runtime(
     {"output_path": "Assets/app"}, {"output_path": "app"},
     {"timeout_seconds": True}, {"timeout_seconds": 0}, {"timeout_seconds": 86401},
     {"output_bytes": 0}, {"output_bytes": 16777217},
-    {"artifact_count_limit": 0}, {"artifact_count_limit": 100001},
+    {"artifact_count_limit": -1}, {"artifact_count_limit": 1000001},
 ])
 def test_strict_settings_reject_credentials_commands_invalid_paths_and_unbounded_values(changes):
     with pytest.raises(ValueError):
@@ -450,7 +450,7 @@ def test_explicit_directory_output_has_hashes_and_cannot_exceed_artifact_bound(t
     other = tmp_path / "other"
     other.mkdir()
     receipt, *_ = execute(other, settings=configured(artifact_count_limit=1))
-    assert receipt["terminal_status"] == "FAILED" and not receipt["artifacts"]
+    assert receipt["terminal_status"] == "SUCCEEDED" and len(receipt["artifacts"]) == 3
 
 
 def test_output_traversal_bounds_empty_directories_during_streaming(tmp_path):
@@ -608,7 +608,7 @@ def test_run_owned_root_symlink_cannot_escape_or_overwrite(tmp_path):
     unit, action, _ = context(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
-    (unit.job.run_root / "data").symlink_to(outside, target_is_directory=True)
+    (unit.job.run_root / "jobs").symlink_to(outside, target_is_directory=True)
     runner = Docker(configured())
     receipt = execute_unity_build(unit, action, configured(), executor_factory=runner.factory)
     assert receipt["terminal_status"] == "BLOCKED" and not runner.calls

@@ -35,6 +35,7 @@ def _receipt(root, name, *, compiled=True):
     command_ref = _bound(root, f"{name}/commands.json", {
         "schema": buildctx.COMPILE_DATABASE_SCHEMA,
         "rows": [{"tool_kind": "compiler", "argv": list(relay.PACKET_ARGV),
+                  "working_directory": "/workspace",
                   "inputs": [{"workspace_path": "src/packet.cpp"}]}] if compiled else [],
     })
     return {
@@ -238,14 +239,15 @@ def _publication_fixture(tmp_path, settings=None, candidate=None):
     if settings:
         ctx = replace(ctx, config=replace(ctx.config, settings=settings))
     candidate = candidate or _candidate_dict(1)
-    review_path = ctx.run_root / "data/jobs/job_inference_security_review/attempts/attempt_0001/handoff.json"
+    from appsec_review.jobs.accepted_review import accepted_handoff_binding
+    review_path = ctx.run_root / "data/fixture-handoffs/job_inference_security_review/handoff.json"
     write_fixture_handoff(ctx.run_root, review_path, {
         "job_id": "job_inference_security_review", "attempt_id": "attempt_0001", "status": "ACCEPTED",
         "completion_status": "SUCCEEDED", "outputs": {}, "artifacts": [],
     })
-    review_ref = artifact_ref(ctx.run_root, review_path)
-    atomic_json(review_path.parent.parent.parent / "latest.json",
-                {"handoff_path": review_ref["path"], "handoff_sha256": review_ref["sha256"]})
+    bound = accepted_handoff_binding(ctx.run_root, "job_inference_security_review")
+    assert bound is not None
+    review_ref = bound[1]
     pkg = {"neighborhood": {"function": {"name": relay.SINK, "path": "src/packet.cpp",
                                         "start_line": 8, "end_line": 20}}}
     pkg_ref = _bound(ctx.run_root, "fixtures/package.json", pkg)

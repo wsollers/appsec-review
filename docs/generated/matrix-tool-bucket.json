@@ -1,4 +1,4 @@
-{ "generated_from": "generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py, docs/intelligence-buckets.json, src/appsec_review/tool_inputs.py, src/appsec_review/jobs/cataloging.py, src/appsec_review/review/capability.py by scripts/generate-docs.py; do not edit",
+{ "generated_from": "generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py, docs/intelligence-buckets.json, src/appsec_review/tool_inputs.py, src/appsec_review/jobs/cataloging.py, src/appsec_review/review/capability.py by scripts/generate-docs.py; do not edit",
   "classification_semantics": [
     "Each catalog image whose kind is tool and each declared dataset output_kind has exactly one primary-purpose bucket.",
     "Composite datasets keep their complete family, schema, stage, sensitivity and authority; a bucket is not an evidence claim or a permission grant.",
@@ -176,7 +176,7 @@
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.github_actionlint_scan"
         }
@@ -257,7 +257,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "binary_hardening.blint_scan"
         }
@@ -408,42 +408,42 @@
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.azure_checkov_scan"
         },
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.bitbucket_checkov_scan"
         },
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.circleci_checkov_scan"
         },
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.github_checkov_scan"
         },
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.gitlab_checkov_scan"
         },
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.checkov_scan"
         }
@@ -582,7 +582,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.cppcheck_scan"
         }
@@ -754,7 +754,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "secrets.gitleaks_scan"
         }
@@ -809,7 +809,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.gosec_scan"
         }
@@ -943,7 +943,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "vulnerability_matching.grype_scan"
         }
@@ -998,7 +998,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.hadolint_scan"
         }
@@ -1127,7 +1127,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.mobsfscan_scan"
         }
@@ -1228,7 +1228,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.opengrep_scan"
         }
@@ -1295,7 +1295,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "vulnerability_matching.osv_scanner_scan"
         }
@@ -1350,7 +1350,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.phpcs_scan"
         }
@@ -1405,7 +1405,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.phpstan_scan"
         }
@@ -1460,7 +1460,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.pmd_scan"
         }
@@ -1515,7 +1515,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.psalm_scan"
         }
@@ -1644,7 +1644,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.semgrep_scan"
         }
@@ -1705,7 +1705,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.shellcheck_scan"
         }
@@ -1780,7 +1780,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "source_sast.spotbugs_scan"
         }
@@ -1984,7 +1984,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "software_inventory.syft_scan"
         }
@@ -2074,7 +2074,7 @@
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.trivy_scan"
         }
@@ -2142,14 +2142,14 @@
         {
           "job": "job_ci_configuration_analysis",
           "job_enabled": true,
-          "line": 909,
+          "line": 933,
           "source": "src/appsec_review/jobs/job_ci_configuration_analysis/job.py",
           "task": "ci_analysis.github_zizmor_scan"
         },
         {
           "job": "job_evidence_collection",
           "job_enabled": true,
-          "line": 1487,
+          "line": 1653,
           "source": "src/appsec_review/jobs/job_evidence_collection/job.py",
           "task": "configuration.zizmor_scan"
         }

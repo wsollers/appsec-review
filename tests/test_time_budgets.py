@@ -13,7 +13,7 @@ from tests import conftest, time_budgets
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
-BUDGETS = {"integration": 300.0, "live": 1800.0}
+BUDGETS = {"unit": 10.0, "integration": 300.0, "live": 1800.0}
 
 
 def _report(when: str, duration: float, outcome: str = "passed") -> pytest.TestReport:
@@ -69,8 +69,8 @@ def test_an_invalid_declaration_is_a_usage_error(marker) -> None:
 
 
 def test_ini_values_are_parsed_and_validated() -> None:
-    values = {"integration_time_budget_seconds": "120", "live_time_budget_seconds": "900"}
-    assert time_budgets.tier_budgets(values.__getitem__) == {"integration": 120.0, "live": 900.0}
+    values = {"unit_time_budget_seconds": "10", "integration_time_budget_seconds": "120", "live_time_budget_seconds": "900"}
+    assert time_budgets.tier_budgets(values.__getitem__) == {"unit": 10.0, "integration": 120.0, "live": 900.0}
     with pytest.raises(pytest.UsageError, match="live_time_budget_seconds"):
         time_budgets.tier_budgets({**values, "live_time_budget_seconds": "-1"}.__getitem__)
 

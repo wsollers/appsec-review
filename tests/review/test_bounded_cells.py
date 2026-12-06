@@ -391,6 +391,7 @@ def test_admission_summary_uses_real_grant_and_bundle_without_affecting_cell_ide
     ctx = SimpleNamespace(core=core, role_tools={role.value: ("query_syntax", "query_cpg_slice", "unknown")},
                           run_id="run", schemas=SimpleNamespace(errors=lambda *_: []), profile=lambda _: profile,
                           index_names=("analysis", "graph"), max_page_size=10, max_depth=2, bundle=bundle)
+    ctx._population = ReviewContext._population.__get__(ctx)
     ctx.review_grant = ReviewContext.review_grant.__get__(ctx)
     work = PackageWork("p", Lane.LEAD, "1" * 64, {}, (1, "p"), "2" * 64, (LEAD,), None)
     cell = _cell(ctx, work, {"stack": "generic"}, role=role, persona="generalist", task="review", kind="blue",

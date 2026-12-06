@@ -99,7 +99,7 @@ def test_settings_defaults_overrides_and_rejections() -> None:
                                "fix_on_fix": {"interval_days": 14}})
     assert (override.hotspot_count, override.history_window_months, override.fix_on_fix_interval_days) == (25, 12, 14)
     invalid = [
-        {"hotspot_count": 0}, {"hotspot_count": 101}, {"hotspot_count": True}, {"history_window_months": 0},
+        {"hotspot_count": 0}, {"hotspot_count": 1001}, {"hotspot_count": True}, {"history_window_months": 0},
         {"window_days": 365}, {"fix_on_fix": {"interval_days": 13}}, {"fix_on_fix": {"interval_days": 31}},
         {"sii": {**settings["sii"], "weights": {**settings["sii"]["weights"], "churn_lines": 1}}},
         {"sii": {**settings["sii"], "weights": {key: 0 for key in settings["sii"]["weights"]}}},

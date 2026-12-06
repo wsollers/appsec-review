@@ -14,11 +14,11 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config.assurance import SCOPE_VERSION, ScopeRole
+from appsec_review.jobs.job_artifact_indexing import job as job_module
 from appsec_review.jobs.job_artifact_indexing.job import (
     ArtifactIndexIntegrityError, _target_artifacts, canonical_target_artifact_identity,
 )
 from appsec_review.jobs.job_evidence_collection import job as evidence
-from appsec_review.runtime import consume
 from appsec_review.storage import shared
 from tests.unit.job_artifact_indexing.support import SNAPSHOT, assert_published_gaps, unit_context
 
@@ -48,7 +48,7 @@ def _catalog(*artifacts: dict, available: bool = True, gaps: tuple[str, ...] = (
 def accepted(monkeypatch):
     """The catalog the faked loader returns; the test sets ``.value`` before calling."""
     holder = SimpleNamespace(value=None, calls=[])
-    monkeypatch.setattr(consume, "has_accepted_upstream", lambda root, job_id: job_id == "job_target_catalog")
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda root, job_id: SimpleNamespace(sha256=HANDOFF) if job_id == "job_target_catalog" else None)
 
     def load_catalog_without_intake(_root, *, intake_target_root):
         # Artifact indexing declares no job_review_intake input, so it must not ask for that read.
@@ -77,9 +77,9 @@ def test_valid_intake_is_returned_with_canonical_identity_producer_and_a_deliver
 
 
 def test_without_an_accepted_catalog_the_intake_is_a_named_gap_and_nothing_is_read(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(consume, "has_accepted_upstream", lambda root, job_id: False)
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda root, job_id: None)
     monkeypatch.setattr(evidence, "load_target_catalog",
-                        lambda *args, **kwargs: pytest.fail("catalog read without an accepted upstream"))
+                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("no accepted target catalog")))
     result = _target_artifacts(unit_context(tmp_path, "load.accepted_builds"))
     assert result == (
         [], ["accepted target artifact intake is unavailable"], None)

@@ -8,6 +8,25 @@ from typing import Any, Callable, Mapping
 from appsec_review.config.remediation import RemediationValidationSettings, exact
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
 from appsec_review.inference import Infer
+from appsec_review.jobs.accepted_review import dedup_artifacts
+from appsec_review.jobs.artifacts import (
+    ATTACK_CHAINS,
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    CLAIM_LEDGER,
+    INFERENCE_REVIEW_PACKAGES,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    LEAD_TRIAGE,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+    REMEDIATION_VALIDATION_RECEIPTS,
+    REMEDIATION_VALIDATION_SUMMARY,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_CELLS,
+    SCORES_AND_FINDINGS,
+)
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import (
     NONEXECUTION_POLICY, REMEDIATION_VALIDATION_HANDOFF_SCHEMA, REMEDIATION_VALIDATION_JOB,
@@ -25,13 +44,33 @@ from appsec_review.jobs.job_remediation_planning.patches import (
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from .compiler import compare_build
-from .datasets import CONTRACT, DATASETS
 from .inputs import load_planning, reviewer_task
 from .static_validator import validate_remediation_patch_set
 from .workspace import WorkspaceLimit, admit_source_context, cleanup, manifest, materialize
 
 JOB_ID = REMEDIATION_VALIDATION_JOB
+PRODUCES = (
+    REMEDIATION_VALIDATION_SUMMARY,
+    REMEDIATION_VALIDATION_RECEIPTS,
+)
+CONSUMES = dedup_artifacts(
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    SCORES_AND_FINDINGS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+)
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("validate",), "acceptance": ("publish_handoff",)}
 ExecutorFactory = Callable[[UnitContext, BuildProfile], Any]
 
@@ -96,7 +135,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 "item_count": len(planning["items"]), "gaps": [], "terminal_status": "SUCCEEDED"}
 
     def validate_one(unit: UnitContext, index: int, item: Mapping[str, Any], document: Mapping[str, Any],
-                     builds: AcceptedBuilds, configured: RemediationValidationSettings) -> dict[str, Any]:
+                     builds: AcceptedBuilds, configured: RemediationValidationSettings,
+                     receipts_dir: Path) -> dict[str, Any]:
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
@@ -124,7 +164,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         scratch = unit.unit_root / str(index) / "scratch"
         try:
             if plan["patch"] is not None:
-                _validate_patch(unit, index, plan, finding, review, builds, configured, scratch, checks, result)
+                _validate_patch(unit, index, plan, finding, review, builds, configured, scratch, checks, result,
+                                receipts_dir)
         except PatchError as exc:
             result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
             checks["patch_applicability"] = _check("failed", result["reason"])
@@ -132,19 +173,20 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             result.update(status=Status.MANUAL_VALIDATION_REQUIRED.value, reason=str(exc))
         finally:
             receipt = cleanup(scratch, root)
-            result["cleanup"] = write_json(unit, f"{index}/cleanup.json", receipt)
+            result["cleanup"] = write_json(unit, f"{index}/cleanup.json", receipt, root=receipts_dir)
             if not receipt["removed"]:
                 raise IntegrityError(f"remediation scratch cleanup failed: {receipt['error']}")
         if result["status"] != Status.BUILD_CHECKED.value:
             result["gaps"].append(f"remediation_validation:{finding['claim_id']}:{result['status']}")
         SchemaSet(repo(unit) / SCHEMA_ROOT).validate("validation", result)
-        reference = write_json(unit, f"{index}/validation.json", result)
+        reference = write_json(unit, f"{index}/validation.json", result, root=receipts_dir)
         row.update(status=result["status"], reason=result["reason"], validation=reference, gap_ids=result["gaps"])
         return row
 
     def _validate_patch(unit: UnitContext, index: int, plan: Mapping[str, Any], finding: Mapping[str, Any],
                         review: Mapping[str, Any], builds: AcceptedBuilds, configured: RemediationValidationSettings,
-                        scratch: Path, checks: dict[str, Any], result: dict[str, Any]) -> None:
+                        scratch: Path, checks: dict[str, Any], result: dict[str, Any],
+                        receipts_dir: Path) -> None:
         root = unit.job.run_root
         patch = parse_patch(read_bound_json(root, plan["patch"]), configured.bounds)
         context = read_bound_json(root, plan["provenance"]["source_context"])
@@ -232,7 +274,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             "patched": "failed" if static_failed else "passed",
             "diagnostics": new_conflicts,
             "static_patch_validation": static_record,
-        })
+        }, root=receipts_dir)
         checks["static_checks"] = _check("failed" if static_failed else "passed",
                                          "bounded lexical checks, Python-only AST parsing, function-name and guard patterns; no semantic proof",
                                          static_ref)
@@ -267,7 +309,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             bounds=validation_bounds,
             validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
         semantic_ref = write_json(unit, f"{index}/semantic-review.json",
-                                  {"receipt": receipt, "assessment": answer, "basis": "analyst_assessed"})
+                                  {"receipt": receipt, "assessment": answer, "basis": "analyst_assessed"},
+                                  root=receipts_dir)
         emit_model_event(unit.job.events, receipt)
         if answer is None:
             checks["semantic_review"] = _check("analyst_unresolved", receipt["reason"], semantic_ref)
@@ -297,12 +340,12 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             return
         executor = (executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
             profile, timeout_seconds=configured.command_timeout_seconds, output_bytes=configured.output_bytes,
-            network="none", execution_evidence_root=unit.unit_root / str(index) / "compiler-execution",
+            network="none", execution_evidence_root=receipts_dir / str(index) / "compiler-execution",
             expected_exit_codes=frozenset({0, 1})))
         adapter_started = time.monotonic()
         build_result = compare_build(build, scratch / "baseline", scratch / "patched", executor,
                                      output_bytes=configured.output_bytes, run_root=root)
-        build_ref = write_json(unit, f"{index}/build-comparison.json", build_result)
+        build_ref = write_json(unit, f"{index}/build-comparison.json", build_result, root=receipts_dir)
         streams = [build_result[name] for name in ("baseline", "patched") if build_result[name] is not None]
         unit.job.events.write("REMEDIATION_VALIDATION_ADAPTER_COMPLETED", claim_id=finding["claim_id"],
                               adapter="native_syntax", outcome=build_result["status"],
@@ -332,18 +375,20 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
     def assess(unit: UnitContext) -> Mapping[str, Any]:
         configured, document = settings(unit), loaded(unit)
         builds = (builds_factory or AcceptedBuilds)(unit.job.run_root)
+        receipts_dir = unit.job.output_dir(REMEDIATION_VALIDATION_RECEIPTS)
         rows = []
         for index, item in enumerate(document["planning"]["items"]):
             started = time.monotonic()
-            row = validate_one(unit, index, item, document, builds, configured)
+            row = validate_one(unit, index, item, document, builds, configured, receipts_dir)
             rows.append(row)
+            cand_dir = receipts_dir / str(index)
             unit.job.events.write("REMEDIATION_VALIDATION_CANDIDATE_COMPLETED",
                                   claim_id=item["finding"]["claim_id"], outcome=row["status"],
                                   gap_count=len(row["gap_ids"]),
                                   duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                                  output_bytes=sum(path.stat().st_size for path in (unit.unit_root / str(index)).rglob("*")
-                                                   if path.is_file()))
-        return {"artifact": write_json(unit, "outcomes.json", {"items": rows}), "gaps": [],
+                                  output_bytes=sum(path.stat().st_size for path in cand_dir.rglob("*")
+                                                   if path.is_file()) if cand_dir.is_dir() else 0)
+        return {"artifact": write_json(unit, "outcomes.json", {"items": rows}, root=receipts_dir), "gaps": [],
                 "terminal_status": "SUCCEEDED"}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
@@ -374,7 +419,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                                 "planning_handoff": document["planning_handoff"], "poc_handoff": None},
                    "items": rows, "gaps": gaps}
         schemas.validate("validations", summary)
-        reference = write_json(unit, "remediation-validations.json", summary)
+        reference = write_json(unit, "remediation-validations.json", summary,
+                               root=unit.job.output_dir(REMEDIATION_VALIDATION_SUMMARY))
         tier_counts: dict[str, int] = {}
         ast_by_lang: dict[str, int] = {}
         guard_pattern_count = 0
@@ -413,5 +459,16 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
     units = (Unit("load.verify_inputs", load), Unit("assess.validate", assess, ("load.verify_inputs",)),
              Unit("acceptance.publish_handoff", publish, ("load.verify_inputs", "assess.validate")))
-    return Job(JOB_ID, "remediation_validation", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=REMEDIATION_VALIDATION_HANDOFF_SCHEMA, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "remediation_validation",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=("job_remediation_planning",),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        input_validators=(_validate,),
+        schema_identity=REMEDIATION_VALIDATION_HANDOFF_SCHEMA,
+        units=units,
+    )

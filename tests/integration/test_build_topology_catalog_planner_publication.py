@@ -72,12 +72,15 @@ def isolated_config(tmp_path, *, model_enabled=False):
     config_path = tmp_path / "appsec-review.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
-    release_header = "[review_policy.releases]\n"
+    from tests.release_support import declare_releases
     model_header = "[jobs.job_target_analysis_plan.settings.model]\nenabled = true"
-    assert text.count(release_header) == text.count(model_header) == 1
-    text = text.replace(release_header, release_header + (
-        'platform = "topology-ia-platform/1"\nvalidation = "topology-ia-validation/1"\n'
-        'build_toolchain = "topology-ia-toolchain/1"\n'))
+    assert text.count(model_header) == 1
+    text = declare_releases(
+        text,
+        platform="topology-ia-platform/1",
+        validation="topology-ia-validation/1",
+        build_toolchain="topology-ia-toolchain/1",
+    )
     text = text.replace(model_header, model_header.rsplit("true", 1)[0] + str(model_enabled).lower())
     config_path.write_bytes(text.encode())
     return load_config(config_path)
@@ -152,8 +155,10 @@ def test_shared_producer_relationship_survives_catalog_planning_publication_and_
 def test_recipe_less_accepted_plan_retains_unknown_enforcement_and_cannot_schedule(tmp_path):
     _config, _target, _runner, _result, root, plan = run_pipeline(tmp_path, SHARED_SOURCE)
     topology = plan["build_topology"]
-    sealed = (root / json.loads((root / "data/jobs/job_target_analysis_plan/latest.json").read_bytes())[
-        "handoff_path"]).read_bytes()
+    from appsec_review.runtime.artifacts import resolve_current_attempt
+    current_attempt = resolve_current_attempt(root, "job_target_analysis_plan", "default")
+    assert current_attempt is not None
+    sealed = (current_attempt / "result.json").read_bytes()
     assert all(action["recipe"] is None for action in topology["build_actions"])
     bound = topology["planning_refinement"]["units"]
     assert all(unit["recipe_digest"] is None and "recipe_missing" in unit["blockers"] for unit in bound)
@@ -165,15 +170,16 @@ def test_recipe_less_accepted_plan_retains_unknown_enforcement_and_cannot_schedu
     assert readiness["ready"] == []
     assert len(readiness["blocked"]) == 3
     assert load_accepted_plan(root)["build_topology"] == topology
-    pointer = json.loads((root / "data/jobs/job_target_analysis_plan/latest.json").read_bytes())
-    assert (root / pointer["handoff_path"]).read_bytes() == sealed
+    assert (resolve_current_attempt(root, "job_target_analysis_plan", "default") / "result.json").read_bytes() == sealed
 
 
 def test_accepted_reader_rejects_artifact_corruption_without_success_shaped_plan(tmp_path):
     _config, _target, _runner, result, root, _plan = run_pipeline(tmp_path, SHARED_SOURCE)
     publication = result["jobs"]["job_target_analysis_plan"]["result"]["outputs"][
         "plan_acceptance.publish_handoff"]
+    from appsec_review.runtime.artifacts import unseal_tree
     artifact = root / publication["artifact"]["path"]
+    unseal_tree(artifact.parent)
     before = artifact.read_bytes()
     artifact.write_bytes(before + b"\n")
     with pytest.raises(ValueError):
@@ -249,8 +255,10 @@ def test_genuine_historical_accepted_plan_is_indexed_and_auditable_but_cannot_au
     page = RunIndexBackend(root.parent).search(
         SearchRequest(root.name, "symbol", "planned-build", limit=10))
     assert any("planned-build:" in hit.excerpt for hit in page.hits)
-    pointer = root / "data/jobs/job_target_analysis_plan/latest.json"
-    sealed = pointer.read_bytes()
+    from appsec_review.runtime.artifacts import resolve_current_attempt
+    current_attempt = resolve_current_attempt(root, "job_target_analysis_plan", "default")
+    assert current_attempt is not None
+    sealed = (current_attempt / "result.json").read_bytes()
     readiness = ready_build_units(graph, {})
     assert readiness["ready"] == [] and len(readiness["blocked"]) == 3
     assert all(item["reasons"] == ["legacy_graph_requires_accepted_replanning"]
@@ -263,5 +271,5 @@ def test_genuine_historical_accepted_plan_is_indexed_and_auditable_but_cannot_au
     with pytest.raises(ValueError, match="graph/1"):
         publish_refinement(root, [action])
     assert load_accepted_plan(root) == accepted
-    assert pointer.read_bytes() == sealed
+    assert (current_attempt / "result.json").read_bytes() == sealed
     assert not (root / "data/build/topology/accepted-refinements.json").exists()

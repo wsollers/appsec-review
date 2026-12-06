@@ -14,21 +14,173 @@ from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStat
 from appsec_review.observability import PipelineLog
 from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.retrieval.index import IndexSelection
+from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.owasp_workbench import (
     assess_batch, build_applicability, build_finding_packages, classify_components,
     control_records, deterministic_join, fingerprint_inputs, load_catalogs,
     partition_work, publish_manifest, publish_shard, select_profiles,
     standards_manifest, target_class_ledger, verify_results,
 )
-from appsec_review.jobs.job_owasp_control_assessment.datasets import CONTRACT, DATASETS, SOURCE_SELECTION
-from appsec_review.runtime.inputs import feed_input_identity
+from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG_INDEX,
+    ANALYSIS_PLAN,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    BINARY_PSEUDO_C,
+    BUILD_ACTIONS,
+    BUILD_SECURITY,
+    BUILD_UNITS,
+    CI_FINDINGS,
+    CI_OBSERVATIONS,
+    CLANG_AST,
+    CLANG_STATIC_OBSERVATIONS,
+    CLANG_STATIC_SCOPE_COVERAGE,
+    CLANGD_COVERAGE,
+    CLANGD_SYMBOLS,
+    CODE_GRAPH_FACTS,
+    CODEQL_OBSERVATIONS,
+    COMPONENTS,
+    CPG_GRAPH_COVERAGE,
+    CPG_SCOPE_COVERAGE,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    DECLARATION_SYMBOLS,
+    DEPENDENCY_CONTEXT,
+    GENERATED_SOURCE_BACKING,
+    INFER_OBSERVATIONS,
+    JVM_BUILD_ACTIONS,
+    LLVM_IR,
+    NATIVE_ADVISORY_OBSERVATIONS,
+    OWASP_CONTROL_GAPS,
+    OWASP_DOCUMENTS,
+    OWASP_MODEL_RECEIPTS,
+    OWASP_WORKBENCH,
+    PRIORITY_ITEMS,
+    PROFILE_DATA,
+    SOURCE_FILES,
+    STATIC_TOOL_OBSERVATIONS,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    SVF_ALIAS_SETS,
+    TAG_ASSIGNMENTS,
+    TARGET_DOCUMENTS,
+    TEST_COVERAGE,
+    TREE_SITTER_AST,
+    TREE_SITTER_COVERAGE,
+)
+import sqlite3
 from appsec_review.owasp_workbench.assessment import prepare_guidance, run_batch
 from appsec_review.owasp_workbench.engine import UNRESOLVED_OUTCOMES
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
+
+
+PRODUCES = (
+    OWASP_MODEL_RECEIPTS,
+    OWASP_WORKBENCH,
+    OWASP_DOCUMENTS,
+    OWASP_CONTROL_GAPS,
+)
+CONSUMES = (
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    CI_OBSERVATIONS,
+    CI_FINDINGS,
+    CLANG_STATIC_OBSERVATIONS,
+    CLANG_STATIC_SCOPE_COVERAGE,
+    CODE_GRAPH_FACTS,
+    ALTERNATE_CPG_INDEX,
+    CODEQL_OBSERVATIONS,
+    CPG_GRAPH_COVERAGE,
+    CPG_SCOPE_COVERAGE,
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CLANGD_SYMBOLS,
+    CLANGD_COVERAGE,
+    NATIVE_ADVISORY_OBSERVATIONS,
+    DEPENDENCY_CONTEXT,
+    STATIC_TOOL_OBSERVATIONS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    BUILD_SECURITY,
+    PROFILE_DATA,
+    PRIORITY_ITEMS,
+    TAG_ASSIGNMENTS,
+    SVF_ALIAS_SETS,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    ANALYSIS_PLAN,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    TEST_COVERAGE,
+    TREE_SITTER_AST,
+    TREE_SITTER_COVERAGE,
+    GENERATED_SOURCE_BACKING,
+    BINARY_PSEUDO_C,
+)
+SCHEDULE_AFTER = (
+    "job_post_build_security_assessment",
+    "job_evidence_collection",
+    "job_artifact_security_analysis",
+    "job_tree_sitter_ast",
+    "job_codeql_analysis",
+    "job_review_prioritization",
+    "job_code_graph_index",
+    "job_security_tagging",
+)
+
+SOURCE_SELECTION = IndexSelection(
+    (
+        ("job_artifact_indexing", "artifacts"),
+        ("job_artifact_security_analysis", "observations"),
+        ("job_ci_configuration_analysis", "evidence"),
+        ("job_ci_configuration_analysis", "observations"),
+        ("job_clang_static_analysis", "observations"),
+        ("job_code_graph_index", "analysis"),
+        ("job_code_graph_index", "graph"),
+        ("job_codeql_analysis", "observations"),
+        ("job_cpg_analysis", "observations"),
+        ("job_cpp_compiled_analysis", "analysis"),
+        ("job_cpp_compiled_analysis", "build"),
+        ("job_cpp_compiled_analysis", "compiled"),
+        ("job_cpp_compiled_analysis", "observations"),
+        ("job_cpp_symbol_index", "analysis"),
+        ("job_dependency_intelligence", "inventory"),
+        ("job_dependency_intelligence", "observations"),
+        ("job_evidence_collection", "observations"),
+        ("job_language_build", "build"),
+        ("job_post_build_security_assessment", "build_security"),
+        ("job_profile_data", "analysis"),
+        ("job_review_prioritization", "priority"),
+        ("job_security_tagging", "tags"),
+        ("job_svf_alias_analysis", "analysis"),
+        ("job_target_analysis_plan", "analysis"),
+        ("job_target_catalog", "analysis"),
+        ("job_target_catalog", "build"),
+        ("job_target_catalog", "components"),
+        ("job_target_catalog", "documents"),
+        ("job_target_catalog", "source"),
+        ("job_test_coverage", "analysis"),
+        ("job_tree_sitter_ast", "analysis"),
+    ),
+    (
+        ("job_binary_evidence_indexing", "binary_pseudo_c"),
+        ("job_tree_sitter_ast", "generated_source_backing"),
+    ),
+)
 
 
 SCHEMA = "appsec-review/owasp-workbench-result/1"
@@ -167,10 +319,56 @@ def _worker_completed_details(batch_id: Any, result: Mapping[str, Any]) -> dict[
 
 
 def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
-    path = unit.job.attempt_root / "artifacts" / "owasp-workbench" / name
+    path = unit.job.output_file(OWASP_DOCUMENTS, name)
     atomic_json(path, dict(value))
     return {"path": path.relative_to(unit.job.run_root).as_posix(), "sha256": file_sha256(path),
             "size_bytes": path.stat().st_size}
+
+
+def _mirror_owasp_outputs(
+    unit: UnitContext,
+    shards: list[dict[str, Any]],
+    manifest: Mapping[str, Any],
+) -> None:
+    manifest_src = unit.job.run_root / str(manifest["path"])
+    if manifest_src.is_file():
+        atomic_bytes(
+            unit.job.output_file(OWASP_DOCUMENTS, "owasp-workbench-manifest.json"),
+            manifest_src.read_bytes(),
+        )
+    for shard in shards:
+        shard_src = unit.job.run_root / str(shard["path"])
+        if shard_src.is_file():
+            rel = f"{shard['family']}/{shard_src.parent.name}/{shard_src.name}"
+            atomic_bytes(unit.job.output_file(OWASP_WORKBENCH, rel), shard_src.read_bytes())
+    sqlite_summary = unit.job.output_file(OWASP_WORKBENCH, "owasp_workbench.sqlite")
+    if sqlite_summary.exists():
+        sqlite_summary.unlink()
+    conn = sqlite3.connect(sqlite_summary)
+    try:
+        conn.execute(
+            "CREATE TABLE owasp_shards ("
+            "family TEXT NOT NULL, shard_id TEXT NOT NULL, fingerprint TEXT NOT NULL, "
+            "sha256 TEXT NOT NULL, record_count INTEGER NOT NULL, "
+            "PRIMARY KEY (family, shard_id))"
+        )
+        conn.executemany(
+            "INSERT INTO owasp_shards (family, shard_id, fingerprint, sha256, record_count) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    str(s["family"]),
+                    str(s["shard_id"]),
+                    str(s["fingerprint"]),
+                    str(s["sha256"]),
+                    int(s["record_count"]),
+                )
+                for s in shards
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def coverage_disposition(results, *, gaps: bool = False, failed: bool = False) -> str:
@@ -567,6 +765,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
             configuration_sha256=resolved_configuration_identity(unit.job.run_root),
             assessment_bounds={"max_source_lines": parse_settings(unit.job.config.settings).max_source_lines},
             assessment_mode=parse_settings(unit.job.config.settings).mode.value, attempt_id=attempt_id)
+        _mirror_owasp_outputs(unit, shards, manifest)
         return {"manifest": manifest, "fingerprints": fingerprints, "shard_count": len(shards),
                 "invocation_guidance": invocation_guidance}
 
@@ -634,7 +833,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
             f"{gap['row_id']}: {gap['code']}: {gap['summary']}" for gap in gap_summary["coverage_gaps"])]))
         disposition = coverage_disposition(results, gaps=bool(value["gaps"]), failed=any(validation.values()))
         value["coverage_disposition"] = disposition
-        gap_path = unit.job.attempt_root / "artifacts" / "owasp-control-gaps" / "owasp-control-gaps.json"
+        gap_path = unit.job.output_file(OWASP_CONTROL_GAPS, "owasp-control-gaps.json")
         atomic_json(gap_path, gap_summary)
         gap_artifact = {
             "path": gap_path.relative_to(unit.job.run_root).as_posix(),
@@ -693,8 +892,21 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
            *tuple(f"validation.{cell}" for cell in CELLS))),
     )
     identity = None
-    return Job("job_owasp_control_assessment", "owasp_control_assessment", UnitExecutor(units).execute,
-               input_validators=(_validate_config,), schema_identity=SCHEMA,
-               implementation_identity=identity, validation_identity=identity, units=units,
-               datasets=DATASETS, contract=CONTRACT, external_input_identity=feed_input_identity,
-               strict_gaps=True)
+    return Job(
+        "job_owasp_control_assessment",
+        "owasp_control_assessment",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=SCHEDULE_AFTER,
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.CHECKOUT,
+        always_execute=False,
+        propagate_handoff=True,
+        input_validators=(_validate_config,),
+        schema_identity=SCHEMA,
+        implementation_identity=identity,
+        validation_identity=identity,
+        units=units,
+        strict_gaps=True,
+    )

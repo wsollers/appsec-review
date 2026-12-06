@@ -1,85 +1,41 @@
-"""Exact input, dataset, graph, admission, and artifact contracts for job_change_context_analysis."""
+"""Exact input, artifact, graph, upstream handoff, and document contracts for job_change_context_analysis."""
 from __future__ import annotations
 
 import ast
-from dataclasses import asdict, replace
-from fnmatch import fnmatch
+from dataclasses import replace
 import inspect
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.config import load_config
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS, CATALOG_DOCUMENTS, CHANGE_CONTEXT, CHANGE_CONTEXT_DOCUMENTS,
+    CHANGE_CONTEXT_TOOL_IO, CHANGE_OPERATOR_EXPORTS, COMPONENTS, DECLARATION_SYMBOLS,
+    GENERATED_SOURCE_BACKING, HISTORY_DOCUMENTS, HISTORY_SIGNALS, HISTORY_TOOL_IO,
+    RAW_GIT_HISTORY, SOURCE_FILES, TARGET_ARTIFACT_INPUTS, TARGET_DOCUMENTS,
+    TREE_SITTER_ACCEPTANCE, TREE_SITTER_AST, TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS, TREE_SITTER_TOOL_IO,
+)
 from appsec_review.jobs.job_change_context_analysis import build_job, job
-from appsec_review.jobs.job_change_context_analysis.datasets import CONSUMES, CONTRACT, DATASETS
 from appsec_review.runtime import plan_jobs
-from appsec_review.runtime.consume import UpstreamIntegrityError, upstream_scope
-from appsec_review.runtime.contracts import Availability, MissingPolicy
-from appsec_review.runtime.inputs import admit_inputs
-from .support import ROOT, artifact, context, document, raw_settings, write_resolved_config
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import atomic_json
+from tests.handoff_fixture import write_fixture_handoff
+from .support import artifact, context, document, raw_settings, write_resolved_config
 
 
-INPUTS = [
-    ("job_target_catalog", "handoff", "appsec-review/job-handoff/2", "required", "reject", "producer_evidence"),
-    ("job_target_catalog", "target_artifact_inputs", "appsec-review/target-artifact-intake/1", "optional", "gap", "producer_evidence"),
-    *[
-        ("job_target_catalog", name, "appsec-review/retrieval-index/2", "optional", "gap", "producer_evidence")
-        for name in ("source_files", "declaration_symbols", "components", "target_documents", "build_units")
-    ],
-    ("job_target_catalog", "catalog_documents", "appsec-review/target-catalog/1", "optional", "gap", "producer_evidence"),
-    ("job_source_history_analysis", "handoff", "appsec-review/job-handoff/2", "when_producer_enabled", "reject", "routing_context"),
-    ("job_source_history_analysis", "history_signals", "appsec-review/retrieval-index/2", "optional", "gap", "routing_context"),
-    ("job_source_history_analysis", "history_documents", "appsec-review/source-history-analysis/2", "optional", "gap", "routing_context"),
-    ("job_source_history_analysis", "raw_git_history", "application/octet-stream", "optional", "gap", "routing_context"),
-    ("job_source_history_analysis", "history_tool_io", "appsec-review/container-execution/1", "optional", "gap", "routing_context"),
-    ("job_tree_sitter_ast", "handoff", "appsec-review/job-handoff/2", "optional", "gap", "producer_evidence"),
-    ("job_tree_sitter_ast", "tree_sitter_ast", "appsec-review/tree-sitter-normalizer/1", "optional", "gap", "producer_evidence"),
-    ("job_tree_sitter_ast", "tree_sitter_coverage", "appsec-review/tree-sitter-ast/1", "optional", "gap", "producer_evidence"),
-    ("job_tree_sitter_ast", "tree_sitter_node_shards", "appsec-review/tree-sitter-normalizer/1", "optional", "gap", "producer_evidence"),
-    ("job_tree_sitter_ast", "tree_sitter_acceptance", "appsec-review/tree-sitter-ast/1", "optional", "gap", "producer_evidence"),
-    ("job_tree_sitter_ast", "generated_source_backing", "appsec-review/generated-source-backing/1", "optional", "gap", "producer_evidence"),
-    ("job_tree_sitter_ast", "tree_sitter_tool_io", "appsec-review/container-execution/1", "optional", "gap", "producer_evidence"),
-]
-A = "data/jobs/job_change_context_analysis/attempts/*"
-METADATA = "query_dataset_inventory (sanitized identity, hash, status and coverage only)"
-OUTPUTS = [
-    (
-        "change_context", "publish", "appsec-review/retrieval-index/2", "internal", "indexed",
-        "Ranked change-context signals, changes, review units and deployment events.",
-        ("history",), ("change-context",),
-        (),
-        "query_change_context; query_precomputed query_set=history_context",
-        None,
-    ),
-    (
-        "change_context_documents", "publish", "appsec-review/change-context-analysis/1", "sensitive", "artifact_only",
-        "Attribution, change records, unit signals and ranking documents.",
-        (), (),
-        (A + "/steps/*/tasks/*/artifacts/*.json", A + "/steps/*/tasks/*/sources/*/artifacts/*.json"),
-        METADATA,
-        "normalized inputs of the change-context shard; pseudonym maps are never indexed",
-    ),
-    (
-        "operator_exports", "load", "application/json", "sensitive", "protected",
-        "Verbatim operator review, deployment and organization exports.",
-        (), (),
-        (
-            A + "/steps/load/tasks/external_sources/artifacts/inputs/*",
-            A + "/steps/load/tasks/external_sources/sources/*/artifacts/inputs/*",
-        ),
-        METADATA,
-        "unredacted operator-supplied records; only normalized bounded facts are indexed",
-    ),
-    (
-        "change_context_tool_io", "attribute", "appsec-review/container-execution/1", "sensitive", "protected",
-        "Git blame and diff container scratch.",
-        (), (),
-        (A + "/steps/*/tasks/*/scratch/**", A + "/steps/*/tasks/*/sources/*/scratch/**"),
-        METADATA,
-        "raw tool streams and receipts may contain unredacted target content and host paths",
-    ),
-]
+EXPECTED_CONSUMES = (
+    TARGET_ARTIFACT_INPUTS, SOURCE_FILES, DECLARATION_SYMBOLS,
+    COMPONENTS, TARGET_DOCUMENTS, BUILD_UNITS, CATALOG_DOCUMENTS,
+    HISTORY_SIGNALS, HISTORY_DOCUMENTS, RAW_GIT_HISTORY, HISTORY_TOOL_IO,
+    TREE_SITTER_AST, TREE_SITTER_COVERAGE, TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_ACCEPTANCE, GENERATED_SOURCE_BACKING, TREE_SITTER_TOOL_IO,
+)
+EXPECTED_PRODUCES = (
+    CHANGE_CONTEXT, CHANGE_CONTEXT_DOCUMENTS, CHANGE_OPERATOR_EXPORTS, CHANGE_CONTEXT_TOOL_IO,
+)
 GRAPH = {
     "load.accepted_history": (),
     "load.external_sources": ("load.accepted_history",),
@@ -105,50 +61,35 @@ WRITES = {
 
 
 def test_every_input_requirement_field_and_job_policy() -> None:
-    assert [asdict(item) for item in CONTRACT.inputs] == [
-        {
-            "producer": producer,
-            "output_kind": kind,
-            "schema": schema,
-            "availability": availability,
-            "missing": missing,
-            "authority": authority,
-            "coverage": "allow_partial",
-            "channel": "handoff",
-        }
-        for producer, kind, schema, availability, missing, authority in INPUTS
-    ]
-    assert CONSUMES == CONTRACT.consumes == (
-        "job_source_history_analysis", "job_target_catalog", "job_tree_sitter_ast",
+    built = build_job()
+    assert built.consumes == job.CONSUMES == EXPECTED_CONSUMES
+    assert built.upstream_jobs == (
+        "job_target_catalog", "job_source_history_analysis", "job_tree_sitter_ast",
     )
-    assert CONTRACT.schedule_after == ("job_tree_sitter_ast",)
-    assert (CONTRACT.dispatch, CONTRACT.target_access, CONTRACT.always_execute, CONTRACT.propagate_handoff) == (
-        "review_graph", "checkout", False, True,
+    assert (built.dispatch, built.target_access, built.always_execute, built.propagate_handoff) == (
+        DispatchClass.REVIEW_GRAPH, TargetAccess.CHECKOUT, False, True,
     )
 
 
 def test_every_dataset_field() -> None:
-    assert [asdict(item) for item in DATASETS] == [
-        {
-            "output_kind": kind,
-            "step": step,
-            "family": "change_context",
-            "schema": schema,
-            "sensitivity": sensitivity,
-            "disposition": disposition,
-            "description": description,
-            "indexes": indexes,
-            "shard_prefixes": prefixes,
-            "shard_suffixes": (),
-            "artifacts": artifacts,
-            "query_route": route,
-            "reason": reason,
-            "required": False,
-            "store": "retrieval",
-            "authority": "routing_context",
-        }
-        for kind, step, schema, sensitivity, disposition, description, indexes, prefixes, artifacts, route, reason in OUTPUTS
-    ]
+    assert job.PRODUCES == EXPECTED_PRODUCES
+    assert job.OPERATOR_EXPORTS is CHANGE_OPERATOR_EXPORTS
+    assert all(item.job == job.PRODUCER for item in job.PRODUCES)
+    assert CHANGE_CONTEXT.indexes == ("history",)
+    assert CHANGE_CONTEXT_DOCUMENTS.indexes == ()
+    assert CHANGE_OPERATOR_EXPORTS.indexes == ()
+    assert CHANGE_CONTEXT_TOOL_IO.indexes == ()
+    assert (
+        CHANGE_CONTEXT.schema,
+        CHANGE_CONTEXT_DOCUMENTS.schema,
+        CHANGE_OPERATOR_EXPORTS.schema,
+        CHANGE_CONTEXT_TOOL_IO.schema,
+    ) == (
+        "appsec-review/retrieval-index/2",
+        "appsec-review/change-context-analysis/1",
+        "application/json",
+        "appsec-review/container-execution/1",
+    )
 
 
 def test_dag_shape_and_job_metadata(tmp_path: Path) -> None:
@@ -161,79 +102,96 @@ def test_dag_shape_and_job_metadata(tmp_path: Path) -> None:
         "job_change_context_analysis.attribute.line_attribution",
         "job_change_context_analysis.attribute.fix_on_fix",
     )
-    assert built.contract is CONTRACT and built.datasets is DATASETS
+    assert built.produces == job.PRODUCES and built.consumes == job.CONSUMES
     assert built.schema_identity == "appsec-review/change-context-analysis/1"
     assert built.input_validators == (job._validate,)
     assert built.output_validators == () and all(unit.output_validators == () for unit in built.units)
-    assert built.result_transform is None and built.strict_gaps is False
+    assert built.result_transform is None and built.strict_gaps is True
     result = {"outputs": {"publish.publish_handoff": {"schema": job.SCHEMA}}, "status": "SUCCEEDED"}
     assert built.finalize_result(context(tmp_path, "publish.publish_handoff").job, result) is result
 
 
 def test_catalog_handoff_is_required_and_history_is_when_enabled_reject(tmp_path: Path) -> None:
-    config = load_config(ROOT / "appsec-review.toml").job(job.PRODUCER)
-    ctx = SimpleNamespace(config=config, run_root=tmp_path / "run", source_fingerprint="fixture-snapshot")
+    ctx = context(tmp_path, "load.accepted_history", source_fingerprint="fixture-snapshot").job
     job._validate(ctx, None)
 
-    catalog_req = next(item for item in CONTRACT.inputs if (item.producer, item.output_kind) == ("job_target_catalog", "handoff"))
-    history_req = next(item for item in CONTRACT.inputs if (item.producer, item.output_kind) == ("job_source_history_analysis", "handoff"))
-    assert (catalog_req.availability, catalog_req.missing) == (Availability.REQUIRED, MissingPolicy.REJECT)
-    assert (history_req.availability, history_req.missing) == (Availability.WHEN_ENABLED, MissingPolicy.REJECT)
-
     load_unit = next(unit.handler for unit in job.build_job().units if unit.unit_id == "load.accepted_history")
-    with upstream_scope(ctx.run_root, job.PRODUCER, {}, contract=CONTRACT):
-        with pytest.raises(UpstreamIntegrityError, match=r"^accepted job_target_catalog handoff is required$"):
-            load_unit(SimpleNamespace(job=ctx))
+    with pytest.raises(ValueError, match="accepted job_target_catalog output is unavailable"):
+        load_unit(SimpleNamespace(job=ctx))
 
 
-def test_admission_enforces_required_catalog_and_conditional_history(tmp_path: Path) -> None:
-    missing_catalog = SimpleNamespace(
-        contract=CONTRACT, upstream_handoffs={}, run_root=tmp_path / "run",
-        evidence_target_snapshot="fixture-snapshot", external_input_selection=None,
-    )
-    with pytest.raises(ValueError, match=r"^required input unavailable: job_target_catalog/handoff$"):
-        admit_inputs(missing_catalog, enabled=set(CONTRACT.consumes))
-
-    from appsec_review.jobs.job_target_catalog.datasets import DATASETS as CATALOG_DATASETS
-    from appsec_review.runtime.datasets import dataset_contract
-    from tests.handoff_fixture import write_fixture_handoff
-    from appsec_review.storage import atomic_json, file_sha256
-
+def test_admission_enforces_required_catalog_and_conditional_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_root = tmp_path / "run_with_catalog"
-    attempt_dir = run_root / "data/jobs/job_target_catalog/attempts/attempt_0001"
-    nonreq_catalog_datasets = tuple(replace(item, required=False) for item in CATALOG_DATASETS)
-    atomic_json(attempt_dir / "claim.json", {
-        "dataset_contract": dataset_contract(
-            "job_target_catalog", sorted({item.step for item in nonreq_catalog_datasets}), nonreq_catalog_datasets,
+    with pytest.raises(ValueError, match="accepted upstream output is unavailable: job_target_catalog"):
+        job._accepted_handoff(run_root, "job_target_catalog", required=True)
+    assert job._accepted_handoff(run_root, "job_source_history_analysis", required=False) is None
+
+    attempt_dir = run_root / "jobs/job_target_catalog/default/attempt_0001"
+    cat_doc_dir = attempt_dir / "out/catalog_documents"
+    child_docs = {
+        "repository_discovery.partition_repository": (
+            "partition.json",
+            {"schema": "appsec-review/repository-partition/1", "source_fingerprint": "fixture-snapshot", "files": [], "gaps": []},
         ),
+        "repository_discovery.discover_projects": (
+            "projects.json",
+            {"schema": "appsec-review/project-catalog/1", "projects": [], "gaps": []},
+        ),
+        "component_discovery.catalog_components": (
+            "components.json",
+            {"schema": "appsec-review/component-catalog/1", "components": [{"component_id": "root", "root": ""}], "gaps": []},
+        ),
+        "build_discovery.discover_build_systems": (
+            "builds.json",
+            {"schema": "appsec-review/build-systems/4", "systems": [], "source_only_scopes": [], "gaps": []},
+        ),
+        "build_discovery.discover_compile_commands": (
+            "compile-commands.json",
+            {"schema": "appsec-review/compile-commands/1", "files": [], "gaps": []},
+        ),
+        "build_discovery.catalog_build_targets": (
+            "targets.json",
+            {"schema": "appsec-review/build-targets/2", "targets": [], "gaps": []},
+        ),
+    }
+    child_refs = {}
+    for key, (fname, payload) in child_docs.items():
+        cp = cat_doc_dir / fname
+        atomic_json(cp, payload)
+        child_refs[key] = job._artifact(run_root, cp)
+    catalog_doc_path = cat_doc_dir / "target-catalog.json"
+    atomic_json(catalog_doc_path, {
+        "schema": "appsec-review/target-catalog/1",
+        "source_fingerprint": "fixture-snapshot",
+        "artifacts": child_refs,
     })
     handoff_path = attempt_dir / "handoff.json"
     write_fixture_handoff(run_root, handoff_path, {
         "application_run_id": run_root.name,
         "job_id": "job_target_catalog", "attempt_id": "attempt_0001", "source_fingerprint": "fixture-snapshot",
-        "status": "ACCEPTED", "outputs": {},
+        "status": "ACCEPTED",
+        "outputs": {"publish_catalog.publish_handoff": {"artifact": job._artifact(run_root, catalog_doc_path)}},
     })
-    catalog_sha = file_sha256(handoff_path)
-    atomic_json(run_root / "data/jobs/job_target_catalog/latest.json", {
-        "handoff_path": handoff_path.relative_to(run_root).as_posix(), "handoff_sha256": catalog_sha,
-    })
-
-    with upstream_scope(run_root, job.PRODUCER, {"job_target_catalog": catalog_sha}, contract=CONTRACT):
-        got_handoff, got_sha = job._accepted_handoff(run_root, "job_target_catalog", required=True)
-        assert got_sha == catalog_sha and got_handoff["job_id"] == "job_target_catalog"
-        assert job._accepted_handoff(run_root, "job_tree_sitter_ast", required=False) is None
-
-    missing_enabled_history = SimpleNamespace(
-        contract=CONTRACT, upstream_handoffs={"job_target_catalog": catalog_sha}, run_root=run_root,
-        evidence_target_snapshot="fixture-snapshot", external_input_selection=None,
+    found_cat = accepted_handoff(run_root, "job_target_catalog")
+    assert found_cat is not None
+    catalog_sha = found_cat.sha256
+    monkeypatch.setattr(
+        job, "accepted_handoff",
+        lambda root, jid: (
+            SimpleNamespace(as_tuple=lambda: (found_cat.handoff, found_cat.sha256))
+            if accepted_handoff(root, jid) is not None else None
+        ),
     )
-    with pytest.raises(ValueError, match=r"^required input unavailable: job_source_history_analysis/handoff$"):
-        admit_inputs(missing_enabled_history, enabled=set(CONTRACT.consumes))
+    got_handoff, got_sha = job._accepted_handoff(run_root, "job_target_catalog", required=True)
+    assert got_sha == catalog_sha and got_handoff["job_id"] == "job_target_catalog"
+    assert job._accepted_handoff(run_root, "job_tree_sitter_ast", required=False) is None
 
-    admitted = admit_inputs(missing_enabled_history, enabled={"job_target_catalog"})
-    by_key = {(row["producer"], row["output_kind"]): row for row in admitted["requirements"]}
-    assert by_key[("job_target_catalog", "handoff")]["status"] == "supplied"
-    assert by_key[("job_source_history_analysis", "handoff")]["status"] == "gap"
+    ctx = context(tmp_path / "ctx", "load.accepted_history", source_fingerprint="fixture-snapshot").job
+    ctx = replace(ctx, run_root=run_root)
+    load_unit = next(unit.handler for unit in job.build_job().units if unit.unit_id == "load.accepted_history")
+    degraded = load_unit(SimpleNamespace(job=ctx))
+    assert degraded["available"] is False and degraded["terminal_status"] == "SKIPPED_NA"
+    assert degraded["catalog_handoff_sha256"] == catalog_sha
 
 
 def test_input_validation_checks_topology_task_order_and_glob_braces(tmp_path: Path) -> None:
@@ -267,13 +225,6 @@ def test_handlers_write_only_declared_document_names() -> None:
         if names:
             actual[function.name] = names
     assert actual == WRITES
-    for names in WRITES.values():
-        for name in names:
-            assert fnmatch(
-                f"data/jobs/job_change_context_analysis/attempts/attempt_0001/"
-                f"steps/publish/tasks/publish_handoff/artifacts/{name}",
-                DATASETS[1].artifacts[0],
-            )
 
 
 def test_artifact_and_upstream_helpers_verify_identities_and_schemas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,6 +232,7 @@ def test_artifact_and_upstream_helpers_verify_identities_and_schemas(tmp_path: P
     ref = job._write(unit, "change-context.json", {"schema": job.SCHEMA, "ok": True})
     assert document(unit, {"artifact": ref}) == {"schema": job.SCHEMA, "ok": True}
     assert job._read(unit.job.run_root, ref) == {"schema": job.SCHEMA, "ok": True}
+    assert ref["path"].startswith("jobs/job_change_context_analysis/default/attempt_0001/out/change_context_documents/")
 
     with pytest.raises(ValueError, match="artifact identity mismatch"):
         job._read_bytes(unit.job.run_root, {"path": "../outside.json", "sha256": ref["sha256"]})
@@ -299,27 +251,14 @@ def test_artifact_and_upstream_helpers_verify_identities_and_schemas(tmp_path: P
     write_resolved_config(unit.job.run_root, history_overrides={"bulk_change_file_threshold": 123})
     assert job._resolved_job_settings(unit.job.run_root, "job_source_history_analysis")["bulk_change_file_threshold"] == 123
 
-    components_ref = artifact(unit, "components.json", {
+    monkeypatch.setattr(job, "load_accepted_catalog", lambda _root: {
+        "source_fingerprint": "snapshot",
+        "catalog_handoff_sha256": "cat-sha",
         "components": [{"component_id": "root", "root": ""}, {"component_id": "svc", "root": "services/api"}],
     })
-    good_catalog = artifact(unit, "catalog.json", {
-        "schema": "appsec-review/target-catalog/1",
-        "source_fingerprint": "snapshot",
-        "artifacts": {"component_discovery.catalog_components": components_ref},
-    })
-    monkeypatch.setattr(job, "_accepted_handoff", lambda _root, _job_id, *, required: (
-        {"outputs": {"publish_catalog.publish_handoff": {"artifact": good_catalog}}}, "cat-sha",
-    ))
     loaded = job._load_catalog(unit.job.run_root)
     assert loaded == {
         "source_fingerprint": "snapshot",
         "catalog_handoff_sha256": "cat-sha",
         "components": [{"component_id": "root", "root": "."}, {"component_id": "svc", "root": "services/api"}],
     }
-
-    bad_catalog = artifact(unit, "bad-catalog.json", {"schema": "wrong/1"})
-    monkeypatch.setattr(job, "_accepted_handoff", lambda _root, _job_id, *, required: (
-        {"outputs": {"publish_catalog.publish_handoff": {"artifact": bad_catalog}}}, "cat-sha",
-    ))
-    with pytest.raises(ValueError, match="catalog schema is unsupported"):
-        job._load_catalog(unit.job.run_root)

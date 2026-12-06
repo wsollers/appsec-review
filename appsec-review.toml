@@ -627,9 +627,9 @@ name = "target_catalog"
 workers = 1
 
 [jobs.job_target_catalog.settings]
-max_document_files = 2048
+max_document_files = 50000
 max_document_file_bytes = 4194304
-max_document_records = 50000
+max_document_records = 1000000
 max_document_chunk_lines = 80
 max_document_chunk_bytes = 4096
 max_document_parse_depth = 64
@@ -681,7 +681,7 @@ minor_author_share = 0.05
 young_line_days = 30
 co_change_top_k = 10
 co_change_min_support = 3
-blame_max_files = 200
+blame_max_files = 50000
 blame_max_file_bytes = 1048576
 # Length of the SII file ranking copied into the accepted document for the analysis plan.
 ranking_top_n = 200
@@ -694,13 +694,13 @@ interval_days = 30
 
 [jobs.job_source_history_analysis.settings.line_history]
 # Per-file zero-context patches for line regions; files beyond the bound are named gaps.
-max_files = 200
+max_files = 50000
 max_file_bytes = 1048576
 
 [jobs.job_source_history_analysis.settings.symbols]
 # Tree-sitter function spans and complexity for the highest-churn rank-eligible files.
 enabled = true
-max_files = 200
+max_files = 50000
 max_file_bytes = 1048576
 max_nodes_per_file = 200000
 
@@ -749,7 +749,7 @@ max_changed_paths = 1000000
 # incomplete, a separately labelled supplement otherwise. Every bound reached is a named gap.
 [jobs.job_source_history_analysis.settings.changelog]
 enabled = true
-max_files = 16
+max_files = 2048
 # A larger file is parsed up to this many bytes (cut at a line end); the rest is a gap.
 max_file_bytes = 16777216
 max_entries = 100000
@@ -844,7 +844,7 @@ related_component_min_support = 3
 [jobs.job_change_context_analysis.settings.repeated_repairs]
 window_days = 60
 min_fix_changes = 4
-fix_on_fix_max_checks = 100
+fix_on_fix_max_checks = 5000
 
 [jobs.job_change_context_analysis.settings.test_association]
 enabled = true
@@ -861,7 +861,7 @@ min_production_churn_lines = 50
 [jobs.job_change_context_analysis.settings.ownership]
 dominant_owner_share = 0.5
 bus_factor_share = 0.5
-line_attribution_max_files = 200
+line_attribution_max_files = 20000
 line_attribution_max_file_bytes = 1048576
 
 [jobs.job_change_context_analysis.settings.organization]
@@ -914,8 +914,8 @@ summary_max_bytes = 4194304
 summary_sample_per_prefix = 100
 
 [jobs.job_target_analysis_plan.settings.feedback]
-max_scopes = 2048
-units_per_scope = 64
+max_scopes = 20000
+units_per_scope = 2048
 max_calls = 16
 max_evidence_rounds = 10
 min_documents = 1
@@ -966,10 +966,10 @@ workers = 1
 
 [jobs.job_build_environment_analysis.settings]
 enabled = true
-max_scripts = 512
+max_scripts = 20000
 max_script_bytes = 4194304
-max_assignments = 32768
-max_depth = 8
+max_assignments = 500000
+max_depth = 32
 deadline_seconds = 180
 
 [jobs.job_build_environment_analysis.steps.environment_analysis]
@@ -985,9 +985,9 @@ workers = 8
 workers = 8
 max_file_bytes = 2097152
 max_nodes_per_file = 200000
-max_nodes_per_scope = 600000
-max_files_per_scope = 24
-max_source_bytes_per_scope = 2097152
+max_nodes_per_scope = 5000000
+max_files_per_scope = 256
+max_source_bytes_per_scope = 33554432
 max_generated_files = 4096
 max_generated_total_bytes = 134217728
 max_cfg_functions_per_file = 4000
@@ -1018,7 +1018,7 @@ workers = 1
 # Metrics and heuristics that order LLM review attention.  A high score means "review first"; it is
 # never a finding.  Missing coverage is a named gap.  See docs/architecture/review-prioritization.md.
 [jobs.job_review_prioritization.settings]
-max_files = 50000
+max_files = 500000
 max_file_bytes = 2097152
 max_functions = 500000
 max_signals_per_file = 200
@@ -1073,7 +1073,7 @@ file_top_fraction = 0.25
 file_top_count = 0
 function_top_fraction = 0.10
 function_top_count = 0
-max_indexed_items = 5000
+max_indexed_items = 200000
 max_evidence_links_per_item = 50
 max_graph_neighbors = 5000
 
@@ -1321,13 +1321,13 @@ name = "document_issue_analysis"
 workers = 1
 
 [jobs.job_document_issue_analysis.settings]
-max_source_files = 20000
+max_source_files = 200000
 max_source_file_bytes = 1048576
 max_comments_per_file = 4000
 max_comment_bytes = 32768
-max_prose_records = 40000
+max_prose_records = 200000
 max_prose_bytes = 32768
-max_issue_records = 40000
+max_issue_records = 200000
 
 [jobs.job_document_issue_analysis.steps.analysis]
 workers = 1
@@ -1342,7 +1342,6 @@ command_timeout_seconds = 3600      # large multi-target native/workspace builds
 image_build_timeout_seconds = 3600
 # In-memory diagnostic preview only; captured build streams are retained as complete files.
 output_bytes = 33554432
-artifact_count_limit = 100000
 # Deprecated compatibility spelling: only false is accepted; production never runs extra probes.
 force_buildability_probe = false
 repair_attempts = 6
@@ -1504,7 +1503,6 @@ workers = 8
 command_timeout_seconds = 3600
 # In-memory diagnostic preview only; captured build streams are retained as complete files.
 output_bytes = 33554432
-artifact_count_limit = 100000
 compiler_artifact_collection_mode = "required"
 
 # Bounded language-family overrides. Omitted families inherit the required default above.
@@ -1587,7 +1585,6 @@ javadoc = "/usr/bin/javadoc"
 protoc = "/usr/bin/protoc"
 
 [jobs.job_language_build.settings.wasm]
-workspace_file_limit = 100000
 
 [jobs.job_language_build.settings.wasm.producers.rust]
 families = ["rust"]
@@ -1658,7 +1655,7 @@ member_parser_identity = "appsec-review/archive-member-normalizer/1"
 relationship_parser_identity = "appsec-review/produced-artifact-relations/2"
 normalizer_identity = "appsec-review/produced-artifact-normalizer/1"
 mapping_identity = "appsec-review/receipt-workspace-mapping/1"
-max_artifacts = 10000
+max_artifacts = 100000
 max_artifact_bytes = 536870912
 max_strings_per_artifact = 8000
 max_symbols_per_artifact = 20000
@@ -1683,7 +1680,7 @@ workers = 2
 
 [jobs.job_debug_symbol_indexing.settings]
 enabled = true
-max_artifacts = 1024
+max_artifacts = 50000
 
 [jobs.job_debug_symbol_indexing.settings.reader]
 max_input_bytes = 536870912
@@ -1750,7 +1747,7 @@ normalizer_identity = "appsec-review/profile-data-normalizer/1"
 mapping_identity = "appsec-review/profile-data-report-binding/1"
 
 [jobs.job_profile_data.settings.bounds]
-max_artifacts = 256
+max_artifacts = 50000
 max_artifact_bytes = 33554432
 max_rows_per_artifact = 250000
 max_line_bytes = 65536
@@ -1837,9 +1834,9 @@ lane = "cpp"
 # function, and files read when mapping a header seed to the units that include it.
 # See docs/architecture/seeded-neighborhoods.md.
 [jobs.job_cpp_compiled_analysis.settings.seeded_bounds]
-function_limit = 4000
-unit_limit = 2048
-block_limit = 16000
+function_limit = 200000
+unit_limit = 50000
+block_limit = 1000000
 include_scan_files = 25000
 
 [jobs.job_cpp_compiled_analysis.steps.plan]
@@ -1893,7 +1890,7 @@ clang_analyzer_checkers = ["core", "cplusplus", "deadcode", "security", "unix", 
 # Seeded mode analyzes only the translation units that contain a finding location (see
 # jobs.job_cpp_compiled_analysis.settings.seeded_bounds for the shared meaning).
 [jobs.job_clang_static_analysis.settings.seeded_bounds]
-unit_limit = 2048
+unit_limit = 50000
 include_scan_files = 25000
 
 [jobs.job_clang_static_analysis.steps.load]
@@ -1915,14 +1912,14 @@ workers = 1
 [jobs.job_cbmc_analysis.settings]
 enabled = true
 tag = "appsec-review/tool-cbmc:6.11.0"
-max_scopes = 8
-max_seeds_per_scope = 32
-max_translation_units = 8
-max_functions = 16
+max_scopes = 512
+max_seeds_per_scope = 512
+max_translation_units = 512
+max_functions = 1024
 max_output_bytes = 4194304
 max_goto_bytes = 67108864
 max_source_bytes = 134217728
-max_source_files = 10000
+max_source_files = 200000
 max_instructions = 100000
 max_properties = 2000
 max_property_summaries = 16
@@ -1931,7 +1928,7 @@ max_trace_value_chars = 200
 command_timeout_seconds = 45
 total_timeout_seconds = 300
 unwind_limits = [8, 32]
-max_proof_runs = 128
+max_proof_runs = 4096
 
 [jobs.job_cbmc_analysis.steps.load]
 workers = 1
@@ -1955,14 +1952,14 @@ workers = 2
 [jobs.job_svf_alias_analysis.settings]
 enabled = false
 workers = 2
-max_modules_per_scope = 32
+max_modules_per_scope = 4096
 max_module_bitcode_bytes = 268435456
 max_module_output_bytes = 8388608
 max_output_bytes = 1048576
 field_limit = 64
-max_sites = 20000
+max_sites = 500000
 max_pts_size = 256
-max_indirect_calls = 20000
+max_indirect_calls = 500000
 max_targets_per_call = 64
 max_unmodeled_names = 64
 compile_timeout_seconds = 120
@@ -2005,8 +2002,6 @@ required_evidence = ["address"]
 build_systems = ["cmake", "autotools", "meson", "make"]
 command_timeout_seconds = 1800
 output_bytes = 8388608
-artifact_count_limit = 10000
-max_units = 32
 
 [jobs.job_sanitizer_build.settings.build_environment]
 ASAN_OPTIONS = "detect_leaks=0"
@@ -2043,8 +2038,6 @@ inventory_timeout_seconds = 300
 database_timeout_seconds = 1800
 query_timeout_seconds = 1800
 output_bytes = 8388608
-database_file_limit = 200000
-database_bytes_limit = 8589934592
 sarif_bytes_limit = 268435456
 result_limit = 100000
 threads = 2
@@ -2505,7 +2498,7 @@ max_cpg_bytes = 2147483648
 
 # Only read when enabled = true: the CPG is built for the seeded translation units alone.
 [jobs.job_cpg_analysis.settings.seeded_bounds]
-unit_limit = 2048
+unit_limit = 50000
 include_scan_files = 25000
 
 [jobs.job_cpg_analysis.steps.load]
@@ -2581,7 +2574,7 @@ name = "ci_configuration_analysis"
 workers = 8
 
 [jobs.job_ci_configuration_analysis.settings]
-max_files = 128
+max_files = 4096
 max_file_bytes = 1048576
 max_observations_per_tool = 5000
 correlation = "exact-only/1"
@@ -2805,19 +2798,19 @@ dependency_limit = 100000
 repository_limit = 100000
 osv_version_matching = "index"
 reachability_enabled = true
-max_source_files = 2000
+max_source_files = 200000
 max_bytes_per_file = 524288
 max_call_sites_per_advisory = 32
 max_advisories = 5000
 max_osv_candidates_per_package = 500
 native_candidate_limit = 10000
 command_token_limit = 4096
-metadata_file_limit = 10000
+metadata_file_limit = 100000
 metadata_bytes_per_file = 1048576
 inference_candidate_bytes = 32768
 inference_failure_limit = 8
 native_source_bytes_limit = 67108864
-native_root_limit = 2048
+native_root_limit = 50000
 native_evidence_limit = 50000
 native_evidence_per_candidate = 32
 native_field_bytes = 4096
@@ -2909,18 +2902,18 @@ mode = "assessment"
 reviewer_profile = "reviewer"
 max_evidence_per_component = 60
 max_source_lines = 120
-max_discovery_files = 512
+max_discovery_files = 100000
 max_discovery_bytes = 8388608
-max_tag_records = 20000
+max_tag_records = 500000
 max_subjects_per_control = 8
-max_batches = 200
+max_batches = 10000
 max_turns = 4
 max_queries = 12
 asvs_level = 2
 masvs_profile = "L2"
 max_batch_size = 12
 max_components_per_batch = 5
-max_components = 128
+max_components = 10000
 dynamic_authorized = false
 min_requests_per_turn = 1
 max_requests_per_turn = 24
@@ -3052,7 +3045,7 @@ workers = 4
 
 [jobs.job_security_tagging.settings]
 max_entities_per_shard = 50000
-max_assignments = 500000
+max_assignments = 2000000
 
 [jobs.job_security_tagging.settings.taxonomy]
 vocabulary_path = "data/reference/taxonomy/vocabulary.json"
@@ -3068,7 +3061,7 @@ crosswalk_sha256 = "714688499831def69533d98d798845fdee5a07899cc1c500a18d1e111c95
 # off in every shipped profile and needs an enabled model profile to turn on.
 [jobs.job_security_tagging.settings.collation]
 max_source_bytes_per_file = 262144    # 1..16777216; a larger first-party file is skipped with a named gap
-max_files_per_component = 4096        # 1..1000000; further first-party files of a component are skipped with a named gap
+max_files_per_component = 100000        # 1..1000000; further first-party files of a component are skipped with a named gap
 [jobs.job_security_tagging.settings.collation.model_pass]
 enabled = false
 max_components = 64
@@ -3208,7 +3201,7 @@ enabled = false
 # Review protocol v3 (D10, D11; T-5033): one round; a bounded second pass for fulfilled evidence requests is M2 work.
 max_rounds = 1
 stable_rounds_required = 1
-max_active_claims = 500
+max_active_claims = 10000
 max_attack_chains = 50
 
 [jobs.job_inference_security_review.settings.teams]
@@ -3244,7 +3237,7 @@ lead_max_claims_per_package = 3
 # Hunt package cap: with settings.hunting enabled the campaign plan selects and orders the hunt units and this caps
 # the packages after the plan (units beyond it are beyond_hunt_max_units gaps); with it disabled the top units by
 # rank are hunted (T-5030: run 0005 hunted 50 of 53 units for 45% of the tokens). Ten covers the smoke target.
-hunt_max_units = 10
+hunt_max_units = 256
 hunt_max_claims_per_package = 5
 hunt_panel_rule = "hunt-panel/1"
 incomplete_gap_ratio = 0.25
@@ -3287,7 +3280,7 @@ facet_trust = 50                     # T-5008: a file of the unit is trust:user-
 # Package assembly bounds; admission and the hunt cutoff are lanes.lead_admission and lanes.hunt_max_units.
 [jobs.job_inference_security_review.settings.packages]
 hunt_menu_partition_size = 25
-unit_max_files = 200
+unit_max_files = 2000
 max_operation_records = 2000
 max_behavior_artifact_bytes = 8388608
 max_context_entries = 64
@@ -3518,7 +3511,7 @@ derived_continuity = ["same_native_executable"]
 [jobs.job_inference_security_review.settings.hunting]
 enabled = true
 agents = 4
-max_areas = 8
+max_areas = 128
 planner_profile = "planner"
 max_mission_chars = 2000
 max_text_chars = 2400
@@ -3531,7 +3524,7 @@ max_leads = 60
 enabled = true
 batch_size = 20
 model_profile = "triage"
-max_leads = 200
+max_leads = 5000
 max_excerpt_lines = 24
 max_reason_chars = 200
 # lead-severity-rules/1. scanner is the tool id without its "tool-" prefix; rule "*" is every rule of the
@@ -3751,7 +3744,7 @@ workers = 1
 
 [jobs.job_final_publication_gate.settings]
 enabled = true
-max_packages = 10000
+max_packages = 100000
 
 [jobs.job_final_publication_gate.steps.load]
 workers = 1
@@ -3778,8 +3771,8 @@ author = "AppSec Review"
 role = "Automated local application-security review"
 action_statement = "Review and remediate the confirmed findings using the accompanying evidence; validate any fix before relying on it."
 repository_iri = ""
-max_packages = 10000
-max_bindings = 30000
+max_packages = 100000
+max_bindings = 300000
 max_document_bytes = 33554432
 max_manifest_bytes = 134217728
 max_action_bytes = 8192
@@ -3978,8 +3971,8 @@ workers = 1
 enabled = true
 
 [jobs.job_remediation_planning.settings.bounds]
-max_candidates = 16
-max_packages = 10000
+max_candidates = 256
+max_packages = 100000
 max_source_files = 8
 max_source_bytes = 64000
 max_patch_files = 4
@@ -4030,8 +4023,8 @@ command_timeout_seconds = 120
 output_bytes = 65536
 
 [jobs.job_remediation_validation.settings.bounds]
-max_candidates = 16
-max_packages = 10000
+max_candidates = 256
+max_packages = 100000
 max_source_files = 8
 max_source_bytes = 64000
 max_patch_files = 4
@@ -4078,8 +4071,8 @@ workers = 1
 [jobs.job_dossier_publication.settings]
 enabled = true
 render_pdf = true
-max_packages = 10000
-max_dossiers = 20000
+max_packages = 100000
+max_dossiers = 200000
 max_artifact_bytes = 16777216
 max_source_excerpts = 4
 max_evidence_rows = 24

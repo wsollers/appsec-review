@@ -242,10 +242,10 @@ REJECTIONS = {
     "missing-size": "size is invalid",
     "arbitrary-path": "not bound to its workspace manifest",
     "wrong-object-name": "not bound to its workspace manifest",
-    "noncanonical-path": "not bound to its workspace manifest",
+    "noncanonical-path": "produced artifact path is invalid",
     "outside-run": "produced artifact path is invalid",
-    "symlink-file": "retained produced artifact integrity is invalid",
-    "symlink-parent": "retained produced artifact integrity is invalid",
+    "symlink-file": "produced artifact path is invalid",
+    "symlink-parent": "produced artifact path is invalid",
     "symlink-outside": "produced artifact path is invalid",
     "duplicate-artifact": "duplicate canonical produced-artifact identity",
 }

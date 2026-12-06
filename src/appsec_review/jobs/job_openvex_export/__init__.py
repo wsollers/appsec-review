@@ -12,12 +12,17 @@ from .cve_reachability import (
     project_dependency_advisories_to_openvex,
     validate_cve_openvex_document,
 )
+from .job import CONSUMES, JOB_ID, PRODUCES, build_job
 
 __all__ = [
+    "CONSUMES",
     "CVE_OPENVEX_SUMMARY_SCHEMA",
-    "NOT_IN_EXECUTE_PATH",
     "CveOpenVexBundle",
     "CveReachabilityDecision",
+    "JOB_ID",
+    "NOT_IN_EXECUTE_PATH",
+    "PRODUCES",
+    "build_job",
     "classify_cve_reachability",
     "construct_purl",
     "extract_vulnerability_identity",

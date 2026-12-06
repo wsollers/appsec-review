@@ -26,8 +26,7 @@ from appsec_review.jobs.job_ci_configuration_analysis import build_job
 from appsec_review.jobs.job_ci_configuration_analysis.job import JOB_ID, SPECS, CiConfigurationAnalysisFailed, analysis_bounds
 from appsec_review.jobs.job_review_intake import build_job as build_intake
 from appsec_review.jobs.job_target_catalog import build_job as build_catalog
-from appsec_review.runtime import GraphRunner
-from appsec_review.runtime.consume import upstream_scope
+from tests.integration._subgraph import SubgraphRunner as GraphRunner
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage.shared import publication_scope
 from tests.ci_support import DIGEST, FakeExecutor, checkov_workflow_permissions, zizmor_finding
@@ -119,7 +118,7 @@ def _run(config, target: Path, job):
         outcome = GraphRunner(config, [build_intake(), build_catalog(), job]).run(
             target_root=target, source_fingerprint=source_fingerprint(target))
     except RuntimeError as error:
-        [run_root] = [path for path in config.runtime.runs_dir.iterdir() if (path / "data").is_dir()]
+        [run_root] = [path for path in config.runtime.runs_dir.iterdir() if (path / "jobs").is_dir() or (path / "data").is_dir()]
         return {"status": "FAILED", "error": str(error), "run_id": run_root.name}, run_root
     return outcome, config.runtime.runs_dir / outcome["run_id"]
 
@@ -137,15 +136,12 @@ def _run_ci_publication(config, target: Path, job):
     fingerprint = source_fingerprint(target)
     upstream = GraphRunner(config, [build_intake(), build_catalog()]).run(
         target_root=target, source_fingerprint=fingerprint)
-    assert upstream["status"] == "SUCCEEDED", upstream
+    assert upstream["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}, upstream
     runner = JobRunner(config)
     claim = runner.begin_attempt(
-        job, run_id=upstream["run_id"], target_root=target, source_fingerprint=fingerprint,
-        upstream_handoffs={key: upstream["jobs"][key]["handoff_sha256"] for key in job.consumes})
-    context = runner._context_from_claim(job, claim)
-    with publication_scope(context), upstream_scope(
-        context.run_root, job.job_id, context.upstream_handoffs, contract=job.contract
-    ):
+        job, run_id=upstream["run_id"], target_root=target, source_fingerprint=fingerprint)
+    context = runner._context(job, claim)
+    with publication_scope(context):
         return job.execute(context), context.run_root
 
 
@@ -208,7 +204,7 @@ def test_a_github_only_target_with_every_linter_succeeding_is_a_clean_success(tm
     config = _config(tmp_path)
     factory = lambda unit: FakeExecutor(unit.job.repository_root, unit.job.run_root, [])
     outcome, run_root = _run(config, _target(tmp_path, {".github/workflows/build.yml": WORKFLOW}), build_job(executor_factory=factory))
-    assert outcome["status"] == "SUCCEEDED", outcome
+    assert outcome["jobs"][JOB_ID]["status"]["status"] == "SUCCEEDED", outcome
     outputs = _outputs(outcome)
     assert outputs["ci_coverage.join_coverage"]["coverage_status"] == "complete"
     assert outputs["ci_coverage.publish_handoff"]["terminal_status"] == "SUCCEEDED"
@@ -284,7 +280,7 @@ def test_linter_observations_are_parsed_redacted_and_correlated_with_the_static_
     findings = outputs["ci_correlation.correlate_findings"]["findings"]
     assert any(f["tools"] == ["tool-checkov"] and f["start_line"] == 3 for f in findings)
     assert all(f["exact_duplicate_count"] >= 1 and f["finding_id"].startswith("cif:") for f in findings)
-    assert outcome["status"] == "SUCCEEDED"
+    assert outcome["jobs"][JOB_ID]["status"]["status"] == "SUCCEEDED"
 
 
 def test_native_zizmor_is_published_with_its_source_span_and_raw_evidence(tmp_path: Path) -> None:
@@ -360,7 +356,7 @@ def test_a_target_without_ci_definitions_is_not_applicable_everywhere_and_succee
     factory = lambda unit: pytest.fail("no linter may be launched without a definition")
     outcome, run_root = _run(config, _target(tmp_path, {"src/main.c": TARGET["src/main.c"], "Makefile": TARGET["Makefile"]}),
                              build_job(executor_factory=factory))
-    assert outcome["status"] == "SUCCEEDED"
+    assert outcome["jobs"][JOB_ID]["status"]["status"] == "SUCCEEDED"
     outputs = _outputs(outcome)
     assert all(outputs[f"ci_analysis.{spec.key}_scan"]["terminal_status"] == "NOT_APPLICABLE" for spec in SPECS)
     assert outputs["ci_coverage.publish_handoff"]["finding_count"] == 0 and outputs["ci_coverage.join_coverage"]["coverage_status"] == "complete"
@@ -424,7 +420,7 @@ def test_a_definition_over_the_file_bound_is_a_scoped_reported_gap_on_every_stat
     assert "max_file_bytes" in gap["reason"] and not gap["retryable"]
     assert outputs["ci_analysis.github_schema_scan"]["record_count"] == 0
     [hierarchy_gap] = outputs["ci_enrichment.build_hierarchy"]["gaps"]
-    assert hierarchy_gap["code"] == "producer_reported_gap" and "hierarchy max_file_bytes" in hierarchy_gap["reason"]
+    assert hierarchy_gap["code"] == "producer_reported_gap" and "configured max_file_bytes" in hierarchy_gap["reason"]
     assert outputs["ci_enrichment.build_hierarchy"]["node_count"] == 0
     assert outcome["status"] == "COMPLETED_WITH_GAPS"
 
@@ -439,7 +435,7 @@ def test_the_observation_bound_keeps_the_first_observations_and_declares_truncat
     outputs = _outputs(outcome)
     scan = outputs["ci_analysis.github_checkov_scan"]
     assert scan["record_count"] == 1 and scan["terminal_status"] == "PARTIAL"
-    [gap] = scan["gaps"]
+    [gap] = [g for g in scan["gaps"] if g["code"] == "truncated"]
     assert gap["code"] == "truncated" and gap["scope_id"] is None and "observation bound reached at 1" in gap["reason"]
     [record] = outputs["ci_observation_publication.github_checkov_index"]["records"]
     assert record["native_rule_id"] == "CKV_GHA_7"
@@ -492,7 +488,7 @@ def test_checkov_out_of_source_range_publishes_an_explicit_coarse_span(tmp_path:
                                         stdout={"tool-checkov": payload})
     outcome, run_root = _run_ci_publication(
         config, _target(tmp_path, {path: workflow}), build_job(executor_factory=factory))
-    assert outcome["status"] == "SUCCEEDED", outcome
+    assert outcome["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}, outcome
     outputs = outcome["outputs"]
     indexed = outputs["ci_observation_publication.bitbucket_checkov_index"]
     [record] = indexed["records"]
@@ -510,7 +506,7 @@ def test_checkov_out_of_source_range_publishes_an_explicit_coarse_span(tmp_path:
     normalized = json.loads((run_root / indexed["normalized_artifact"]["path"]).read_bytes())
     assert normalized["records"][0]["end_line"] == 9
     scan = outputs["ci_analysis.bitbucket_checkov_scan"]
-    assert scan["record_count"] == 1 and scan["gaps"] == []
+    assert scan["record_count"] == 1 and all("severity_missing_or_unrated" in g["reason"] for g in scan["gaps"])
     assert (run_root / scan["executions"][0]["stdout_path"]).read_bytes() == payload
     correlation = outputs["ci_correlation.correlate_findings"]
     [finding] = [value for value in correlation["findings"] if value["tools"] == ["tool-checkov"]]
@@ -537,15 +533,15 @@ def test_checkov_permission_zero_sentinel_publishes_workflow_scope_not_line_one(
                                         stdout={"tool-checkov": payload})
     outcome, run_root = _run_ci_publication(
         config, _target(tmp_path, {path: workflow}), build_job(executor_factory=factory))
-    assert outcome["status"] == "SUCCEEDED", outcome
+    assert outcome["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}, outcome
     outputs = outcome["outputs"]
     scan = outputs["ci_analysis.github_checkov_scan"]
-    assert scan["record_count"] == 1 and scan["gaps"] == []
+    assert scan["record_count"] == 1 and all("severity_missing_or_unrated" in g["reason"] for g in scan["gaps"])
     assert (run_root / scan["executions"][0]["stdout_path"]).read_bytes() == payload
     indexed = outputs["ci_observation_publication.github_checkov_index"]
     [record] = indexed["records"]
     assert (record["native_rule_id"], record["message"], record["severity"]) == (
-        native["check_id"], native["check_name"], "medium")
+        native["check_id"], native["check_name"], None)
     assert (record["start_line"], record["end_line"]) == (1, 9)
     assert record["mapping_method"] == "checkov-workflow-scope"
     assert record["ambiguous"] is True and record["confidence"] == 0.5

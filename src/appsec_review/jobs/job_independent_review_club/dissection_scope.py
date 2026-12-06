@@ -46,8 +46,6 @@ from appsec_review.review.independent_club import (
     canonical_digest,
 )
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.runtime.consume import current_pins
-from appsec_review.runtime.inputs import observe_shard
 from appsec_review.storage import file_sha256
 
 SAST_PRODUCER_JOBS: frozenset[str] = frozenset({
@@ -478,7 +476,6 @@ def _resolve_source_dispositions(
 
 
 def _open_readonly_shard(run_root: Path, shard: Mapping[str, Any]) -> sqlite3.Connection:
-    observe_shard(run_root, shard)
     rel = str(shard.get("relative_path") or "")
     resolved = (run_root / rel).resolve()
     if run_root.resolve() not in resolved.parents or not resolved.is_file():
@@ -870,7 +867,7 @@ def assemble_dissection_board(
     run_id = str(manifest.get("run_id") or resolved_run_root.name)
     target_snapshot = str(manifest["target_snapshot"])
 
-    pins = current_pins(resolved_run_root)
+    pins = None
     admitted_shards: list[dict[str, Any]] = []
     selected_pairs: set[tuple[str, str]] = set()
     gaps: list[dict[str, Any]] = []

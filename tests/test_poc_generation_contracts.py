@@ -23,14 +23,13 @@ from appsec_review.indexing import input_matrix
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.completion_contracts import nonexecution_assurance
 from appsec_review.jobs.job_poc_generation import JOB_ID, build_job, buildcheck
-from appsec_review.jobs.job_poc_generation.datasets import CONSUMES, DATASETS
+from appsec_review.jobs.job_poc_generation.job import CONSUMES, PRODUCES
 from appsec_review.jobs.job_poc_generation.policy import Expectation, check_ast, numeric_requirement
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer, assemble, check_answer
 from appsec_review.jobs.job_poc_generation.statuses import DECLINES, STATUSES
 from appsec_review.orchestration.topology import describe_wave1, wave1_dependencies
 from appsec_review.runtime import active_job_ids, job_is_enabled
-from appsec_review.runtime.datasets import validate_declarations
-from appsec_review.runtime.launch import TARGET_JOBS
+from appsec_review.runtime.contracts import TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.review.models import IntegrityError
 from tests import poc_support
@@ -320,7 +319,9 @@ def test_the_job_is_registered_configured_and_enabled_compile_only_by_default() 
 def test_the_job_reads_no_target_tree_so_it_is_not_a_target_job() -> None:
     # It uses the run's accepted native build workspace (hash-checked) and the retrieval core pinned to the
     # accepted manifest, exactly like the review, the gate and the report.
-    assert JOB_ID not in TARGET_JOBS and JOB_ID in set(builtin_registry().job_ids()) - TARGET_JOBS
+    registry = builtin_registry()
+    assert JOB_ID in set(registry.job_ids())
+    assert registry.build(JOB_ID).target_access is not TargetAccess.CHECKOUT
 
 
 def test_poc_precedes_the_gate_and_the_report_reads_only_the_gate() -> None:
@@ -335,7 +336,7 @@ def test_poc_precedes_the_gate_and_the_report_reads_only_the_gate() -> None:
     order = list(on)
     assert order.index(JOB_ID) < order.index("job_final_publication_gate") < order.index("job_final_report_publication")
     # terminal leaf jobs in both graphs (final report + OpenVEX export when enabled)
-    expected_leaves = {"job_final_report_publication", *({"job_openvex_export"} if "job_openvex_export" in enabled else set())}
+    expected_leaves = {"job_final_report_publication", *({j for j in ("job_openvex_export", "job_build_iteration", "job_detailed_finding_report") if j in enabled})}
     for graph in (off, on):
         depended = {dependency for values in graph.values() for dependency in values}
         assert set(graph) - depended == expected_leaves
@@ -350,8 +351,9 @@ def test_a_disabled_poc_job_still_gets_its_upstream_handoffs_for_a_manual_run() 
     assert JOB_ID not in [job["job_id"] for job in describe_wave1(config, registry)["jobs"]]
     entry = next(job for job in describe_wave1(config, registry, include={JOB_ID})["jobs"] if job["job_id"] == JOB_ID)
     assert "job_final_publication_gate" not in entry["dependencies"]
-    assert {"job_inference_security_review", "job_language_build"} <= set(
-        entry["upstream_handoffs"])
+    assert {"job_inference_security_review", "job_language_build"} <= {
+        item["job"] for item in entry["consumes"]
+    }
     assert MANUAL_JOB_IDS == {JOB_ID}
 
 
@@ -364,21 +366,23 @@ def test_direct_dispatch_refuses_other_disabled_jobs_but_not_the_manual_poc_job(
 
 
 def test_the_dataset_declarations_are_valid_and_name_the_real_steps_and_consumers() -> None:
-    from appsec_review.jobs.bound_artifacts import source_context_inputs
+    from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
+    from appsec_review.jobs.job_final_publication_gate.job import CONSUMES as GATE_CONSUMES
 
-    validate_declarations(JOB_ID, DATASETS)
-    config = load_config(ROOT / "appsec-review.toml")
-    steps = set(config.job(JOB_ID).steps)
-    assert {item.step for item in DATASETS} <= steps
-    assert {item.disposition for item in DATASETS} == {"artifact_only", "protected"}
+    job = build_job()
+    validate_job_artifacts(job)
+    assert job.produces == PRODUCES
+    assert all(item.job == JOB_ID for item in PRODUCES)
+    assert {item.name for item in PRODUCES} == {
+        "poc_writer_cells", "poc_reproducers", "poc_generation_summary",
+    }
     expected_consumes = {
-        *(req.producer for req in source_context_inputs()),
+        *(art.job for art in SOURCE_CONTEXT_ARTIFACTS),
         "job_inference_security_review",
         "job_language_build",
     }
-    assert set(CONSUMES) == expected_consumes
-    assert "job_poc_generation" in __import__(
-        "appsec_review.jobs.job_final_publication_gate.datasets", fromlist=["CONSUMES"]).CONSUMES
+    assert {art.job for art in CONSUMES} == expected_consumes
+    assert JOB_ID in {art.job for art in GATE_CONSUMES}
 
 
 def test_the_input_matrix_names_the_job_as_the_producer_of_its_outputs() -> None:

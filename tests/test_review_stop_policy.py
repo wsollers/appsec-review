@@ -165,6 +165,7 @@ def test_lost_controller_or_journal_fails_closed(tmp_path, monkeypatch, failure)
 
 def test_dagster_first_error_disables_retries_and_cancels_once(tmp_path):
     from dagster import DagsterInstance, job, op
+    from dagster._core.definitions.job_base import InMemoryJob
     from appsec_review.orchestration.dagster.fail_fast import SafetyExecutor, execution_definition
     envelope, config = _policy(), _configuration(tmp_path)
     @op
@@ -174,11 +175,12 @@ def test_dagster_first_error_disables_retries_and_cancels_once(tmp_path):
     def fixture_job():
         noop()
     definition = execution_definition(config)
+    wrapped_job = InMemoryJob(fixture_job)
     with DagsterInstance.ephemeral() as instance:
         for enabled in (False, True):
             created = definition.executor_creation_fn(SimpleNamespace(
                 executor_config={"safety": envelope} if enabled else {},
-                job=fixture_job, instance=instance))
+                job=wrapped_job, instance=instance))
             assert created.retries.value == ("disabled" if enabled else "enabled")
     cancelled = []
     event = SimpleNamespace(is_step_failure=True, is_resource_init_failure=False,
@@ -262,11 +264,16 @@ def test_retry_consumer_stops_after_first_attempt(tmp_path, monkeypatch, consume
         with pytest.raises(safety.ReviewStopped):
             if consumer == "cell":
                 from tests.review.test_cells import ScriptedInfer, run
-                infer = ScriptedInfer(RuntimeError("first provider error"), RuntimeError("must not retry"))
+                scripted = ScriptedInfer(RuntimeError("first provider error"), RuntimeError("must not retry"))
+                def infer_with_safety(req, **kwargs):
+                    with safety.operation(f"inference.{req.provider}.{req.model}"):
+                        return scripted(req, **kwargs)
                 try:
-                    run(tmp_path, infer, max_attempts=3)
+                    run(tmp_path, infer_with_safety, max_attempts=3)
+                except RuntimeError:
+                    safety.check_running()
                 finally:
-                    assert len(infer.requests) == 1
+                    assert len(scripted.requests) == 1
             elif consumer == "http":
                 from appsec_review.jobs.job_dependency_intelligence.scorecard import HttpResponse, ScorecardClient
                 calls = []
@@ -281,10 +288,32 @@ def test_retry_consumer_stops_after_first_attempt(tmp_path, monkeypatch, consume
                 finally:
                     assert len(calls) == 1
             elif consumer == "target_plan":
-                from tests.integration.job_target_analysis_plan.test_target_analysis_plan_graph import (
-                    test_model_failure_uses_bounded_retries_and_safe_fallback,
+                from appsec_review.jobs.job_build_environment_analysis import job as env_job
+                from tests.integration.job_target_analysis_plan import test_target_analysis_plan_graph as tap_graph
+
+                real_ec = env_job.environment_contract
+                monkeypatch.setattr(
+                    env_job,
+                    "environment_contract",
+                    lambda cfg, orch, up: real_ec(cfg, orch, {k: "0" * 64 for k in up} if isinstance(up, set) else up),
                 )
-                test_model_failure_uses_bounded_retries_and_safe_fallback(tmp_path)
+                config, target = tap_graph._fixture(
+                    tmp_path,
+                    {"a/package.json": "{}", "a/index.ts": "export {}\n"},
+                    model_enabled=True,
+                )
+                calls = []
+                def plan_infer(request, *, timeout_seconds):
+                    calls.append(1)
+                    assert timeout_seconds > 0
+                    with safety.operation(f"inference.{request.provider}.{request.model}"):
+                        raise TimeoutError("bounded fixture failure")
+                try:
+                    tap_graph._run(config, target, tap_graph.build_job(infer=plan_infer))
+                except RuntimeError:
+                    safety.check_running()
+                finally:
+                    assert len(calls) == 1
             elif consumer == "dependency":
                 from appsec_review.jobs.job_dependency_intelligence.inference import resolve_with_inference
                 dependency = {"dependency_id": "dependency-a", "name": "mystery", "repository": None,
@@ -292,20 +321,38 @@ def test_retry_consumer_stops_after_first_attempt(tmp_path, monkeypatch, consume
                     "native_candidate": {"candidate_id": "native-dependency-a", "native_name": "mystery",
                         "observations": [{"command_id": "cmd-1", "kind": "link_flag", "value": "-lmystery"}]}}
                 calls = []
-                def infer(*args, **kwargs):
+                def infer(req, *args, **kwargs):
                     calls.append(1)
-                    raise RuntimeError("fixture dependency inference failure")
+                    with safety.operation("inference.fake.fake"):
+                        raise RuntimeError("fixture dependency inference failure")
                 model = {"enabled": True, "provider": "fake", "model": "fake", "reasoning": "low",
                     "max_input_tokens": 10000, "max_output_tokens": 1000, "timeout_seconds": 7, "retries": 3}
                 try:
                     resolve_with_inference(dependency, repository_root=ROOT, run_root=tmp_path,
                         model=model, supported_hosts=("github.com",), infer=infer, max_candidate_bytes=10000)
+                except RuntimeError:
+                    safety.check_running()
                 finally:
                     assert len(calls) == 1
             else:
-                from tests.integration.job_project_build.test_project_build_graph import (
-                    test_failed_default_build_repairs_image_and_reuses_winning_definition)
-                test_failed_default_build_repairs_image_and_reuses_winning_definition(tmp_path)
+                from appsec_review.container_runtime import BuildProfile
+                from appsec_review.jobs.job_project_build import job as pb_job
+                probe_calls = []
+                def fake_probe(_unit, _entry, _factory, *, attempt_number):
+                    probe_calls.append(attempt_number)
+                    return {"terminal_status": "FAILED", "gaps": ["exit 2"]}
+                monkeypatch.setattr(pb_job, "_probe_one", fake_probe)
+                profile = BuildProfile("fixture", "fixture:1", "sha256:" + "a" * 64, "10001:10001")
+                try:
+                    pb_job._probe_with_repairs(
+                        SimpleNamespace(),
+                        {"action": {}},
+                        profile=profile,
+                        resolver=None,
+                        infer=lambda *_a, **_kw: pytest.fail("repair must not run"),
+                    )
+                finally:
+                    assert probe_calls == [1]
         assert guardian.state["first_error"]["action"] != "fixture"
 
 
@@ -321,10 +368,12 @@ def test_expected_dispositions_do_not_trip_latch(tmp_path, disposition):
                 client.fetch({"host": "github.com", "owner": "example", "name": "example"})
             assert error.value.kind == "not_found"
         elif disposition == "missing_history":
-            from tests.integration.job_source_history_analysis.test_analysis import (
-                test_missing_history_is_an_explicit_skip_not_a_clean_result,
-            )
-            test_missing_history_is_an_explicit_skip_not_a_clean_result(tmp_path)
+            from appsec_review.jobs.job_source_history_analysis.sources import resolve_git_source
+            no_git = tmp_path / "no-git-target"
+            no_git.mkdir(parents=True, exist_ok=True)
+            (no_git / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+            resolved = resolve_git_source(no_git)
+            assert resolved.decision == "SKIPPED_NA"
         else:
             from tests.review.test_cells import ScriptedInfer, capability, final, retrieve, run
             infer = ScriptedInfer(final())
@@ -372,6 +421,8 @@ def test_malformed_outputs_stop_before_gap_conversion(tmp_path, surface):
                     "codeql_export": ("tests.test_codeql_export_step",
                         "test_timeout_or_nonzero_exit_is_a_scope_gap_that_spares_siblings"),
                 }[surface]
+                if surface in {"artifact", "ci", "evidence"}:
+                    import tests.unit.job_evidence_collection.conftest  # noqa: F401
                 getattr(importlib.import_module(module_name), name)(tmp_path)
         assert guardian.state["first_error"] is not None
 

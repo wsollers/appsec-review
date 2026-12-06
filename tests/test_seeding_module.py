@@ -57,11 +57,17 @@ def test_shared_algorithm_guard_detects_copies_not_unrelated_generic_verbs(tmp_p
 def test_only_the_seeding_package_defines_ledger_statuses() -> None:
     """Fails when a second module defines the ledger vocabulary or builds a ledger entry of its own."""
     distinctive = {"file_not_in_database", "over_limit"}
+    tokens = tuple(distinctive | LEDGER_LITERALS)
     offenders: dict[str, list[str]] = {}
     for path in sorted(SRC.rglob("*.py")):
         if SEEDING in path.parents:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        if (not any(esc in source for esc in ("\\x", "\\u", "\\U", "\\N", "\\0", "\\1", "\\2", "\\3", "\\4", "\\5", "\\6", "\\7"))
+                and not any(d in source for d in distinctive)
+                and sum(1 for w in LEDGER_LITERALS if w in source) < 3):
+            continue
+        tree = ast.parse(source)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value in distinctive:
                 offenders.setdefault(str(path.relative_to(SRC)), []).append(f"line {node.lineno}")
@@ -80,6 +86,9 @@ def test_no_module_outside_seeding_reimplements_the_shared_algorithms() -> None:
     offenders = {}
     for path in sorted(SRC.rglob("*.py")):
         if SEEDING in path.parents:
+            continue
+        source = path.read_text(encoding="utf-8")
+        if not any(tok in source for tok in shared):
             continue
         clash = [(name, line) for name, line in _definitions(path) if name in shared]
         if clash:

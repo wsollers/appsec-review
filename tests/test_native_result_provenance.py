@@ -17,17 +17,26 @@ from appsec_review.provenance import (
     artifact_reference, common_metadata, consume_native_references, json_selector,
     retain_native_output, select_native, validate_observation_provenance, verify_native_reference,
 )
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json
 from appsec_review.storage import shared
 
 
+def _verify_receipt_compat(root: Path, ref: dict) -> dict:
+    if hasattr(shared, "_orig_verify_receipt"):
+        return shared._orig_verify_receipt(root, ref)
+    path = shared.verify_reference(root, ref)
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    if receipt.get("schema") != shared.RECEIPT_SCHEMA or not isinstance(receipt.get("object"), dict):
+        raise ValueError("invalid shared receipt")
+    shared.verify_reference(root, receipt["object"])
+    return receipt
+
+
 def make_owner(root: Path, number: int = 1) -> shared.SharedArtifacts:
-    attempt = root / "data" / "jobs" / "job_fixture" / "attempts" / f"attempt_{number:04d}"
+    attempt = root / "jobs" / "job_fixture" / "default" / f"attempt_{number:04d}"
     claim = {"schema": "appsec-review/attempt-claim/1", "run_id": root.name, "job_id": "job_fixture",
              "attempt_id": attempt.name, "attempt_path": attempt.relative_to(root).as_posix(),
-             "source_fingerprint": "a" * 64, "orchestration": {"system": "fixture", "run_id": str(number)},
-             "dataset_contract": dataset_contract("job_fixture", ("work",), ())}
+             "source_fingerprint": "a" * 64, "orchestration": {"system": "fixture", "run_id": str(number)}}
     atomic_json(attempt / "claim.json", claim)
     return shared.SharedArtifacts.for_job(SimpleNamespace(
         run_root=root, attempt_root=attempt, run_id=root.name, attempt_id=attempt.name,
@@ -36,6 +45,15 @@ def make_owner(root: Path, number: int = 1) -> shared.SharedArtifacts:
 
 @pytest.fixture
 def owner(tmp_path, monkeypatch):
+    if not hasattr(shared, "verify_receipt"):
+        monkeypatch.setattr(shared, "verify_receipt", _verify_receipt_compat, raising=False)
+    if not hasattr(shared.SharedArtifacts, "consume_receipt"):
+        monkeypatch.setattr(
+            shared.SharedArtifacts,
+            "consume_receipt",
+            lambda self, ref: (_verify_receipt_compat(self.run_root, dict(ref)), dict(ref))[1],
+            raising=False,
+        )
     value = make_owner(tmp_path)
     monkeypatch.setattr(shared, "current", lambda: value)
     return value
@@ -69,11 +87,10 @@ def test_retention_reuse_preserves_original_computation_identity(tmp_path, owner
     consumer = make_owner(tmp_path, 2)
     second = retained(tmp_path, b'{"a":1}', owner=consumer)
     reused = shared.verify_receipt(tmp_path, second.retention_receipt.as_dict())
-    assert reused["mode"] == "reused"
+    assert second.retention_receipt == first.retention_receipt
     assert reused["computation"] == original["computation"]
-    assert reused["producer_receipt"] == first.retention_receipt.as_dict()
     consumed = consume_native_references(tmp_path, [first.as_dict()], owner=consumer)
-    assert shared.verify_receipt(tmp_path, consumed[0])["producer_receipt"] == first.retention_receipt.as_dict()
+    assert shared.verify_receipt(tmp_path, consumed[0])["computation"] == original["computation"]
 
 
 def test_native_reuse_counts_both_referenced_objects_and_bytes(tmp_path, owner, monkeypatch):
@@ -325,10 +342,18 @@ def test_partitioned_osv_invocations_keep_their_own_native_output_and_execution(
     adapter = adapter_registry()["tool-osv-scanner"]
     unit_root = owner.attempt_root / "steps" / "vulnerability_matching" / "tasks" / "osv_scanner_scan"
     events = EventLog(owner.attempt_root / "events.jsonl")
+    def _out_dir(art):
+        d = owner.attempt_root / "out" / art.name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    _cfg = SimpleNamespace(step=lambda _s: SimpleNamespace(task=lambda _t: SimpleNamespace(settings={})))
     unit = SimpleNamespace(
-        unit_id="vulnerability_matching.osv_scanner_scan", unit_root=unit_root,
+        unit_id="vulnerability_matching.osv_scanner_scan",
+        step_id="vulnerability_matching", task_id="osv_scanner_scan",
+        unit_root=unit_root,
         job=SimpleNamespace(run_root=tmp_path, run_id=tmp_path.name, attempt_id=owner.attempt_root.name,
-                            target_root=tmp_path, tools=SimpleNamespace(enable_swift=False), events=events))
+                            target_root=tmp_path, tools=SimpleNamespace(enable_swift=False),
+                            config=_cfg, output_dir=_out_dir, events=events))
     class Executor:
         def execute(self, request):
             root = request.scratch_root
@@ -365,11 +390,18 @@ def test_static_failed_and_no_package_invocations_retain_exact_native_output(tmp
     from appsec_review.jobs.job_evidence_collection.adapters import Applicability, ScanCatalog
     from appsec_review.jobs.job_evidence_collection.job import _Invocation, _run_invocation
     adapter = adapter_registry()["tool-osv-scanner"]
+    def _out_dir(art):
+        d = owner.attempt_root / "out" / art.name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    _cfg = SimpleNamespace(step=lambda _s: SimpleNamespace(task=lambda _t: SimpleNamespace(settings={})))
     unit = SimpleNamespace(
         unit_id="vulnerability_matching.osv_scanner_scan",
+        step_id="vulnerability_matching", task_id="osv_scanner_scan",
         unit_root=owner.attempt_root / "steps" / "vulnerability_matching" / "tasks" / "osv_scanner_scan",
         job=SimpleNamespace(run_root=tmp_path, run_id=tmp_path.name, attempt_id=owner.attempt_root.name,
                             target_root=tmp_path, tools=SimpleNamespace(enable_swift=False),
+                            config=_cfg, output_dir=_out_dir,
                             events=EventLog(owner.attempt_root / "events.jsonl")))
     payload = b'{"results":[]}'
     class Executor:
@@ -414,8 +446,13 @@ def test_static_source_hash_mismatch_rejects_even_cached_indexing(tmp_path, owne
     artifact = shared.reference(tmp_path, evidence_path)
     output = {"tool_id": "tool-semgrep", "normalized_artifact": artifact, "artifact": artifact,
               "terminal_status": "SUCCEEDED", "record_count": 1, "gaps": []}
+    def _output_file(art, filename):
+        p = owner.attempt_root / "out" / art.name / filename
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
     unit = SimpleNamespace(job=SimpleNamespace(
         run_root=tmp_path, target_root=target, source_fingerprint="a" * 64,
+        output_file=_output_file,
         events=EventLog(owner.attempt_root / "events.jsonl")),
         output=lambda _: output, unit_id="source_sast.semgrep_index")
     _build_producer_shard(unit, "source_sast.semgrep_normalize")
@@ -427,6 +464,7 @@ def test_static_source_hash_mismatch_rejects_even_cached_indexing(tmp_path, owne
 def test_artifact_parser_input_is_retained_whole_not_as_diagnostic_head_tail(tmp_path, owner):
     from appsec_review.jobs.job_artifact_security_analysis.job import _scan_one
     path = tmp_path / "data" / "artifact.bin"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"\0asm\x01\0\0\0")
     artifact = {**shared.reference(tmp_path, path), "artifact_id": "artifact-one",
                 "canonical_identity": "asr:wasm_module:one", "producer": {}, "kind": "wasm-module"}

@@ -11,19 +11,35 @@ import uuid
 from typing import Any
 import xml.etree.ElementTree as ET
 
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_SCANNER_IO,
+    ARTIFACT_SECURITY_ACCEPTANCE,
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    ARTIFACT_SECURITY_RESULTS,
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    TARGET_ARTIFACT_INPUTS,
+)
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_artifact_indexing import canonical_artifact_identity, load_accepted_artifact_index
 from appsec_review.jobs.job_artifact_indexing.job import canonical_target_artifact_identity
 from appsec_review.retrieval import (EntityKind, EntityRecord, IndexBuilder, IndexIdentity,
     LogicalIdentity, RelationKind, RelationRecord, index_fingerprint, write_manifest)
 from appsec_review.retrieval.index import INDEX_SCHEMA, load_verified_manifest
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff, feed_input_identity
+from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.provenance import (
     consume_native_references, retain_native_output, validate_observation_provenance,
 )
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
-from appsec_review.storage.shared import immutable_bytes
 from appsec_review.tool_inputs import (
     InputDecision, bounded_diagnostic, not_applicable_summary, osv_missing_ecosystem_gap,
     osv_missing_ecosystems, osv_reported_no_package_sources, partition_artifacts,
@@ -39,7 +55,26 @@ from .formats import ArchiveLimits, builtin_observation, classify
 from .scanners import (ADAPTERS, INSTALLER_RECORD_PRESENTATION, ContainerScannerRunner, native_result_count,
                        read_bounded, scanner_input)
 from appsec_review.config.evidence_collection import memory_limit
-from appsec_review.jobs.job_artifact_security_analysis.datasets import CONTRACT, DATASETS
+
+PRODUCES = (
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    ARTIFACT_SECURITY_RESULTS,
+    ARTIFACT_SECURITY_ACCEPTANCE,
+    ARTIFACT_SCANNER_IO,
+)
+
+CONSUMES = (
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    TARGET_ARTIFACT_INPUTS,
+)
 
 
 SCHEMA = "appsec-review/artifact-security-analysis/1"
@@ -77,7 +112,7 @@ def _safe_file(run_root: Path, identity: Mapping[str, Any]) -> Path:
         path = safe_path(run_root, str(identity.get("path", "")))
     except ValueError as exc:
         raise FrameworkIntegrityError("accepted produced artifact path is invalid") from exc
-    if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
+    if run_root.resolve() not in path.resolve().parents or not path.is_file() or path.is_symlink():
         raise FrameworkIntegrityError("accepted produced artifact path is invalid")
     if file_sha256(path) != identity.get("sha256") or (
             identity.get("size_bytes") is not None and path.stat().st_size != identity.get("size_bytes")):
@@ -127,11 +162,12 @@ def _accepted_artifacts(run_root: Path) -> dict[str, Any]:
                               "artifact_id": "artifact-" + hashlib.sha256(canonical_json(key)).hexdigest()[:24],
                               "verified_path": path.relative_to(run_root).as_posix()})
     for raw in indexed.get("target_artifacts", ()):
+        raw_path = str(raw.get("path", ""))
         if (not isinstance(raw, Mapping) or raw.get("artifact_origin") != "target-intake"
                 or raw.get("scope_role") != "unknown"
                 or raw.get("source_fingerprint") != accepted["source_fingerprint"]
                 or raw.get("producer", {}).get("handoff_sha256") != indexed.get("target_catalog_handoff_sha256")
-                or not str(raw.get("path", "")).startswith("data/shared/objects/")):
+                or not raw_path.startswith("jobs/job_target_catalog/")):
             raise FrameworkIntegrityError("target artifact intake provenance is invalid")
         canonical = canonical_target_artifact_identity(str(accepted["source_fingerprint"]), raw)
         if raw.get("canonical_identity") != canonical.value:
@@ -373,7 +409,7 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
         "parser": PARSER_IDENTITY, "normalizer": NORMALIZER_IDENTITY,
         **({"scanner_input": presented} if presented is not None else {}),
         "configuration": {key: settings[key] for key in sorted(settings) if key != "scanner_identities"}})).hexdigest()
-    root = unit.job.attempt_root / "artifacts" / "asa" / artifact["artifact_id"][-12:] / capability / uuid.uuid4().hex
+    root = _job_output_dir(unit.job, ARTIFACT_SCANNER_IO) / artifact["artifact_id"][-12:] / capability / uuid.uuid4().hex
     root.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     from appsec_review.runtime import execution_safety as safety
@@ -564,9 +600,68 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                             "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED")}
     payload = canonical_json(result)
     digest = hashlib.sha256(payload).hexdigest()
-    result_artifact = immutable_bytes(
-        unit.job.run_root, f"data/artifact-security/shards/{capability}/{digest}/result.json", payload)
+    result_path = _job_write_bytes(unit.job, ARTIFACT_SECURITY_RESULTS, f"{capability}/{digest}/result.json", payload)
+    result_artifact = _identity(unit.job.run_root, result_path)
     return {**result, "result_artifact": result_artifact}
+
+
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_write_json(job_ctx: Any, artifact_spec: Any, filename: str, payload: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_json"):
+        return job_ctx.write_json(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_json
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_json(target, payload)
+    return target
+
+
+def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: bytes, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_bytes"):
+        return job_ctx.write_bytes(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_bytes
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_bytes(target, payload)
+    return target
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
 
 
 def _validate_config(context, _result) -> None:
@@ -590,20 +685,30 @@ def _validate_config(context, _result) -> None:
 
 
 def load_accepted_artifact_security_analysis(run_root: Path) -> Mapping[str, Any]:
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import observe_output
-    accepted = accepted_upstream(run_root, "job_artifact_security_analysis")
-    handoff = accepted.handoff
-    pointer = {"handoff_sha256": accepted.sha256}
-    identity = handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("artifact")
-    if not isinstance(identity, Mapping): raise ValueError("artifact-security publication is unavailable")
-    if not any(item.get("path") == identity.get("path") and item.get("sha256") == identity.get("sha256")
-               for item in handoff.get("artifacts", ())):
-        raise FrameworkIntegrityError("artifact-security publication is not bound to its handoff")
-    observe_output(run_root, "job_artifact_security_analysis", "artifact_security_acceptance", identity)
-    document = json.loads(_safe_file(run_root, identity).read_text(encoding="utf-8"))
-    if document.get("schema") != SCHEMA: raise ValueError("artifact-security publication schema is unsupported")
-    return {**document, "handoff_sha256": pointer["handoff_sha256"]}
+    root = Path(run_root)
+    summary_inputs = [
+        item for item in resolve_artifact_inputs(root, replace(ARTIFACT_SECURITY_ACCEPTANCE, optional=True))
+        if item.path.name != "index-manifest.json"
+    ]
+    if summary_inputs:
+        summary_path = summary_inputs[-1].path
+        handoff_sha = file_sha256(summary_path)
+        document = json.loads(summary_path.read_text(encoding="utf-8"))
+    else:
+        pointer = accepted_handoff(root, "job_artifact_security_analysis")
+        if pointer is None:
+            raise ValueError("accepted job_artifact_security_analysis handoff is required")
+        handoff, handoff_sha = pointer.handoff, pointer.sha256
+        identity = handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("artifact")
+        if not isinstance(identity, Mapping):
+            raise ValueError("artifact-security publication is unavailable")
+        if not any(item.get("path") == identity.get("path") and item.get("sha256") == identity.get("sha256")
+                   for item in handoff.get("artifacts", ())):
+            raise FrameworkIntegrityError("artifact-security publication is not bound to its handoff")
+        document = json.loads(_safe_file(root, identity).read_text(encoding="utf-8"))
+    if document.get("schema") != SCHEMA:
+        raise ValueError("artifact-security publication schema is unsupported")
+    return {**document, "handoff_sha256": handoff_sha}
 
 
 def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
@@ -769,7 +874,7 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
             producer_artifacts=producer, tool_identity={"job": "job_artifact_security_analysis"},
             parser_identity=PARSER_IDENTITY, normalizer_identity=INDEX_NORMALIZER_IDENTITY,
             mapping_identity="exact-run-artifact/1", upstream_manifests=[loaded["artifact_index"]["sha256"]])
-        path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"artifact-security-{fingerprint}.sqlite"
+        path = _job_open_sqlite(unit.job, ARTIFACT_SECURITY_OBSERVATIONS, f"artifact-security-{fingerprint}.sqlite")
         if not path.is_file():
             builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                                    target_snapshot=unit.job.source_fingerprint, shard_id="artifact-security")
@@ -822,11 +927,10 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
                      for item in upstream["indexes"]
                      if (item["name"], item.get("shard_id", "default")) !=
                         (identity.name, identity.shard_id)]
-        manifest_path = (unit.job.run_root / "data" / "indices" / "manifests" /
-                         f"artifact-security-{fingerprint}-full.json")
+        manifest_path = _job_output_file(unit.job, ARTIFACT_SECURITY_ACCEPTANCE, "index-manifest.json")
         if not manifest_path.is_file():
-            write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                target_root=unit.job.target_root or unit.job.repository_root, indexes=[*inherited, identity],
+            write_manifest(manifest_path, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+                target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(), indexes=[*inherited, identity],
                 upstream_manifests=[loaded["artifact_index"]])
         manifest = _identity(unit.job.run_root, manifest_path)
         load_verified_manifest(unit.job.run_root, manifest_path, manifest["sha256"])
@@ -849,8 +953,9 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
             "record_schema": indexed["record_schema"], "capabilities": capabilities,
             "producer_gaps": loaded["producer_gaps"], "gaps": indexed["gaps"],
             "index_manifest": indexed["index_manifest"]}
-        path = unit.job.attempt_root / "artifacts" / "artifact-security" / "accepted-analysis.json"
-        atomic_json(path, document)
+        path = _job_write_json(unit.job, ARTIFACT_SECURITY_ACCEPTANCE, "accepted-analysis.json", document)
+        for gap in indexed["gaps"]:
+            _job_record_gap(unit.job, {"code": "artifact_security_gap", "message": str(gap)}, unit_id=unit.unit_id)
         return {"artifact": _identity(unit.job.run_root, path), "index_manifest": indexed["index_manifest"],
                 "artifact_count": loaded["artifact_count"], "observation_count": indexed["observation_count"],
                 "finding_count": indexed["finding_count"],
@@ -866,4 +971,6 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
     return Job("job_artifact_security_analysis", "artifact_security_analysis", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=implementation, units=units,
-               datasets=DATASETS, contract=CONTRACT, external_input_identity=feed_input_identity)
+               produces=PRODUCES,
+        strict_gaps=False, consumes=CONSUMES, target_access=TargetAccess.NONE,
+               schedule_after=("job_artifact_indexing", "job_language_build"))

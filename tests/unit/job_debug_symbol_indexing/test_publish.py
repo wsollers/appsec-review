@@ -53,7 +53,7 @@ def test_publication_merges_the_symbol_shard_into_the_upstream_manifest_and_bind
     assert result["schema"] == SCHEMA and result["item_count"] == 3
     assert result["gaps"] == ["catalog gap"] and result["terminal_status"] == "COMPLETED_WITH_GAPS"
     manifest_path = context.run_root / result["index_manifest"]["path"]
-    assert result["index_manifest"]["path"] == "data/indices/manifests/debug-symbol-indexing-attempt_0001.json"
+    assert result["index_manifest"]["path"].endswith("attempts/attempt_0001/out/debug_symbol_summary/index-manifest.json")
     document, _ = load_verified_manifest(context.run_root, manifest_path, result["index_manifest"]["sha256"])
     assert [(item["name"], item["shard_id"]) for item in document["indexes"]] == [
         ("artifacts", "catalog-fixture"), (INDEX_NAME, "symbols-clang_dwarf")], "a prior symbol shard is replaced"
@@ -62,7 +62,7 @@ def test_publication_merges_the_symbol_shard_into_the_upstream_manifest_and_bind
     assert document["upstream_manifests"] == [decision_document(context)["upstream_manifest"]]
     assert document["run_id"] == context.run_id and document["target_snapshot"] == SNAPSHOT
     summary_path = context.run_root / result["artifact"]["path"]
-    assert result["artifact"]["path"].endswith("attempts/attempt_0001/artifacts/debug-symbols/accepted-index.json")
+    assert result["artifact"]["path"].endswith("attempts/attempt_0001/out/debug_symbol_summary/accepted-index.json")
     assert file_sha256(summary_path) == result["artifact"]["sha256"]
     summary = json.loads(summary_path.read_text())
     assert summary == {
@@ -79,7 +79,7 @@ def test_publication_merges_the_symbol_shard_into_the_upstream_manifest_and_bind
 
 
 def decision_document(context):
-    return json.loads((context.attempt_root / "artifacts" / "debug-symbols" / "decision.json").read_text())
+    return json.loads((context.attempt_root / "out" / "target_decision" / "decision.json").read_text())
 
 
 def test_publication_without_gaps_succeeds(pipeline, monkeypatch):
@@ -98,15 +98,17 @@ def test_publication_requires_exactly_one_selected_lane(pipeline, case):
     }[case]
     with pytest.raises(ValueError, match="exactly one selected lane"):
         _publish(pipeline, **overrides)
-    assert not (context.attempt_root / "artifacts" / "debug-symbols" / "accepted-index.json").exists()
+    assert not (context.attempt_root / "out" / "debug_symbol_summary" / "accepted-index.json").exists()
 
 
 def test_publication_refuses_a_selected_shard_whose_bytes_moved(pipeline):
     context, job, decision, selected, skipped, *_ = pipeline
-    (context.run_root / selected["indexes"][0]["relative_path"]).write_bytes(b"corrupt")
+    shard_file = context.run_root / selected["indexes"][0]["relative_path"]
+    shard_file.chmod(0o644)
+    shard_file.write_bytes(b"corrupt")
     with pytest.raises(ValueError):
         _publish(pipeline)
-    assert not (context.attempt_root / "artifacts" / "debug-symbols" / "accepted-index.json").exists()
+    assert not (context.attempt_root / "out" / "debug_symbol_summary" / "accepted-index.json").exists()
 
 
 def test_publication_refuses_an_upstream_manifest_whose_bytes_moved(pipeline):

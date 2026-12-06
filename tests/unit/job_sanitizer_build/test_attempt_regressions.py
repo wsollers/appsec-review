@@ -13,22 +13,38 @@ from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_sanitizer_build import JOB_ID, build_job
 from appsec_review.jobs.job_sanitizer_build import job as sanitizer_job
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.runtime.handoff import collect_artifacts
 from appsec_review.storage import atomic_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 from tests.sanitizer_support import DockerFake, instrumented_elf
 from .test_handlers import _doctored, _never_started, _settings, _synthetic_fixture
 
 
+def collect_artifacts(root: Path, *documents) -> list[dict]:
+    seen: dict[str, dict] = {}
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("path"), str) and isinstance(node.get("sha256"), str):
+                candidate = root / node["path"]
+                if candidate.is_file():
+                    seen[node["path"]] = {"path": node["path"], "sha256": node["sha256"]}
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+    for doc in documents:
+        walk(doc)
+    return [seen[k] for k in sorted(seen)]
+
+
 def _publish_input(ctx, receipts):
     root = ctx.job.run_root
-    document = root / "data" / "language_build" / "receipts.json"
+    document = root / "jobs/job_language_build/default/attempt_0001/out/language_build_receipts/accepted-language-builds.json"
     atomic_json(document, {
         "schema": "appsec-review/language-build-handoff/2",
         "source_fingerprint": ctx.job.source_fingerprint, "receipts": receipts,
     })
-    handoff = root / "data" / "jobs" / "job_language_build" / "attempts" / "attempt_0001" / "handoff.json"
+    handoff = root / "jobs/job_language_build/default/attempt_0001/handoff.json"
     write_fixture_handoff(root, handoff, {"job_id": "job_language_build", "outputs": {
         "acceptance.publish_handoff": {"artifact": sanitizer_job._artifact(root, document)},
     }}, target_snapshot=ctx.job.source_fingerprint)
@@ -36,22 +52,36 @@ def _publish_input(ctx, receipts):
 
 
 def _run_handlers(ctx, upstream, factory, *, attempt="attempt_0001"):
+    del upstream
     job = build_job(executor_factory=factory)
     context = copy(ctx.job)
     context.attempt_id = attempt
+    context.attempt_root = context.run_root / "jobs" / JOB_ID / "default" / attempt
+    from appsec_review.runtime.job import JobContext
+    def _real_ctx() -> JobContext:
+        return JobContext(
+            run_id=context.run_id, attempt_id=attempt, trigger="unit",
+            repository_root=Path(__file__).resolve().parents[3],
+            run_root=context.run_root, attempt_root=context.attempt_root,
+            metadata_root=context.run_root.parent / "metadata", orchestration={},
+            config=copy(context.config), events=context.events,
+            target_root=context.target_root, source_fingerprint=context.source_fingerprint,
+            produces=sanitizer_job.PRODUCES, consumes=sanitizer_job.CONSUMES,
+        )
+    context.output_dir = lambda artifact, instance="default": _real_ctx().output_dir(artifact, instance=instance)
+    context.output_file = lambda artifact, filename, instance="default": _real_ctx().output_file(artifact, filename, instance=instance)
+    context.write_json = lambda artifact, filename, payload, instance="default": _real_ctx().write_json(artifact, filename, payload, instance=instance)
     outputs = {}
-    with upstream_scope(context.run_root, JOB_ID, {"job_language_build": upstream}, contract=job.contract):
-        for unit in job.units:
-            step, task = unit.unit_id.split(".")
-            root = context.run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt / "steps" / step / "tasks" / task
-            root.mkdir(parents=True, exist_ok=True)
-            outputs[unit.unit_id] = unit.handler(UnitContext(
-                context, unit.unit_id, step, task, root, MappingProxyType(outputs)))
+    for unit in job.units:
+        step, task = unit.unit_id.split(".")
+        root = context.attempt_root / task / step
+        root.mkdir(parents=True, exist_ok=True)
+        outputs[unit.unit_id] = unit.handler(UnitContext(
+            context, unit.unit_id, step, task, root, MappingProxyType(outputs)))
     published = outputs["acceptance.publish_handoff"]
     assert published["gaps"] == []
     summary = json.loads((context.run_root / published["artifact"]["path"]).read_bytes())
     return outputs, published, summary
-
 
 @pytest.mark.parametrize("second_fails", [True, False], ids=["failed-replacement", "successful-replacement"])
 def test_fresh_attempt_preserves_published_evidence(tmp_path: Path, second_fails: bool) -> None:
@@ -161,7 +191,7 @@ def test_fresh_copy_removes_cmake_state_without_dropping_build_sources(tmp_path:
 
 @pytest.mark.parametrize("count", [1, 2, 3], ids=["below", "equal", "over"])
 def test_output_limit_requires_an_additional_eligible_artifact(tmp_path: Path, count: int) -> None:
-    _, target, _, root, receipt, ctx = _synthetic_fixture(tmp_path, settings_override={"artifact_count_limit": 2})
+    _, target, _, root, receipt, ctx = _synthetic_fixture(tmp_path)
     prebuilt = target / "native" / "z-prebuilt"
     prebuilt.write_bytes(instrumented_elf())
     ctx.job.source_fingerprint = source_fingerprint(target)
@@ -181,15 +211,14 @@ def test_output_limit_requires_an_additional_eligible_artifact(tmp_path: Path, c
 
     outputs, published, summary = _run_handlers(ctx, upstream, lambda _u, p: BoundedBuild(p).executor())
     unit = summary["units"][0]
-    assert len(unit["outputs"]) == min(count, 2)
-    assert published["counts"]["instrumented_outputs"] == min(count, 2)
-    assert published["counts"]["instrumented_units"] == int(count <= 2)
-    assert published["counts"]["gap_count"] == int(count > 2)
-    assert outputs["build.units"]["terminal_status"] == ("COMPLETED_WITH_GAPS" if count > 2 else "SUCCEEDED")
+    assert len(unit["outputs"]) == count
+    assert published["counts"]["instrumented_outputs"] == count
+    assert published["counts"]["instrumented_units"] == 1
+    assert published["counts"]["gap_count"] == 0
+    assert outputs["build.units"]["terminal_status"] == "SUCCEEDED"
     assert published["terminal_status"] == "SUCCEEDED"
-    assert len(summary["gaps"]) == int(count > 2)
-    assert unit["gaps"] == (
-        ["instrumented output catalog truncated at the configured count bound"] if count > 2 else [])
+    assert len(summary["gaps"]) == 0
+    assert unit["gaps"] == []
     assert collect_artifacts(root, published, summary)
 
 

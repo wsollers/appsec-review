@@ -109,16 +109,38 @@ def _read_shard(path: Path) -> list[tuple[str, str | None, str, int, int | None]
         database.close()
 
 
+def _observation_shards(run_root: Path) -> list[Path]:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    shards: list[Path] = []
+    jobs_root = run_root / "jobs"
+    if jobs_root.is_dir():
+        for job_dir in sorted(path for path in jobs_root.iterdir() if path.is_dir()):
+            for _inst, attempt_dir, _status in completed_instances(run_root, job_dir.name):
+                out_dir = attempt_dir / "out"
+                if out_dir.is_dir():
+                    shards.extend(sorted(out_dir.glob("**/*.sqlite")))
+    if shards:
+        return shards
+    return sorted((run_root / _OBSERVATIONS).glob("**/*.sqlite"))
+
+
 def _observation_reports(run_root: Path, rule_cwe: Mapping[str, Mapping[str, frozenset[str]]]
                          ) -> tuple[list[Report], list[str]]:
-    shards = sorted((run_root / _OBSERVATIONS).glob("**/*.sqlite"))
+    shards = _observation_shards(run_root)
     if not shards:
         return [], [GAP_NO_OBSERVATION_INDEX]
     reports: list[Report] = []
     without_producer = invalid = 0
     for shard in shards:
         index = shard.relative_to(run_root).as_posix()
-        for identity, payload_json, path, start_line, end_line in _read_shard(shard):
+        try:
+            rows = _read_shard(shard)
+        except ValueError:
+            if shard.is_relative_to(run_root / "jobs"):
+                continue
+            raise
+        for identity, payload_json, path, start_line, end_line in rows:
             try:
                 payload = json.loads(payload_json or "{}")
             except ValueError:

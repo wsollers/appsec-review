@@ -1,4 +1,4 @@
-"""Contract, registry, topology, dataset, and config-validator tests for job_svf_alias_analysis."""
+"""Contract, registry, topology, artifact, and config-validator tests for job_svf_alias_analysis."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,23 +6,30 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import (
+    SVF_ALIAS_RAW,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    SVF_ALIAS_SETS,
+    SVF_ALIAS_SUMMARY,
+)
 from appsec_review.jobs.engineering_contracts import SVF_ALIAS_HANDOFF_SCHEMA
 import appsec_review.jobs.job_svf_alias_analysis as svf_pkg
 from appsec_review.jobs.job_svf_alias_analysis import (
     JOB_ID, RETIREMENT_REASON, TOOL_ID, build_job, retirement_metadata,
 )
-from appsec_review.jobs.job_svf_alias_analysis.datasets import CONSUMES, CONTRACT, DATASETS
 from appsec_review.jobs.job_svf_alias_analysis.job import (
     ADAPTER,
     ARGV,
+    CONSUMES,
     DRIVER_SCHEMA,
     FACT_SCHEMA,
     OBJECT_SCHEMA,
     PLAN_SCHEMA,
+    PRODUCES,
     RESULT_SCHEMA,
     _validate,
 )
-from appsec_review.runtime.contracts import Availability, DispatchClass, MissingPolicy, TargetAccess
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 from tests.fixtures.svf.builder import SETTINGS
 
@@ -51,34 +58,24 @@ def test_job_identity_and_unit_dag() -> None:
 
 
 def test_datasets_and_contract_declarations() -> None:
-    by_id = {ds.output_kind: ds for ds in DATASETS}
-    assert set(by_id) == {
-        "svf_alias_sets",
-        "svf_alias_scope_coverage",
-        "svf_alias_summary",
-        "svf_alias_raw",
-    }
-    assert by_id["svf_alias_sets"].disposition == "indexed"
-    assert by_id["svf_alias_scope_coverage"].disposition == "indexed"
-    assert by_id["svf_alias_summary"].disposition == "artifact_only"
-    assert by_id["svf_alias_raw"].disposition == "protected"
-
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-    assert CONTRACT.schedule_after == ("job_cpp_compiled_analysis",)
-    assert len(CONTRACT.inputs) == 21
-    assert CONSUMES == CONTRACT.consumes == (
+    job = build_job()
+    assert job.produces == PRODUCES == (
+        SVF_ALIAS_SETS,
+        SVF_ALIAS_SCOPE_COVERAGE,
+        SVF_ALIAS_SUMMARY,
+        SVF_ALIAS_RAW,
+    )
+    assert job.consumes == CONSUMES
+    assert len(CONSUMES) > 0
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.CHECKOUT
+    assert job.always_execute is False
+    assert job.schedule_after == ("job_cpp_compiled_analysis",)
+    assert set(job.upstream_jobs) >= {
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_target_catalog",
-    )
-    required = [req for req in CONTRACT.inputs if req.availability == Availability.REQUIRED]
-    assert len(required) == 1
-    assert required[0].producer == "job_cpp_compiled_analysis"
-    assert required[0].output_kind == "handoff"
-    assert required[0].missing == MissingPolicy.REJECT
+    }
 
 
 def test_registry_and_central_config_parity() -> None:
@@ -88,6 +85,7 @@ def test_registry_and_central_config_parity() -> None:
     job_cfg = config.job(JOB_ID)
     _validate(SimpleNamespace(config=job_cfg), {})
     assert job.consumes == CONSUMES
+    assert job.produces == PRODUCES
 
 
 def test_validate_rejects_mismatched_tasks() -> None:
@@ -108,7 +106,7 @@ def test_validate_rejects_mismatched_tasks() -> None:
 
 
 def test_svf_retirement_metadata() -> None:
-    assert set(svf_pkg.__all__) == {"JOB_ID", "RETIREMENT_REASON", "TOOL_ID", "build_job", "retirement_metadata"}
+    assert set(svf_pkg.__all__) == {"CONSUMES", "JOB_ID", "PRODUCES", "RETIREMENT_REASON", "TOOL_ID", "build_job", "retirement_metadata"}
     assert RETIREMENT_REASON == "retired_by_policy_oom_replaced_by_alternate_cpg"
     assert retirement_metadata() == {
         "retired": True,

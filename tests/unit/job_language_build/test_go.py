@@ -12,10 +12,10 @@ GOROOT = "/usr/local/go"
 TOOLS = f"{GOROOT}/pkg/tool/linux_amd64"
 
 
-def _fixture(tmp_path: Path, *, capture: str = "event_count_limit = 250000"):
+def _fixture(tmp_path: Path, *, capture: str = "event_count_limit = 2000000"):
     config_path = tmp_path / "appsec-review.toml"
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
-    section = "[jobs.job_language_build.settings.build_capture]\nevent_count_limit = 250000\n"
+    section = "[jobs.job_language_build.settings.build_capture]\nevent_count_limit = 2000000\n"
     assert section in text
     config_path.write_text(text.replace(
         section, f"[jobs.job_language_build.settings.build_capture]\n{capture}\n"), encoding="utf-8")

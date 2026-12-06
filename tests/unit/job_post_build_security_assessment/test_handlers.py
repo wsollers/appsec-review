@@ -14,11 +14,8 @@ import pytest
 from appsec_review.config import JobConfig, load_config
 from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.inference.errors import ProviderError
-from appsec_review.jobs.job_cpp_compiled_analysis.datasets import DATASETS as CPP_DATASETS
-from appsec_review.jobs.job_language_build.datasets import DATASETS as LANG_DATASETS
 from appsec_review.jobs.job_post_build_security_assessment import build_job
 from appsec_review.jobs.job_post_build_security_assessment import job as job_mod
-from appsec_review.jobs.job_post_build_security_assessment.datasets import CONTRACT
 from appsec_review.observability import EventLog
 from appsec_review.retrieval import (
     EntityKind,
@@ -29,8 +26,7 @@ from appsec_review.retrieval import (
     RetrievalCore,
     write_manifest,
 )
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.runtime.datasets import dataset_contract
+
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
@@ -124,7 +120,7 @@ def _make_ctx(
     source_fingerprint: str = "snapshot",
     config: JobConfig | None = None,
 ) -> JobContext:
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
     attempt_root.mkdir(parents=True, exist_ok=True)
     metadata_root = run_root / "metadata"
     metadata_root.mkdir(parents=True, exist_ok=True)
@@ -142,8 +138,8 @@ def _make_ctx(
         events=events,
         target_root=target_root,
         source_fingerprint=source_fingerprint,
-        upstream_handoffs=MappingProxyType(dict(pins)),
-        contract=CONTRACT,
+        produces=job_mod.PRODUCES,
+        consumes=job_mod.CONSUMES,
     )
 
 
@@ -154,9 +150,22 @@ def _publish_cpp_handoff(
     *,
     extra_indexes: tuple[IndexIdentity, ...] = (),
 ) -> str:
+    normalized_projects: dict[str, Any] = {}
+    for case_id, entry in projects.items():
+        copied = dict(entry)
+        case_dir = run_root / "data" / "cpp" / "projects" / case_id
+        if "compile_database" not in copied and case_dir.is_dir():
+            comp_db = case_dir / "compile-database.json"
+            if not comp_db.is_file():
+                atomic_json(comp_db, [])
+            copied["compile_database"] = {
+                "path": comp_db.relative_to(run_root).as_posix(),
+                "sha256": file_sha256(comp_db),
+            }
+        normalized_projects[case_id] = copied
     cpp_root = run_root / "data" / "cpp"
     material = tuple(p for p in sorted(cpp_root.rglob("*")) if p.is_file() and not p.is_symlink()) if cpp_root.is_dir() else ()
-    outputs: dict[str, Any] = {"catalog.projects": {"projects": projects}}
+    outputs: dict[str, Any] = {"catalog.projects": {"projects": normalized_projects}}
     manifest_path = run_root / "data" / "indices" / "manifests" / "cpp.json"
     write_manifest(manifest_path, run_id=RUN_ID, target_snapshot="snapshot", target_root=target_root, indexes=extra_indexes)
     manifest_artifact = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": file_sha256(manifest_path)}
@@ -177,16 +186,6 @@ def _publish_cpp_handoff(
         },
     )
     result_artifact = {"path": result_path.relative_to(run_root).as_posix(), "sha256": file_sha256(result_path)}
-    atomic_json(
-        attempt / "claim.json",
-        {
-            "dataset_contract": dataset_contract(
-                "job_cpp_compiled_analysis",
-                sorted({item.step for item in CPP_DATASETS} | {u.split(".")[0] for u in outputs}),
-                CPP_DATASETS,
-            )
-        },
-    )
     handoff_path = attempt / "handoff.json"
     write_fixture_handoff(
         run_root,
@@ -206,6 +205,11 @@ def _publish_cpp_handoff(
             "outputs": outputs,
         },
     )
+    res_file = (run_root / "jobs" / "job_cpp_compiled_analysis" / "default" / "current" / "result.json").resolve()
+    res_doc = json.loads(res_file.read_text(encoding="utf-8"))
+    res_doc["schema"] = "appsec-review/unit-execution/2"
+    res_doc.get("outputs", {}).pop("acceptance.publish_handoff", None)
+    atomic_json(res_file, res_doc)
     sha = file_sha256(handoff_path)
     atomic_json(
         run_root / "data" / "jobs" / "job_cpp_compiled_analysis" / "latest.json",
@@ -232,16 +236,7 @@ def _publish_language_build_handoff(run_root: Path, receipts: list[dict[str, Any
     )
     doc_artifact = {"path": doc_path.relative_to(run_root).as_posix(), "sha256": file_sha256(doc_path)}
     outputs = {"acceptance.publish_handoff": {"artifact": doc_artifact}}
-    atomic_json(
-        attempt / "claim.json",
-        {
-            "dataset_contract": dataset_contract(
-                "job_language_build",
-                sorted({item.step for item in LANG_DATASETS} | {"acceptance"}),
-                LANG_DATASETS,
-            )
-        },
-    )
+
     build_dir = run_root / "data" / "build"
     material = tuple(p for p in sorted(build_dir.rglob("*")) if p.is_file() and not p.is_symlink()) if build_dir.is_dir() else ()
     handoff_path = attempt / "handoff.json"
@@ -295,7 +290,7 @@ def test_job_module_helpers_custody_managed_pe_and_family_provenance(
     with pytest.raises(ValueError, match="identity changed"):
         job_mod._read_json_artifact(run_root, {**art_meta, "sha256": "f" * 64})
     with pytest.raises(ValueError, match="case root escapes the run"):
-        job_mod._case_root(unit, "../../../../escape")
+        job_mod._case_root(unit, "../../../../../../../escape")
     with pytest.raises(ValueError, match="output is unavailable"):
         job_mod._stage_case(
             UnitContext(ctx, "x", "x", "c", unit.unit_root, {"provenance.native_units": {"projects": {}}}),
@@ -552,8 +547,7 @@ def test_handler_executes_native_family_na_and_blocked_cases_and_reuses_shards(t
     job = build_job()
 
     ctx1 = _make_ctx(run_root, target, pins, attempt_id="attempt_0001")
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        first = job.handler(ctx1)
+    first = job.handler(ctx1)
     assert first["status"] == "COMPLETED_WITH_GAPS"
     outputs1 = first["outputs"]
     assert outputs1["publication.publish_handoff"]["terminal_status"] == "SUCCEEDED"
@@ -580,24 +574,20 @@ def test_handler_executes_native_family_na_and_blocked_cases_and_reuses_shards(t
 
     # Re-executing within the same attempt reuses attempt-scoped immutable shards;
     # a fresh attempt_0002 isolates its own attempt-scoped shards.
-    ctx1_rerun = replace(ctx1, attempt_root=run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001_rerun")
-    ctx1_rerun.attempt_root.mkdir(parents=True, exist_ok=True)
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        same_attempt = job.handler(ctx1_rerun)
+    ctx1_rerun = _make_ctx(run_root, target, pins, attempt_id="attempt_0001")
+    same_attempt = job.handler(ctx1_rerun)
     assert all(item["index_reused"] is True for item in same_attempt["outputs"]["index.native_units"]["projects"].values())
 
     ctx2 = _make_ctx(run_root, target, pins, attempt_id="attempt_0002")
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        second = job.handler(ctx2)
+    second = job.handler(ctx2)
     indexed2 = second["outputs"]["index.native_units"]["projects"]
     assert all(item["index_reused"] is False for item in indexed2.values())
 
-    # Bind accepted.json to inspect build_security relations via RetrievalCore
+    # Inspect build_security relations via RetrievalCore against the published manifest
     pub = second["outputs"]["publication.publish_handoff"]
-    pub_handoff = ctx2.attempt_root / "handoff.json"
     write_fixture_handoff(
         run_root,
-        pub_handoff,
+        ctx2.attempt_root / "handoff.json",
         {
             "job_id": JOB_ID,
             "attempt_id": "attempt_0002",
@@ -606,20 +596,14 @@ def test_handler_executes_native_family_na_and_blocked_cases_and_reuses_shards(t
             "artifacts": [pub["index_manifest"], pub["artifact"]],
         },
     )
-    atomic_json(
-        run_root / "data" / "indices" / "accepted.json",
-        {
-            "schema": "appsec-review/accepted-index-set/1",
-            "run_id": RUN_ID,
-            "handoff_path": pub_handoff.relative_to(run_root).as_posix(),
-            "handoff_sha256": file_sha256(pub_handoff),
-            "manifest_path": pub["index_manifest"]["path"],
-            "manifest_sha256": pub["index_manifest"]["sha256"],
-        },
-    )
     manifest_doc = json.loads((run_root / pub["index_manifest"]["path"]).read_text(encoding="utf-8"))
     assert any(idx["name"] == "compiled" for idx in manifest_doc["indexes"])
-    core = RetrievalCore(runs, RUN_ID)
+    core = RetrievalCore(
+        runs,
+        RUN_ID,
+        manifest_path=run_root / pub["index_manifest"]["path"],
+        manifest_sha256=pub["index_manifest"]["sha256"],
+    )
     dups = core.find(name="dup.cpp.o", indexes=("build_security",))["results"]
     assert len(dups) == 2
     for item in dups:
@@ -706,8 +690,7 @@ def test_handler_generic_protected_provenance_and_fallback_branches(tmp_path: Pa
     (c1 / "analysis" / "binary" / "records.json").write_text("{invalid-json", encoding="utf-8")
     pins = {"job_cpp_compiled_analysis": cpp_sha}
     ctx = _make_ctx(run_root, target, pins)
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        res = build_job().handler(ctx)
+    res = build_job().handler(ctx)
 
     load_out = res["outputs"]["load.accepted_cpp_build"]
     assert any("accepted language-build handoff is unavailable" in g for g in load_out["gaps"])
@@ -736,13 +719,11 @@ def test_handler_inference_modes_retries_empty_cases_and_snapshot_drift(tmp_path
     empty_cpp = _publish_cpp_handoff(empty_root, target, {})
     empty_lang = _publish_language_build_handoff(empty_root, [])
     empty_pins = {"job_cpp_compiled_analysis": empty_cpp, "job_language_build": empty_lang}
-    with upstream_scope(empty_root, JOB_ID, empty_pins, contract=CONTRACT):
-        empty_res = build_job().handler(_make_ctx(empty_root, target, empty_pins))
+    empty_res = build_job().handler(_make_ctx(empty_root, target, empty_pins))
     assert empty_res["outputs"]["provenance.native_units"]["terminal_status"] == "NOT_APPLICABLE"
     assert empty_res["outputs"]["publication.publish_handoff"]["terminal_status"] == "SUCCEEDED"
-    with upstream_scope(empty_root, JOB_ID, empty_pins, contract=CONTRACT):
-        drifted_res = build_job().handler(
-            _make_ctx(empty_root, target, empty_pins, attempt_id="attempt_drift", source_fingerprint="drifted")
+    drifted_res = build_job().handler(
+        _make_ctx(empty_root, target, empty_pins, attempt_id="attempt_drift", source_fingerprint="drifted")
         )
     assert drifted_res["status"] == "FAILED"
     assert (
@@ -778,9 +759,8 @@ def test_handler_inference_modes_retries_empty_cases_and_snapshot_drift(tmp_path
     pins = {"job_cpp_compiled_analysis": cpp_sha, "job_language_build": lang_sha}
 
     # infer=None with model enabled
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        unavail = build_job(infer=None).handler(
-            _make_ctx(run_root, target, pins, attempt_id="attempt_unavail", config=_job_config(model_enabled=True))
+    unavail = build_job(infer=None).handler(
+        _make_ctx(run_root, target, pins, attempt_id="attempt_unavail", config=_job_config(model_enabled=True))
         )
     assert any(
         "inference model is unavailable" in g
@@ -788,15 +768,14 @@ def test_handler_inference_modes_retries_empty_cases_and_snapshot_drift(tmp_path
     )
 
     # max_input_tokens=1 -> budget exceeded
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        over = build_job(infer=None).handler(
-            _make_ctx(
-                run_root,
-                target,
-                pins,
-                attempt_id="attempt_budget",
-                config=_job_config(model_enabled=True, max_input_tokens=1),
-            )
+    over = build_job(infer=None).handler(
+        _make_ctx(
+            run_root,
+            target,
+            pins,
+            attempt_id="attempt_budget",
+            config=_job_config(model_enabled=True, max_input_tokens=1),
+        )
         )
     assert any(
         "exceeded its configured input budget" in g
@@ -827,15 +806,14 @@ def test_handler_inference_modes_retries_empty_cases_and_snapshot_drift(tmp_path
             cache_tokens=1,
         )
 
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        retried = build_job(infer=flaky_infer).handler(
-            _make_ctx(
-                run_root,
-                target,
-                pins,
-                attempt_id="attempt_retry_ok",
-                config=_job_config(model_enabled=True, retries=1),
-            )
+    retried = build_job(infer=flaky_infer).handler(
+        _make_ctx(
+            run_root,
+            target,
+            pins,
+            attempt_id="attempt_retry_ok",
+            config=_job_config(model_enabled=True, retries=1),
+        )
         )
     inf_ok = retried["outputs"]["inference.native_units"]["projects"]["unit-inf"]
     assert inf_ok["model_calls"] == 2
@@ -846,15 +824,14 @@ def test_handler_inference_modes_retries_empty_cases_and_snapshot_drift(tmp_path
     def failing_infer(_request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
         raise ProviderError("simulated provider outage")
 
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        failed = build_job(infer=failing_infer).handler(
-            _make_ctx(
-                run_root,
-                target,
-                pins,
-                attempt_id="attempt_retry_fail",
-                config=_job_config(model_enabled=True, retries=0),
-            )
+    failed = build_job(infer=failing_infer).handler(
+        _make_ctx(
+            run_root,
+            target,
+            pins,
+            attempt_id="attempt_retry_fail",
+            config=_job_config(model_enabled=True, retries=0),
+        )
         )
     inf_fail = failed["outputs"]["inference.native_units"]["projects"]["unit-inf"]
     assert any("failed after bounded retries (ProviderError)" in g for g in inf_fail["gaps"])
@@ -1148,8 +1125,7 @@ def test_protected_compile_commands_v1_end_to_end_provenance_and_checks(tmp_path
     lang_sha = _publish_language_build_handoff(run_root, [])
     pins = {"job_cpp_compiled_analysis": cpp_sha, "job_language_build": lang_sha}
     ctx = _make_ctx(run_root, target, pins, attempt_id="attempt_0001")
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        res = build_job().handler(ctx)
+    res = build_job().handler(ctx)
 
     prov = res["outputs"]["provenance.native_units"]["projects"][case_id]
     insp = res["outputs"]["inspection.native_units"]["projects"][case_id]

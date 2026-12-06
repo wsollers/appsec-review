@@ -51,17 +51,17 @@ class PythonRecipeModel:
                 "expected_outputs": [f"{root}/dist"], "network_required": True,
                 "reason": "locked offline Python package build",
             })
-        return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [],
+        return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "hints": [], "abstentions": [], "component_proposals": [],
                             "build_recipes": recipes})
 
 
 class ImageResolver:
-    def __init__(self, target: Path):
-        self.target = target
+    def __init__(self, target: Path, releases=None):
+        self.target, self.releases = target, releases
 
     def resolve(self, recipe, profile):
         hashes = dependency_hashes(self.target, recipe)
-        identity = project_recipe_identity(recipe, profile, hashes)
+        identity = project_recipe_identity(recipe, profile, hashes, releases=self.releases)
         image_id = "sha256:" + "d" * 64
         return ProjectImage("appsec-review/project-build-image/1", identity, profile.name,
             profile.image_id, "derived-python:local", image_id, "f" * 64, True, False, hashes), b"", b""
@@ -77,8 +77,7 @@ class PythonExecutor:
 
     def execute(self, argv, *, workspace, working_directory, environment):
         self.calls.append(tuple(argv))
-        real = "/build/python/" in workspace.as_posix()
-        if real and self.fail_real:
+        if self.fail_real:
             return BuildCommandResult(tuple(argv), 2, b"", b"package build failed", False)
         root = workspace / working_directory
         dist, generated, bytecode = root / "dist", root / "build", root / "sample" / "__pycache__"
@@ -121,7 +120,7 @@ def _run_project(config, target, executor):
     upstream = GraphRunner(config, [build_intake(), build_catalog(),
         build_plan(infer=PythonRecipeModel().complete)]).run(target_root=target, source_fingerprint=fingerprint)
     GraphRunner(config, [build_projects(executor_factory=lambda unit, profile: capturing_fake(profile, executor),
-        image_resolver_factory=lambda unit: ImageResolver(target))]).run(
+        image_resolver_factory=lambda unit: ImageResolver(target, config.review_policy.releases))]).run(
         target_root=target, source_fingerprint=fingerprint, run_id=upstream["run_id"])
     return upstream["run_id"], fingerprint
 
@@ -172,6 +171,8 @@ def test_python_failure_is_gap_and_checkpoint_tamper_stops_reuse(tmp_path: Path)
         target_root=target, source_fingerprint=fingerprint, run_id=run_id, force_from="job_language_build")
     receipt = load_accepted_language_build(config.runtime.runs_dir / run_id)["receipts"][0]
     artifact = config.runtime.runs_dir / run_id / receipt["artifacts"][0]["path"]
+    from appsec_review.runtime.artifacts import unseal_tree
+    unseal_tree(artifact.parent)
     artifact.write_bytes(b"tampered")
     with pytest.raises(RuntimeError, match="execute.python"):
         GraphRunner(config, [build_language(executor_factory=lambda unit, profile: capturing_fake(profile, PythonExecutor()))]).run(

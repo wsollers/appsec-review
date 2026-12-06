@@ -153,6 +153,12 @@ def test_reader_rejects_changed_accepted_manifest(tmp_path: Path) -> None:
         indexes.WorkbenchIndex(tmp_path, "run")
 
 
+def _out_file(root: Path, artifact, name: str) -> Path:
+    path = root / "jobs" / "job_owasp_control_assessment" / "default" / "attempt_0001" / "out" / artifact.name / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def test_job_publishes_changed_packages_and_preserves_pointer_on_failure(tmp_path: Path) -> None:
     root = tmp_path / "run"
     package = {**_record(), "guidance": {"bundle_sha256": "g"}}
@@ -175,7 +181,8 @@ def test_job_publishes_changed_packages_and_preserves_pointer_on_failure(tmp_pat
     atomic_json(resolved, {"jobs": {"job_owasp_control_assessment": {"settings": settings}}})
     atomic_json(resolved.with_name("manifest.json"), {"resolved_sha256": file_sha256(resolved)})
     unit = SimpleNamespace(job=SimpleNamespace(run_root=root, run_id="run",
-        source_fingerprint="source", config=SimpleNamespace(settings=settings)),
+        source_fingerprint="source", config=SimpleNamespace(settings=settings),
+        output_file=lambda art, name: _out_file(root, art, name)),
         output=outputs.__getitem__)
     publish = next(unit.handler for unit in assessment.build_job().units
                    if unit.unit_id == "publication.publish_indexes")
@@ -257,7 +264,8 @@ def test_publish_shard_and_job_deduplicate_header_gaps_preserving_order(tmp_path
     atomic_json(resolved.with_name("manifest.json"), {"resolved_sha256": file_sha256(resolved)})
     unit = SimpleNamespace(
         job=SimpleNamespace(run_root=root, run_id="run", source_fingerprint="source",
-                            config=SimpleNamespace(settings=settings)),
+                            config=SimpleNamespace(settings=settings),
+                            output_file=lambda art, name: _out_file(root, art, name)),
         output=outputs.__getitem__,
     )
     publish_handler = next(u.handler for u in assessment.build_job().units if u.unit_id == "publication.publish_indexes")

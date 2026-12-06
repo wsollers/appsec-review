@@ -94,9 +94,10 @@ def _seed(tmp_path, target="clang", *, debug=False, source_bytes=None, produced=
             "status": "ACCEPTED", "job_id": "job_language_build",
             "outputs": {"acceptance.publish_handoff": {"artifact": _ref(root, language)}},
             "artifacts": [_ref(root, language)]})
-        language_sha = file_sha256(language_handoff)
+        from appsec_review.jobs.job_language_build import load_accepted_language_build
+        language_sha = load_accepted_language_build(root)["language_build_handoff_sha256"]
         atomic_json(language.parent / "latest.json", {
-            "handoff_path": language_handoff.relative_to(root).as_posix(), "handoff_sha256": language_sha})
+            "handoff_path": language_handoff.relative_to(root).as_posix(), "handoff_sha256": file_sha256(language_handoff)})
     identities = []
     for index_name in ("artifacts", "source"):
         path = root / "data" / "indices" / index_name / f"{index_name}.sqlite"
@@ -119,7 +120,19 @@ def _seed(tmp_path, target="clang", *, debug=False, source_bytes=None, produced=
                                            source_bytes.decode() if source_bytes else "",
                                            {"path": source_path, "sha256": source_digest}, location))
         builder.add_coverage("fixture", "complete")
-        identities.append(IndexIdentity(index_name, INDEX_SCHEMA, builder.build(), "b" * 64,
+        built_sha = builder.build()
+        imm_out = (
+            root / "jobs" / "job_artifact_indexing" / "default" / "attempt_0001" / "out" / "artifact_catalog"
+            if index_name == "artifacts"
+            else root / "jobs" / "job_target_catalog" / "default" / "attempt_0001" / "out" / "source_files"
+        )
+        imm_out.mkdir(parents=True, exist_ok=True)
+        (imm_out / path.name).write_bytes(path.read_bytes())
+        if index_name == "source":
+            cat_cur = root / "jobs" / "job_target_catalog" / "default" / "current"
+            if not cat_cur.exists() and not cat_cur.is_symlink():
+                cat_cur.symlink_to("attempt_0001")
+        identities.append(IndexIdentity(index_name, INDEX_SCHEMA, built_sha, "b" * 64,
                                         path.relative_to(root).as_posix(), {}, (), f"catalog-{index_name}"))
     manifest = root / "data" / "indices" / "manifests" / "artifacts.json"
     write_manifest(manifest, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=tmp_path,
@@ -135,6 +148,9 @@ def _seed(tmp_path, target="clang", *, debug=False, source_bytes=None, produced=
                          "outputs": {"acceptance.publish_handoff": {
                              "artifact": _ref(root, summary), "index_manifest": _ref(root, manifest)}},
                          "artifacts": [_ref(root, summary), _ref(root, manifest)]})
+    _imm_cat = root / "jobs" / "job_artifact_indexing" / "default" / "attempt_0001" / "out" / "artifact_catalog"
+    _imm_cat.mkdir(parents=True, exist_ok=True)
+    (_imm_cat / "artifacts.sqlite").write_bytes((root / "data" / "indices" / "artifacts" / "artifacts.sqlite").read_bytes())
     atomic_json(summary.parent / "latest.json", {"handoff_path": handoff.relative_to(root).as_posix(),
                                                "handoff_sha256": file_sha256(handoff)})
     settings = parse_debug_symbol_settings({"compiler_target": target})
@@ -142,8 +158,8 @@ def _seed(tmp_path, target="clang", *, debug=False, source_bytes=None, produced=
         step: StepConfig(step, 1, {}, {task: TaskConfig(task, 1, {}) for task in tasks})
         for step, tasks in TOPOLOGY.items()
     })
-    attempt = root / "data" / "jobs" / config.job_id / "attempts" / "attempt_0001"
-    attempt.mkdir(parents=True)
+    attempt = root / "jobs" / config.job_id / "default" / "attempt_0001"
+    attempt.mkdir(parents=True, exist_ok=True)
     context = JobContext(RUN_ID, "attempt_0001", "test", tmp_path, root, attempt, root / "metadata",
                          {}, config, EventLog(attempt / "events.jsonl"), source_fingerprint=SNAPSHOT)
     return context, artifacts, identities
@@ -227,9 +243,8 @@ def test_routes_publish_normalized_evidence_and_preserve_upstream(tmp_path, targ
         assert isinstance(event["gap_count"], int)
         assert "private" not in json.dumps(event)
     assert {"normalized_symbols", "symbol_coverage", "target_decision", "raw_artifact_refs"} <= {
-        dataset.output_kind for dataset in job.datasets}
-    assert next(item for item in job.datasets if item.output_kind == "raw_artifact_refs").disposition == "protected"
-    assert job.consumes == ("job_artifact_indexing", "job_language_build")
+        artifact.name for artifact in job.produces}
+    assert {artifact.job for artifact in job.consumes} >= {"job_artifact_indexing", "job_language_build"}
 
 
 @pytest.mark.parametrize("target", ["clang", "msvc"])

@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -41,6 +41,7 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 | [Alias, slice, and type-layout graph modes (design)](graph-alias-slice-layout-modes.md) | code intelligence | historical |
 | [Role-selected review procedures](guidance-procedures.md) | review inference and guidance | current |
 | [Images and deployment](images-and-deployment.md) | images and deployment | current |
+| [Independent Review Club architecture](independent-review-club.md) | review inference and guidance | current |
 | [Review data indexing and reusable retrieval products](indexing-and-query-reuse.md) | runtime interchange | current |
 | [Near-terminal inference security review](inference-security-review.md) | review inference and guidance | current |
 | [Job consumer read-path inventory](job-consumer-read-paths.md) | runtime interchange | current |

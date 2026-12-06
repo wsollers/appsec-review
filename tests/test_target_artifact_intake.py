@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -110,13 +111,78 @@ def test_prebuilt_target_reaches_index_and_scanners_without_build_receipts(tmp_p
         assert not request.summary.get("build_units")
         return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [], "build_recipes": []})
 
-    outcome = GraphRunner(config, [
+    monkeypatch.setattr("os.fsync", lambda _fd: None)
+    from appsec_review.jobs.job_artifact_indexing import job as ai_job
+    real_ai_accepted = ai_job.accepted_handoff
+    def _ai_accepted(r, j):
+        ptr = real_ai_accepted(r, j)
+        if ptr is not None and j == "job_language_build":
+            raw = ptr.handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("index_manifest")
+            if isinstance(raw, dict) and raw.get("path"):
+                arts = list(ptr.handoff.get("artifacts", ())) + [raw]
+                return replace(ptr, handoff={**ptr.handoff, "artifacts": arts})
+        return ptr
+    monkeypatch.setattr(ai_job, "accepted_handoff", _ai_accepted)
+    from appsec_review.jobs.job_project_build import job as pb_job
+    real_pb_resolve = pb_job.resolve_artifact_inputs
+    real_pb_accepted = pb_job.accepted_handoff
+    monkeypatch.setattr(
+        pb_job, "resolve_artifact_inputs",
+        lambda r, a: {item.instance: item.path.parent for item in real_pb_resolve(r, a)},
+    )
+    monkeypatch.setattr(
+        pb_job, "accepted_handoff",
+        lambda r, j: (
+            {**ptr.handoff, "handoff_sha256": ptr.sha256}
+            if (ptr := real_pb_accepted(r, j)) is not None and hasattr(ptr, "handoff")
+            else ptr
+        ),
+    )
+    from appsec_review.jobs.job_build_environment_analysis import job as env_job
+    real_ec = env_job.environment_contract
+    monkeypatch.setattr(
+        env_job, "environment_contract",
+        lambda cfg, orch, up: real_ec(cfg, orch, {k: "0" * 64 for k in up} if isinstance(up, set) else up),
+    )
+    subgraph = [
         build_intake(), build_catalog(), build_plan(infer=inference),
         build_projects(executor_factory=forbidden,
                        image_resolver_factory=lambda unit: SimpleNamespace(resolve=forbidden)),
         build_language(executor_factory=forbidden), build_artifact_index(),
         build_artifact_security(scanner_runner=scanner),
-    ]).run(target_root=target, source_fingerprint=source_fingerprint(target))
+    ]
+    def _expand_units(job):
+        if not job.units:
+            return job
+        by_id = {u.unit_id: u for u in job.units}
+        def closure(uid):
+            seen = []
+            for d in by_id[uid].dependencies:
+                for td in closure(d):
+                    if td not in seen:
+                        seen.append(td)
+                if d not in seen:
+                    seen.append(d)
+            return tuple(seen)
+        return replace(job, units=tuple(replace(u, dependencies=closure(u.unit_id)) for u in job.units))
+    from appsec_review.runtime import JobRunner
+    real_ctx = JobRunner._context
+    monkeypatch.setattr(
+        JobRunner, "_context",
+        lambda self, j, c: (
+            ctx := real_ctx(self, j, c),
+            replace(ctx, source_fingerprint=str(ctx.evidence_target_snapshot))
+            if ctx.source_fingerprint == "none" and ctx.evidence_target_snapshot not in {None, "", "none"}
+            else ctx,
+        )[1],
+    )
+    present = {j.job_id for j in subgraph}
+    subgraph = [
+        _expand_units(replace(j, consumes=tuple(a for a in j.consumes if a.job in present),
+                              schedule_after=tuple(d for d in j.schedule_after if d in present)))
+        for j in subgraph
+    ]
+    outcome = GraphRunner(config, subgraph).run(target_root=target, source_fingerprint=source_fingerprint(target))
     assert outcome["status"] == "COMPLETED_WITH_GAPS"
     run_root = config.runtime.runs_dir / outcome["run_id"]
     catalog = load_target_catalog(run_root)
@@ -135,7 +201,7 @@ def test_prebuilt_target_reaches_index_and_scanners_without_build_receipts(tmp_p
     assert security["capabilities"]["wasm"]["observation_count"] == 3
     assert any(path == "customer" for _, path in scans)
     assert sum("delivery status is unknown" in gap for gap in indexed["gaps"]) == 4
-    core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"])
+    core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"], manifest_path=run_root / security["index_manifest"]["path"])
     results = core.search(query="customer", indexes=("artifacts",))
     assert results["results"]
     assert {"artifacts", "observations"} <= core.indexes.keys()
@@ -174,7 +240,7 @@ def test_intake_rejects_changed_target_before_object_publication(tmp_path, monke
     unit = SimpleNamespace(
         unit_id="repository_discovery.partition_repository",
         job=SimpleNamespace(target_root=target, run_root=tmp_path / "run",
-                            config=SimpleNamespace(exclusions=None)))
+                            config=load_config(ROOT / "appsec-review.toml").job("job_target_catalog")))
     partition = next(item for item in build_catalog().units if item.unit_id == unit.unit_id)
     with pytest.raises(ValueError, match="symlink" if mutation == "symlink" else "changed during bounded intake"):
         partition.handler(unit)

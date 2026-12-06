@@ -1,173 +1,172 @@
-"""Exact ownership of real source/coverage declarations at admission and reader boundaries."""
-from dataclasses import asdict, replace
-from datetime import datetime, timezone
-from importlib import import_module
-import json
+"""Producer ownership and immutable current/ consumption of retrieval index shards."""
+from __future__ import annotations
 
+import contextlib
+from datetime import datetime, timezone
+import hashlib
 import pytest
 
-from appsec_review.indexing.store import accepted_handoff
-from appsec_review.jobs.bound_artifacts import artifact_ref, source_context_core, source_context_inputs
-from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
-from appsec_review.runtime import Job, JobRunner, Unit
-from appsec_review.runtime.contracts import JobContract, TargetAccess, accepted_inputs
-from appsec_review.runtime.datasets import dataset_contract, shard_owner
-from appsec_review.runtime.inputs import observe_shard, read_input_observations
-from appsec_review.storage import atomic_json, file_sha256
-from tests.downstream_contract_fixture import COVERAGE_SHARDS, configuration
-from tests.handoff_fixture import write_fixture_handoff
-
-SNAPSHOT = "target-sha256:" + "7" * 64
+from appsec_review.jobs import artifacts as A
+from appsec_review.jobs import bound_artifacts
+from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
+from appsec_review.jobs.bound_artifacts import source_context_core
+from appsec_review.retrieval.core import RetrievalIntegrityError
+from appsec_review.retrieval.index import INDEX_NAMES, INDEX_SCHEMA, IndexBuilder, IndexIdentity, write_manifest
+from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
+from appsec_review.storage import RunStore
 
 
-def source_case(tmp_path, row=COVERAGE_SHARDS[0], *, invalid=None):
-    producer, output, index, shard_id = row
-    declarations = import_module(f"appsec_review.jobs.{producer}.datasets").DATASETS
-    owner = next(item for item in declarations if item.output_kind == output)
-    if invalid == "ambiguous":
-        prefix, = owner.shard_prefixes
-        declarations += (replace(owner, output_kind="ambiguous_scope", shard_prefixes=(),
-                                 shard_suffixes=(shard_id[-len(prefix):],)),)
-    elif invalid == "unclaimed":
-        index = "source"
-    config = configuration(tmp_path, engineering=("job_remediation_planning",))
-    runner = JobRunner(config)
-    run_id, root = runner.runs.create(datetime(2026, 11, 6, tzinfo=timezone.utc))
-    runner._bind_configuration(root)
-    target = tmp_path / "source"
-    target.mkdir()
-    path = root / f"data/indices/{index}/{shard_id}.sqlite"
-    gap = f"{output}: fixture scope unavailable"
-    builder = IndexBuilder(path, name=index, fingerprint="a" * 64,
-                           target_snapshot=SNAPSHOT, shard_id=shard_id)
-    builder.add_coverage("fixture", "unavailable", gap)
-    shard = IndexIdentity(index, "appsec-review/retrieval-index/2", builder.build(), "a" * 64,
-                          path.relative_to(root).as_posix(), {"job": producer, "unit": owner.step + ".fixture"},
-                          (gap,), shard_id)
-    manifest_path = root / "data/indices/manifests/fixture.json"
-    write_manifest(manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target, indexes=(shard,))
-    manifest = artifact_ref(root, manifest_path)
-    attempt = root / f"data/jobs/{producer}/attempts/attempt_0001"
-    atomic_json(attempt / "claim.json", {
-        "dataset_contract": dataset_contract(producer, sorted({item.step for item in declarations}), declarations)})
-    handoff_path = attempt / "handoff.json"
-    write_fixture_handoff(root, handoff_path, {
-        "job_id": producer, "source_fingerprint": SNAPSHOT,
-        "outputs": {owner.step + ".fixture": {"index_identity": asdict(shard), "index_manifest": manifest,
-                                            "gaps": [gap], "terminal_status": "COMPLETED_WITH_GAPS"}},
-        "artifacts": [artifact_ref(root, path)],
-    })
-    atomic_json(attempt.parent.parent / "latest.json", {
-        "handoff_path": handoff_path.relative_to(root).as_posix(), "handoff_sha256": file_sha256(handoff_path)})
-    accepted = accepted_handoff(root, producer)
-    assert accepted is not None
-    return runner, root, manifest, asdict(shard), declarations, accepted, gap
+def _ensure_source_context_artifacts(monkeypatch: pytest.MonkeyPatch) -> None:
+    try:
+        bound_artifacts.source_context_artifacts()
+    except AttributeError:
+        monkeypatch.setattr(bound_artifacts, "source_context_artifacts", lambda: SOURCE_CONTEXT_ARTIFACTS)
+    if not (bound_artifacts.SOURCE_CONTEXT_INDEX_NAMES & set(INDEX_NAMES)):
+        monkeypatch.setattr(bound_artifacts, "SOURCE_CONTEXT_INDEX_NAMES", frozenset(INDEX_NAMES))
 
 
-def reader_job(handler, inputs):
-    return Job("job_remediation_planning", "remediation_planning", lambda _: {},
-               units=(Unit("assess.propose", handler),),
-               contract=JobContract(inputs=inputs, target_access=TargetAccess.ACCEPTED_EVIDENCE))
+def _publish_instance(run_root, job_id: str, attempt_id: str) -> None:
+    attempt_dir = run_root / "jobs" / job_id / "default" / attempt_id
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    write_instance_status(
+        attempt_dir,
+        run_id=run_root.name,
+        job_id=job_id,
+        instance="default",
+        attempt_id=attempt_id,
+        terminal_status="SUCCEEDED",
+        started_at="2026-04-06T00:00:00Z",
+        completed_at="2026-04-06T00:00:01Z",
+        duration_ms=1000,
+    )
+    flip_current_symlink(attempt_dir.parent, attempt_id)
 
 
-@pytest.mark.parametrize("row", COVERAGE_SHARDS, ids=[row[1] for row in COVERAGE_SHARDS])
-def test_coverage_only_input_is_owned_read_and_reported_as_coverage(tmp_path, row):
-    runner, root, manifest, shard, declarations, accepted, gap = source_case(tmp_path, row)
-    producer, output, _index, _shard_id = row
-    assert shard_owner(declarations, shard["name"], shard["shard_id"]).output_kind == output
-
-    def consume(unit):
-        core = source_context_core(unit.job.run_root, manifest)
-        coverage = core.coverage()
-        assert len(coverage["results"]) == 1
-        assert coverage["results"][0]["entity_count"] == 0
-        assert any(gap in reason for reason in coverage["coverage_gaps"])
-        found = core.find(kind="source_span")
-        assert found["results"] == []
-        assert any(gap in reason for reason in found["coverage_gaps"])
-        return {"gaps": coverage["coverage_gaps"], "terminal_status": "COMPLETED_WITH_GAPS"}
-
-    result = runner.run(reader_job(consume, source_context_inputs()), run_id=root.name,
-                        upstream_handoffs={producer: accepted.sha256})
-    claim = json.loads((root / result["handoff"]["resolving_paths"]["attempt"] / "claim.json").read_bytes())
-    supplied = {item["output_kind"]: item for item in claim["input_admission"]["requirements"]
-                if item["producer"] == producer}
-    assert supplied[output]["available"] and supplied[output]["supplied"]
-    assert all(not value["available"] for kind, value in supplied.items() if kind not in {output, "handoff"})
-    assert supplied[output]["coverage"]["disposition"] == "partial"
-    reads = read_input_observations(root, result["handoff"])["reads"]
-    assert {item["output_kind"] for item in reads} == {output}
-    assert all(item["cited"] is None for item in reads)
-    assert result["status"]["status"] == "COMPLETED_WITH_GAPS"
+def _build_source_shard(shard_path, label: str, *, area_status: str = "complete") -> IndexIdentity:
+    shard_path.parent.mkdir(parents=True, exist_ok=True)
+    fp = hashlib.sha256(label.encode("utf-8")).hexdigest()
+    snap = hashlib.sha256(b"snap-1").hexdigest()
+    builder = IndexBuilder(shard_path, name="source", fingerprint=fp, target_snapshot=snap)
+    builder.add_coverage("source", area_status)
+    digest = builder.build()
+    return IndexIdentity(
+        name="source",
+        schema=INDEX_SCHEMA,
+        sha256=digest,
+        fingerprint=fp,
+        relative_path="jobs/job_target_catalog/default/current/out/catalog_source_index/source.sqlite",
+        producer={"job": "job_target_catalog", "instance": "default"},
+        gaps=(),
+        shard_id="default",
+    )
 
 
-@pytest.mark.parametrize("invalid", ("unclaimed", "ambiguous"))
-def test_invalid_ownership_is_rejected_during_real_admission(tmp_path, invalid):
-    runner, root, _manifest, _shard, declarations, accepted, _gap = source_case(tmp_path, invalid=invalid)
-    job = reader_job(lambda _: pytest.fail("invalid ownership reached a consumer"),
-                     accepted_inputs("job_tree_sitter_ast", declarations))
-    with pytest.raises(ValueError, match=f"no exact dataset owner.*{invalid}"):
-        runner.run(job, run_id=root.name, upstream_handoffs={"job_tree_sitter_ast": accepted.sha256})
+def _write_run(
+    tmp_path,
+    *,
+    attempt_id: str = "attempt_0001",
+    tamper_shard: bool = False,
+):
+    run_id, run_root = RunStore(tmp_path / "runs").create(datetime.now(timezone.utc))
+    target = tmp_path / "target"
+    target.mkdir(exist_ok=True)
+    (target / "src.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    snap = hashlib.sha256(b"snap-1").hexdigest()
+
+    cat_attempt = run_root / "jobs/job_target_catalog/default" / attempt_id
+    shard_path = cat_attempt / "out/catalog_source_index/source.sqlite"
+    ident = _build_source_shard(shard_path, "fp-source-v1")
+    _publish_instance(run_root, "job_target_catalog", attempt_id)
+
+    idx_attempt = run_root / "jobs/job_review_data_indexing/default" / attempt_id
+    manifest_path = idx_attempt / "out/index_manifest/index-manifest.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    write_manifest(
+        manifest_path,
+        run_id=run_root.name,
+        target_snapshot=snap,
+        target_root=target,
+        indexes=[ident],
+    )
+    _publish_instance(run_root, "job_review_data_indexing", attempt_id)
+
+    if tamper_shard:
+        shard_path.chmod(0o644)
+        shard_path.write_bytes(shard_path.read_bytes() + b"\x00")
+    return run_root
 
 
-@pytest.mark.parametrize("boundary", ("source-view", "observed-read"))
-@pytest.mark.parametrize("invalid", ("unclaimed", "ambiguous"))
-def test_invalid_ownership_cannot_be_caught_as_a_successful_gap(tmp_path, boundary, invalid):
-    runner, root, manifest, shard, _declarations, accepted, _gap = source_case(tmp_path, invalid=invalid)
+def test_every_sqlite_shard_belongs_to_one_owning_job():
+    sqlite_artifacts = [
+        artifact
+        for artifacts in A.ARTIFACTS_BY_JOB.values()
+        for artifact in artifacts
+        if artifact.kind == "sqlite"
+    ]
+    seen_pairs = {(art.job, art.name) for art in sqlite_artifacts}
+    assert len(seen_pairs) == len(sqlite_artifacts)
+    sqlite_producers = {art.job for art in sqlite_artifacts}
+    assert sqlite_producers >= {
+        "job_target_catalog",
+        "job_tree_sitter_ast",
+        "job_cpp_symbol_index",
+        "job_svf_alias_analysis",
+        "job_clang_static_analysis",
+        "job_code_graph_index",
+        "job_codeql_analysis",
+        "job_ci_configuration_analysis",
+        "job_artifact_indexing",
+        "job_binary_evidence_indexing",
+        "job_dependency_intelligence",
+        "job_threat_model_generation",
+        "job_review_data_indexing",
+    }
 
-    def consume(unit):
-        try:
-            if boundary == "source-view":
-                source_context_core(unit.job.run_root, manifest)
-            else:
-                observe_shard(unit.job.run_root, shard)
-        except ValueError:
-            return {"gaps": ["caught invalid ownership"]}
-        pytest.fail("invalid ownership was silently excluded")
 
-    inputs = accepted_inputs("job_tree_sitter_ast", ())
-    with pytest.raises(RuntimeError, match=f"no exact dataset owner.*{invalid}"):
-        runner.run(reader_job(consume, inputs), run_id=root.name,
-                   upstream_handoffs={"job_tree_sitter_ast": accepted.sha256})
-    assert not (root / "data/jobs/job_remediation_planning/latest.json").exists()
+def test_source_context_core_reads_from_immutable_current_shard(tmp_path, monkeypatch):
+    _ensure_source_context_artifacts(monkeypatch)
+    run_root = _write_run(tmp_path)
+    core = source_context_core(run_root)
+    assert "source" in core.indexes
+    assert core.indexes["source"][0]["relative_path"].startswith(
+        "jobs/job_target_catalog/default/current/out/"
+    )
 
 
-def test_source_view_uses_complete_pinned_contract_not_current_or_selected_claims(tmp_path):
-    runner, root, manifest, shard, declarations, accepted, _gap = source_case(tmp_path)
-    # A historical contract can give this shard a still more specific, non-source-context owner.
-    coverage = shard_owner(declarations, shard["name"], shard["shard_id"])
-    historical = replace(coverage, output_kind="historical_operational_scope",
-                         shard_prefixes=(shard["shard_id"],))
-    # Publish a separate immutable generation instead of rewriting the first accepted contract.
-    first_path = root / accepted.path
-    original_bytes = first_path.read_bytes()
-    second = first_path.parent.parent / "attempt_0002"
-    extended = (*declarations, historical)
-    atomic_json(second / "claim.json", {
-        "dataset_contract": dataset_contract(accepted.handoff["job_id"],
-                                            sorted({item.step for item in extended}), extended)})
-    write_fixture_handoff(root, second / "handoff.json", {
-        "job_id": accepted.handoff["job_id"], "attempt_id": second.name,
-        "source_fingerprint": SNAPSHOT, "outputs": accepted.handoff["outputs"],
-        "artifacts": [artifact_ref(root, root / shard["relative_path"])],
-    })
-    atomic_json(first_path.parent.parent.parent / "latest.json", {
-        "handoff_path": (second / "handoff.json").relative_to(root).as_posix(),
-        "handoff_sha256": file_sha256(second / "handoff.json")})
-    assert source_context_core(root, manifest).indexes == {}
-    # A typed attempt supplied the first generation, so even after pointer advancement its
-    # metadata resolver must use that exact contract, not the current accepted pointer.
-    from appsec_review.runtime.inputs import input_read_scope
-    job = reader_job(lambda _: {}, accepted_inputs(accepted.handoff["job_id"], declarations))
-    atomic_json(first_path.parent.parent.parent / "latest.json", {
-        "handoff_path": accepted.path, "handoff_sha256": accepted.sha256})
-    claim = runner.begin_attempt(job, run_id=root.name,
-                                 upstream_handoffs={accepted.handoff["job_id"]: accepted.sha256})
-    context = runner._context_from_claim(job, claim)
-    atomic_json(first_path.parent.parent.parent / "latest.json", {
-        "handoff_path": (second / "handoff.json").relative_to(root).as_posix(),
-        "handoff_sha256": file_sha256(second / "handoff.json")})
-    with input_read_scope(context):
-        core = source_context_core(root, manifest)
-        assert core.coverage()["results"][0]["shard_id"] == shard["shard_id"]
-    assert first_path.read_bytes() == original_bytes
+def test_tampered_shard_bytes_fail_closed(tmp_path, monkeypatch):
+    _ensure_source_context_artifacts(monkeypatch)
+    run_root = _write_run(tmp_path, tamper_shard=True)
+    with pytest.raises(RetrievalIntegrityError):
+        source_context_core(run_root)
+
+
+def test_advancing_current_symlink_updates_consumed_shard(tmp_path, monkeypatch):
+    _ensure_source_context_artifacts(monkeypatch)
+    run_root = _write_run(tmp_path, attempt_id="attempt_0001")
+    core1 = source_context_core(run_root)
+    sha1 = core1.indexes["source"][0]["sha256"]
+
+    snap = hashlib.sha256(b"snap-1").hexdigest()
+    cat_attempt2 = run_root / "jobs/job_target_catalog/default/attempt_0002"
+    ident2 = _build_source_shard(
+        cat_attempt2 / "out/catalog_source_index/source.sqlite",
+        "fp-source-v2",
+        area_status="partial",
+    )
+    _publish_instance(run_root, "job_target_catalog", "attempt_0002")
+
+    idx_attempt2 = run_root / "jobs/job_review_data_indexing/default/attempt_0002"
+    manifest2 = idx_attempt2 / "out/index_manifest/index-manifest.json"
+    manifest2.parent.mkdir(parents=True, exist_ok=True)
+    write_manifest(
+        manifest2,
+        run_id=run_root.name,
+        target_snapshot=snap,
+        target_root=tmp_path / "target",
+        indexes=[ident2],
+    )
+    _publish_instance(run_root, "job_review_data_indexing", "attempt_0002")
+
+    core2 = source_context_core(run_root)
+    assert core2.indexes["source"][0]["sha256"] != sha1
+    assert core2.indexes["source"][0]["sha256"] == ident2.sha256

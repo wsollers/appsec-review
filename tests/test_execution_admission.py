@@ -151,8 +151,8 @@ def test_native_cleanup_cannot_be_weakened_by_a_nested_resource_scope(tmp_path):
                         pytest.fail("native cleanup was weakened")
 
 
-def _mixed_worker(metadata, backend, eligible, started, release):
-    assert set(os.sched_getaffinity(0)) <= {0, 1, 2, 3}
+def _mixed_worker(metadata, backend, affinity, eligible, started, release):
+    assert set(os.sched_getaffinity(0)) <= set(affinity)
     root = Path(metadata)
     budget = ResourceBudget(cpu=4, memory_mb=7000, io_slots=2, staging_memory_mb=512)
     events = EventLog(root / f"{backend}.jsonl")
@@ -197,12 +197,13 @@ def _mixed_worker(metadata, backend, eligible, started, release):
 
 def test_mixed_codeql_scanner_build_processes_share_one_budget(tmp_path):
     context = multiprocessing.get_context("spawn")
+    affinity = sorted(os.sched_getaffinity(0))
     signals = {name: (context.Event(), context.Event(), context.Event())
                for name in ("codeql", "scanner", "build")}
     workers = []
     try:
         for name in ("codeql", "scanner", "build"):
-            worker = context.Process(target=_mixed_worker, args=(str(tmp_path), name, *signals[name]))
+            worker = context.Process(target=_mixed_worker, args=(str(tmp_path), name, affinity, *signals[name]))
             worker.start()
             workers.append(worker)
             assert signals[name][0].wait(10)

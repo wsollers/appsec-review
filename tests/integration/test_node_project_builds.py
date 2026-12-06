@@ -117,7 +117,7 @@ class _RecipeProvider:
                 "network_required": bool(locks),
                 "reason": "deterministic integration-test recipe",
             })
-        return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [],
+        return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "hints": [], "abstentions": [], "component_proposals": [],
                             "build_recipes": recipes})
 
 
@@ -130,6 +130,8 @@ def _docker(*argv: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
 def node_image() -> dict[str, str]:
     if shutil.which("docker") is None or _docker("info", timeout=60).returncode != 0:
         pytest.skip("Docker daemon is unavailable")
+    if not (ROOT / "deploy" / "dagster" / "host-pins.toml").is_file():
+        pytest.skip("missing operator-owned deploy/dagster/host-pins.toml")
     config = load_config(ROOT / "appsec-review.toml")
     profile = profiles_from_settings(config.job("job_project_build").settings["profiles"])["node"]
     inspected = _docker("image", "inspect", profile.tag, "--format", "{{.Id}}")

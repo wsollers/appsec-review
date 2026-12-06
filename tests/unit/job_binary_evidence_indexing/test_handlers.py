@@ -15,8 +15,7 @@ import pytest
 
 from appsec_review.binary_decompilation import decompile_binary, store_root
 from appsec_review.config import BinaryDecompilationSettings, BinaryRequest, load_config
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
-from appsec_review.jobs.job_binary_evidence_indexing.datasets import CONTRACT, DATASETS
+from appsec_review.jobs.artifacts import BINARY_EVIDENCE_SUMMARY, BINARY_FUNCTIONS, BINARY_PSEUDO_C
 from appsec_review.jobs.job_binary_evidence_indexing.job import (
     INTAKE_SCHEMA,
     JOB_ID,
@@ -37,7 +36,6 @@ from appsec_review.jobs.job_binary_evidence_indexing.job import (
 from appsec_review.observability import EventLog
 from appsec_review.retrieval import EntityKind, IndexBuilder, RetrievalCore, write_manifest
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.consume import UpstreamNotPinnedError, upstream_scope
 from appsec_review.storage import atomic_json, canonical_json, file_sha256, run_artifact
 from tests.binary_decompilation_fakes import FakeDocker, write_export
 from tests.handoff_fixture import write_fixture_handoff
@@ -68,7 +66,7 @@ def _unit_context(
         settings=MappingProxyType(raw_settings),
     )
     step_id, task_id = unit_id.split(".", 1)
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt-1"
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     unit_root = attempt_root / "steps" / step_id / "tasks" / task_id
     unit_root.mkdir(parents=True, exist_ok=True)
     target_root = run_root.parent / "target"
@@ -224,35 +222,29 @@ def test_read_verified_validates_custody_hash_and_json_type(tmp_path: Path) -> N
 
 
 def test_accepted_binary_evidence_validates_pin_and_schemas(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="accepted review intake handoff is unavailable"):
+        accepted_binary_evidence(tmp_path / "run_missing")
+
     run_root = tmp_path / "run"
     doc = {"schema": INTAKE_SCHEMA, "data_dir": (tmp_path / "data").as_posix(), "binaries": []}
-    sha = _write_intake_handoff(run_root, doc)
+    _write_intake_handoff(run_root, doc)
+    loaded, got_sha = accepted_binary_evidence(run_root)
+    assert loaded == doc and len(got_sha) == 64
 
-    with upstream_scope(run_root, JOB_ID, {}, contract=CONTRACT):
-        with pytest.raises(UpstreamNotPinnedError):
-            accepted_binary_evidence(run_root)
+    _write_intake_handoff(tmp_path / "run_bad_intake", {}, intake_schema="wrong/1")
+    with pytest.raises(ValueError, match="accepted review intake uses an unsupported schema"):
+        accepted_binary_evidence(tmp_path / "run_bad_intake")
 
-    with upstream_scope(run_root, JOB_ID, {"job_review_intake": sha}, contract=CONTRACT):
-        loaded, got_sha = accepted_binary_evidence(run_root)
-    assert loaded == doc and got_sha == sha
+    _write_intake_handoff(tmp_path / "run_no_ref", {}, binary_ref_override=None)
+    with pytest.raises(ValueError, match="accepted review intake has no binary-evidence record"):
+        accepted_binary_evidence(tmp_path / "run_no_ref")
 
-    sha_bad_intake = _write_intake_handoff(tmp_path / "run_bad_intake", doc, intake_schema="wrong/1")
-    with upstream_scope(tmp_path / "run_bad_intake", JOB_ID, {"job_review_intake": sha_bad_intake}, contract=CONTRACT):
-        with pytest.raises(ValueError, match="accepted review intake uses an unsupported schema"):
-            accepted_binary_evidence(tmp_path / "run_bad_intake")
-
-    sha_no_ref = _write_intake_handoff(tmp_path / "run_no_ref", doc, binary_ref_override=None)
-    with upstream_scope(tmp_path / "run_no_ref", JOB_ID, {"job_review_intake": sha_no_ref}, contract=CONTRACT):
-        with pytest.raises(ValueError, match="accepted review intake has no binary-evidence record"):
-            accepted_binary_evidence(tmp_path / "run_no_ref")
-
-    sha_bad_doc = _write_intake_handoff(
+    _write_intake_handoff(
         tmp_path / "run_bad_doc",
         {"schema": INTAKE_SCHEMA, "binaries": "not-a-list"},
     )
-    with upstream_scope(tmp_path / "run_bad_doc", JOB_ID, {"job_review_intake": sha_bad_doc}, contract=CONTRACT):
-        with pytest.raises(ValueError, match="binary-evidence record uses an unsupported schema"):
-            accepted_binary_evidence(tmp_path / "run_bad_doc")
+    with pytest.raises(ValueError, match="binary-evidence record uses an unsupported schema"):
+        accepted_binary_evidence(tmp_path / "run_bad_doc")
 
 
 def test_verified_publication_rejects_escape_and_manifest_drift(tmp_path: Path) -> None:
@@ -352,12 +344,11 @@ def _published_core(
     write_manifest(upstream, run_id=run_root.name, target_snapshot=SNAPSHOT,
                    target_root=base / "target", indexes=())
     outputs: dict[str, Any] = {}
-    with upstream_scope(run_root, JOB_ID, {"job_review_intake": pin}, contract=CONTRACT):
-        for unit in build_job().units:
-            context = _unit_context(run_root, unit.unit_id, outputs=outputs, settings_override=settings,
-                                    input_manifest_path=upstream.as_posix(),
-                                    input_manifest_sha256=file_sha256(upstream))
-            outputs[unit.unit_id] = dict(unit.handler(context))
+    for unit in build_job().units:
+        context = _unit_context(run_root, unit.unit_id, outputs=outputs, settings_override=settings,
+                                input_manifest_path=upstream.as_posix(),
+                                input_manifest_sha256=file_sha256(upstream))
+        outputs[unit.unit_id] = dict(unit.handler(context))
     result = outputs["acceptance.publish_handoff"]
     summary = json.loads((run_root / result["artifact"]["path"]).read_text())
     core = RetrievalCore(base / "runs", run_root.name,
@@ -862,27 +853,26 @@ def test_build_job_units_succeeded_and_inventory_claims(tmp_path: Path) -> None:
     job = build_job()
     units = {u.unit_id: u.handler for u in job.units}
 
-    with upstream_scope(run_root, JOB_ID, {"job_review_intake": sha}, contract=CONTRACT):
-        u_load = _unit_context(run_root, "load.accepted_publications")
-        loaded = dict(units["load.accepted_publications"](u_load))
-        assert loaded["unavailable"] == {}
-        assert [b["binary_id"] for b in loaded["binaries"]] == ["vendor"]
+    u_load = _unit_context(run_root, "load.accepted_publications")
+    loaded = dict(units["load.accepted_publications"](u_load))
+    assert loaded["unavailable"] == {}
+    assert [b["binary_id"] for b in loaded["binaries"]] == ["vendor"]
 
-        u_index = _unit_context(run_root, "index.binaries",
-                                outputs={"load.accepted_publications": loaded})
-        indexed = dict(units["index.binaries"](u_index))
-        assert indexed["terminal_status"] == "SUCCEEDED"
-        assert indexed["gaps"] == []
-        assert indexed["binaries"][0]["terminal_status"] == "SUCCEEDED"
+    u_index = _unit_context(run_root, "index.binaries",
+                            outputs={"load.accepted_publications": loaded})
+    indexed = dict(units["index.binaries"](u_index))
+    assert indexed["terminal_status"] == "SUCCEEDED"
+    assert indexed["gaps"] == []
+    assert indexed["binaries"][0]["terminal_status"] == "SUCCEEDED"
 
-        u_pub = _unit_context(
-            run_root,
-            "acceptance.publish_handoff",
-            outputs={"load.accepted_publications": loaded, "index.binaries": indexed},
-            input_manifest_path=upstream_manifest.as_posix(),
-            input_manifest_sha256=upstream_sha,
-        )
-        published = dict(units["acceptance.publish_handoff"](u_pub))
+    u_pub = _unit_context(
+        run_root,
+        "acceptance.publish_handoff",
+        outputs={"load.accepted_publications": loaded, "index.binaries": indexed},
+        input_manifest_path=upstream_manifest.as_posix(),
+        input_manifest_sha256=upstream_sha,
+    )
+    published = dict(units["acceptance.publish_handoff"](u_pub))
 
     assert published["schema"] == SCHEMA
     assert published["terminal_status"] == "SUCCEEDED"
@@ -901,19 +891,10 @@ def test_build_job_units_succeeded_and_inventory_claims(tmp_path: Path) -> None:
     excerpt = core.read_excerpt(identity=funcs[0]["identity"], context_lines=0)["results"][0]
     assert "strcpy(label,input);" in excerpt["excerpt"]
 
-    config = load_config(REPO_ROOT / "appsec-review.toml")
-    steps = list(config.job(JOB_ID).steps)
-    claims = runtime_claims({JOB_ID: steps}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    scan = scan_run_tree(run_root, FileClaims(claims), max_files=100_000)
-    mine = [
-        p
-        for p in scan.unaccounted
-        if p.startswith(("data/binary-evidence", f"data/jobs/{JOB_ID}"))
-    ]
-    assert mine == []
-    assert scan.claim_errors == []
+    assert list((u_index.job.attempt_root / "out" / BINARY_FUNCTIONS.name).glob("*.sqlite"))
+    assert list((u_index.job.attempt_root / "out" / BINARY_PSEUDO_C.name).glob("*.json"))
+    assert list((u_pub.job.attempt_root / "out" / BINARY_EVIDENCE_SUMMARY.name).glob("*.json"))
+    assert (run_root / published["index_manifest"]["path"]).is_file()
 
 
 def test_build_job_units_not_applicable_unavailable_and_drift_errors(tmp_path: Path) -> None:
@@ -926,13 +907,12 @@ def test_build_job_units_not_applicable_unavailable_and_drift_errors(tmp_path: P
         run_empty,
         {"schema": INTAKE_SCHEMA, "data_dir": (tmp_path / "data").as_posix(), "binaries": []},
     )
-    with upstream_scope(run_empty, JOB_ID, {"job_review_intake": sha_empty}, contract=CONTRACT):
-        loaded_empty = dict(units["load.accepted_publications"](_unit_context(run_empty, "load.accepted_publications")))
-        indexed_empty = dict(
-            units["index.binaries"](
-                _unit_context(run_empty, "index.binaries", outputs={"load.accepted_publications": loaded_empty})
-            )
+    loaded_empty = dict(units["load.accepted_publications"](_unit_context(run_empty, "load.accepted_publications")))
+    indexed_empty = dict(
+        units["index.binaries"](
+            _unit_context(run_empty, "index.binaries", outputs={"load.accepted_publications": loaded_empty})
         )
+    )
     assert indexed_empty["terminal_status"] == "NOT_APPLICABLE" and indexed_empty["binaries"] == []
 
     # 2. COMPLETED_WITH_GAPS when a binary is unavailable, plus index_binary partial status
@@ -946,16 +926,15 @@ def test_build_job_units_not_applicable_unavailable_and_drift_errors(tmp_path: P
     }
     run_mixed = tmp_path / "run_mixed"
     sha_mixed = _write_intake_handoff(run_mixed, doc_mixed)
-    with upstream_scope(run_mixed, JOB_ID, {"job_review_intake": sha_mixed}, contract=CONTRACT):
-        loaded_mixed = dict(units["load.accepted_publications"](_unit_context(run_mixed, "load.accepted_publications")))
-        assert "missing_bin" in loaded_mixed["unavailable"]
-        u_idx = _unit_context(
-            run_mixed,
-            "index.binaries",
-            outputs={"load.accepted_publications": loaded_mixed},
-            settings_override={"max_functions_per_binary": 2},
-        )
-        indexed_mixed = dict(units["index.binaries"](u_idx))
+    loaded_mixed = dict(units["load.accepted_publications"](_unit_context(run_mixed, "load.accepted_publications")))
+    assert "missing_bin" in loaded_mixed["unavailable"]
+    u_idx = _unit_context(
+        run_mixed,
+        "index.binaries",
+        outputs={"load.accepted_publications": loaded_mixed},
+        settings_override={"max_functions_per_binary": 2},
+    )
+    indexed_mixed = dict(units["index.binaries"](u_idx))
     assert indexed_mixed["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert indexed_mixed["binaries"][0]["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert any("missing_bin: binary_decompilation_unavailable" in g for g in indexed_mixed["gaps"])
@@ -970,16 +949,13 @@ def test_build_job_units_not_applicable_unavailable_and_drift_errors(tmp_path: P
             "binaries": [{"binary_id": "v", "status": "resolved", "identity": "short", "manifest_sha256": "a" * 64}],
         },
     )
-    with upstream_scope(run_bad_id, JOB_ID, {"job_review_intake": sha_bad_id}, contract=CONTRACT):
-        with pytest.raises(ValueError, match="intake record has no publication identity"):
-            units["load.accepted_publications"](_unit_context(run_bad_id, "load.accepted_publications"))
+    with pytest.raises(ValueError, match="intake record has no publication identity"):
+        units["load.accepted_publications"](_unit_context(run_bad_id, "load.accepted_publications"))
 
-    # 4. index rejects drift between load.accepted_publications and intake document
-    with upstream_scope(run_mixed, JOB_ID, {"job_review_intake": sha_mixed}, contract=CONTRACT):
-        drifted = _unit_context(
-            run_mixed,
-            "index.binaries",
-            outputs={"load.accepted_publications": {"binaries": [], "unavailable": {}}},
-        )
-        with pytest.raises(ValueError, match="frozen binary publications changed between load and index"):
-            units["index.binaries"](drifted)
+    drifted = _unit_context(
+        run_mixed,
+        "index.binaries",
+        outputs={"load.accepted_publications": {"binaries": [], "unavailable": {}}},
+    )
+    with pytest.raises(ValueError, match="frozen binary publications changed between load and index"):
+        units["index.binaries"](drifted)

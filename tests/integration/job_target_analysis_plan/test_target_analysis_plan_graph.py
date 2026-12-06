@@ -17,7 +17,8 @@ from appsec_review.jobs.job_target_analysis_plan.planning import PLAN_SCHEMA, PR
 from appsec_review.jobs.job_target_catalog import build_job as build_catalog
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
 from appsec_review.retrieval import RetrievalCore, RunIndexBackend, SearchRequest
-from appsec_review.runtime import GraphRunner, plan_jobs
+from appsec_review.runtime import plan_jobs
+from tests.integration._subgraph import SubgraphRunner as GraphRunner
 
 
 ROOT = Path(__file__).resolve().parents[3]

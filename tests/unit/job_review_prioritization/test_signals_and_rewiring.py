@@ -25,7 +25,7 @@ from appsec_review.jobs.job_review_prioritization import (
     build_job,
     load_accepted_prioritization,
 )
-from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT
+
 from appsec_review.jobs.job_review_prioritization.composite import apply_composite_prioritization
 from appsec_review.jobs.job_review_prioritization import scoring
 from appsec_review.indexing.store import ShardSet
@@ -48,7 +48,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from tests.handoff_fixture import write_fixture_handoff
+from tests.handoff_fixture import _collect_run_artifacts, write_fixture_handoff
 from tests.unit.job_review_prioritization.test_contract import _job_context, _seed_upstream_run
 
 
@@ -318,24 +318,21 @@ def _publish_handoff(
     outputs: dict[str, Any],
     *,
     terminal_status: str = "SUCCEEDED",
-    attempt_id: str = "att_0001",
+    attempt_id: str = "attempt_0001",
 ) -> str:
     attempt = run_root / "data" / "jobs" / job_id / "attempts" / attempt_id
     attempt.mkdir(parents=True, exist_ok=True)
     handoff = attempt / "handoff.json"
+    from appsec_review.jobs.job_review_prioritization.inputs import accepted_handoff
     write_fixture_handoff(run_root, handoff, {
         "status": "ACCEPTED",
         "job_id": job_id,
         "attempt_id": attempt_id,
         "terminal_status": terminal_status,
         "outputs": outputs,
+        "artifacts": _collect_run_artifacts(run_root, outputs),
     })
-    sha = file_sha256(handoff)
-    atomic_json(run_root / "data" / "jobs" / job_id / "latest.json", {
-        "handoff_path": handoff.relative_to(run_root).as_posix(),
-        "handoff_sha256": sha,
-    })
-    return sha
+    return accepted_handoff(run_root, job_id)[1]
 
 
 def _seed_polyglot_run(tmp_path: Path) -> tuple[Path, Path, str, dict[str, str]]:
@@ -579,7 +576,7 @@ def test_end_to_end_engineering_signal_rewiring_and_sast_silence_hunt(tmp_path: 
     })
 
     # 7. Seed job_evidence_collection covering ONLY web/src/server.js so other complex surface units are SAST-silent!
-    ev_corr = _artifact_ref(run_root, run_root / "data" / "fixture" / "corroborated.json", {
+    ev_corr = _artifact_ref(run_root, run_root / "jobs" / "job_evidence_collection" / "default" / "attempt_0001" / "out" / "corroborated_sast_evidence" / "corroborated.json", {
         "schema": "appsec-review/corroborated-sast-evidence/1",
         "target_fingerprint": snapshot,
         "clusters": [
@@ -602,34 +599,13 @@ def test_end_to_end_engineering_signal_rewiring_and_sast_silence_hunt(tmp_path: 
         },
     })
 
-    job_cfg = replace(BASE_CONFIG.job(JOB_ID), settings={
-        **BASE_CONFIG.job(JOB_ID).settings,
-        "sast_silence_min_complexity": 2,
-    })
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001"
-    attempt_root.mkdir(parents=True, exist_ok=True)
-    metadata_root = tmp_path / "metadata"
-    metadata_root.mkdir(parents=True, exist_ok=True)
-    cat_mf = run_root / "data" / "indices" / "manifests" / "catalog.json"
-    ctx = SimpleNamespace(
-        job_id=JOB_ID,
-        run_id=run_root.name,
-        run_root=run_root,
-        runs_dir=run_root.parent,
-        repository_root=ROOT,
-        target_root=target,
-        source_fingerprint=snapshot,
-        attempt_id="attempt_0001",
-        attempt_root=attempt_root,
-        metadata_root=metadata_root,
-        input_manifest_path=cat_mf,
-        input_manifest_sha256=file_sha256(cat_mf),
-        config=job_cfg,
-        tools=BASE_CONFIG.tools,
-        review_policy=BASE_CONFIG.review_policy,
-        upstream_handoffs=handoffs,
-        events=_Events(),
-        contract=CONTRACT,
+    ctx = _job_context(
+        tmp_path,
+        run_root,
+        target,
+        snapshot,
+        handoffs,
+        settings_override={"sast_silence_min_complexity": 2},
     )
 
     built = build_job()
@@ -1032,7 +1008,7 @@ def test_non_first_party_dispositions_excluded_from_prioritization_and_sast_sile
     })
 
     # Seed SAST evidence ONLY on go/server/handler.go so third_party/bzip2/blocksort.c is SAST-silent.
-    ev_corr = _artifact_ref(run_root, run_root / "data" / "fixture" / "corroborated.json", {
+    ev_corr = _artifact_ref(run_root, run_root / "jobs" / "job_evidence_collection" / "default" / "attempt_0001" / "out" / "corroborated_sast_evidence" / "corroborated.json", {
         "schema": "appsec-review/corroborated-sast-evidence/1",
         "target_fingerprint": snapshot,
         "clusters": [{

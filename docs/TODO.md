@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # TODO registry
 
@@ -506,6 +506,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5272 | [Carry authenticated attack paths and standard scores into report inputs](#t-5272-carry-authenticated-attack-paths-and-standard-scores-into-report-inputs) | review | open |
 | T-5273 | [Complete whole-job-safe operational tuning declarations](#t-5273-complete-whole-job-safe-operational-tuning-declarations) | pipeline | done (2026-11-25, all-job tuning implementation and canonical documentation) |
 | T-5274 | [Dispatch smoke benchmark finalization on the operator host](#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host) | pipeline | done (2026-12-04, `reporting/benchmark_job.py`) |
+| T-5275 | [Migrate pipeline to immutable directory artifacts and unbounded AAA scale](#t-5275-migrate-pipeline-to-immutable-directory-artifacts-and-unbounded-aaa-scale) | pipeline | done (2026-12-05, `runtime/artifacts.py`, `jobs/artifacts.py`, all 51 jobs) |
 
 ## Active entries
 
@@ -6724,6 +6725,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Deliver the completed application run identity and accepted publication pin to an operator-owned completion consumer that invokes the existing efficacy path. Do not mount the guide into workers or make monitoring perform writes.
 - **Done when:** A qualifying completed deployment run produces its run-owned benchmark without a manual CLI invocation; an unqualified run produces none and workers never receive keys or benchmark inputs.
 - **Refs:** `src/appsec_review/reporting/benchmark_job.py`, `src/appsec_review/reporting/benchmark_scorer.py`, `deploy/dagster/bin/lifecycle.py`, `docs/operations/smoke-scorecard.md#end-of-run-benchmark-plates`.
+
+### T-5275 — Migrate pipeline to immutable directory artifacts and unbounded AAA scale
+
+- **State:** done (2026-12-05, `src/appsec_review/runtime/artifacts.py`, `src/appsec_review/jobs/artifacts.py`, all 51 jobs, docs and unit suite)
+- **Area:** pipeline
+- **Why:** Stage-to-stage SHA-256 `handoff.json` pin graphs, `read_receipts`, recursive `tree_manifest` hashing of multi-GB CodeQL databases and build trees, `datasets.py` glob-claim auditing, and arbitrary corpus truncation caps (`max_files`, `max_units`, `max_artifacts`, `database_file_limit`, `MAX_MANIFEST_BYTES`, `MAX_REFERENCES`) destabilized runs and silently dropped work on AAA game repositories with 10,000+ C++ files, 100+ projects, and hundreds of external libraries.
+- **Scope:** Replace provenance theater with write-once immutable instance directories (`runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` sealed read-only on completion with `<16 KB` `status.json`, streaming `gaps.jsonl`, and atomic `current -> attempt_<NNNN>` symlinks); define first-class Python `Artifact` contracts (`Job.produces` / `Job.consumes`) deriving the Dagster/CLI DAG directly; support zero-copy `kind="dir"` directory clumps (`CODEQL_DATABASE`, `BUILD_WORKSPACES`); eliminate corpus-dropping cardinality caps in favor of chunked/streaming cursors and first-party vs third-party catalog partitioning; migrate all 51 jobs, topological `--restart-from-job`, observability, reporting, documentation, diagrams, and `<10s` unit tests while preserving container image signing and skill separation.
+- **Done when:** All 51 jobs publish and consume exclusively via Python `Artifact` descriptors and `jobs/<job_id>/<instance>/current/`, retired provenance modules and `job_*/datasets.py` files are removed, zero corpus-dropping caps truncate AAA-scale inputs, CodeQL runs SARIF and graph queries zero-copy against immutable database clumps, generated docs/diagrams match source declarations cleanly, and the full parallel `<10s` unit suite passes.
+- **Refs:** `src/appsec_review/runtime/artifacts.py`, `src/appsec_review/jobs/artifacts.py`, `docs/architecture/job-interchange.md`, `docs/architecture/runtime-interchange.md`, `docs/operations/recovery-repair.md`.
 
 ## Legacy backlog
 

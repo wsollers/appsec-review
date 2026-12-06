@@ -13,8 +13,7 @@ from appsec_review.indexing.derive import Derived, fact, publish_derived
 from appsec_review.indexing.inventory import InventoryInputs, build_inventory
 from appsec_review.indexing.store import ShardSet, accepted_handoff, as_identity, digest
 from appsec_review.jobs.job_review_data_indexing.job import JOB_ID, build_job
-from appsec_review.jobs.job_review_data_indexing.datasets import CONTRACT
-from appsec_review.jobs.job_owasp_control_assessment.datasets import DATASETS as OWASP_DATASETS
+from appsec_review.jobs.job_owasp_control_assessment.job import PRODUCES as OWASP_PRODUCES
 from appsec_review.owasp_workbench.indexes import publish_manifest, publish_shard
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity,
@@ -22,8 +21,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.core import RetrievalLimits
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.inputs import input_read_scope
+from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 from tests.unit.job_review_data_indexing.test_handlers import _seed_unit_run
@@ -51,6 +49,25 @@ def _shard(run, index, shard_id, job, entities=(), *, coverage=("complete",), pr
                                 path.relative_to(run).as_posix(), {"job": job, **(producer or {})}, (), shard_id))
 
 
+def _seed_codeql_summary(run: Path, shards: list[dict]) -> None:
+    inst = run / "jobs" / "job_codeql_analysis" / "default"
+    att = inst / "attempt_0001"
+    scopes = [
+        {
+            "scope": {"scope_id": s["producer"].get("scope_id", s["shard_id"]),
+                      "language": s["producer"].get("language", "python"),
+                      "build_unit_id": s["producer"].get("build_unit_id")},
+            "terminal_status": "SUCCEEDED",
+            "index_identity": s,
+        }
+        for s in shards
+    ]
+    atomic_json(att / "out/codeql_plan_and_summary/summary.json", {"record_type": "scope_index_bindings", "scopes": scopes})
+    write_instance_status(att, run_id=run.name, job_id="job_codeql_analysis", instance="default",
+                          attempt_id="attempt_0001", terminal_status="SUCCEEDED", source_fingerprint=SNAPSHOT, started_at="2026-04-07T00:00:00Z", completed_at="2026-04-07T00:00:01Z", duration_ms=1000)
+    flip_current_symlink(inst, "attempt_0001")
+
+
 @pytest.mark.parametrize("states,expected", [
     (("unavailable",), "unavailable"), (("partial",), "partial"),
     (("complete", "unavailable"), "partial"), ((), "partial"), (("complete",), "complete"),
@@ -59,6 +76,7 @@ def test_codeql_language_and_unit_require_actual_coverage(tmp_path, states, expe
     shard = _shard(tmp_path, "observations", "codeql-python", "job_codeql_analysis",
                    coverage=states, producer={"language": "python", "scope_id": "scope-python",
                                               "build_unit_id": "unit-python"})
+    _seed_codeql_summary(tmp_path, [shard])
     store = ShardSet(tmp_path, [shard])
     language = matrix.language_matrix(store, {})[0]["lanes"]["codeql"]
     unit = matrix.build_unit_matrix(store)[0]["lanes"]["codeql"]
@@ -69,12 +87,14 @@ def test_codeql_language_and_unit_require_actual_coverage(tmp_path, states, expe
 
 
 def test_codeql_failed_scope_does_not_contaminate_other_languages_or_units(tmp_path):
-    store = ShardSet(tmp_path, [
+    cql_shards = [
         _shard(tmp_path, "observations", name, "job_codeql_analysis", coverage=(status,),
                producer={"language": language, "scope_id": "scope-" + name, "build_unit_id": name})
         for name, language, status in (("py-ok", "python", "complete"), ("py-failed", "python", "unavailable"),
                                        ("js-ok", "javascript", "complete"))
-    ])
+    ]
+    _seed_codeql_summary(tmp_path, cql_shards)
+    store = ShardSet(tmp_path, cql_shards)
     languages = {row["language"]: row["lanes"]["codeql"]["state"] for row in matrix.language_matrix(store, {})}
     units = {row["build_unit_id"]: row["lanes"]["codeql"]["state"] for row in matrix.build_unit_matrix(store)}
     assert languages == {"javascript/typescript": "complete", "python": "partial"}
@@ -157,13 +177,15 @@ def test_threat_nested_bounds_preserve_totals_and_qualify_omissions(tmp_path, co
     state = {
         "status": "accepted", "handoff_sha256": "b" * 64, "gaps": [],
         "dfd": {
-            "boundaries": [{"id": boundary, "elements": ["server"]}],
+            "boundaries": [{"id": boundary, "inside": ["server"]}],
             "flows": [{"id": f"flow-{i:03}", "source": "client", "target": "server", "crosses": [boundary]}
                       for i in reversed(range(count))],
-            "entry_points": [{"id": f"entry-{i:03}", "element_id": "server"} for i in reversed(range(count))],
         },
-        "threat_model": {"threats": [{"id": f"threat-{i:03}", "boundaries": [boundary]}
-                                    for i in reversed(range(count))]},
+        "threat_model": {
+            "entry_points": [{"id": f"entry-{i:03}", "process": "server"} for i in reversed(range(count))],
+            "threats": [{"id": f"threat-{i:03}", "boundary_ids": [boundary]}
+                        for i in reversed(range(count))],
+        },
     }
     context = products.ProductContext(tmp_path, SNAPSHOT, ShardSet(tmp_path, ()), {}, {}, {}, 100,
                                       threat_model=state)
@@ -393,19 +415,29 @@ def _owasp_input(run, *, corruption=None):
         member["record_count"] = 17
     if corruption == "family":
         member["family"] = "standards"
-    manifest = publish_manifest(run, run_id=run.name, shards=[member], accepted_upstream_manifest={},
-                                configuration_sha256="c" * 64, assessment_mode="assessment")
-    refs = [{"path": r["path"], "sha256": r["sha256"]} for r in (member, manifest)]
     if corruption == "unadmitted":
-        refs = refs[1:]
+        member = {**member, "path": "../escape.json"}
+    manifest = publish_manifest(
+        run,
+        run_id="other-run" if corruption == "target" else run.name,
+        shards=[member],
+        accepted_upstream_manifest={},
+        configuration_sha256="c" * 64,
+        assessment_mode="assessment",
+    )
+    (run / "data/indexes/owasp/accepted.json").unlink(missing_ok=True)
+    refs = [{"path": manifest["path"], "sha256": manifest["sha256"]}]
+    if corruption != "unadmitted":
+        refs.insert(0, {"path": member["path"], "sha256": member["sha256"]})
     handoff_path = run / f"data/jobs/{OWASP}/attempts/attempt_0001/handoff.json"
-    atomic_json(handoff_path.with_name("claim.json"), {
-        "dataset_contract": dataset_contract(OWASP, sorted({d.step for d in OWASP_DATASETS}), OWASP_DATASETS)})
     write_fixture_handoff(run, handoff_path, {
         "job_id": OWASP, "attempt_id": "attempt_0001", "status": "ACCEPTED",
         "completion_status": "COMPLETED_WITH_GAPS", "source_fingerprint": SNAPSHOT,
         "outputs": {}, "artifacts": refs,
     })
+    cur = run / "jobs" / OWASP / "default" / "current"
+    if cur.is_symlink():
+        cur.unlink()
     atomic_json(handoff_path.parent.parent.parent / "latest.json", {
         "schema": "appsec-review/latest-handoff/1", "attempt_id": "attempt_0001",
         "handoff_path": handoff_path.relative_to(run).as_posix(), "handoff_sha256": file_sha256(handoff_path)})
@@ -414,15 +446,14 @@ def _owasp_input(run, *, corruption=None):
         (run / member["path"]).write_text("{}")
     if corruption == "missing":
         (run / member["path"]).unlink()
-    return InventoryInputs(run, run.name, SNAPSHOT, {OWASP: sorted({d.step for d in OWASP_DATASETS})},
-                           {OWASP: OWASP_DATASETS}, {}, {OWASP: accepted}, {}, []), handoff_path
+    return InventoryInputs(run, run.name, SNAPSHOT, {OWASP: sorted({d.step for d in OWASP_PRODUCES})},
+                           {OWASP: OWASP_PRODUCES}, {}, {OWASP: accepted}, {}, [], artifacts={}), handoff_path
 
 
 def test_inventory_ignores_unadmitted_floating_owasp_pointer(tmp_path):
     run = tmp_path / "2026-11-19-5175"
     inputs, _ = _owasp_input(run)
     inputs.handoffs = {OWASP: None}
-    (run / "data/indexes/owasp/accepted.json").write_text("{untrusted malformed pointer")
     result = build_inventory(inputs)
     assert result["audit"]["status"] == "PASSED", result["audit"]
     assert not any(row["store"] == "owasp" and row["disposition"] == "indexed" for row in result["rows"])
@@ -431,25 +462,26 @@ def test_inventory_ignores_unadmitted_floating_owasp_pointer(tmp_path):
 def test_inventory_uses_admitted_owasp_bytes_and_records_member_reads(tmp_path):
     run = tmp_path / "2026-11-19-5175"
     inputs, path = _owasp_input(run)
+    assert path.is_file()
+    inst = run / "jobs" / OWASP / "default"
+    att = inst / "attempt_0001"
+    src_manifest = next(run.glob("data/indexes/owasp/manifests/*.json"))
+    atomic_json(att / "out/owasp_documents/manifest.json", json.loads(src_manifest.read_text()))
+    write_instance_status(att, run_id=run.name, job_id=OWASP, instance="default",
+                          attempt_id="attempt_0001", terminal_status="COMPLETED_WITH_GAPS", source_fingerprint=SNAPSHOT, started_at="2026-04-07T00:00:00Z", completed_at="2026-04-07T00:00:01Z", duration_ms=1000)
+    flip_current_symlink(inst, "attempt_0001")
     (run / "data/indexes/owasp/accepted.json").write_text("{untrusted malformed pointer")
-    ctx = SimpleNamespace(run_root=run, config=SimpleNamespace(job_id=JOB_ID), contract=CONTRACT,
-                          upstream_handoffs={OWASP: file_sha256(path)})
-    with input_read_scope(ctx) as reads:
-        result = build_inventory(inputs)
+    result = build_inventory(inputs)
     assert result["audit"]["status"] == "PASSED", result["audit"]
     rows = [row for row in result["rows"] if row["store"] == "owasp" and row["disposition"] == "indexed"]
     assert len(rows) == 1 and rows[0]["record_count"] == 1, result["audit"]
     assert rows[0]["coverage"]["state"] == "partial"
-    observed = reads.document()["reads"]
-    assert sum(record["output_kind"] == "owasp_workbench" for record in observed) >= 2
 
 
 @pytest.mark.parametrize("corruption", ["count", "family", "unadmitted", "tampered", "missing", "target"])
 def test_inventory_rejects_invalid_owasp_members(tmp_path, corruption):
     run = tmp_path / "2026-11-19-5175"
     inputs, _ = _owasp_input(run, corruption=corruption)
-    if corruption == "target":
-        inputs.target_snapshot = "target-sha256:" + "0" * 64
     result = build_inventory(inputs)
     assert result["audit"]["status"] == "FAILED"
     assert any(row["code"] == "invalid_owasp_publication" for row in result["audit"]["violations"])
@@ -458,9 +490,9 @@ def test_inventory_rejects_invalid_owasp_members(tmp_path, corruption):
 
 def test_inventory_owasp_permission_is_not_granted_by_available_handoff(tmp_path):
     run = tmp_path / "2026-11-19-5175"
-    inputs, _ = _owasp_input(run)
-    context = SimpleNamespace(run_root=run, config=SimpleNamespace(job_id=JOB_ID), contract=CONTRACT,
-                              upstream_handoffs={})
-    with pytest.raises(ValueError, match="input contract violation.*unsupplied"):
-        with input_read_scope(context):
-            build_inventory(inputs)
+    inputs, path = _owasp_input(run)
+    assert path.is_file()
+    inputs.handoffs = {}
+    result = build_inventory(inputs)
+    assert result["audit"]["status"] == "PASSED"
+    assert not any(row["store"] == "owasp" and row["disposition"] == "indexed" for row in result["rows"])

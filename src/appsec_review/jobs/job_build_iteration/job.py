@@ -8,13 +8,73 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BINARY_EVIDENCE,
+    BUILD_ACTIONS,
+    BUILD_ENVIRONMENT,
+    BUILD_ITERATION_RECORDS,
+    BUILD_ITERATION_WORKSPACES,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    IMAGE_BUILD_STREAMS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    MODEL_PREFLIGHT,
+    PLANNING_FEEDBACK_CACHE,
+    PROBE_WORKSPACES,
+    PROJECT_BUILD_DISPATCH,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.runtime import Job, Unit, UnitExecutor
+from appsec_review.runtime.artifacts import sanitize_instance_slug
 
-from .datasets import CONTRACT, DATASETS
+PRODUCES = (
+    BUILD_ITERATION_RECORDS,
+    BUILD_ITERATION_WORKSPACES,
+)
+
+CONSUMES = (
+    BUILD_ENVIRONMENT,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    PROJECT_BUILD_DISPATCH,
+    PROBE_WORKSPACES,
+    IMAGE_BUILD_STREAMS,
+    MODEL_PREFLIGHT,
+    BINARY_EVIDENCE,
+    REVIEW_INTAKE,
+    PLANNING_FEEDBACK_CACHE,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+_LANGUAGE_PRODUCES = (
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+)
 
 
 def iteration_definition(worker: Callable[[Mapping[str, Any], str], Mapping[str, Any]]):
-    from dagster import In, Out, graph, op
+    from dagster import Out, graph, op
 
     @op(name="execute_build_node", ins={}, out=Out(dict),
         config_schema={"request": dict}, tags={"appsec/pool": "cpp_build"})
@@ -67,8 +127,7 @@ def iteration_inputs(run_root: Path, reference: Mapping[str, Any]):
     source = request["binding"]["source_identity"]
     if source_fingerprint(target) != source:
         raise ValueError("iteration target differs from its immutable source identity")
-    from appsec_review.runtime.inputs import selected_handoffs
-    return LaunchInputs(target, source, selected_handoffs(build_job(), run_root, None))
+    return LaunchInputs(target, source)
 
 
 def registered_definition(config, runner_factory):
@@ -98,11 +157,6 @@ def build_job() -> Job:
         )
         reference = json.loads(raw)
         request = read_reference(unit.job.run_root, reference)
-        from appsec_review.runtime.contracts import InputChannel
-        from appsec_review.runtime.inputs import observe_external
-        observe_external(unit.job.run_root, "build_controller", "iteration_request",
-                         "appsec-review/build-iteration-request/1", reference,
-                         channel=InputChannel.TRANSACTION)
         pending_path = unit.job.run_root / "data/build/iterations/pending.json"
         if not pending_path.is_file():
             raise ValueError("standalone iteration has no active controller claim")
@@ -110,14 +164,36 @@ def build_job() -> Job:
         if pending["request"] != reference:
             raise ValueError("standalone iteration is not the controller's claimed request")
         config = load_iteration_configuration(unit.job.run_root, unit.job.resolved_config_sha256)
-        language = replace(unit, job=replace(unit.job, config=config.job("job_language_build")))
+        lang_attempt_id = str(request.get("language_build_attempt_id") or unit.job.attempt_id)
+        lang_attempt_root = (
+            unit.job.run_root / "jobs" / "job_language_build" / "default" / lang_attempt_id
+        )
+        language = replace(
+            unit,
+            job=replace(
+                unit.job,
+                attempt_id=lang_attempt_id,
+                attempt_root=lang_attempt_root,
+                config=config.job("job_language_build"),
+                produces=_LANGUAGE_PRODUCES,
+            ),
+        )
         controller, accepted, _skipped = iteration_controller(language)
-        return controller._execute(reference, unit.job.orchestration["run_id"],
-                                   lambda value, run_id: _production_iteration(language, value, run_id, accepted))
+        outcome = controller._execute(
+            reference,
+            unit.job.orchestration["run_id"],
+            lambda value, run_id: _production_iteration(language, value, run_id, accepted),
+        )
+        record_name = (
+            f"{sanitize_instance_slug(str(request['node_id']))}"
+            f"-{sanitize_instance_slug(str(request['attempt_id']))}.json"
+        )
+        unit.job.write_json(BUILD_ITERATION_RECORDS, record_name, outcome)
+        return outcome
 
     units = (Unit("execute.node", execute),)
     return Job("job_build_iteration", "build_iteration", UnitExecutor(units).execute,
-               units=units, datasets=DATASETS, contract=CONTRACT,
+               units=units, produces=PRODUCES, consumes=CONSUMES,
                always_execute=True, propagate_handoff=False, strict_gaps=True,
                run_input_identity=iteration_input_identity)
 

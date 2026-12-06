@@ -57,11 +57,23 @@ def _catalog(count=14, padding=8000):
 def _resolve(tmp_path, catalog, *, limits=None, max_input_tokens=200000, abstain=False,
              enabled=True, custom_infer="default", target_root=None, repository_root=None,
              summary=None):
-    limits = limits or PlanningFeedbackSettings()
+    limits = limits or replace(PlanningFeedbackSettings(), max_request_bytes=131_072, units_per_scope=16)
     if summary is None:
         summary = summarize_catalog(catalog, max_items=2000, max_bytes=524288, sample_per_prefix=20)
     plan = deterministic_plan(catalog, summary)
-    plan["build_environment"] = None
+    plan["build_environment"] = {
+        "schema": "appsec-review/build-environment-availability/1",
+        "workflow": "standalone",
+        "expected_producer": None,
+        "mode": "NOT_RUN",
+        "reference": None,
+        "reason": "trusted standalone launch does not schedule the producer",
+        "availability": "ABSENT",
+        "artifact": None,
+        "evidence": None,
+    }
+    from appsec_review.jobs.job_target_analysis_plan.job import _publish_build_graph
+    _publish_build_graph(plan)
     outputs = {
         "catalog_summary.load_accepted_catalog": {"catalog": catalog},
         "catalog_summary.summarize_components": {"summary": summary},
@@ -99,6 +111,7 @@ def _resolve(tmp_path, catalog, *, limits=None, max_input_tokens=200000, abstain
             "max_input_tokens": max_input_tokens, "max_output_tokens": 64000,
             "retries": 1, "timeout_seconds": 300, "workers": 2}}),
         tools=SimpleNamespace(enable_swift=False), repository_root=repository_root or ROOT, run_root=tmp_path,
+        attempt_root=tmp_path / "jobs/job_target_analysis_plan/default/attempt_0001",
         run_id="synthetic-byte-partitions", attempt_id="attempt_0001", target_root=target_root,
     )
     unit = SimpleNamespace(
@@ -401,7 +414,8 @@ def test_initial_byte_overflow_partitions_before_any_model_call_without_losing_u
     assert before_bytes > 131072
     before = bounded_feedback(
         lambda *_a, **_kw: pytest.fail("overlarge initial scope must not call a model"),
-        combined, catalog=catalog, limits=PlanningFeedbackSettings(), read_document=None,
+        combined, catalog=catalog,
+        limits=replace(PlanningFeedbackSettings(), max_request_bytes=131_072), read_document=None,
         cache_root=tmp_path / "unsplit-cache", identity={"synthetic": "original-count-only-partition"})
     assert before["calls"] == before["metrics"]["request_bytes"] == 0
     assert before["status"] == "BUDGET_EXCEEDED"
@@ -452,7 +466,8 @@ def test_token_byte_bound_partitions_even_when_configured_bytes_would_fit(tmp_pa
 
 def test_scope_cap_counts_byte_partitions_without_dropping_unresolved_actions(tmp_path):
     catalog = _catalog()
-    result, requests = _resolve(tmp_path, catalog, limits=replace(PlanningFeedbackSettings(), max_scopes=1))
+    result, requests = _resolve(tmp_path, catalog,
+                                limits=replace(PlanningFeedbackSettings(), max_request_bytes=131_072, max_scopes=1))
     assert len(requests) == len(result["plan"]["feedback"]) == result["model_calls"] == 1
     assert result["gaps"] == ["feedback_scope_bound: 1 deterministic partitions were not inferred"]
     assert result["plan"]["model"]["status"] == "PARTIAL"

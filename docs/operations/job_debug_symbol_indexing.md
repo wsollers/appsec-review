@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_debug_symbol_indexing"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # Debug-symbol indexing job
@@ -19,7 +19,7 @@ or turn an unverified debug source path into a source citation. Symbols and cove
 vulnerability judgments.
 
 <!-- generated:begin job=job_debug_symbol_indexing -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 debug_symbol_indexing
@@ -31,28 +31,25 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1722) |
-| `decide` | `decide.target` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1715) |
-| `extract` | `extract.clang_dwarf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1716) |
-| `extract` | `extract.msvc_pdb` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1719) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1823) |
+| `decide` | `decide.target` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1816) |
+| `extract` | `extract.clang_dwarf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1817) |
+| `extract` | `extract.msvc_pdb` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L1820) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_artifact_indexing` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_artifact_indexing` | `artifact_catalog` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_artifact_indexing` | `archive_members` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_artifact_indexing` | `artifact_relationships` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_artifact_indexing` | `artifact_index_summary` | `appsec-review/artifact-indexing/1` | handoff | optional | gap |
-| `job_language_build` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | handoff | optional | gap |
-| `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | handoff | optional | gap |
-| `job_language_build` | `build_workspaces` | `application/octet-stream` | handoff | optional | gap |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_artifact_indexing` | `artifact_catalog` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_artifact_indexing` | `archive_members` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_artifact_indexing` | `artifact_relationships` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_artifact_indexing` | `artifact_index_summary` | `appsec-review/artifact-indexing/1` | current_out | required | reject |
+| `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | current_out | required | reject |
+| `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
+| `job_language_build` | `build_workspaces` | `application/octet-stream` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -78,7 +75,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | `tests/integration/job_debug_symbol_indexing/test_debug_symbol_indexing_graph.py`<br>`tests/integration/job_debug_symbol_indexing/test_debug_symbol_execution.py`<br>`tests/integration/job_debug_symbol_indexing/test_debug_symbol_end_to_end.py`<br>`tests/integration/job_artifact_indexing/test_artifact_indexing_scale.py` |
 | live | None declared |
-| unit | `tests/unit/job_debug_symbol_indexing/test_audit_regressions.py`<br>`tests/unit/job_debug_symbol_indexing/test_payload_admission.py`<br>`tests/test_debug_symbol_readers.py`<br>`tests/test_debug_symbol_retrieval.py`<br>`tests/test_debug_symbol_image_tools.py`<br>`tests/unit/job_debug_symbol_indexing/test_contract.py`<br>`tests/unit/job_debug_symbol_indexing/test_job_graph.py`<br>`tests/unit/job_debug_symbol_indexing/test_workflow.py`<br>`tests/unit/job_debug_symbol_indexing/test_settings.py`<br>`tests/unit/job_debug_symbol_indexing/test_host_bindings.py`<br>`tests/unit/job_debug_symbol_indexing/test_accepted_inputs.py`<br>`tests/unit/job_debug_symbol_indexing/test_decision.py`<br>`tests/unit/job_debug_symbol_indexing/test_probe_and_privacy.py`<br>`tests/unit/job_debug_symbol_indexing/test_sources.py`<br>`tests/unit/job_debug_symbol_indexing/test_source_bounds.py`<br>`tests/unit/job_debug_symbol_indexing/test_extract.py`<br>`tests/unit/job_debug_symbol_indexing/test_normalize.py`<br>`tests/unit/job_debug_symbol_indexing/test_publish.py`<br>`tests/unit/job_debug_symbol_indexing/test_accepted_loader.py`<br>`tests/unit/job_debug_symbol_indexing/test_metrics.py`<br>`tests/unit/runtime/test_wave1a_contracts.py` |
+| unit | `tests/unit/job_debug_symbol_indexing/test_audit_regressions.py`<br>`tests/unit/job_debug_symbol_indexing/test_payload_admission.py`<br>`tests/test_debug_symbol_readers.py`<br>`tests/test_debug_symbol_retrieval.py`<br>`tests/test_debug_symbol_image_tools.py`<br>`tests/unit/job_debug_symbol_indexing/test_contract.py`<br>`tests/unit/job_debug_symbol_indexing/test_job_graph.py`<br>`tests/unit/job_debug_symbol_indexing/test_workflow.py`<br>`tests/unit/job_debug_symbol_indexing/test_settings.py`<br>`tests/unit/job_debug_symbol_indexing/test_host_bindings.py`<br>`tests/unit/job_debug_symbol_indexing/test_accepted_inputs.py`<br>`tests/unit/job_debug_symbol_indexing/test_decision.py`<br>`tests/unit/job_debug_symbol_indexing/test_probe_and_privacy.py`<br>`tests/unit/job_debug_symbol_indexing/test_sources.py`<br>`tests/unit/job_debug_symbol_indexing/test_source_bounds.py`<br>`tests/unit/job_debug_symbol_indexing/test_extract.py`<br>`tests/unit/job_debug_symbol_indexing/test_normalize.py`<br>`tests/unit/job_debug_symbol_indexing/test_publish.py`<br>`tests/unit/job_debug_symbol_indexing/test_accepted_loader.py`<br>`tests/unit/job_debug_symbol_indexing/test_metrics.py` |
 
 ### Dagster placement
 
@@ -92,70 +89,55 @@ Declared predecessors: `job_artifact_indexing`.
 flowchart LR
   job["job_debug_symbol_indexing"]
   producer0["job_target_catalog"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["source_files"]
+  input_schema0["appsec-review/retrieval-index/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_target_catalog"]
-  input1["source_files"]
+  producer1["job_artifact_indexing"]
+  input1["artifact_catalog"]
   input_schema1["appsec-review/retrieval-index/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_artifact_indexing"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  input2["archive_members"]
+  input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_artifact_indexing"]
-  input3["artifact_catalog"]
+  input3["artifact_relationships"]
   input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_artifact_indexing"]
-  input4["archive_members"]
-  input_schema4["appsec-review/retrieval-index/2"]
+  input4["artifact_index_summary"]
+  input_schema4["appsec-review/artifact-indexing/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_artifact_indexing"]
-  input5["artifact_relationships"]
-  input_schema5["appsec-review/retrieval-index/2"]
+  producer5["job_language_build"]
+  input5["topology_refinement_inputs"]
+  input_schema5["appsec-review/build-topology-refinement/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
-  producer6["job_artifact_indexing"]
-  input6["artifact_index_summary"]
-  input_schema6["appsec-review/artifact-indexing/1"]
+  producer6["job_language_build"]
+  input6["build_actions"]
+  input_schema6["appsec-review/retrieval-index/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
   producer7["job_language_build"]
-  input7["handoff"]
-  input_schema7["appsec-review/job-handoff/2"]
+  input7["jvm_build_actions"]
+  input_schema7["appsec-review/retrieval-index/2"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_language_build"]
-  input8["topology_refinement_inputs"]
-  input_schema8["appsec-review/build-topology-refinement/1"]
+  input8["language_build_receipts"]
+  input_schema8["appsec-review/language-build-handoff/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_language_build"]
-  input9["build_actions"]
-  input_schema9["appsec-review/retrieval-index/2"]
+  input9["build_workspaces"]
+  input_schema9["application/octet-stream"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_language_build"]
-  input10["jvm_build_actions"]
-  input_schema10["appsec-review/retrieval-index/2"]
-  producer10 --> input10 --> job
-  input10 -. schema .-> input_schema10
-  producer11["job_language_build"]
-  input11["language_build_receipts"]
-  input_schema11["appsec-review/language-build-handoff/2"]
-  producer11 --> input11 --> job
-  input11 -. schema .-> input_schema11
-  producer12["job_language_build"]
-  input12["build_workspaces"]
-  input_schema12["application/octet-stream"]
-  producer12 --> input12 --> job
-  input12 -. schema .-> input_schema12
   output0["debug_symbol_summary"]
   output_schema0["appsec-review/debug-symbol-indexing/1"]
   job --> output0
@@ -193,16 +175,20 @@ owns the symbol/query contract. This job has no model dispatch.
 
 ### `decide`
 
-1. `target`: load the admitted artifact catalog and verify its run, snapshot, manifest and
-   artifact identities. If language-build evidence is available, verify the matching handoff
-   and bind each accepted `build_outcome="built"` artifact to its recorded build image,
-   including provenance-gapped receipts. Never recover `rejected_artifacts`.
-2. Enumerate bounded native candidates, counting debug companions against the same
-   `max_artifacts` budget. Record `max_artifacts` or
-   `accepted_artifacts_unavailable` as needed; a corrupt accepted identity fails execution.
+1. `target`: resolve `artifact_catalog` (`job_artifact_indexing`) and optional
+   `language_build_receipts` / `windows_msvc_receipt` via `Job.consumes` (`ctx.inputs(...)`,
+   `ctx.sqlite_inputs(...)`, `ctx.read_json_inputs(...)`) from `jobs/<upstream>/*/current/out/`,
+   verifying run, snapshot, and artifact identities. Bind each accepted `build_outcome="built"`
+   artifact to its recorded build image, including provenance-gapped receipts; never recover
+   `rejected_artifacts`.
+2. Enumerate bounded native candidates, counting debug companions against the AAA-scale
+   `max_artifacts` budget (`50,000` default, configurable up to `100,000`, with
+   `reader.max_records = 750000` under [T-5275](../TODO.md)). Record `max_artifacts` or
+   `accepted_artifacts_unavailable` as needed; a corrupt identity fails execution.
 3. Freeze `compiler_target`, the single selected lane, settings, reader identity, input hashes
-   and production execution plan in `decision.json`. Both the declaration and readers use
-   `appsec-review/debug-symbol-decision/2`; this is routing metadata, not another symbol index.
+   and production execution plan in `decision.json` under `out/target_decision/`. Both the
+   declaration and readers use `appsec-review/debug-symbol-decision/2`; this is routing metadata,
+   not another symbol index.
 
 ### `extract`
 
@@ -220,27 +206,27 @@ establishes the match.
    permits the declared compatibility fallback. Parser, timeout, bound and identity failures
    do not select another lane.
 4. Normalize approved records. Bind source locations only to checksum-verified accepted source
-   bytes from the typed, admitted `job_target_catalog/source_files` input, including verified
-   generated-source backing when present. Source and artifact shard payload reads use the
-   instrumented reader and retain exact read receipts. Manifest propagation is not a read
-   grant. Retain unresolved mappings as coverage reasons rather than trusting recorded paths.
-   A capped source inventory cannot establish checksum uniqueness.
-   Check per-record address-range/prefix and aggregate lookup-row bounds before accepting an
-   artifact; publish scoped unavailable coverage instead of aborting unrelated artifacts.
-5. Write the `debug_symbols` shard, per-artifact coverage, protected raw references/records and
-   reader receipts. Return `COMPLETED_WITH_GAPS` for reported reasons, otherwise `SUCCEEDED`.
-   Accepted-evidence integrity errors escape as execution failures.
+   bytes from the declared `job_target_catalog/source_files` SQLite `Artifact`
+   (`jobs/job_target_catalog/*/current/out/source_files/`), including verified generated-source
+   backing when present. Retain unresolved mappings as coverage reasons rather than trusting
+   recorded paths. A capped source inventory cannot establish checksum uniqueness. Check
+   per-record address-range/prefix and aggregate lookup-row bounds before accepting an artifact;
+   publish scoped unavailable coverage instead of aborting unrelated artifacts.
+5. Write the `debug_symbols` SQLite shard (`out/normalized_symbols/`), per-artifact coverage
+   (`out/symbol_coverage/`), raw references/records (`out/raw_artifact_refs/`) and reader receipts
+   (`out/reader_executions/`). Return `COMPLETED_WITH_GAPS` for reported reasons, otherwise
+   `SUCCEEDED`. Accepted-evidence integrity errors escape as execution failures.
 
 ### `acceptance`
 
-1. `publish_handoff`: require exactly one selected shard and one deliberately skipped lane.
-2. Preserve upstream indexes except an older `debug_symbols` index; add the selected shard and
-   publish a verified composite manifest.
-3. Bind the decision, reader evidence, artifact handoff, counts and manifest in
-   `accepted-index.json`. Return the selected lane's gaps, not a clean result inferred from the
-   existence of a database. The accepted loader re-verifies these bindings and retained receipts.
-   Actual summary, decision and protected reader-evidence reads are observed against their
-   separately declared datasets, not attributed to an envelope-only read.
+1. `publish_handoff`: require exactly one selected shard and one deliberately skipped lane inside
+   `jobs/job_debug_symbol_indexing/default/attempt_<NNNN>/out/`.
+2. Bind the decision, reader evidence, upstream attempt bindings, and counts in
+   `accepted-index.json` under `out/debug_symbol_summary/`.
+3. Stream canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB`
+   `status.json` (`appsec-review/instance-status/1`) carrying the selected lane's gaps (never
+   inferring a clean result solely from the existence of a database), seal `attempt_<NNNN>/`
+   read-only (`chmod a-w`), and atomically flip `current -> attempt_<NNNN>`.
 
 Function-scoped source-range queries return original, address-intersecting rows with an explicit
 non-exclusive association; they do not manufacture a source line or replace its unit parent.
@@ -254,35 +240,37 @@ when line-table rows have checksums.
 
 ```mermaid
 flowchart TD
-  artifact["Admitted artifact catalog + optional language-build receipts"] --> job_debug_symbol_indexing
-  source["Declared + admitted catalog source_files"] --> selected
+  artifact["jobs/{job_artifact_indexing,job_language_build}/*/current/out/"] --> job_debug_symbol_indexing
+  source["jobs/job_target_catalog/*/current/out/source_files/"] --> selected
   job_debug_symbol_indexing --> decide["decide.target"]
-  decide --> decision["target_decision: frozen compiler route"]
+  decide --> decision["out/target_decision/: frozen compiler route"]
   decision --> dwarf["extract.clang_dwarf"]
   decision --> pdb["extract.msvc_pdb"]
   dwarf --> selected["Selected lane: verify, extract, normalize"]
   pdb --> selected
   dwarf --> skipped["Other lane: SKIPPED_NA, no index"]
   pdb --> skipped
-  selected --> index["normalized_symbols + symbol_coverage"]
-  selected --> protected["Protected raw_artifact_refs + reader_executions"]
-  selected --> gaps["Legacy reasons -> producer_reported_gap"]
+  selected --> index["out/{normalized_symbols,symbol_coverage}/"]
+  selected --> protected["out/{raw_artifact_refs,reader_executions}/"]
+  selected --> gaps["streaming gaps.jsonl (producer-gap/1)"]
   selected --> failure["Integrity failure -> rejected execution"]
-  index --> publish["acceptance.publish_handoff"]
+  index --> publish["acceptance.publish_handoff -> out/debug_symbol_summary/"]
   skipped --> publish
   protected --> publish
-  publish --> manifest["Verified composite manifest + debug_symbol_summary"]
+  publish --> manifest["chmod a-w + atomic current -> attempt_<NNNN>"]
+  gaps --> manifest
   manifest --> query["query_debug_symbols: bounded normalized facts / coverage"]
 ```
 
 ## Gaps
 
-The job still reports legacy reason strings. The
-[root outcome projection](../../src/appsec_review/runtime/handoff.py) turns each into canonical
-`producer_reported_gap` with `retryable: false`; it does not infer a retry policy from words such
-as `tool_timeout`. Execution failure instead produces `producer_failed` with the runtime's retry
-flag. Neither flag makes a cause advisory or user-approved. The selected extraction and
-publication units can repeat a reason, so compare causes and unit scopes, not just a total count.
+The job streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl` via
+[`artifacts.py`](../../src/appsec_review/runtime/artifacts.py) (`GapStreamWriter`), turning each
+legacy reason string into canonical `producer_reported_gap` with `retryable: false`; it does not
+infer a retry policy from words such as `tool_timeout`. Execution failure instead produces
+`producer_failed` with the runtime's retry flag. Neither flag makes a cause advisory or
+user-approved. The selected extraction and publication units can repeat a reason, so compare causes
+and unit scopes, not just a total count.
 
 | Reason family | Conditions and walk expectation |
 |---|---|
@@ -315,31 +303,36 @@ on any other cause not on its confirmed expected-gap list.
 
 Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
 
-- **A. Inputs:** verify admitted artifact, catalog source and language-build pins, snapshot, binary/debug hashes,
-  compiler target, reader image/release and decision fingerprint. Use the actual accepted read
-  receipts, not only scheduling ancestry.
+- **A. Inputs:** verify consumed `job_artifact_indexing`, `job_target_catalog/source_files`, and
+  optional `job_language_build` `current` attempt bindings, snapshot, binary/debug hashes, compiler
+  target, reader image/release and decision fingerprint.
 - **B. Independent comparison:** compare representative symbols, addresses, PDB GUID/age or ELF
-  pairing, layouts and inline frames with independent bounded native-reader output. Verify
-  claimed source checksums and byte/line ranges independently. Check coverage queries as well
-  as populated queries; do not inspect protected raw records through a public retrieval grant.
+  pairing, layouts and inline frames with independent bounded native-reader output. Verify claimed
+  source checksums and byte/line ranges independently. Check coverage queries as well as populated
+  queries; do not inspect raw records in `out/raw_artifact_refs/` through a public retrieval grant.
 - **C. Gaps:** reconcile per-artifact coverage, reason families, selected/unselected lanes and
-  canonical outcomes. A tool crash, unsupported family or unverified mapping remains a named
-  limitation even when other symbols were extracted.
+  streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) outcomes. A tool crash, unsupported family
+  or unverified mapping remains a named limitation even when other symbols were extracted.
 - **D. Baseline:** record the accepted compiler/debug corpus, source identities, expected
   unsupported families and approved reader environment. A new image or changed pairing is not
   automatically equivalent evidence.
 
 ## Resume and invalidation
 
-Whole-job reuse binds source and accepted upstream identities, configuration (up to compatible
-`[operational.*]` tuning), dataset contract, reader identity, declared component releases and the
-frozen execution plan; any failed, invalidated, or forced job re-executes as a whole in a fresh
-`attempts/<attempt_id>/` workspace without salvaging partial unit checkpoints across attempts. The
-shard fingerprint binds observed probes and retained execution receipts so new attempts never cite
-an older attempt's evidence by alias. Changes to compiler target, accepted artifact bytes, source
-snapshot, input handoffs, reader identity, declared release, image or material policy invalidate
+`ResumePlanner` reuses `jobs/job_debug_symbol_indexing/default/current` when its `<16 KB`
+`status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
+`job_config_sha256` (up to compatible `[operational.*]` tuning), `input_identity` (including reader
+identity, declared component releases, and the frozen execution plan), and upstream `current`
+attempt bindings match. Topological `--restart-from-job` unlinks `current` on
+`job_debug_symbol_indexing` and all transitive descendants while keeping valid upstream `*/current`
+symlinks and historical `attempt_<NNNN>` directories intact; any rerun executes as a whole in a
+fresh `jobs/job_debug_symbol_indexing/default/attempt_<NNNN>/` directory without salvaging partial
+unit checkpoints across attempts, seals `out/` read-only (`chmod a-w`), and atomically flips
+`current -> attempt_<NNNN>`. Changes to compiler target, accepted artifact bytes, source snapshot,
+upstream `current` attempts, reader identity, declared release, image or material policy invalidate
 whole-job reuse, and missing declared release identity disables reuse. See
 [resume](../architecture/jobs-and-runtime.md),
 [input contracts](../architecture/job-input-contracts.md),
 [retrieval identity](../architecture/python-and-retrieval.md),
-[job-local operational tuning](job-tuning.md) and [debug-symbol-indexing](../architecture/debug-symbol-indexing.md#tuning-and-whole-job-recovery-job_debug_symbol_indexing).
+[job-local operational tuning](job-tuning.md) and
+[debug-symbol-indexing](../architecture/debug-symbol-indexing.md#tuning-and-whole-job-recovery-job_debug_symbol_indexing).

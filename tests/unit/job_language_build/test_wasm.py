@@ -57,7 +57,8 @@ def _isolated_wasm_action(tmp_path, mode, *, missing=None):
     unit = SimpleNamespace(unit_id="execute.wasm", job=SimpleNamespace(
         config=config.job("job_language_build"), review_policy=policy, run_root=run_root,
         metadata_root=tmp_path / "metadata", target_root=target, source_fingerprint=dispatch["source_fingerprint"],
-        run_id="fixture-run", attempt_id="fixture-attempt",
+        run_id="fixture-run", attempt_id="attempt_0001",
+        attempt_root=run_root / "jobs" / "job_language_build" / "default" / "attempt_0001",
         events=SimpleNamespace(write=lambda event, **values: events.append((event, values)))))
     return unit, dispatch, {"project_build_handoff_sha256": "handoff"}, calls, events
 

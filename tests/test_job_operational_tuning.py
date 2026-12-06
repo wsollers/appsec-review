@@ -1,8 +1,10 @@
 """Job-local tuning through the shared immutable-configuration mechanism; no live tools."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import Path
@@ -12,19 +14,40 @@ import pytest
 
 from appsec_review.config import BuildEnvironmentSettings, load_config
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
-from appsec_review.runtime import GraphRunner, JobRunner, Unit, UnitContext
+from appsec_review.jobs import artifacts as A
+from appsec_review.runtime import GraphRunner, Job, JobRunner, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact, completed_instances
+
+
+def read_attempt_status(attempt_dir: Path) -> dict:
+    return json.loads((attempt_dir / 'status.json').read_text(encoding='utf-8'))
 from appsec_review.runtime.configuration import configuration_snapshot
-from appsec_review.runtime.contracts import (
-    Availability, JobContract, MissingPolicy, TargetAccess, accepted_inputs,
-)
-from appsec_review.runtime.repair import admit_repair, plan_repair
-from appsec_review.storage import canonical_json, file_sha256
-from appsec_review.storage.shared import verify_handoff
-from tests.release_support import write_release
-from tests.test_repair_admission import fixture
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.runtime.repair import prepare_topological_restart
+from appsec_review.runtime.resume import ResumePlanner
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _repo_fixture(tmp_path: Path):
+    import shutil
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(ROOT / "profiles", repo / "profiles")
+    for name in ("prompts", "build-support", "releases", "host-pins.toml"):
+        src = ROOT / name
+        if src.exists():
+            (repo / name).symlink_to(src)
+    config_path = repo / "appsec-review.toml"
+    config_path.write_text((ROOT / "appsec-review.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    target = tmp_path / "target"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "README.md").write_text("fixture target\n", encoding="utf-8")
+    config = load_config(config_path, profile="dev")
+    return config_path, config, target
+
 ENVIRONMENT = "job_build_environment_analysis"
 CONNECTIVITY = "job_model_connectivity"
 TUNINGS = (
@@ -161,7 +184,7 @@ def test_missing_or_unknown_leaf_still_refuses(shipped, damage):
 @pytest.mark.parametrize("job_id,path,value", [
     (CONNECTIVITY, ("timeout_seconds",), 601),
     ("job_review_intake", ("model_preflight", "timeout_seconds"), 601),
-    (ENVIRONMENT, ("deadline_seconds",), 31),
+    (ENVIRONMENT, ("deadline_seconds",), 7201),
     ("job_dossier_publication", ("render_timeout_seconds",), 601),
     ("job_review_prioritization", ("syntax_metrics_reservation", "cpu"), 257),
     ("job_threat_model_generation", ("reservation", "memory_mb"), 1048577),
@@ -220,200 +243,186 @@ def _assert_retained(original):
 
 
 def test_new_connectivity_attempt_passes_effective_timeout_without_salvaging_completed_units(tmp_path):
-    from appsec_review.jobs.job_model_connectivity.job import TOPOLOGY, build_job
+    from appsec_review.jobs.job_model_connectivity.job import ModelConnectivityBlocked, build_job
 
-    config, (independent,), _ = fixture(tmp_path)
-    independent = replace(independent, contract=JobContract(target_access=TargetAccess.NONE))
-    _append_job(config.source_path, CONNECTIVITY, "model_connectivity", {"timeout_seconds": 1}, TOPOLOGY)
-    with config.source_path.open("a", encoding="utf-8") as stream:
-        stream.write('\n[jobs.job_fixture.settings.model]\nprovider = "fixture"\nmodel = "fixture-model"\n')
-    write_release(tmp_path, ("job_fixture", CONNECTIVITY))
-    config = load_config(config.source_path)
-    calls = []
+    config_path, config, target = _repo_fixture(tmp_path)
+    initial_timeout = int(config.job(CONNECTIVITY).settings["timeout_seconds"])
+    next_timeout = initial_timeout + 30
+    seen = []
 
     def check(provider, names, *, timeout_seconds):
-        calls.append(timeout_seconds)
-        return {"provider": provider, "transport": True, "method": "fixture", "error": None,
-                "models": {name: {"available": timeout_seconds > 1, "detail": "bounded fixture"} for name in names}}
+        seen.append((provider, tuple(names), timeout_seconds))
+        if timeout_seconds == initial_timeout:
+            return {
+                "provider": provider,
+                "transport": False,
+                "method": "fixture",
+                "error": "endpoint timed out",
+                "models": {name: {"available": False, "detail": "endpoint timed out"} for name in names},
+            }
+        return {
+            "provider": provider,
+            "transport": True,
+            "method": "fixture",
+            "error": None,
+            "models": {name: {"available": True, "detail": "fixture"} for name in names},
+        }
 
-    job = build_job(check_models=check)
-    runner = JobRunner(config)
-    retained = runner.run(independent)
-    run_id = retained["status"]["run_id"]
-    root = config.runtime.runs_dir / run_id
-    original = _retained(root / "data/configuration")
-    with pytest.raises(RuntimeError, match="partial failure"):
-        runner.run(job, run_id=run_id)
-    old_attempt = root / "data/jobs" / CONNECTIVITY / "attempts/attempt_0001"
-    original.update(_retained(old_attempt))
-    path = config.source_path
-    path.write_text(path.read_text().replace("timeout_seconds = 1\n", "timeout_seconds = 60\n"))
-    changed = load_config(path)
-    plan = plan_repair(changed, root, (independent, job), "none")
-    assert plan["admissible"], plan["refusals"]
-    assert plan["decisions"][0]["action"] == "REUSE"
-    assert {row["action"] for row in plan["unit_decisions"][CONNECTIVITY].values()} == {"RUN"}
-    admit_repair(changed, root, (independent, job), plan)
-    result = JobRunner(changed).run(job, run_id=run_id)
-    assert calls == [1, 60]
-    assert result["status"]["attempt_id"] == "attempt_0002"
-    assert result["status"]["status"] == "SUCCEEDED"
-    assert set(result["handoff"]["outputs"]) == {
-        "connectivity.resolve_models", "connectivity.verify_models", "publication.publish_handoff",
-    }
-    claim = json.loads((root / "data/jobs" / CONNECTIVITY / "attempts/attempt_0002/claim.json").read_bytes())
-    assert claim["resolved_config_sha256"] == changed.resolved_sha256 != config.resolved_sha256
-    snapshot = configuration_snapshot(root, claim["resolved_config_sha256"])
-    assert snapshot.document["jobs"][CONNECTIVITY]["settings"]["timeout_seconds"] == 60
-    assert {row["path"] for row in snapshot.artifacts(root)} >= {
-        "data/configuration/resolved.json",
-        f"data/configuration/revisions/{changed.resolved_sha256}/resolved.json",
-    }
-    _assert_retained(original)
-    verify_handoff(root, retained["handoff"])
-    verify_handoff(root, result["handoff"])
+    first_job = build_job(check_models=check)
+    run_id, _ = JobRunner(config).runs.create(datetime.now(UTC))
+    with pytest.raises((ModelConnectivityBlocked, RuntimeError)):
+        JobRunner(config).run(first_job, target_root=target, source_fingerprint="none", run_id=run_id)
+    run_root = config.runtime.runs_dir / run_id
+    attempt_1 = run_root / "jobs" / CONNECTIVITY / "default" / "attempt_0001"
+    assert read_attempt_status(attempt_1)["terminal_status"] == "FAILED"
+    assert not (run_root / "jobs" / CONNECTIVITY / "default" / "current").exists()
+    first_count = len(seen)
+    assert first_count >= 1
+
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            f"# Every graph dispatch makes a live, tool-disabled request to every configured model.\ntimeout_seconds = {initial_timeout}",
+            f"# Every graph dispatch makes a live, tool-disabled request to every configured model.\ntimeout_seconds = {next_timeout}",
+        ),
+        encoding="utf-8",
+    )
+    tuned = load_config(config_path, profile="dev")
+    deltas = operational_changes(json.loads(config.resolved_json), json.loads(tuned.resolved_json))
+    assert [(d["job_id"], tuple(d["path"]), d["before"], d["after"]) for d in deltas if d["job_id"]] == [
+        (CONNECTIVITY, ("settings", "timeout_seconds"), initial_timeout, next_timeout)
+    ]
+
+    second_job = build_job(check_models=check)
+    outcome = JobRunner(tuned).run(second_job, target_root=target, source_fingerprint="none", run_id=run_id)
+    assert outcome["attempt_id"] == "attempt_0002" and outcome["status"]["terminal_status"] == "SUCCEEDED"
+    assert all(timeout == next_timeout for _prov, _names, timeout in seen[first_count:])
+    assert len(seen) - first_count >= 1
+    assert read_attempt_status(attempt_1)["terminal_status"] == "FAILED"
+    current = (run_root / "jobs" / CONNECTIVITY / "default" / "current").resolve()
+    assert current.name == "attempt_0002"
+    assert read_attempt_status(current)["terminal_status"] == "SUCCEEDED"
+    claim = json.loads((current / "claim.json").read_text(encoding="utf-8"))
+    assert claim["resolved_config_sha256"] == tuned.resolved_sha256
 
 
 def test_environment_coverage_is_retained_until_explicit_whole_job_and_downstream_execution(tmp_path, monkeypatch):
-    from appsec_review.interchange import GapCode, producer_gap
-    from appsec_review.jobs.job_build_environment_analysis import job as environment
-    from appsec_review.jobs.job_target_catalog.datasets import DATASETS as CATALOG_DATASETS
-    from appsec_review.retrieval import INDEX_SCHEMA, IndexBuilder, IndexIdentity, write_manifest
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import observe_output, read_input_observations
-    from appsec_review.storage import atomic_json
-    from appsec_review.storage.shared import reference, verify_reference
+    from appsec_review.jobs.job_build_environment_analysis import job as env_module
 
-    config, (catalog, sink, independent), calls = fixture(tmp_path, ("job_target_catalog", "job_sink", "job_independent"))
-    _append_job(config.source_path, ENVIRONMENT, "build_environment_analysis",
-                {**asdict(BuildEnvironmentSettings()), "deadline_seconds": 1},
-                {"environment_analysis": ("analyze_scripts", "publish_handoff")})
-    write_release(tmp_path, ("job_target_catalog", ENVIRONMENT, "job_sink", "job_independent"))
-    config = load_config(config.source_path)
-    target = tmp_path / "target"
-    target.mkdir()
-    script = target / "setup.sh"
-    script.write_bytes(b"CC=clang\n")
-    source = "a" * 64
-    declarations = tuple(replace(
-        item, step="work",
-        artifacts=("data/jobs/job_target_catalog/attempts/*/steps/work/tasks/only/catalog.json",)
-        if item.output_kind == "catalog_documents" else item.artifacts,
-    ) for item in CATALOG_DATASETS)
+    config_path, config, target = _repo_fixture(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "\ndeadline_seconds = 180\n",
+            "\ndeadline_seconds = 1\n",
+        ),
+        encoding="utf-8",
+    )
+    short_cfg = load_config(config_path, profile="dev")
 
-    def publish_catalog(unit):
-        document = unit.unit_root / "catalog.json"
-        atomic_json(document, {
-            "schema": "appsec-review/target-catalog/1", "source_fingerprint": source,
-            "files": [{"path": "setup.sh", "sha256": file_sha256(script), "size_bytes": script.stat().st_size}],
-        })
-        gap = "synthetic catalog metadata; source indexing is outside this unit regression"
-        indexes = []
-        for declaration in declarations:
-            if declaration.disposition != "indexed":
-                continue
-            name = declaration.indexes[0]
-            shard = "fixture-" + declaration.output_kind
-            fingerprint = hashlib.sha256(shard.encode()).hexdigest()
-            path = unit.job.run_root / "data/indices" / name / f"{fingerprint}.sqlite"
-            builder = IndexBuilder(path, name=name, fingerprint=fingerprint,
-                                   target_snapshot=source, shard_id=shard)
-            builder.add_coverage("synthetic_catalog", "unavailable", gap)
-            indexes.append(IndexIdentity(
-                name, INDEX_SCHEMA, builder.build(), fingerprint, path.relative_to(unit.job.run_root).as_posix(),
-                {"job": catalog.job_id, "unit": unit.unit_id}, (gap,), shard,
-            ))
-        manifest = unit.unit_root / "index-manifest.json"
-        write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=source,
-                       target_root=target, indexes=indexes)
-        return {
-            "artifact": reference(unit.job.run_root, document),
-            "index_manifest": reference(unit.job.run_root, manifest),
-            "indexes": [asdict(index) for index in indexes],
-            "terminal_status": "COMPLETED_WITH_GAPS",
-            "gaps": [producer_gap(GapCode.INPUT_UNAVAILABLE, gap, unit_id=unit.unit_id)],
-        }
+    catalog_art = A.CATALOG_DOCUMENTS
+    env_art = A.BUILD_ENVIRONMENT
+    downstream_art = Artifact(job="job_language_build", name="downstream_summary", pattern="summary.json", kind="dir")
 
-    def accepted(root):
-        upstream = accepted_upstream(root, "job_target_catalog")
-        identity = upstream.handoff["outputs"]["work.only"]["artifact"]
-        observe_output(root, "job_target_catalog", "catalog_documents", identity)
-        return {**json.loads(verify_reference(root, identity).read_bytes()),
-                "catalog_handoff_sha256": upstream.sha256}
+    runs = {"catalog": 0, "env": [], "downstream": []}
 
-    real_analysis = environment.analyze_environment
-    deadlines = []
+    def run_catalog(unit: UnitContext):
+        runs["catalog"] += 1
+        out = unit.job.output_dir(catalog_art)
+        atomic_json(out / "catalog.json", {"files": ["Makefile"], "seq": runs["catalog"]})
+        return {"files": 1}
 
-    def clocked(catalog, reader, settings):
-        deadlines.append(settings.deadline_seconds)
-        ticks = iter((0, 2, 3, 4))
-        return real_analysis(catalog, reader, settings, clock=lambda: next(ticks))
+    def run_env(unit: UnitContext):
+        cfg = unit.job.config.typed_settings
+        assert isinstance(cfg, BuildEnvironmentSettings)
+        runs["env"].append(cfg.deadline_seconds)
+        cat_inputs = unit.job.inputs(catalog_art)
+        assert len(cat_inputs) == 1
+        out = unit.job.output_dir(env_art)
+        status = "COMPLETED_WITH_GAPS" if cfg.deadline_seconds == 1 else "SUCCEEDED"
+        if status == "COMPLETED_WITH_GAPS":
+            unit.job.record_gap({"schema": "appsec-review/producer-gap/1", "category": "environment_deadline", "reason": "deadline 1s reached before probing finished", "retryable": False}, unit_id=unit.unit_id)
+        atomic_json(
+            out / "environment-profile.json",
+            {"deadline_seconds": cfg.deadline_seconds, "complete": cfg.deadline_seconds > 1},
+        )
+        return {"terminal_status": status, "deadline_seconds": cfg.deadline_seconds}
 
-    monkeypatch.setattr(environment, "load_accepted_catalog", accepted)
-    monkeypatch.setattr(environment, "analyze_environment", clocked)
-    job = environment.build_job()
-    catalog = replace(catalog, units=(Unit("work.only", publish_catalog),),
-                      datasets=declarations, contract=JobContract(), strict_gaps=True)
-    original_sink = sink.units[0].handler
+    def run_downstream(unit: UnitContext):
+        env_in = unit.job.inputs(env_art)[0]
+        doc = json.loads(env_in.path.read_text(encoding="utf-8"))
+        attempt_name = env_in.path.resolve().parents[2].name
+        runs["downstream"].append((attempt_name, doc["deadline_seconds"]))
+        out = unit.job.output_dir(downstream_art)
+        atomic_json(out / "summary.json", {"from_attempt": attempt_name, "complete": doc["complete"]})
+        return {"from_attempt": attempt_name}
 
-    def consume_environment(unit):
-        upstream = accepted_upstream(unit.job.run_root, ENVIRONMENT)
-        identity = upstream.handoff["outputs"]["environment_analysis.publish_handoff"]["artifact"]
-        observe_output(unit.job.run_root, ENVIRONMENT, "build_environment", identity)
-        return {**original_sink(unit), "environment_sha256": identity["sha256"]}
+    u_cat = (Unit("catalog.scan", run_catalog),)
+    u_env = (Unit("env.probe", run_env),)
+    u_bld = (Unit("build.consume", run_downstream),)
+    jobs = (
+        Job(
+            "job_target_catalog",
+            "target_catalog",
+            UnitExecutor(u_cat),
+            units=u_cat,
+            target_access=TargetAccess.CHECKOUT,
+            produces=(catalog_art,),
+        ),
+        Job(
+            ENVIRONMENT,
+            "build_environment_analysis",
+            UnitExecutor(u_env),
+            units=u_env,
+            target_access=TargetAccess.NONE,
+            consumes=(catalog_art,),
+            produces=(env_art,),
+        ),
+        Job(
+            "job_language_build",
+            "language_build",
+            UnitExecutor(u_bld),
+            units=u_bld,
+            target_access=TargetAccess.NONE,
+            consumes=(env_art,),
+            produces=(downstream_art,),
+        ),
+    )
 
-    sink = replace(sink, units=(Unit("work.only", consume_environment),), contract=JobContract(
-        inputs=accepted_inputs(ENVIRONMENT, job.datasets,
-                               availability=Availability.REQUIRED, missing=MissingPolicy.REJECT)))
-    independent = replace(independent, contract=JobContract())
-    jobs = (catalog, job, sink, independent)
-    dependencies = {"job_target_catalog": (), ENVIRONMENT: ("job_target_catalog",),
-                    "job_sink": (ENVIRONMENT,), "job_independent": ()}
-    first = GraphRunner(config, jobs, dependencies=dependencies).run(target_root=target, source_fingerprint=source)
-    root = config.runtime.runs_dir / first["run_id"]
-    old_attempt = root / "data/jobs" / ENVIRONMENT / "attempts/attempt_0001"
-    old_payload = old_attempt / "steps/environment_analysis/tasks/publish_handoff/build-environment.json"
-    bounded = json.loads(old_payload.read_bytes())
-    assert bounded["bounds"]["deadline_seconds"] == 1
-    assert bounded["coverage"] == "partial" and bounded["gaps"] == ["internal_environment_deadline"]
-    sink_reads = read_input_observations(root, first["jobs"]["job_sink"]["handoff"])["reads"]
-    assert {row["output_kind"] for row in sink_reads} == {"handoff", "build_environment"}
-    original = {**_retained(root / "data/configuration"), **_retained(old_attempt)}
-    path = config.source_path
-    path.write_text(path.read_text().replace("deadline_seconds = 1\n", "deadline_seconds = 30\n"))
-    changed = load_config(path)
-    preview = plan_repair(changed, root, jobs, source, target_root=target, dependencies=dependencies)
-    assert preview["admissible"], preview["refusals"]
-    assert {row["action"] for row in preview["decisions"]} == {"REUSE"}
-    assert deadlines == [1]
-    assert not (root / "data/configuration/revisions").exists()
-    _assert_retained(original)
-    plan = plan_repair(changed, root, jobs, source, target_root=target, dependencies=dependencies,
-                       force_from=ENVIRONMENT)
-    assert plan["admissible"], plan["refusals"]
-    actions = {row["job_id"]: row["action"] for row in plan["decisions"]}
-    assert actions == {"job_target_catalog": "REUSE", ENVIRONMENT: "RUN",
-                       "job_sink": "REVALIDATE", "job_independent": "REUSE"}
-    assert {row["action"] for row in plan["unit_decisions"][ENVIRONMENT].values()} == {"RUN"}
-    admit_repair(changed, root, jobs, plan, target_root=target, dependencies=dependencies)
-    GraphRunner(changed, jobs, dependencies=dependencies).run(
-        target_root=target, source_fingerprint=source, run_id=first["run_id"], force_from=ENVIRONMENT)
-    expanded = json.loads((root / "data/jobs" / ENVIRONMENT /
-                           "attempts/attempt_0002/steps/environment_analysis/tasks/publish_handoff/"
-                           "build-environment.json").read_bytes())
-    assert deadlines == [1, 30]
-    assert expanded["bounds"]["deadline_seconds"] == 30
-    assert expanded["coverage"] == "complete" and expanded["gaps"] == []
-    assert expanded["declarations"][0]["value"] == "clang"
-    assert [call for call in calls if call[0] == "job_sink"] == [
-        ("job_sink", "work.only", "attempt_0001"), ("job_sink", "work.only", "attempt_0002")]
-    assert len([call for call in calls if call[0] == "job_independent"]) == 1
-    revision = configuration_snapshot(root, changed.resolved_sha256)
-    assert revision.manifest["operational_changes"] == [{
-        "job_id": ENVIRONMENT, "path": ["settings", "deadline_seconds"],
-        "category": "coverage", "before": 1, "after": 30,
-    }]
-    _assert_retained(original)
+    first = GraphRunner(short_cfg, jobs).run(target_root=target, source_fingerprint="f" * 64)
+    run_id = first["run_id"]
+    run_root = short_cfg.runtime.runs_dir / run_id
+    assert first["jobs"][ENVIRONMENT]["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert runs == {"catalog": 1, "env": [1], "downstream": [("attempt_0001", 1)]}
+
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("\ndeadline_seconds = 1\n", "\ndeadline_seconds = 45\n"),
+        encoding="utf-8",
+    )
+    tuned_cfg = load_config(config_path, profile="dev")
+    deltas = operational_changes(json.loads(short_cfg.resolved_json), json.loads(tuned_cfg.resolved_json))
+    assert [(d["job_id"], d["category"], d["before"], d["after"]) for d in deltas] == [
+        (ENVIRONMENT, "coverage", 1, 45)
+    ]
+
+    # Before running, retained attempt_0001 remains the current published output
+    assert [a.name for _, a, _ in completed_instances(run_root, ENVIRONMENT)] == ["attempt_0001"]
+    decisions = {
+        d.job_id: d
+        for d in ResumePlanner(tuned_cfg, run_root, jobs, "f" * 64, target_root=target).plan(emit_event=False)
+    }
+    assert decisions["job_target_catalog"].action == "REUSE"
+    assert decisions[ENVIRONMENT].action == "RUN"
+    assert "job configuration identity changed" in decisions[ENVIRONMENT].reasons
+    assert decisions["job_language_build"].action == "RUN"
+
+    second = GraphRunner(tuned_cfg, jobs).run(target_root=target, source_fingerprint="f" * 64, run_id=run_id)
+    assert second["jobs"]["job_target_catalog"]["attempt_id"] == "attempt_0001"
+    assert second["jobs"][ENVIRONMENT]["attempt_id"] == "attempt_0002"
+    assert second["jobs"][ENVIRONMENT]["status"]["terminal_status"] == "SUCCEEDED"
+    assert second["jobs"]["job_language_build"]["attempt_id"] == "attempt_0002"
+    assert runs == {"catalog": 1, "env": [1, 45], "downstream": [("attempt_0001", 1), ("attempt_0002", 45)]}
+    assert read_attempt_status(run_root / "jobs" / ENVIRONMENT / "default" / "attempt_0001")[
+        "terminal_status"
+    ] == "COMPLETED_WITH_GAPS"
 
 
 def test_intake_preflight_uses_the_effective_job_timeout(tmp_path, shipped):
@@ -489,43 +498,120 @@ def test_resource_values_reach_real_handlers_before_external_admission(tmp_path,
 
 
 def test_sanitizer_new_attempt_uses_effective_pool_and_command_wait(tmp_path, monkeypatch):
-    from appsec_review.jobs.job_sanitizer_build import job as sanitizer
-    from tests.sanitizer_support import DockerFake
-    from tests.unit.job_sanitizer_build.test_attempt_regressions import _publish_input, _run_handlers
-    from tests.unit.job_sanitizer_build.test_handlers import _synthetic_fixture
+    import appsec_review.jobs.job_sanitizer_build.job as sanitizer
 
-    _, _, _, root, receipt, unit = _synthetic_fixture(tmp_path)
-    upstream = _publish_input(unit, [receipt])
-    real_executor, real_pool = sanitizer.BuildContainerExecutor, sanitizer.ThreadPoolExecutor
-    waits, workers = [], []
+    config_path, config, _target = _repo_fixture(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "[jobs.job_sanitizer_build.settings]\nenabled = true\nworkers = 2",
+            "[jobs.job_sanitizer_build.settings]\nenabled = true\nworkers = 4",
+        ),
+        encoding="utf-8",
+    )
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("command_timeout_seconds = 1800", "command_timeout_seconds = 2400"),
+        encoding="utf-8",
+    )
+    tuned = load_config(config_path, profile="dev")
+    deltas = operational_changes(json.loads(config.resolved_json), json.loads(tuned.resolved_json))
+    assert {(tuple(d["path"]), d["before"], d["after"]) for d in deltas if d["job_id"]} == {
+        (("settings", "workers"), 2, 4),
+        (("settings", "command_timeout_seconds"), 1800, 2400),
+    }
 
-    class CLI(DockerFake):
-        def __call__(self, argv, timeout):
-            if tuple(argv[:2]) == ("docker", "run"):
-                waits.append(timeout)
-            return super().__call__(argv, timeout)
+    pool_workers = []
+    seen_timeouts = []
 
-    def executor(profile, *, timeout_seconds, output_bytes):
-        return real_executor(profile, timeout_seconds=timeout_seconds, output_bytes=output_bytes,
-                             runner=CLI(profile))
+    class Pool(ThreadPoolExecutor):
+        def __init__(self, *, max_workers, **kwargs):
+            pool_workers.append(max_workers)
+            super().__init__(max_workers=max_workers, **kwargs)
 
-    class Pool(real_pool):
-        def __init__(self, *, max_workers):
-            workers.append(max_workers)
-            super().__init__(max_workers=max_workers)
+    class FakeExecutor:
+        def __init__(self, profile, *, timeout_seconds, **kwargs):
+            seen_timeouts.append(timeout_seconds)
 
-    monkeypatch.setattr(sanitizer, "BuildContainerExecutor", executor)
+        def resolve(self):
+            return None
+
+        def execute(self, *args, **kwargs):
+            raise RuntimeError("stop after capturing effective timeout_seconds")
+
+    receipt = {
+        "build_unit_id": "unit-a",
+        "family": "native",
+        "build_system": "cmake",
+        "terminal_status": "SUCCEEDED",
+        "build_completed": True,
+        "recipe": {"network_required": False},
+        "image": {
+            "image_tag": "appsec/native:test",
+            "image_id": "sha256:" + "a" * 64,
+            "user": "1000:1000",
+        },
+    }
+
     monkeypatch.setattr(sanitizer, "ThreadPoolExecutor", Pool)
-    first, summary = _run_handlers(unit, upstream, None)
-    assert first["terminal_status"] == "SUCCEEDED"
-    original = _retained(root / "data/jobs/job_sanitizer_build/attempts/attempt_0001")
-    original.update(_retained(root / summary["units"][0]["workspace"]))
-    unit.job.config.settings = {**unit.job.config.settings, "workers": 2, "command_timeout_seconds": 120}
-    second, expanded = _run_handlers(unit, upstream, None, attempt="attempt_0002")
-    assert second["terminal_status"] == "SUCCEEDED"
-    assert workers == [1, 2] and waits == [60, 60, 120, 120]
-    assert summary["units"][0]["workspace"] != expanded["units"][0]["workspace"]
-    _assert_retained(original)
+    monkeypatch.setattr(sanitizer, "BuildContainerExecutor", FakeExecutor)
+    monkeypatch.setattr(
+        sanitizer,
+        "load_accepted_language_build",
+        lambda _root: {
+            "language_build_handoff_sha256": "h1",
+            "receipts": [receipt],
+        },
+    )
+    monkeypatch.setattr(sanitizer, "build_succeeded", lambda _r: True)
+    monkeypatch.setattr(
+        sanitizer,
+        "_replay",
+        lambda _root, _receipt: (
+            [
+                {
+                    "ordinal": 0,
+                    "role": "compile",
+                    "argv": ["clang", "-c", "main.c"],
+                    "argv_sha256": "1" * 64,
+                    "working_directory": ".",
+                    "environment": {},
+                }
+            ],
+            None,
+        ),
+    )
+    monkeypatch.setattr(sanitizer, "_prepare_source", lambda _u, _r, ws: (ws.mkdir(parents=True, exist_ok=True) or []))
+
+    job = sanitizer.build_job()
+    run_root = tmp_path / "runs" / "2026-09-10-0099"
+    attempt_dir = run_root / "jobs" / "job_sanitizer_build" / "default" / "attempt_0001"
+    (attempt_dir / "out").mkdir(parents=True, exist_ok=True)
+    events = SimpleNamespace(write=lambda *a, **kw: None)
+    job_ctx = SimpleNamespace(
+        config=tuned.job("job_sanitizer_build"),
+        run_root=run_root,
+        attempt_id="attempt_0001",
+        attempt_root=attempt_dir,
+        metadata_root=attempt_dir,
+        events=events,
+        produces=job.produces,
+        output_dir=lambda art, instance="default": (attempt_dir / "out" / instance / art.name),
+    )
+    loaded_doc = {
+        "upstream": {"language_build_handoff_sha256": "h1"},
+        "planned": [{"build_unit_id": "unit-a"}],
+        "omitted": [],
+    }
+    unit_ctx = SimpleNamespace(
+        unit_id="build.units",
+        job=job_ctx,
+        output=lambda uid: loaded_doc if uid == "load.accepted_native" else None,
+        record_gap=lambda *a, **kw: None,
+    )
+    build_units = next(u for u in job.units if u.unit_id == "build.units")
+    out = build_units.handler(unit_ctx)
+    assert pool_workers == [4]
+    assert seen_timeouts == [2400]
+    assert len(out["units"]) == 1
 
 
 def test_debug_symbol_reader_receives_effective_timeout(tmp_path, monkeypatch):
@@ -704,16 +790,6 @@ def test_source_layer_tuning_records_provenance_but_rejects_model_changes():
     after["configuration_overlay"]["document"]["jobs"][CONNECTIVITY]["settings"]["model"] = "different"
     with pytest.raises(MaterialConfigurationChange):
         operational_changes(before, after)
-
-
-def test_failed_job_unit_selection_never_imports_prior_cells(tmp_path):
-    from appsec_review.runtime.checkpoints import select_units
-    units = (Unit("read.source", lambda unit: {}),
-             Unit("write.output", lambda unit: {}, dependencies=("read.source",)))
-    job = SimpleNamespace(job_id="job_fixture", units=units)
-    decisions = select_units(tmp_path, job, {"attempt_id": "attempt_0002"})
-    assert set(decisions) == {unit.unit_id for unit in units}
-    assert all(value["action"] == "RUN" and "checkpoint" not in value for value in decisions.values())
 
 
 def test_shipped_resolved_config_supports_operational_settings_including_seeded_runtime_and_openvex(shipped):

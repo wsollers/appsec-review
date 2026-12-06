@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_binary_evidence_indexing"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # binary_evidence_indexing
@@ -17,7 +17,7 @@ binary, apply debug symbols, establish original-source equivalence, or make vuln
 findings. Managed-code functions are retained as unlocated metadata, not native pseudo-C evidence.
 
 <!-- generated:begin job=job_binary_evidence_indexing -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 binary_evidence_indexing
@@ -29,19 +29,21 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py#L430) |
-| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py#L416) |
-| `load` | `load.accepted_publications` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py#L398) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py#L643) |
+| `index` | `index.binaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py#L629) |
+| `load` | `load.accepted_publications` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py#L611) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_review_intake` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | handoff | optional | gap |
-| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | handoff | optional | gap |
-| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
+| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | current_out | optional | gap |
+| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -78,30 +80,40 @@ Declared predecessors: `job_target_catalog`.
 flowchart LR
   job["job_binary_evidence_indexing"]
   producer0["job_review_intake"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["binary_evidence"]
+  input_schema0["appsec-review/binary-evidence-intake/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
   producer1["job_review_intake"]
-  input1["model_preflight"]
-  input_schema1["appsec-review/model-preflight/1"]
+  input1["review_intake"]
+  input_schema1["appsec-review/review-intake/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
-  producer2["job_review_intake"]
-  input2["binary_evidence"]
-  input_schema2["appsec-review/binary-evidence-intake/1"]
+  producer2["job_target_catalog"]
+  input2["catalog_documents"]
+  input_schema2["appsec-review/target-catalog/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
-  producer3["job_review_intake"]
-  input3["review_intake"]
-  input_schema3["appsec-review/review-intake/1"]
+  producer3["job_target_catalog"]
+  input3["source_files"]
+  input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_target_catalog"]
-  input4["handoff"]
-  input_schema4["appsec-review/job-handoff/2"]
+  input4["declaration_symbols"]
+  input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
+  producer5["job_target_catalog"]
+  input5["components"]
+  input_schema5["appsec-review/retrieval-index/2"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
+  producer6["job_target_catalog"]
+  input6["build_units"]
+  input_schema6["appsec-review/retrieval-index/2"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
   output0["binary_evidence_summary"]
   output_schema0["appsec-review/binary-evidence-index/1"]
   job --> output0
@@ -120,14 +132,16 @@ flowchart LR
 
 ## Process
 
-The [handler](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py) re-verifies
-publications using the [publication implementation](../../src/appsec_review/binary_decompilation/publication.py);
-the catalog supplies the retrieval manifest, not the binary's authority.
+The [handler](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py) resolves upstream
+`Artifact` inputs via `Job.consumes` (`ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
+`ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/` and re-verifies
+publications using the [publication implementation](../../src/appsec_review/binary_decompilation/publication.py).
 
 ### `load`
 
-1. Follow the accepted review-intake publication to its binary-evidence document; verify run-owned
-   references and schemas. Separate resolved entries from unavailable entries by binary ID.
+1. Resolve `job_review_intake` outputs from `jobs/job_review_intake/*/current/out/` to locate its
+   binary-evidence document; verify run-owned references and schemas. Separate resolved entries
+   from unavailable entries by binary ID.
 2. For each resolved entry, verify the external publication remains inside its configured store and
    still matches the frozen manifest hash, publication identity and binary SHA-256. Stop on change.
    Record unavailable entries as `binary_decompilation_unavailable` reasons.
@@ -144,9 +158,9 @@ the catalog supplies the retrieval manifest, not the binary's authority.
    An exact, unambiguous admitted thunk can disambiguate a legacy bare name when both identify
    the same import. Conflicting library/name/thunk identities remain unresolved; import bounds
    cannot hide a conflicting thunk owner. For native functions with pseudo-C,
-   recheck bytes, detach immutable run-owned backing, and bind locations under
-   `@binary/<sha256>/<address>.c`. Preserve decompile/truncation metadata. Managed routing suppresses
-   pseudo-C locations and points to the appropriate managed decompiler without running it.
+   recheck bytes, write immutable pseudo-C backing under `out/binary_pseudo_c/`, and bind locations
+   under `@binary/<sha256>/<address>.c`. Preserve decompile/truncation metadata. Managed routing
+   suppresses pseudo-C locations and points to the appropriate managed decompiler without running it.
 3. For calls from retained functions, require a valid call-site address. Lexically match a callee
    to an expression inside a pseudo-C body, excluding comments, literals, declarations and
    unevaluated operands. One expression is located; several (even on one line) retain
@@ -158,39 +172,44 @@ the catalog supplies the retrieval manifest, not the binary's authority.
    Relate callers/sites/callees when resolved; record unresolved computed calls.
 4. Create unlocated string entities and bounded function-reference edges. Value clipping by
    either the exporter or indexer emits `string_value_truncated` with the string address,
-   retaining the payload's `truncated` flag. Carry publication gaps
-   and coverage flags, then build or reuse one binary shard. Zero configured entries is
-   not-applicable; unavailable entries or any reason prevents clean coverage.
+   retaining the payload's `truncated` flag. Carry publication gaps and coverage flags, then write
+   one SQLite binary shard under `out/binary_functions/`. Zero configured entries is
+   `NOT_APPLICABLE`; unavailable entries or any reason prevents clean coverage.
 
 ### `acceptance`
 
-1. Use [scope publication](../../src/appsec_review/jobs/cpp_index_scopes.py) to compose binary
-   shards and unavailable-scope coverage with the accepted retrieval manifest.
-2. Publish `binary-evidence-index-summary.json` with counts for functions, located functions, call
-   sites, located call sites, imports, strings and relations; item count is function count.
-   Relation counts come from the persisted SQLite shard, on both creation and reuse. Repeated
-   caller-to-callee observations can merge into one edge while site-specific edges remain distinct.
+1. Use [scope publication](../../src/appsec_review/jobs/cpp_index_scopes.py) to publish SQLite
+   shards under `out/binary_functions/` alongside unavailable-scope coverage.
+2. Write `binary-evidence-index-summary.json` under `out/binary_evidence_summary/` with counts for
+   functions, located functions, call sites, located call sites, imports, strings and relations
+   (item count is function count; relation counts come from the persisted SQLite shard), stream
+   `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
+   (`appsec-review/instance-status/1`), seal
+   `jobs/job_binary_evidence_indexing/default/attempt_<NNNN>/` read-only (`chmod a-w`), and
+   atomically flip `current -> attempt_<NNNN>`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  intake["accepted intake: frozen binary identities"] --> job["job_binary_evidence_indexing"]
+  intake["job_review_intake/*/current/out/: frozen binary identities"] --> job["job_binary_evidence_indexing"]
   store["verified decompilation tables + pseudo-C"] --> job
   job --> index["index.binaries"]
-  index --> backing["immutable binary source backing"]
-  index --> shards["binary retrieval shards"]
-  shards --> publish["acceptance.publish_handoff: binary-evidence summary"]
-  index -. "managed / truncated / unresolved" .-> gaps["coverage reasons"]
+  index --> backing["out/binary_pseudo_c/"]
+  index --> shards["out/binary_functions/ (sqlite)"]
+  shards --> publish["acceptance.publish_handoff -> out/binary_evidence_summary/"]
+  backing --> publish
+  publish --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
+  index -. "managed / truncated / unresolved" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
   intake -. "unavailable publication" .-> gaps
-  gaps --> publish
+  gaps --> current
   store -. "changed frozen bytes" .-> stop["integrity exception"]
 ```
 
 ## Gaps
 
-Legacy reasons are converted to `producer_reported_gap` by
-[interchange](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope); their default
+Legacy reasons are streamed to `gaps.jsonl` as `appsec-review/producer-gap/1` records with code
+`producer_reported_gap` by [interchange](../architecture/job-interchange.md); their default
 non-retryable bit is not advisory classification.
 
 - Input absent: `binary_decompilation_unavailable`; unlike no configured binary, this is lost coverage.
@@ -207,32 +226,33 @@ The walk must separately approve any expected cause and its lost binary coverage
 
 ## Acceptance
 
-1. **A. Inputs:** Compare consumed intake identity and each frozen binary SHA, publication identity
-   and manifest hash; verify the catalog manifest used for composition separately.
+1. **A. Inputs:** Compare consumed `job_review_intake` `current` attempt identity and each frozen
+   binary SHA, publication identity and manifest hash; verify consumed `job_target_catalog` SQLite
+   shards separately.
 2. **B. Independent comparison:** Count verified publication-table rows and retained prefixes;
    compare import/function/site counts to the SQLite entities and relation counts to stored edges.
-   Independently hash detached pseudo-C, inspect one uniquely located and one unlocated ambiguous
-   call, and verify managed functions have no native
-   pseudo-C locations. Imports and strings must not acquire citations.
-3. **C. Gaps:** Group verified outcome records by canonical code plus retained reason; reconcile
-   unavailable binaries, export flags, truncation and unresolved calls against publication tables
-   and the walk's expected list.
+   Independently hash `out/binary_pseudo_c/` files, inspect one uniquely located and one unlocated
+   ambiguous call, and verify managed functions have no native pseudo-C locations. Imports and
+   strings must not acquire citations.
+3. **C. Gaps:** Group streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) records by canonical
+   code plus retained reason; reconcile unavailable binaries, export flags, truncation and
+   unresolved calls against publication tables and the walk's expected list.
 4. **D. Baseline:** At authorized acceptance, record corpus namespace and saved `stepwise.py accept`
    baseline with publication identities and located/unlocated counts. No decompiler or live
    acceptance was run to write this page.
 
 ## Resume and invalidation
 
-There is no scanner or cross-attempt unit checkpoint here: whole-job reuse binds accepted upstream
-handoffs, configuration (up to compatible `[operational.*]` tuning), dataset contract, and
-implementation/schema/validation identities, while a failed or invalidated job re-executes in a
-fresh `attempts/<attempt_id>/` workspace. A binary shard fingerprint binds target snapshot, binary
-and publication identities, manifest hash, Ghidra tool/image/export metadata, parser/normalizer and
-mapping limits. The binary-ID shard suffix separates identical bytes reviewed under different IDs.
-Publications and pseudo-C are re-verified even when a content-addressed shard file already exists
-under the [accepted-index contract](../architecture/python-and-retrieval.md#accepted-index-sets).
-The export script is copied into `tool-ghidra`, not supplied by an application source reload;
-exporting explicit library identities requires an operator-authorized image rebuild, new
-publication and intake pin. Generated task/tool bindings remain incomplete under
-[T-147](../TODO.md); the source boundary is indexing, not a Ghidra invocation. See
+`ResumePlanner` reuses `jobs/job_binary_evidence_indexing/default/current` when its `<16 KB`
+`status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
+`job_config_sha256`, `input_identity`, and upstream `current` attempt bindings match. Topological
+`--restart-from-job` unlinks `current` on `job_binary_evidence_indexing` and all transitive
+descendants while keeping upstream `*/current` symlinks and historical `attempt_<NNNN>` directories
+intact; a rerun writes into a fresh `attempt_<NNNN>/out/`, seals it read-only (`chmod a-w`), and
+atomically flips `current -> attempt_<NNNN>`.
+
+A binary shard fingerprint binds target snapshot, binary and publication identities, manifest hash,
+Ghidra tool/image/export metadata, parser/normalizer and mapping limits; the binary-ID shard suffix
+separates identical bytes reviewed under different IDs. See
+[python and retrieval](../architecture/python-and-retrieval.md) ([T-147](../TODO.md)),
 [job-local operational tuning](job-tuning.md) and [binary-decompilation](binary-decompilation.md#tuning-and-whole-job-recovery-job_binary_evidence_indexing).

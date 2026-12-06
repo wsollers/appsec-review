@@ -22,6 +22,30 @@ from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.accepted_review import (
+    SOURCE_CONTEXT_ARTIFACTS,
+    accepted_handoff_binding,
+    accepted_handoff_digests,
+    dedup_artifacts,
+    open_source_context_core,
+)
+from appsec_review.jobs.artifacts import (
+    ATTACK_CHAINS,
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    CLAIM_LEDGER,
+    INFERENCE_REVIEW_PACKAGES,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    LEAD_TRIAGE,
+    POC_GENERATION_SUMMARY,
+    POC_REPRODUCERS,
+    POC_WRITER_CELLS,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_CELLS,
+    SCORES_AND_FINDINGS,
+)
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import nonexecution_assurance
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
@@ -29,13 +53,13 @@ from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRE
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import load_unit_context, merge_unit_context
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, canonical_json
 
 from . import buildcheck, inputs as review_inputs
 from .brief import Brief, BriefTooLarge, build_brief
 from .buildctx import AcceptedBuilds, BuildUnit, Headers, MissingBuild, declarations
 from .candidates import PocCandidate, parse_candidates
-from .datasets import CONTRACT, DATASETS
 from .package import describe, source_file_name, write_candidate
 from .policy import check_ast
 from .settings import PocGenerationSettings
@@ -48,6 +72,26 @@ from .statuses import (
 from .writer import WorkspaceReader, load_guidance, run_writer
 
 JOB_ID = "job_poc_generation"
+PRODUCES = (
+    POC_GENERATION_SUMMARY,
+    POC_WRITER_CELLS,
+    POC_REPRODUCERS,
+)
+CONSUMES = dedup_artifacts(
+    *SOURCE_CONTEXT_ARTIFACTS,
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    SCORES_AND_FINDINGS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+)
 SCHEMA_ROOT = Path("docs") / "schemas" / "poc-generation"
 TOPOLOGY = {"load": ("verify_inputs",), "plan": ("briefs",), "write": ("poc_writer",), "validate": ("policy",),
             "compile": ("build_check",), "package": ("files",), "publish": ("publish_handoff",)}
@@ -72,8 +116,9 @@ def _validate(context: Any, _result: Any) -> None:
     PocGenerationSettings.from_mapping(context.config.settings)
 
 
-def _write_json(unit: UnitContext, name: str, document: Any) -> dict[str, str]:
-    path = unit.unit_root / name
+def _write_json(unit: UnitContext, name: str, document: Any, *, root: Path | None = None) -> dict[str, str]:
+    path = (root if root is not None else unit.unit_root) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(path, document)
     return artifact_ref(unit.job.run_root, path)
 
@@ -159,7 +204,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         verified = review_inputs.verify_inputs(
             run_root, review_schemas=SchemaSet(root / SCHEMA_DIRECTORY))
         claimed_review = unit.job.upstream_handoffs.get(review_inputs.REVIEW_JOB)
-        if claimed_review is not None and claimed_review != verified.review_job_handoff["sha256"]:
+        if claimed_review is not None and claimed_review not in (
+            accepted_handoff_digests(run_root, review_inputs.REVIEW_JOB, lookup=accepted_handoff)
+            | {verified.review_job_handoff["sha256"]}
+        ):
             raise IntegrityError("accepted review differs from the PoC attempt's upstream identity")
         gaps: list[str] = []
         planned: list[dict[str, Any]] = []
@@ -247,6 +295,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         schemas = SchemaSet(services.repo(unit) / SCHEMA_ROOT)
         infer_callable = services.infer or _default_infer()
         builds = services.builds_factory(run_root)
+        writer_dir = unit.job.output_dir(POC_WRITER_CELLS)
 
         def one(claim: str) -> tuple[str, dict[str, Any]]:
             entry = planned[claim]
@@ -264,7 +313,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
             outcome = run_writer(brief, guidance=guidance, settings=settings, infer=infer_callable, reader=reader,
                                  schemas=schemas, claim_id=claim, package_id=str(entry.get("package_id") or ""))
             receipt = outcome.receipt(claim, entry["brief"]["sha256"], guidance.sha256, settings.writer)
-            reference = _write_json(unit, f"receipts/{claim}.json", receipt)
+            reference = _write_json(unit, f"receipts/{claim}.json", receipt, root=writer_dir)
             unit.job.events.write("POC_WRITER_COMPLETED", claim_id=claim, outcome=outcome.status,
                                   attempts=len(outcome.attempts))
             return claim, {"outcome": outcome.status, "reason": outcome.reason, "result": outcome.result,
@@ -340,10 +389,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         written = read_bound_json(run_root, unit.output("write.poc_writer")["artifact"])["entries"]
         validated = read_bound_json(run_root, unit.output("validate.policy")["artifact"])["entries"]
         compiled = read_bound_json(run_root, unit.output("compile.build_check")["artifact"])["entries"]
+        reproducers_dir = unit.job.output_dir(POC_REPRODUCERS) / "candidates"
         rows: dict[str, Any] = {}
         for item in document["planned"]:
             claim = item["candidate"]["claim_id"]
-            rows[claim] = _package_candidate(run_root, unit.unit_root / "candidates", settings, document, item, planned[claim], written.get(claim),
+            rows[claim] = _package_candidate(run_root, reproducers_dir, settings, document, item, planned[claim], written.get(claim),
                                              validated[claim], compiled[claim])
         return {"artifact": _write_json(unit, "package.json", {"schema": "appsec-review/poc-generation-package/1",
                                                                "entries": rows}),
@@ -358,8 +408,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         document = inputs_document(unit)
         for binding in document["bindings"]:
             resolve_bound(run_root, binding)
-        accepted = accepted_handoff(run_root, review_inputs.REVIEW_JOB)
-        if accepted is None or {"path": accepted.path, "sha256": accepted.sha256} != document["upstream"]["review_job_handoff"]:
+        bound_review = accepted_handoff_binding(run_root, review_inputs.REVIEW_JOB, lookup=accepted_handoff)
+        if bound_review is None or bound_review[1] != document["upstream"]["review_job_handoff"]:
             raise IntegrityError("accepted review changed during PoC production")
         rows = read_bound_json(run_root, unit.output("package.files")["artifact"])["entries"]
         candidates = [rows[item["candidate"]["claim_id"]] for item in document["planned"]]
@@ -383,7 +433,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         errors = SchemaSet(services.repo(unit) / SCHEMA_ROOT).errors("poc-generation", summary)
         if errors:
             raise IntegrityError(f"PoC summary does not satisfy its schema: {'; '.join(errors[:3])}")
-        reference = _write_json(unit, "poc-generation.json", summary)
+        reference = _write_json(unit, "poc-generation.json", summary, root=unit.job.output_dir(POC_GENERATION_SUMMARY))
         unit.job.events.write("POC_GENERATION_PUBLISHED", candidates=len(candidates),
                               verified=counts[COMPILE_VERIFIED], gap_count=len(gaps), status_counts=counts,
                               by_status=counts, candidate_count=len(candidates),
@@ -407,11 +457,22 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                                          "compile.build_check")),
         Unit("publish.publish_handoff", publish, ("load.verify_inputs", "package.files")),
     )
-    package_dir = Path(__file__).parent
     implementation = None
-    return Job(JOB_ID, "poc_generation", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=POC_GENERATION_HANDOFF_SCHEMA, implementation_identity=implementation,
-               validation_identity=implementation, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "poc_generation",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=("job_inference_security_review",),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        input_validators=(_validate,),
+        schema_identity=POC_GENERATION_HANDOFF_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+    )
 
 
 def _default_infer() -> Callable[..., Any]:
@@ -423,8 +484,7 @@ def _core(services: Services, run_root: Path, document: Mapping[str, Any]) -> An
     manifest = document["upstream"]["manifest"]
     if services.core_factory is not None:
         return services.core_factory(run_root, manifest)
-    from appsec_review.jobs.bound_artifacts import source_context_core
-    return source_context_core(Path(run_root), manifest)
+    return open_source_context_core(Path(run_root), manifest)
 
 
 def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
@@ -484,7 +544,7 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
                   else "no poc_basis identity resolves in the package view")
         entry["terminal"] = _terminal(INSUFFICIENT_EVIDENCE, reason)
         return entry
-    document_ref = _write_json(unit, f"briefs/{candidate.claim_id}.json", brief.document)
+    document_ref = _write_json(unit, f"briefs/{candidate.claim_id}.json", brief.document, root=unit.job.output_dir(POC_WRITER_CELLS))
     entry["brief"] = document_ref
     entry["brief_facts"] = brief.document["build_facts"]
     entry["expectation"] = {"sink_names": list(brief.sink_names), **dict(brief.expectation_inputs)}
@@ -497,7 +557,6 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
 def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, services: Services, builds: AcceptedBuilds,
                         executors: dict[str, Any], candidate: PocCandidate, plan_entry: Mapping[str, Any],
                         write_entry: Mapping[str, Any]) -> dict[str, Any]:
-    run_root = unit.job.run_root
     answer = WriterAnswer.from_result(write_entry["result"])
     located = builds.locate(plan_entry["sink"]["path"])
     if located.unit is None:

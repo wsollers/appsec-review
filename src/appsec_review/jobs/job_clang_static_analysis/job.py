@@ -18,24 +18,207 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from appsec_review import seeding
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    CLANG_STATIC_OBSERVATIONS,
+    CLANG_STATIC_RAW,
+    CLANG_STATIC_SCOPE_COVERAGE,
+    CLANG_STATIC_SUMMARY,
+    COMPONENTS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    INFER_OBSERVATIONS,
+    LLVM_IR,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.cpp_index_scopes import (
-    SOURCE_MOUNT, CheckpointIntegrityError, IndexScope, project_prefix, accepted_cpp_scopes, artifact, checkpoint_identity, execute_scope_tool,
-    publish_scope_indexes, save_scope_checkpoint, scope_checkpoint, tool_identity,
+    SOURCE_MOUNT,
+    CheckpointIntegrityError,
+    IndexScope,
+    accepted_cpp_scopes,
+    artifact,
+    checkpoint_identity,
+    execute_scope_tool,
+    project_prefix,
+    save_scope_checkpoint,
+    scope_checkpoint,
+    tool_identity,
 )
 from appsec_review.jobs.engineering_contracts import CLANG_STATIC_HANDOFF_SCHEMA
 from appsec_review.provenance import common_metadata, json_selector, retain_native_output, select_native, verify_native_reference
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
-    RelationRecord, SourceLocation, index_fingerprint,
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    RelationKind,
+    RelationRecord,
+    SourceLocation,
+    index_fingerprint,
+    write_manifest,
 )
+from appsec_review.retrieval.core import resolve_context_manifest
+from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.storage import atomic_json, canonical_json, file_sha256, platform_file_sha256
 from appsec_review.storage.shared import current as current_owner
 from . import seeded
-from .datasets import CONTRACT, DATASETS
 
 
 JOB_ID = "job_clang_static_analysis"
+PRODUCES = (
+    CLANG_STATIC_OBSERVATIONS,
+    CLANG_STATIC_SCOPE_COVERAGE,
+    CLANG_STATIC_SUMMARY,
+    CLANG_STATIC_RAW,
+)
+CONSUMES = (
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _publish_scope_artifacts(
+    unit: UnitContext,
+    *,
+    results: list[Mapping[str, Any]],
+    unavailable: Mapping[str, str],
+    gaps: list[str],
+    upstream_manifest: Mapping[str, Any] | None = None,
+    empty_reason: str = "no accepted C/C++ scopes",
+) -> dict[str, Any]:
+    run_root = unit.job.run_root
+    indexes = [
+        IndexIdentity(**{**item["index_identity"], "gaps": tuple(item["index_identity"]["gaps"])})
+        for item in results
+    ]
+    shard = f"clang-static-coverage-{unit.job.attempt_id}"
+    fingerprint = checkpoint_identity(
+        {
+            "schema": "appsec-review/cpp-index-coverage/1",
+            "shard": shard,
+            "scopes": sorted(item["scope_id"] for item in results),
+            "unavailable": dict(sorted(unavailable.items())),
+        }
+    )
+    coverage_path = _job_open_sqlite(
+        unit.job,
+        CLANG_STATIC_SCOPE_COVERAGE,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
+    coverage = IndexBuilder(
+        coverage_path,
+        name="observations",
+        fingerprint=fingerprint,
+        target_snapshot=unit.job.source_fingerprint,
+        shard_id=shard,
+    )
+    for case_id, reason in sorted(unavailable.items()):
+        coverage.add_coverage(f"clang-static:{case_id}", "unavailable", reason)
+    if not unavailable and not results:
+        coverage.add_coverage("clang-static", "unavailable", empty_reason)
+    coverage_sha = coverage.build()
+    indexes.append(
+        IndexIdentity(
+            "observations",
+            "appsec-review/retrieval-index/2",
+            coverage_sha,
+            fingerprint,
+            coverage_path.relative_to(run_root).as_posix(),
+            {"job": JOB_ID, "unit": unit.unit_id},
+            tuple(gaps),
+            shard,
+        )
+    )
+    try:
+        upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+    except Exception:
+        if not isinstance(upstream_manifest, Mapping):
+            raise
+        upstream_path = (run_root / str(upstream_manifest["path"])).resolve()
+        upstream_sha = str(upstream_manifest["sha256"])
+    upstream, _ = load_verified_manifest(run_root, upstream_path, upstream_sha)
+    base = [
+        IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+        for item in upstream["indexes"]
+        if item.get("producer", {}).get("job") != JOB_ID
+    ]
+    manifest_path = _job_output_file(unit.job, CLANG_STATIC_SUMMARY, "index-manifest.json")
+    write_manifest(
+        manifest_path,
+        run_id=str(getattr(unit.job, "run_id", None) or run_root.name),
+        target_snapshot=unit.job.source_fingerprint,
+        target_root=getattr(unit.job, "target_root", None) or Path(),
+        indexes=[*base, *indexes],
+        upstream_manifests=(
+            {"path": upstream_path.relative_to(run_root).as_posix(), "sha256": upstream_sha},
+        ),
+    )
+    load_verified_manifest(run_root, manifest_path, file_sha256(manifest_path))
+    return artifact(run_root, manifest_path)
 TOOL_ID = "tool-clang-static-analysis"
 OUTPUT_SCHEMA = "appsec-review/clang-static-output/1"
 ADAPTER = "clang-static-adapter/9"
@@ -350,8 +533,7 @@ def _skipped_scope_index(unit: UnitContext, skipped: Mapping[str, Any]) -> dict[
     """Keep applicability in the manifest without inventing measured analysis coverage."""
     shard = f"clang-static-{skipped['scope_id']}"
     fingerprint = checkpoint_identity({"adapter": ADAPTER, **skipped})
-    job_id = getattr(unit.job.config, "job_id", None) or JOB_ID
-    path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+    path = _job_open_sqlite(unit.job, CLANG_STATIC_OBSERVATIONS, f"{fingerprint}.sqlite")
     builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     index = IndexIdentity("observations", "appsec-review/retrieval-index/2", builder.build(), fingerprint,
@@ -369,7 +551,7 @@ def _read_units(path: Path, *, max_bytes: int) -> list[dict[str, Any]] | None:
     except (OSError, UnicodeError, ValueError):
         return None
     units = document.get("units") if isinstance(document, Mapping) else None
-    if not isinstance(units, list) or len(units) > 4096 or not all(
+    if not isinstance(units, list) or len(units) > 250_000 or not all(
             isinstance(item, Mapping) and isinstance(item.get("file"), str) and len(item["file"]) <= 4096
             for item in units):
         return None
@@ -404,8 +586,7 @@ def _staged_wrapper(unit: UnitContext, executor_factory: Any) -> Path | None:
 def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
                    run: seeded.Run | None = None) -> dict[str, Any]:
     settings = _settings(unit)
-    root = (unit.job.run_root / "data" / "clang-static" / scope.scope_id /
-            "attempts" / unit.job.attempt_id)
+    root = _job_output_dir(unit.job, CLANG_STATIC_RAW) / scope.scope_id
     wrapper = _staged_wrapper(unit, executor_factory)
     tool_meta = (tool_identity(unit.job.repository_root, TOOL_ID)
                  if executor_factory is None else {"tool_id": TOOL_ID, "injected_executor": True})
@@ -641,8 +822,11 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any,
                        **({"seeded": values["seeded"]} if run is not None else {})},
         parser_identity=ADAPTER, normalizer_identity=ADAPTER, mapping_identity="accepted-cpp-source-map/1",
     )
-    job_id = getattr(unit.job.config, "job_id", None) or JOB_ID
-    path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / job_id / unit.job.attempt_id / f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite"
+    path = _job_open_sqlite(
+        unit.job,
+        CLANG_STATIC_OBSERVATIONS,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
     builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     accepted_count = 0
@@ -795,15 +979,20 @@ def build_job(*, executor_factory: Any = None) -> Job:
         loaded, analyzed = unit.output("load.accepted_cpp"), unit.output("analyze.scopes")
         skipped = analyzed.get("not_applicable_scopes", [])
         skipped_indexes = [_skipped_scope_index(unit, item) for item in skipped]
-        manifest = publish_scope_indexes(
-            unit, job_id=JOB_ID, index_name="observations", prefix="clang-static",
-            results=[*analyzed["scopes"], *skipped_indexes], unavailable=loaded["unavailable"], gaps=analyzed["gaps"],
+        manifest = _publish_scope_artifacts(
+            unit,
+            results=[*analyzed["scopes"], *skipped_indexes],
+            unavailable=loaded["unavailable"],
+            gaps=analyzed["gaps"],
+            upstream_manifest=loaded["upstream"].get("manifest"),
         )
+        for gap in analyzed["gaps"]:
+            _job_record_gap(unit.job, {"code": "clang_static_gap", "message": str(gap)}, unit_id=unit.unit_id)
         counts = {"scopes": len(analyzed["scopes"]) + len(skipped),
                   "analyzed_scopes": len(analyzed["scopes"]), "not_applicable_scopes": len(skipped),
                   "observations": sum(item["observation_count"] for item in analyzed["scopes"]),
                   "gap_count": len(analyzed["gaps"])}
-        summary = unit.unit_root / "clang-static-analysis-summary.json"
+        summary = _job_output_file(unit.job, CLANG_STATIC_SUMMARY, "clang-static-analysis-summary.json")
         atomic_json(summary, {"schema": CLANG_STATIC_HANDOFF_SCHEMA, "upstream": loaded["upstream"],
                               "counts": counts, "scopes": analyzed["scopes"],
                               "not_applicable_scopes": skipped,
@@ -820,7 +1009,18 @@ def build_job(*, executor_factory: Any = None) -> Job:
         Unit("acceptance.publish_handoff", publish, ("load.accepted_cpp", "analyze.scopes")),
     )
     implementation = None
-    return Job(JOB_ID, "clang_static_analysis", UnitExecutor(units).execute,
-               input_validators=(_validate,), schema_identity=CLANG_STATIC_HANDOFF_SCHEMA,
-               implementation_identity=implementation, validation_identity=implementation,
-               units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "clang_static_analysis",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=CLANG_STATIC_HANDOFF_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.CHECKOUT,
+        schedule_after=("job_cpp_compiled_analysis",),
+    )

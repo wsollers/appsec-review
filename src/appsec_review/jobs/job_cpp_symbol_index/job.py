@@ -20,24 +20,207 @@ from typing import Any, Mapping
 from urllib.parse import unquote, urlparse
 
 from appsec_review.config.first_party import job_dispositions
-from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    CLANGD_COVERAGE,
+    CLANGD_SUMMARY,
+    CLANGD_SYMBOLS,
+    CLANGD_TOOL_IO,
+    COMPONENTS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    INFER_OBSERVATIONS,
+    LLVM_IR,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.cpp_index_scopes import (
-    SOURCE_MOUNT, CheckpointIntegrityError, IndexScope, accepted_cpp_scopes, artifact, checkpoint_identity, execute_scope_tool,
-    partition_compile_commands, publish_scope_indexes, save_scope_checkpoint, scope_checkpoint, tool_identity,
+    SOURCE_MOUNT,
+    CheckpointIntegrityError,
+    IndexScope,
+    accepted_cpp_scopes,
+    artifact,
+    checkpoint_identity,
+    execute_scope_tool,
+    partition_compile_commands,
+    save_scope_checkpoint,
+    scope_checkpoint,
+    tool_identity,
 )
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
-    RelationRecord, SourceLocation, index_fingerprint,
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    RelationKind,
+    RelationRecord,
+    SourceLocation,
+    index_fingerprint,
+    write_manifest,
 )
+from appsec_review.retrieval.core import resolve_context_manifest
+from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, verify_run_artifact
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.storage import atomic_json, file_sha256, verify_run_artifact
 
 from .clangd_yaml import StreamState, iter_documents, iter_tagged, parse_documents
 from .settings import CppSymbolIndexSettings
-from appsec_review.jobs.job_cpp_symbol_index.datasets import CONTRACT, DATASETS
 
 
 JOB_ID = "job_cpp_symbol_index"
+PRODUCES = (
+    CLANGD_SYMBOLS,
+    CLANGD_COVERAGE,
+    CLANGD_SUMMARY,
+    CLANGD_TOOL_IO,
+)
+CONSUMES = (
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _publish_scope_artifacts(
+    unit: UnitContext,
+    *,
+    results: list[Mapping[str, Any]],
+    unavailable: Mapping[str, str],
+    gaps: Sequence[str],
+    upstream_manifest: Mapping[str, Any] | None = None,
+    empty_reason: str = "no accepted C/C++ scopes",
+) -> dict[str, Any]:
+    run_root = unit.job.run_root
+    indexes = [
+        IndexIdentity(**{**item["index_identity"], "gaps": tuple(item["index_identity"]["gaps"])})
+        for item in results
+    ]
+    shard = f"clangd-coverage-{unit.job.attempt_id}"
+    fingerprint = checkpoint_identity(
+        {
+            "schema": "appsec-review/cpp-index-coverage/1",
+            "shard": shard,
+            "scopes": sorted(item["scope_id"] for item in results),
+            "unavailable": dict(sorted(unavailable.items())),
+        }
+    )
+    coverage_path = _job_open_sqlite(
+        unit.job,
+        CLANGD_COVERAGE,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
+    coverage = IndexBuilder(
+        coverage_path,
+        name="analysis",
+        fingerprint=fingerprint,
+        target_snapshot=unit.job.source_fingerprint,
+        shard_id=shard,
+    )
+    for case_id, reason in sorted(unavailable.items()):
+        coverage.add_coverage(f"clangd:{case_id}", "unavailable", reason)
+    if not unavailable and not results:
+        coverage.add_coverage("clangd", "unavailable", empty_reason)
+    coverage_sha = coverage.build()
+    indexes.append(
+        IndexIdentity(
+            "analysis",
+            "appsec-review/retrieval-index/2",
+            coverage_sha,
+            fingerprint,
+            coverage_path.relative_to(run_root).as_posix(),
+            {"job": JOB_ID, "unit": unit.unit_id},
+            tuple(gaps),
+            shard,
+        )
+    )
+    try:
+        upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+    except Exception:
+        if not isinstance(upstream_manifest, Mapping):
+            raise
+        upstream_path = (run_root / str(upstream_manifest["path"])).resolve()
+        upstream_sha = str(upstream_manifest["sha256"])
+    upstream, _ = load_verified_manifest(run_root, upstream_path, upstream_sha)
+    base = [
+        IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+        for item in upstream["indexes"]
+        if item.get("producer", {}).get("job") != JOB_ID
+    ]
+    manifest_path = _job_output_file(unit.job, CLANGD_SUMMARY, "index-manifest.json")
+    write_manifest(
+        manifest_path,
+        run_id=str(getattr(unit.job, "run_id", None) or run_root.name),
+        target_snapshot=unit.job.source_fingerprint,
+        target_root=getattr(unit.job, "target_root", None) or Path(),
+        indexes=[*base, *indexes],
+        upstream_manifests=(
+            {"path": upstream_path.relative_to(run_root).as_posix(), "sha256": upstream_sha},
+        ),
+    )
+    load_verified_manifest(run_root, manifest_path, file_sha256(manifest_path))
+    return artifact(run_root, manifest_path)
 SCHEMA = "appsec-review/cpp-symbol-index/1"
 TOOL_ID = "tool-clangd-indexer"
 NORMALIZER = "clangd-yaml-normalizer/4"
@@ -618,7 +801,7 @@ def _skipped_scope_index(unit: UnitContext, skipped: Mapping[str, Any]) -> dict[
     """Retain known applicability, without asserting measured or unavailable coverage."""
     shard = f"clangd-{skipped['scope_id']}"
     fingerprint = checkpoint_identity({"schema": SCHEMA, "normalizer": NORMALIZER, **skipped})
-    path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+    path = _job_open_sqlite(unit.job, CLANGD_SYMBOLS, f"{fingerprint}.sqlite")
     builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     sha, _ = builder.build_or_reuse()
@@ -648,8 +831,7 @@ def _execution_artifacts(run_root: Path, execution: Mapping[str, Any]) -> dict[s
 def _index_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any) -> dict[str, Any]:
     limits = _settings(unit)
     dispositions = job_dispositions(unit.job.config.settings)
-    root = (unit.job.run_root / "data" / "code-index" / "clangd" / scope.scope_id /
-            "attempts" / unit.job.attempt_id)
+    root = _job_output_dir(unit.job, CLANGD_TOOL_IO) / scope.scope_id
     identity = checkpoint_identity({
         "schema": SCHEMA, "scope": scope.as_dict(), "normalizer": NORMALIZER,
         "tool": tool_identity(unit.job.repository_root, TOOL_ID) if executor_factory is None
@@ -713,8 +895,11 @@ def _index_scope(unit: UnitContext, scope: IndexScope, executor_factory: Any) ->
         tool_identity=tool_fp,
         parser_identity="clangd-yaml-parser/1", normalizer_identity=NORMALIZER,
         mapping_identity="cpp-source-mapping/3")
-    path = (unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id /
-            f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite")
+    path = _job_open_sqlite(
+        unit.job,
+        CLANGD_SYMBOLS,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
     builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     counts = normalize_scope(
@@ -781,16 +966,21 @@ def build_job(*, executor_factory=None) -> Job:
         loaded, indexed = unit.output("load.accepted_cpp"), unit.output("index.scopes")
         skipped = indexed["not_applicable_scopes"]
         skipped_indexes = [_skipped_scope_index(unit, item) for item in skipped]
-        manifest = publish_scope_indexes(unit, job_id=JOB_ID, index_name="analysis", prefix="clangd",
-                                         results=[*indexed["scopes"], *skipped_indexes],
-                                         unavailable=loaded["unavailable"],
-                                         gaps=indexed["gaps"])
+        manifest = _publish_scope_artifacts(
+            unit,
+            results=[*indexed["scopes"], *skipped_indexes],
+            unavailable=loaded["unavailable"],
+            gaps=indexed["gaps"],
+            upstream_manifest=loaded["upstream"].get("manifest"),
+        )
+        for gap in indexed["gaps"]:
+            _job_record_gap(unit.job, {"code": "cpp_symbol_index_gap", "message": str(gap)}, unit_id=unit.unit_id)
         counts = {key: sum(int(item["counts"][key]) for item in indexed["scopes"])
                   for key in ("symbols", "external_symbols", "relations", "translation_units",
                               "processed_translation_units")}
         counts.update(scopes=len(indexed["scopes"]) + len(skipped),
                       indexed_scopes=len(indexed["scopes"]), not_applicable_scopes=len(skipped))
-        summary_path = unit.unit_root / "cpp-symbol-index-summary.json"
+        summary_path = _job_output_file(unit.job, CLANGD_SUMMARY, "cpp-symbol-index-summary.json")
         atomic_json(summary_path, {"schema": SCHEMA, "upstream": loaded["upstream"], "counts": counts,
                                    "scopes": indexed["scopes"], "unavailable": loaded["unavailable"],
                                    "not_applicable_scopes": skipped,
@@ -809,6 +999,17 @@ def build_job(*, executor_factory=None) -> Job:
         Unit("acceptance.publish_handoff", publish, ("load.accepted_cpp", "index.scopes")),
     )
     implementation = None
-    return Job(JOB_ID, "cpp_symbol_index", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=SCHEMA, implementation_identity=implementation, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "cpp_symbol_index",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=SCHEMA,
+        implementation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.CHECKOUT,
+        schedule_after=("job_cpp_compiled_analysis",),
+    )

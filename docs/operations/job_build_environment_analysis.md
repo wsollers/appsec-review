@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_environment_analysis"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # build_environment_analysis
@@ -18,15 +18,16 @@ environment, native compiler target proof, or evidence that arbitrary shell synt
 For [Windows MSVC](windows-msvc-build.md), the environment contract carries the enabled operator
 profile separately from those source declarations. It does not measure Windows tool availability.
 
-Current environment consumers resolve both environment and catalog through admitted accepted
-handoff pins and retain their actual read receipts. A newer `latest.json` does not change an
-in-flight attempt's catalog lineage. Explicit optional-prior evidence resolves its separately
-admitted exact digest and retains prior-read receipts; it never imports the current pointer as
-authority. Hash, custody and source checks still apply before stale prior evidence is reported
-unavailable.
+Current environment consumers resolve both `build_environment` and `catalog_documents` through
+declared `Job.consumes` `Artifact` contracts (`jobs/<upstream>/*/current/out/<artifact>/`). Each
+published `attempt_<NNNN>/` directory is sealed read-only (`chmod a-w`) before the atomic
+`current -> attempt_<NNNN>` flip, isolating consumers from unsealed in-flight attempts without
+mutable pointer JSON files or read-receipt ledgers ([T-5275](../TODO.md)). Explicit optional-prior
+evidence resolves its separately admitted exact digest; hash, path-containment and source checks
+still apply before stale prior evidence is reported unavailable.
 
 <!-- generated:begin job=job_build_environment_analysis -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 build_environment_analysis
@@ -38,21 +39,20 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `environment_analysis` | `environment_analysis.analyze_scripts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L402) |
-| `environment_analysis` | `environment_analysis.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L438) |
+| `environment_analysis` | `environment_analysis.analyze_scripts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L425) |
+| `environment_analysis` | `environment_analysis.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_environment_analysis/job.py#L461) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -73,7 +73,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | `tests/integration/test_build_topology_environment_lifecycle.py`<br>`tests/integration/job_build_environment_analysis/test_build_environment_graph.py`<br>`tests/integration/job_build_environment_analysis/test_build_environment_job_graph.py` |
 | live | None declared |
-| unit | `tests/unit/job_build_environment_analysis/test_catalog_inputs.py`<br>`tests/unit/job_build_environment_analysis/test_analysis.py`<br>`tests/unit/job_build_environment_analysis/test_contract.py`<br>`tests/unit/job_build_environment_analysis/test_handlers.py`<br>`tests/unit/runtime/test_wave4_contracts.py` |
+| unit | `tests/unit/job_build_environment_analysis/test_catalog_inputs.py`<br>`tests/unit/job_build_environment_analysis/test_analysis.py`<br>`tests/unit/job_build_environment_analysis/test_contract.py`<br>`tests/unit/job_build_environment_analysis/test_handlers.py` |
 
 ### Dagster placement
 
@@ -87,45 +87,40 @@ Declared predecessors: `job_target_catalog`.
 flowchart LR
   job["job_build_environment_analysis"]
   producer0["job_target_catalog"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["target_artifact_inputs"]
+  input_schema0["appsec-review/target-artifact-intake/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
   producer1["job_target_catalog"]
-  input1["target_artifact_inputs"]
-  input_schema1["appsec-review/target-artifact-intake/1"]
+  input1["source_files"]
+  input_schema1["appsec-review/retrieval-index/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_target_catalog"]
-  input2["source_files"]
+  input2["declaration_symbols"]
   input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_target_catalog"]
-  input3["declaration_symbols"]
+  input3["components"]
   input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_target_catalog"]
-  input4["components"]
+  input4["target_documents"]
   input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_target_catalog"]
-  input5["target_documents"]
+  input5["build_units"]
   input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_target_catalog"]
-  input6["build_units"]
-  input_schema6["appsec-review/retrieval-index/2"]
+  input6["catalog_documents"]
+  input_schema6["appsec-review/target-catalog/1"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_target_catalog"]
-  input7["catalog_documents"]
-  input_schema7["appsec-review/target-catalog/1"]
-  producer7 --> input7 --> job
-  input7 -. schema .-> input_schema7
   output0["build_environment"]
   output_schema0["appsec-review/build-environment-analysis/1"]
   job --> output0
@@ -144,17 +139,16 @@ modes; [input contracts](../architecture/job-input-contracts.md) govern actual a
 
 1. Validate the single step's task order and typed settings; reject attempts to exceed supported
    parser ceilings.
-2. Load the accepted catalog and require its source fingerprint to match the claim. Require
-   target custody; select sorted accepted `.sh`, `.bash`, `.bat` and `.cmd` paths with
-   environment/setup/setvars/bootstrap stems.
+2. Load the published catalog via `Job.consumes` (`jobs/job_target_catalog/*/current/out/`) and
+   require its source fingerprint to match the claim. Require target containment; select sorted
+   accepted `.sh`, `.bash`, `.bat` and `.cmd` paths with environment/setup/setvars/bootstrap stems.
    Environment analysis and planning share the public catalog-owned
    [`load_accepted_catalog`](../../src/appsec_review/jobs/job_target_catalog/reader.py) reader.
-   It resolves typed, supplied pins through `runtime.consume.accepted_upstream`, retaining
-   the handoff read receipt, and validates catalog/child hashes, custody, schemas and source
-   agreement. Handoff, catalog and partition ceilings remain 32 MiB; other child documents
-   remain 16 MiB. Each catalog/child read now observes the declared `catalog_documents`
-   output before reading its bytes, in addition to the accepted-handoff receipt. This is
-   bounded reader instrumentation, not a grant to read target artifact payloads.
+   It resolves declared `catalog_documents` `Artifact` paths from
+   `jobs/job_target_catalog/*/current/out/catalog_documents/` (`ctx.inputs(...)` /
+   `ctx.read_json_inputs(...)`) and validates catalog/child hashes, path containment, schemas and
+   source agreement. Catalog and partition ceilings remain 32 MiB; other child documents remain
+   16 MiB. This is bounded `Artifact` reader verification, not a grant to read target artifact payloads.
 3. Traverse only bounded literal source references to accepted script paths: shell `source`/`.`
    are case-sensitive; batch `call`/`@call` are case-insensitive. Unsupported cross-dialect
    commands produce statement gaps, not source edges. Enforce
@@ -173,36 +167,40 @@ modes; [input contracts](../architecture/job-input-contracts.md) govern actual a
 5. Redact sensitive names and credential-bearing URLs. Keep raw source hashes and line
    locations; do not publish raw script text or claim a redacted value is known.
 6. Validate the environment document's closed schema and coverage invariants. Write bounded
-   `build-environment.json`; convert its deduplicated reason strings to strict
-   `producer_reported_gap` records and return `COMPLETED_WITH_GAPS` when any remain.
+   `build-environment.json` under `out/build_environment/`, stream deduplicated reason strings as
+   canonical `appsec-review/producer-gap/1` (`producer_reported_gap`) records to `gaps.jsonl`,
+   write `<16 KB` `status.json` (`appsec-review/instance-status/1`) with `COMPLETED_WITH_GAPS`
+   when any remain, seal `jobs/job_build_environment_analysis/default/attempt_<NNNN>/` read-only
+   (`chmod a-w`), and atomically flip `current -> attempt_<NNNN>`.
 7. Missing/changed accepted files, a reader violating its byte contract, a catalog source
    mismatch or oversized publication raise `BuildEnvironmentAnalysisFailed`, not partial success.
-   Earlier accepted-catalog loader failures retain their shared `ValueError` or integrity
-   exception; they are not translated into the job-specific class.
+   Earlier catalog loader failures retain their shared `ValueError` or integrity exception; they
+   are not translated into the job-specific class.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  catalog["catalog_documents"] --> job["job_build_environment_analysis"]
+  catalog["job_target_catalog/*/current/out/catalog_documents/"] --> job["job_build_environment_analysis"]
   job --> analyze["environment_analysis.analyze_scripts"]
   scripts["accepted script paths + raw hashes"] --> analyze
   analyze --> declarations["declared / unknown / redacted"]
   analyze -. "bounded parser reasons" .-> reasons["environment.gaps"]
-  declarations --> publish["environment_analysis.publish_handoff"]
+  declarations --> publish["environment_analysis.publish_handoff -> out/build_environment/"]
   reasons --> publish
-  publish --> output["build_environment"]
-  publish -. "producer_reported_gap" .-> gaps["outcomes"]
+  publish --> output["chmod a-w + atomic current -> attempt_<NNNN>"]
+  publish -. "producer_reported_gap" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
+  gaps --> output
   scripts -. "changed / missing" .-> failure["BuildEnvironmentAnalysisFailed"]
 ```
 
 ## Gaps
 
-At `environment_analysis.publish_handoff`, `gap_records` maps every bounded analysis reason
-to `producer_reported_gap`, `retryable=False`; script-path reasons retain their original
-case-sensitive path as `scope_id`, including root-level uppercase script extensions. Global
-reasons have no scope. This parser's declarations are advisory by design, but the missing coverage
-still needs a walk decision.
+At `environment_analysis.publish_handoff`, `gap_records` streams every bounded analysis reason to
+`gaps.jsonl` (`appsec-review/producer-gap/1`) as `producer_reported_gap`, `retryable=False`;
+script-path reasons retain their original case-sensitive path as `scope_id`, including root-level
+uppercase script extensions. Global reasons have no scope. This parser's declarations are advisory
+by design, but the missing coverage still needs a walk decision.
 
 | Reason in the artifact | Emission condition |
 | --- | --- |
@@ -220,27 +218,32 @@ defined in [job interchange](../architecture/job-interchange.md).
 
 ## Acceptance
 
-1. **A. Inputs:** Compare the observed catalog handoff, artifact and source hashes with the
-   claim. Confirm every inspected and sourced path belongs to that accepted inventory.
+1. **A. Inputs:** Compare the consumed `job_target_catalog` `current` attempt identity, artifact
+   and source hashes with the claim. Confirm every inspected and sourced path belongs to that
+   accepted inventory.
 2. **B. Independent comparison:** Count eligible scripts and declared assignments from source
    lines without executing them. Compare inspected/omitted counts, source hashes and sample
    line numbers; check that a conditional/sourced assignment remains unknown and sensitive
    content is absent from the published document.
-3. **C. Gaps:** Group canonical records by reason and script scope; compare exhaustion counts
-   with actual eligible scripts/assignments. Unsupported PowerShell or dynamic syntax is a
+3. **C. Gaps:** Group canonical `gaps.jsonl` records by reason and script scope; compare exhaustion
+   counts with actual eligible scripts/assignments. Unsupported PowerShell or dynamic syntax is a
    coverage cost, not automatically an expected gap. Stop on unlisted causes.
 4. **D. Baseline:** After acceptance checks, run `stepwise.py accept` and record corpus namespace
    and saved baseline of script/declaration counts, coverage and redaction dispositions.
 
 ## Resume and invalidation
 
-The output binds `source_fingerprint`, `catalog_handoff_sha256`, the static `RULES` identity
-and the effective parser bounds. Whole-job reuse requires matching source, catalog handoff,
-configuration (up to compatible `[operational.*]` tuning), dataset contract, and
-implementation/schema/validation identities under
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability); any failed or
-invalidated job re-executes in full inside a fresh `attempts/<attempt_id>/` workspace with no
-per-script persistent cache or failed-attempt unit salvage. Planner reuse additionally rechecks
-the signed environment availability contract and exact reference: stale deliberately optional prior
-evidence becomes unavailable; missing or changed expected-current evidence blocks planning. See
-[job-local operational tuning](job-tuning.md) and [build-environment-analysis](build-environment-analysis.md#tuning-and-whole-job-recovery-job_build_environment_analysis).
+`ResumePlanner` reuses `jobs/job_build_environment_analysis/default/current` when its `<16 KB`
+`status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
+`job_config_sha256` (including the static `RULES` identity and effective parser bounds up to
+compatible `[operational.*]` tuning), `input_identity`, and the upstream `job_target_catalog`
+`current` attempt match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological
+`--restart-from-job` unlinks `current` on `job_build_environment_analysis` and all transitive
+descendants while preserving historical `attempt_<NNNN>` directories and valid upstream `*/current`
+symlinks; any rerun executes in full inside a fresh `attempt_<NNNN>/` directory with no per-script
+persistent cache, seals `out/` read-only (`chmod a-w`), and atomically flips
+`current -> attempt_<NNNN>`. Planner reuse additionally rechecks the signed environment availability
+contract and exact reference: stale deliberately optional prior evidence becomes unavailable;
+missing or changed expected-current evidence blocks planning. See
+[job-local operational tuning](job-tuning.md) and
+[build-environment-analysis](build-environment-analysis.md#tuning-and-whole-job-recovery-job_build_environment_analysis).

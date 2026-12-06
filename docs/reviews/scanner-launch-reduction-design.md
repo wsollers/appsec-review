@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "scanners and evidence collection"
 status: "historical"
 jobs: ["job_artifact_security_analysis", "job_language_build"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Scanner launch reduction: design
 

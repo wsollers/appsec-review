@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_evidence_collection"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # evidence_collection
@@ -81,21 +81,21 @@ the totals or become evidence of complete coverage.
 
 ## Canonical consumer delivery
 
-The runner's closed control projection deliberately omits domain fields such as corroboration,
-telemetry and scanner dispositions. Prioritization and review-data indexing follow the accepted
-`evidence_publication.publish_handoff` artifact instead. Its retained domain document points to
-the hash-pinned corroboration payload, whose source spans are under `cluster.location`.
-Both domain reads record `observe_output` receipts against the claim's admitted handoff; changed,
-foreign-target or unbound artifacts fail closed.
+The runner's compact `<16 KB` `status.json` (`appsec-review/instance-status/1`) deliberately omits
+domain fields such as corroboration, telemetry and scanner dispositions. Prioritization and
+review-data indexing resolve the published `evidence_collection_summary` and corroboration
+`Artifact`s directly via `Job.consumes` from `jobs/job_evidence_collection/*/current/out/`. Its
+domain document points to the hash-pinned corroboration payload, whose source spans are under
+`cluster.location`; changed, foreign-target or unbound artifacts fail closed.
 
-Prioritization preserves ordinary observation-shard fallback when corroboration is absent,
-including actual shard-read receipts. Scanner correlation uses domain dispositions and coverage
-gaps even when an observation shard itself says complete. A missing domain handoff names unknown
-scanner dispositions rather than claiming complete coverage. This delivery does not widen
-`UNIT_OUTPUT_KEYS`, expose protected raw streams, or turn corroboration into a confirmed finding.
+Prioritization preserves ordinary observation-shard fallback when corroboration is absent. Scanner
+correlation uses domain dispositions and coverage gaps even when an observation shard itself says
+complete. A missing domain summary names unknown scanner dispositions rather than claiming complete
+coverage. This delivery does not expose raw container streams or turn corroboration into a
+confirmed finding.
 
 <!-- generated:begin job=job_evidence_collection -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 evidence_collection
@@ -107,92 +107,83 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `binary_hardening` | `binary_hardening.blint_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `binary_hardening` | `binary_hardening.blint_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `binary_hardening` | `binary_hardening.blint_scan` | 1 | `scanner` | `tool-blint` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `configuration` | `configuration.checkov_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `configuration` | `configuration.checkov_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `configuration` | `configuration.checkov_scan` | 1 | `scanner` | `tool-checkov` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `configuration` | `configuration.hadolint_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `configuration` | `configuration.hadolint_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `configuration` | `configuration.hadolint_scan` | 1 | `scanner` | `tool-hadolint` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `configuration` | `configuration.trivy_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `configuration` | `configuration.trivy_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `configuration` | `configuration.trivy_scan` | 1 | `scanner` | `tool-trivy` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `configuration` | `configuration.zizmor_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `configuration` | `configuration.zizmor_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `configuration` | `configuration.zizmor_scan` | 1 | `scanner` | `tool-zizmor` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `evidence_publication` | `evidence_publication.assemble_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1517) |
-| `evidence_publication` | `evidence_publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1519) |
-| `secrets` | `secrets.gitleaks_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `secrets` | `secrets.gitleaks_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `secrets` | `secrets.gitleaks_scan` | 1 | `scanner` | `tool-gitleaks` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `software_inventory` | `software_inventory.syft_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `software_inventory` | `software_inventory.syft_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `software_inventory` | `software_inventory.syft_scan` | 1 | `scanner` | `tool-syft` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.cppcheck_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.cppcheck_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.cppcheck_scan` | 1 | `scanner` | `tool-cppcheck` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.gosec_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.gosec_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.gosec_scan` | 1 | `scanner` | `tool-gosec` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.mobsfscan_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.mobsfscan_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.mobsfscan_scan` | 1 | `scanner` | `tool-mobsfscan` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.opengrep_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.opengrep_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.opengrep_scan` | 1 | `scanner` | `tool-opengrep` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.phpcs_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.phpcs_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.phpcs_scan` | 1 | `scanner` | `tool-phpcs` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.phpstan_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.phpstan_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.phpstan_scan` | 1 | `scanner` | `tool-phpstan` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.pmd_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.pmd_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.pmd_scan` | 1 | `scanner` | `tool-pmd` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.psalm_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.psalm_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.psalm_scan` | 1 | `scanner` | `tool-psalm` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.semgrep_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.semgrep_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.semgrep_scan` | 1 | `scanner` | `tool-semgrep` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.shellcheck_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.shellcheck_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.shellcheck_scan` | 1 | `scanner` | `tool-shellcheck` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `source_sast` | `source_sast.spotbugs_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `source_sast` | `source_sast.spotbugs_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `source_sast` | `source_sast.spotbugs_scan` | 1 | `scanner` | `tool-spotbugs` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `vulnerability_matching` | `vulnerability_matching.grype_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `vulnerability_matching` | `vulnerability_matching.grype_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `vulnerability_matching` | `vulnerability_matching.grype_scan` | 1 | `scanner` | `tool-grype` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
-| `vulnerability_matching` | `vulnerability_matching.osv_scanner_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1511) |
-| `vulnerability_matching` | `vulnerability_matching.osv_scanner_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1509) |
-| `vulnerability_matching` | `vulnerability_matching.osv_scanner_scan` | 1 | `scanner` | `tool-osv-scanner` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1487) |
+| `binary_hardening` | `binary_hardening.blint_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `binary_hardening` | `binary_hardening.blint_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `binary_hardening` | `binary_hardening.blint_scan` | 1 | `scanner` | `tool-blint` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `configuration` | `configuration.checkov_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `configuration` | `configuration.checkov_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `configuration` | `configuration.checkov_scan` | 1 | `scanner` | `tool-checkov` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `configuration` | `configuration.hadolint_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `configuration` | `configuration.hadolint_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `configuration` | `configuration.hadolint_scan` | 1 | `scanner` | `tool-hadolint` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `configuration` | `configuration.trivy_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `configuration` | `configuration.trivy_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `configuration` | `configuration.trivy_scan` | 1 | `scanner` | `tool-trivy` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `configuration` | `configuration.zizmor_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `configuration` | `configuration.zizmor_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `configuration` | `configuration.zizmor_scan` | 1 | `scanner` | `tool-zizmor` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `evidence_publication` | `evidence_publication.assemble_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1683) |
+| `evidence_publication` | `evidence_publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1685) |
+| `secrets` | `secrets.gitleaks_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `secrets` | `secrets.gitleaks_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `secrets` | `secrets.gitleaks_scan` | 1 | `scanner` | `tool-gitleaks` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `software_inventory` | `software_inventory.syft_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `software_inventory` | `software_inventory.syft_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `software_inventory` | `software_inventory.syft_scan` | 1 | `scanner` | `tool-syft` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.cppcheck_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.cppcheck_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.cppcheck_scan` | 1 | `scanner` | `tool-cppcheck` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.gosec_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.gosec_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.gosec_scan` | 1 | `scanner` | `tool-gosec` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.mobsfscan_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.mobsfscan_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.mobsfscan_scan` | 1 | `scanner` | `tool-mobsfscan` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.opengrep_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.opengrep_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.opengrep_scan` | 1 | `scanner` | `tool-opengrep` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.phpcs_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.phpcs_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.phpcs_scan` | 1 | `scanner` | `tool-phpcs` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.phpstan_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.phpstan_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.phpstan_scan` | 1 | `scanner` | `tool-phpstan` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.pmd_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.pmd_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.pmd_scan` | 1 | `scanner` | `tool-pmd` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.psalm_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.psalm_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.psalm_scan` | 1 | `scanner` | `tool-psalm` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.semgrep_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.semgrep_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.semgrep_scan` | 1 | `scanner` | `tool-semgrep` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.shellcheck_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.shellcheck_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.shellcheck_scan` | 1 | `scanner` | `tool-shellcheck` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `source_sast` | `source_sast.spotbugs_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `source_sast` | `source_sast.spotbugs_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `source_sast` | `source_sast.spotbugs_scan` | 1 | `scanner` | `tool-spotbugs` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `vulnerability_matching` | `vulnerability_matching.grype_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `vulnerability_matching` | `vulnerability_matching.grype_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `vulnerability_matching` | `vulnerability_matching.grype_scan` | 1 | `scanner` | `tool-grype` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
+| `vulnerability_matching` | `vulnerability_matching.osv_scanner_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1677) |
+| `vulnerability_matching` | `vulnerability_matching.osv_scanner_normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1675) |
+| `vulnerability_matching` | `vulnerability_matching.osv_scanner_scan` | 1 | `scanner` | `tool-osv-scanner` | [source](../../src/appsec_review/jobs/job_evidence_collection/job.py#L1653) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_build_environment_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | handoff | optional | gap |
-| `job_review_intake` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | handoff | optional | gap |
-| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | handoff | optional | gap |
-| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | handoff | optional | gap |
-| `job_target_analysis_plan` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
-| `job_third_party_data_sync` | `feed_snapshot` | `appsec-review/public-feed-use/1` | external | optional | gap |
+| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -229,44 +220,44 @@ Declared predecessors: `job_target_analysis_plan`.
 ```mermaid
 flowchart LR
   job["job_evidence_collection"]
-  producer0["job_build_environment_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  producer0["job_review_intake"]
+  input0["review_intake"]
+  input_schema0["appsec-review/review-intake/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_build_environment_analysis"]
-  input1["build_environment"]
-  input_schema1["appsec-review/build-environment-analysis/1"]
+  producer1["job_target_catalog"]
+  input1["target_artifact_inputs"]
+  input_schema1["appsec-review/target-artifact-intake/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
-  producer2["job_review_intake"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  producer2["job_target_catalog"]
+  input2["source_files"]
+  input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
-  producer3["job_review_intake"]
-  input3["model_preflight"]
-  input_schema3["appsec-review/model-preflight/1"]
+  producer3["job_target_catalog"]
+  input3["declaration_symbols"]
+  input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_review_intake"]
-  input4["binary_evidence"]
-  input_schema4["appsec-review/binary-evidence-intake/1"]
+  producer4["job_target_catalog"]
+  input4["components"]
+  input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_review_intake"]
-  input5["review_intake"]
-  input_schema5["appsec-review/review-intake/1"]
+  producer5["job_target_catalog"]
+  input5["target_documents"]
+  input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
-  producer6["job_target_analysis_plan"]
-  input6["handoff"]
-  input_schema6["appsec-review/job-handoff/2"]
+  producer6["job_target_catalog"]
+  input6["build_units"]
+  input_schema6["appsec-review/retrieval-index/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_target_analysis_plan"]
-  input7["planning_feedback_cache"]
-  input_schema7["appsec-review/target-analysis-proposal/3"]
+  producer7["job_target_catalog"]
+  input7["catalog_documents"]
+  input_schema7["appsec-review/target-catalog/1"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_target_analysis_plan"]
@@ -279,51 +270,6 @@ flowchart LR
   input_schema9["appsec-review/target-analysis-plan/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_target_catalog"]
-  input10["handoff"]
-  input_schema10["appsec-review/job-handoff/2"]
-  producer10 --> input10 --> job
-  input10 -. schema .-> input_schema10
-  producer11["job_target_catalog"]
-  input11["target_artifact_inputs"]
-  input_schema11["appsec-review/target-artifact-intake/1"]
-  producer11 --> input11 --> job
-  input11 -. schema .-> input_schema11
-  producer12["job_target_catalog"]
-  input12["source_files"]
-  input_schema12["appsec-review/retrieval-index/2"]
-  producer12 --> input12 --> job
-  input12 -. schema .-> input_schema12
-  producer13["job_target_catalog"]
-  input13["declaration_symbols"]
-  input_schema13["appsec-review/retrieval-index/2"]
-  producer13 --> input13 --> job
-  input13 -. schema .-> input_schema13
-  producer14["job_target_catalog"]
-  input14["components"]
-  input_schema14["appsec-review/retrieval-index/2"]
-  producer14 --> input14 --> job
-  input14 -. schema .-> input_schema14
-  producer15["job_target_catalog"]
-  input15["target_documents"]
-  input_schema15["appsec-review/retrieval-index/2"]
-  producer15 --> input15 --> job
-  input15 -. schema .-> input_schema15
-  producer16["job_target_catalog"]
-  input16["build_units"]
-  input_schema16["appsec-review/retrieval-index/2"]
-  producer16 --> input16 --> job
-  input16 -. schema .-> input_schema16
-  producer17["job_target_catalog"]
-  input17["catalog_documents"]
-  input_schema17["appsec-review/target-catalog/1"]
-  producer17 --> input17 --> job
-  input17 -. schema .-> input_schema17
-  producer18["job_third_party_data_sync"]
-  input18["feed_snapshot"]
-  input_schema18["appsec-review/public-feed-use/1"]
-  producer18 --> input18 --> job
-  input18 -. schema .-> input_schema18
   output0["corroborated_sast_evidence"]
   output_schema0["appsec-review/corroborated-sast-evidence/1"]
   job --> output0
@@ -351,24 +297,27 @@ Source: [handler graph](../../src/appsec_review/jobs/job_evidence_collection/job
 [evidence normalization](../../src/appsec_review/jobs/job_evidence_collection/evidence.py).
 Every configured scanner has scan, normalize and index tasks. The shared in-job sequence is:
 
-1. Verify accepted catalog and analysis-plan snapshots; select only the plan's scanner scope,
-   apply Swift policy, then partition declared input support. Unselected/absent scope retains its
-   reason; unsupported-only input yields a skip decision without a launch.
-2. Verify required supplied rules, sanitized metadata and offline feeds. Missing prerequisites
-   produce blocked evidence. Resolve the pinned image and any feed/tool compatibility before
-   checking the scanner checkpoint.
+1. Resolve `job_target_catalog` and `job_target_analysis_plan` outputs via `Job.consumes`
+   (`ctx.inputs(...)`, `ctx.sqlite_inputs(...)`, `ctx.read_json_inputs(...)`) from
+   `jobs/<upstream>/*/current/out/`; select only the plan's scanner scope, apply Swift policy, then
+   partition declared input support. Unselected/absent scope retains its reason; unsupported-only
+   input yields a skip decision without a launch.
+2. Verify required supplied rules, sanitized metadata and offline feeds (`job_third_party_data_sync`).
+   Missing prerequisites produce blocked evidence. Resolve the pinned image and any feed/tool
+   compatibility before executing inside `jobs/job_evidence_collection/default/attempt_<NNNN>/`.
 3. Execute bounded invocations with configured retry policy; active execution-safety restricts
-   retries and can stop at failure. Preserve receipts and diagnostic streams. Timeout, OOM, wrong
-   exit, missing/oversized report or incompatible parsing never becomes a clean zero-result scan.
+   retries and can stop at failure. Preserve receipts and diagnostic streams under `out/`. Timeout,
+   OOM, wrong exit, missing/oversized report or incompatible parsing never becomes a clean
+   zero-result scan.
 4. Retain the exact native report and selector for each observation; incomplete failed output is
    retained as incomplete evidence, not successful findings. Separate parser diagnostics and
    declared skips from observations, then normalize/redact with field, record and total-byte bounds.
 5. The normalize task verifies the already-normalized envelope and scan status; it does not run
-   another parser pass. The index task verifies accepted source hashes and writes a tool shard
-   with evidence/observation entities, source-location links and coverage.
+   another parser pass. The index task verifies accepted source hashes and writes a tool SQLite
+   shard under `out/` with evidence/observation entities, source-location links and coverage.
 
-Shared admission and provenance rules live in
-[job input contracts](../architecture/job-input-contracts.md#admission-and-read-receipts) and
+Shared consumption and provenance rules live in
+[job input contracts](../architecture/job-input-contracts.md) and
 [native-result interchange](../architecture/job-interchange.md#native-result-and-common-observation).
 
 ### `secrets`
@@ -462,44 +411,48 @@ Shared admission and provenance rules live in
 
 ### `evidence_publication`
 
-1. Collect each tool shard and exact scan disposition, reuse status, record count, reasons and
-   skipped-input accounting.
+1. Collect each tool SQLite shard and exact scan disposition, reuse status, record count, reasons
+   and skipped-input accounting inside `jobs/job_evidence_collection/default/attempt_<NNNN>/out/`.
 2. Independently compare catalog languages with declared source-analyzer support; publish bounded
    unsupported-path detail and full unsupported counts.
-3. Replace this producer's previous shards in the verified upstream manifest. Publish
-   `evidence-<attempt>.json` and `handoff.json` with tool dispositions, reasons and an empty
-   security-findings list. Item count is normalized records across tools, not confirmed findings.
+3. Write `evidence-collection-summary.json` (`out/evidence_collection_summary/`) and
+   `sast_corroboration` (`out/sast_corroboration/`), stream canonical `appsec-review/producer-gap/1`
+   records to `gaps.jsonl`, write `<16 KB` `status.json` (`appsec-review/instance-status/1`) with
+   tool dispositions, reasons and an empty security-findings list (item count is normalized records
+   across tools, not confirmed findings), seal `attempt_<NNNN>/` read-only (`chmod a-w`), and
+   atomically flip `current -> attempt_<NNNN>`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  inputs["accepted catalog + analysis plan"] --> job["job_evidence_collection"]
+  inputs["jobs/{job_target_catalog,job_target_analysis_plan}/*/current/out/"] --> job["job_evidence_collection"]
   job --> select["scope / input-support / policy selection"]
   select --> scans["secrets + source_sast + configuration + binary_hardening"]
   select --> syft["software_inventory: Syft"]
   syft --> matching["vulnerability_matching: Grype"]
-  feeds["verified offline feeds"] --> matching
+  feeds["jobs/job_third_party_data_sync/*/current/out/"] --> matching
   select --> osv["vulnerability_matching: OSV project invocations"]
   feeds --> osv
   scans --> envelope["native references + bounded static evidence envelope"]
   syft --> envelope
   matching --> envelope
   osv --> envelope
-  envelope --> shards["normalize verification + tool observation shards"]
-  shards --> publish["evidence_publication: manifest + handoff"]
-  select -. "unselected / unsupported / disabled" .-> gaps["dispositions + legacy reasons"]
+  envelope --> shards["normalize verification + out/<tool>_observations/ shards"]
+  shards --> publish["evidence_publication -> out/{evidence_collection_summary,sast_corroboration}/"]
+  publish --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
+  select -. "unselected / unsupported / disabled" .-> gaps["dispositions + streaming gaps.jsonl"]
   scans -. "failed / malformed / truncated" .-> gaps
   matching -. "missing SBOM or feed" .-> gaps
-  gaps --> publish
+  gaps --> current
   inputs -. "accepted identity mismatch" .-> stop["integrity exception"]
 ```
 
 ## Gaps
 
-Source reasons are legacy text. [Interchange](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope)
-wraps them as `producer_reported_gap`, normally non-retryable, and can add control outcomes for
-failed/blocked units. Default retryability is not advisory classification.
+Source reasons stream to `gaps.jsonl` as `appsec-review/producer-gap/1` (`producer_reported_gap`,
+normally non-retryable) via [interchange](../architecture/job-interchange.md), alongside control
+outcomes for failed/blocked units. Default retryability is not advisory classification.
 
 - Input absent/not applicable: absent catalog input or unselected planned scanner retains its
   reason. Declared unsupported-only inputs and documented tool-reported empty/unsupported inputs
@@ -524,35 +477,42 @@ a particular walk's user-approved expected list.
 
 ## Acceptance
 
-1. **A. Inputs:** Match catalog/plan pins, selected paths/hashes, supported-input decisions, mounted
-   rule/feed identities and executed image receipts. Reconcile Grype's exact Syft input and OSV's
-   project/ecosystem partition with admitted artifacts.
+1. **A. Inputs:** Match consumed `job_target_catalog`, `job_target_analysis_plan`, and
+   `job_third_party_data_sync` `current` attempt bindings, selected paths/hashes, supported-input
+   decisions, mounted rule/feed identities and executed image receipts. Reconcile Grype's exact
+   Syft input and OSV's project/ecosystem partition with consumed artifacts.
 2. **B. Independent comparison:** Count native results per tool/invocation and compare accepted,
    skipped, diagnostic-only and bounded-away records. Resolve sampled native selectors and source
    spans independently; verify secret redaction, Syft package count, OSV project totals and the
    unsupported-language count from the catalog.
-3. **C. Gaps:** Group verified outcomes, reconcile scanner dispositions and all native/envelope
-   limits with receipts and raw reports, then compare causes and costs with the expected list.
-   A partial sibling cannot disappear when another invocation succeeds.
+3. **C. Gaps:** Group streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) outcomes, reconcile
+   scanner dispositions and all native/envelope limits with receipts and raw reports, then compare
+   causes and costs with the expected list. A partial sibling cannot disappear when another
+   invocation succeeds.
 4. **D. Baseline:** On authorized acceptance save `stepwise.py accept`, corpus namespace and baseline
    with per-tool scope/image/feed identities, record counts and coverage. No scanner, model or live
    acceptance ran to write this page.
 
 ## Resume and invalidation
 
-Job is the atomic recovery boundary: accepted upstream handoffs allow reusing the entire accepted
-job when target/catalog/scope, configuration (up to compatible `[operational.*]` tuning), dataset
-contract, and implementation/schema/validation identities match, whereas any failed, invalidated,
-or forced job re-executes all configured scanners and indexing in a fresh `attempts/<attempt_id>/`
-workspace without salvaging per-tool or per-unit checkpoints from prior attempts. Attempt-local
-scanner runs bind target/catalog/scope, image, adapter/parser/normalizer/validator, mounted
-input/rule identities, OSV grouping/feed identities, declared component releases and settings;
-content-addressed index shards bind normalized evidence, snapshot and mapping/normalizer identities
-and verify indexed file hashes without overwriting prior bytes.
+`ResumePlanner` reuses `jobs/job_evidence_collection/default/current` when its `<16 KB`
+`status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
+`job_config_sha256` (up to compatible `[operational.*]` tuning), `input_identity`, and upstream
+`current` attempt bindings match ([jobs and runtime](../architecture/jobs-and-runtime.md)).
+Topological `--restart-from-job` unlinks `current` on `job_evidence_collection` and all transitive
+descendants while keeping valid upstream `*/current` symlinks and historical `attempt_<NNNN>`
+directories intact; any rerun executes all configured scanners and indexing inside a fresh
+`jobs/job_evidence_collection/default/attempt_<NNNN>/` directory without salvaging per-tool or
+per-unit checkpoints from prior attempts, seals `out/` read-only (`chmod a-w`), and atomically
+flips `current -> attempt_<NNNN>`. Attempt-local scanner runs bind target/catalog/scope, image,
+adapter/parser/normalizer/validator, mounted input/rule identities, OSV grouping/feed identities,
+declared component releases and settings; SQLite index shards bind normalized evidence, snapshot
+and mapping/normalizer identities and verify indexed file hashes without overwriting prior bytes.
 
-See [Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability),
+See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [image pins](image-pin-verification.md), [signing](signing.md),
-[accepted index sets](../architecture/python-and-retrieval.md#accepted-index-sets),
-[job-local operational tuning](job-tuning.md) and [static-analysis](static-analysis.md#tuning-and-whole-job-recovery-job_evidence_collection). Generated task and
-language/applicability declarations remain incomplete under [T-147](../TODO.md) and
-[T-157](../TODO.md); absence of those bindings is not proof of nonexecution.
+[python and retrieval](../architecture/python-and-retrieval.md),
+[job-local operational tuning](job-tuning.md) and
+[static-analysis](static-analysis.md#tuning-and-whole-job-recovery-job_evidence_collection).
+Generated task and language/applicability declarations remain incomplete under [T-147](../TODO.md)
+and [T-157](../TODO.md); absence of those bindings is not proof of nonexecution.

@@ -157,8 +157,13 @@ def _measure(row: Row, ev: Evidence, snap: dict, metadata: dict, current: Admiss
         return
     items = score["keyed"]["items"]
     with measurement(row, "original lanes"):
-        row.team.update(proposal_counts(items, attempt.doc("steps/merge/tasks/claims/merge.json"),
-                                        attempt.doc("steps/packages/tasks/assemble_hunt_packages/assembly/package-manifest.json")))
+        try:
+            pkg_manifest = attempt.doc("steps/packages/tasks/assemble_hunt_packages/assembly/package-manifest.json")
+        except ValueError:
+            if not getattr(attempt, "_immutable", False):
+                raise
+            pkg_manifest = Attempt(ev, "job_review_package_assembly").doc("package-manifest.json")
+        row.team.update(proposal_counts(items, attempt.doc("steps/merge/tasks/claims/merge.json"), pkg_manifest))
     with measurement(row, "blue decisions"):
         row.team.update(blue_counts(items, attempt))
         if row.team["false_challenged"] is None:

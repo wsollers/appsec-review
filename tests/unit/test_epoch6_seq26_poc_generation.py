@@ -193,7 +193,7 @@ def test_sink_of_and_plan_step_surface_retrieval_timeout_and_activate_validation
         view_factory=lambda *_a, **_kw: _view_with_resolved_labels(),
         repository_root=ROOT,
     )
-    accepted_ptr = SimpleNamespace(path="jobs/rev/latest.json", sha256="a" * 64)
+    accepted_ptr = SimpleNamespace(path="data/jobs/rev/handoff.json", sha256="a" * 64, handoff={})
     with (
         patch("appsec_review.jobs.job_poc_generation.inputs.verify_inputs", return_value=ver),
         patch("appsec_review.jobs.job_poc_generation.job.accepted_handoff", return_value=accepted_ptr),

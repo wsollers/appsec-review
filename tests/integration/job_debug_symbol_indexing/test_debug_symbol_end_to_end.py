@@ -25,7 +25,10 @@ from tests.test_debug_symbol_readers import FIXTURES, fixture_runner, settings
 
 
 def _index_fixture(tmp_path, target, binary, debug, export, tool, source="tiny.c"):
-    reader_settings = settings(tmp_path, tool)
+    import os
+    from appsec_review.storage import atomic_json
+    full_reader_settings = settings(tmp_path, tool)
+    reader_settings = {k: v for k, v in full_reader_settings.items() if k != "tools"}
     context, artifacts, _ = _seed(
         tmp_path, target, debug=debug is not None, run_name=RUN_ID,
         binary_bytes=(FIXTURES / binary).read_bytes(),
@@ -41,11 +44,22 @@ def _index_fixture(tmp_path, target, binary, debug, export, tool, source="tiny.c
 
     def extractor(binary_path, debug_path, *, target, settings):
         calls.append(target)
-        return extract_symbols(binary_path, debug_path, target=target, settings=settings,
+        return extract_symbols(binary_path, debug_path, target=target,
+                               settings={**settings, "tools": full_reader_settings["tools"]},
                                runner=fixture_runner(export))
 
     result = build_job(extractor=extractor).execute(context)
     assert result["failed_units"] == []
+    atomic_json(context.attempt_root / "result.json", result)
+    atomic_json(context.attempt_root / "status.json", {
+        "schema": "appsec-review/instance-status/1",
+        "run_id": RUN_ID, "job_id": JOB_ID, "instance": "default",
+        "attempt_id": context.attempt_id, "source_fingerprint": context.source_fingerprint,
+        "terminal_status": result["status"],
+    })
+    cur_link = context.attempt_root.parent / "current"
+    if not cur_link.exists() and not cur_link.is_symlink():
+        os.symlink(context.attempt_root.name, cur_link)
     assert len(calls) == 1
     return context, artifacts, result
 

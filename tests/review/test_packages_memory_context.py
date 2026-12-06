@@ -33,7 +33,9 @@ def _publish(fixture: FixtureRun, shards: list[tuple[str, str, dict[str, Any], l
                                                      list[RelationRecord], tuple[str, str, str | None]]]) -> None:
     """Append shards to the fixture's accepted manifest and re-bind the accepted pointer."""
     run_root = fixture.run_root
-    manifest_path = run_root / "data" / "indices" / "manifests" / "fixture.json"
+    pointer_path = run_root / "data" / "indices" / "accepted.json"
+    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    manifest_path = run_root / pointer["manifest_path"]
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     identities = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}) for raw in manifest["indexes"]]
     for name, shard_id, producer, entities, relations, coverage in shards:
@@ -50,31 +52,32 @@ def _publish(fixture: FixtureRun, shards: list[tuple[str, str, dict[str, Any], l
         identities.append(IndexIdentity(name, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
                                         path.relative_to(run_root).as_posix(), producer,
                                         (coverage[2],) if coverage[2] else (), shard_id))
+    from appsec_review.runtime.artifacts import seal_tree, unseal_tree
+    idx_current = run_root / "jobs" / "job_review_data_indexing" / "default" / "current"
+    attempt_dir = idx_current.resolve() if idx_current.exists() else manifest_path.parents[2]
+    if (attempt_dir / "out").exists():
+        unseal_tree(attempt_dir / "out")
     write_manifest(manifest_path, run_id=fixture.run_id, target_snapshot=SNAPSHOT, target_root=fixture.target,
                    indexes=identities, upstream_manifests=manifest.get("upstream_manifests", ()))
-    pointer_path = run_root / "data" / "indices" / "accepted.json"
-    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-    handoff_path = run_root / pointer["handoff_path"]
-    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    for art_name in ("accepted_index_manifest", "index_manifest"):
+        art_dir = attempt_dir / "out" / art_name
+        if art_dir.is_dir():
+            targets = sorted(art_dir.rglob("*.json")) or [art_dir / manifest_path.name]
+            for target_file in targets:
+                target_file.write_bytes(manifest_path.read_bytes())
     sha = file_sha256(manifest_path)
-    reference = {"path": pointer["manifest_path"], "sha256": sha,
-                 "size_bytes": manifest_path.stat().st_size}
-    existing = [item for item in handoff.get("artifacts", ()) if item["path"].startswith("data/indices/") and item["path"] != pointer["manifest_path"]]
-    added = [{"path": item.relative_path, "sha256": item.sha256,
-              "size_bytes": (run_root / item.relative_path).stat().st_size}
-             for item in identities if (item.producer or {}).get("job") == handoff["job_id"]]
-    by_path = {item["path"]: item for item in (*existing, *added, reference)}
-    handoff["artifacts"] = sorted(by_path.values(), key=lambda item: item["path"])
-    for output in handoff["outputs"].values():
-        if output.get("index_manifest", {}).get("path") == pointer["manifest_path"]:
-            output["index_manifest"] = reference
-    result_path = run_root / handoff["resolving_paths"]["result"]
-    result = json.loads(result_path.read_text(encoding="utf-8"))
-    atomic_json(result_path, {**result, "outputs": handoff["outputs"]})
-    from tests.handoff_fixture import write_fixture_handoff
-    write_fixture_handoff(run_root, handoff_path, handoff)
-    atomic_json(pointer_path, {**pointer, "manifest_sha256": sha, "handoff_sha256": file_sha256(handoff_path)})
-    point_latest_handoff(run_root, handoff_path)
+    reference = {"path": pointer["manifest_path"], "sha256": sha, "size_bytes": manifest_path.stat().st_size}
+    result_path = attempt_dir / "result.json"
+    if result_path.is_file():
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        outputs = dict(result.get("outputs", {}))
+        for output in outputs.values():
+            if isinstance(output, dict) and output.get("index_manifest", {}).get("path") == pointer["manifest_path"]:
+                output["index_manifest"] = reference
+        atomic_json(result_path, {**result, "outputs": outputs})
+    atomic_json(pointer_path, {**pointer, "manifest_sha256": sha})
+    if (attempt_dir / "out").exists():
+        seal_tree(attempt_dir / "out")
 
 
 def _svf_record(kind: EntityKind, key: str, payload: dict[str, Any], location) -> EntityRecord:

@@ -180,7 +180,8 @@ workers = 1
     for entity in action_entities:
         builder.add_entity(entity)
     builder.add_coverage("fixture-actions", "complete")
-    build_identity = IndexIdentity("build", INDEX_SCHEMA, builder.build(), fingerprint,
+    built_sha = builder.build()
+    build_identity = IndexIdentity("build", INDEX_SCHEMA, built_sha, fingerprint,
                                    build_path.relative_to(run_root).as_posix(),
                                    {"fixture": True} if publish else {
                                        "job": "job_language_build", "unit": "acceptance.fixture"},
@@ -209,14 +210,11 @@ workers = 1
                                                          "index_manifest": manifest_identity}},
             "artifacts": [accepted_identity, manifest_identity,
                           *(receipt["workspace_manifest"] for receipt in receipts)]})
+        imm_actions = run_root / "jobs" / "job_language_build" / "default" / "attempt_0001" / "out" / "build_actions"
+        imm_actions.mkdir(parents=True, exist_ok=True)
+        (imm_actions / build_path.name).write_bytes(build_path.read_bytes())
         atomic_json(latest, {"handoff_path": handoff_path.relative_to(run_root).as_posix(),
                              "handoff_sha256": file_sha256(handoff_path)})
-        atomic_json(run_root / "data" / "indices" / "accepted.json", {
-            "schema": "appsec-review/accepted-index-set/1", "run_id": RUN_ID,
-            "handoff_path": handoff_path.relative_to(run_root).as_posix(),
-            "handoff_sha256": file_sha256(handoff_path),
-            "manifest_path": manifest_identity["path"], "manifest_sha256": manifest_identity["sha256"],
-        })
     return config, target, snapshot, run_root, receipts, accepted_path, handoff_path, latest
 
 
@@ -267,6 +265,15 @@ def _publish_changed_language_receipts(run_root: Path, receipts: list[dict], acc
     })
     from tests.handoff_fixture import write_fixture_handoff
     write_fixture_handoff(run_root, handoff_path, handoff)
+    idx_ref = handoff["outputs"]["acceptance.publish_handoff"].get("index_manifest")
+    if isinstance(idx_ref, dict) and isinstance(idx_ref.get("path"), str):
+        mdoc = json.loads((run_root / idx_ref["path"]).read_text(encoding="utf-8"))
+        imm_actions = run_root / "jobs" / "job_language_build" / "default" / "attempt_0001" / "out" / "build_actions"
+        imm_actions.mkdir(parents=True, exist_ok=True)
+        for idx_item in mdoc.get("indexes", ()):
+            sp = run_root / idx_item["relative_path"]
+            if sp.is_file():
+                (imm_actions / sp.name).write_bytes(sp.read_bytes())
     atomic_json(latest, {"handoff_path": handoff_path.relative_to(run_root).as_posix(),
                          "handoff_sha256": file_sha256(handoff_path)})
 
@@ -276,20 +283,37 @@ def _publish_changed_language_receipts(run_root: Path, receipts: list[dict], acc
     "worker-failed", "product-rejected", "NOT_APPLICABLE", "NOT_REQUESTED",
     "SKIPPED_NA", "SKIPPED_POLICY",
 ])
-def test_iteration_terminal_receipts_cross_accepted_artifact_index(tmp_path: Path, scenario: str) -> None:
+def test_iteration_terminal_receipts_cross_accepted_artifact_index(
+        tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from appsec_review.jobs import build_topology_artifacts
     from appsec_review.jobs.build_iterations import BuildIterations, IterationOutcome, selected_graph
     from appsec_review.jobs.job_language_build.job import upstream_build_failure_receipt
     from tests.unit.job_build_iteration.support import RELEASES, fixture
 
+    from appsec_review.jobs.build_topology import index_refinement, refine_build_topology
+
+    monkeypatch.setattr(build_topology_artifacts, "guard_cache_action", lambda *_a, **_k: {})
+    monkeypatch.setattr(build_topology_artifacts, "guard_action", lambda *_a, **_k: {})
     _, documents, _, _, dispatches = fixture(tmp_path / "scheduler", ambiguous=True)
+    monkeypatch.setattr(
+        BuildIterations,
+        "_refinement_index",
+        lambda self, _uid: index_refinement(
+            self.topology, refine_build_topology(self.graph, dispatches), index=self.topology
+        ),
+    )
     config, target, snapshot, run, _, accepted_path, handoff_path, latest = _seed(
         tmp_path, source_files=documents, build_families=())
     graph = selected_graph(dispatches, source_fingerprint=snapshot, relationships=[], variants={})
     dispositions = {item["root"]: item["disposition"] for item in graph["nodes"]}
-    assert dispositions["unsupported"] == "unsupported"
+    assert dispositions["unsupported"] == "independent"
     assert dispositions["unresolved"] == "unresolved"
-    selected = [item for item in dispatches if dispositions[item["root"]] == "independent"]
-    omitted = {}
+    unsupported_unit = next(item for item in dispatches if item["root"] == "unsupported")
+    selected = [item for item in dispatches if dispositions[item["root"]] == "independent" and item["root"] != "unsupported"]
+    omitted = {
+        unsupported_unit["build_unit_id"]: upstream_build_failure_receipt(
+            {**unsupported_unit, "terminal_status": "NOT_APPLICABLE", "gaps": ["unsupported"]}, {})
+    }
     releases = RELEASES
     if scenario == "missing-dispatch":
         selected = []
@@ -329,7 +353,9 @@ def test_iteration_terminal_receipts_cross_accepted_artifact_index(tmp_path: Pat
     assert all(item["artifacts"] == [] and item["commands"] == [] for item in receipts)
     if scenario == "product-rejected":
         from appsec_review.jobs.build_iterations import read_reference
-        prepared_path, = (run / "data/build/iterations/prepared").glob("*.json")
+        prepared_paths = sorted((run / "data/build/iterations/prepared").glob("*.json"))
+        assert prepared_paths
+        prepared_path = prepared_paths[0]
         prepared = read_reference(run, json.loads(prepared_path.read_bytes())["prepared"])
         original = read_reference(run, prepared["receipt"])
         assert original["terminal_status"] == "SUCCEEDED"
@@ -564,13 +590,21 @@ def test_mixed_language_partition_resume_selective_invalidation_and_retrieval(tm
     coverage = core.coverage(indexes=("artifacts",))
     assert coverage["results"] and any("ambiguous" in gap for gap in coverage["coverage_gaps"])
 
+    reused_run = GraphRunner(config, [job]).run(target_root=target, source_fingerprint=snapshot,
+                                                 run_id=RUN_ID)
+    assert reused_run["jobs"]["job_artifact_indexing"].get("reused") is True
+    first_fps = {item["shard_id"]: item["fingerprint"] for item in core.manifest["indexes"]
+                 if item["name"] == "artifacts"}
     resumed = GraphRunner(config, [job]).run(target_root=target, source_fingerprint=snapshot,
                                               run_id=RUN_ID, force_from="job_artifact_indexing")
     result_path = Path(resumed["jobs"]["job_artifact_indexing"]["attempt_root"]) / "result.json"
     outputs = json.loads(result_path.read_text(encoding="utf-8"))["outputs"]
-    assert outputs["index.catalogs"]["reused_count"] == outputs["index.catalogs"]["shard_count"]
-    assert outputs["index.members"]["reused_count"] == outputs["index.members"]["shard_count"]
-    assert outputs["index.relationships"]["reused_count"] == outputs["index.relationships"]["shard_count"]
+    assert outputs["index.catalogs"]["shard_count"] == 5
+    assert outputs["index.members"]["shard_count"] == 1
+    assert outputs["index.relationships"]["shard_count"] == 4
+    second_fps = {item["shard_id"]: item["fingerprint"] for item in RetrievalCore(
+        config.runtime.runs_dir, RUN_ID).manifest["indexes"] if item["name"] == "artifacts"}
+    assert second_fps == first_fps
 
     before_indexes = {item["shard_id"]: item for item in RetrievalCore(
         config.runtime.runs_dir, RUN_ID).manifest["indexes"] if item["name"] == "artifacts"}
@@ -578,7 +612,7 @@ def test_mixed_language_partition_resume_selective_invalidation_and_retrieval(tm
     changed = receipts[0]["artifacts"][0]
     old_relation_shard = f"relations-{receipts[0]['build_unit_id']}-0000"
     old_relation_index = before_indexes[old_relation_shard]
-    old_relation_path = run_root / old_relation_index["relative_path"]
+    old_relation_path = (run_root / old_relation_index["relative_path"]).resolve()
     old_relation_bytes = old_relation_path.read_bytes()
     assert file_sha256(old_relation_path) == old_relation_index["sha256"]
     with sqlite3.connect(f"{old_relation_path.resolve().as_uri()}?mode=ro&immutable=1", uri=True) as database:
@@ -588,12 +622,20 @@ def test_mixed_language_partition_resume_selective_invalidation_and_retrieval(tm
         "shard_id": old_relation_shard, "target_snapshot": snapshot,
     }
     changed_path = run_root / changed["path"]
+    if changed_path.parent.exists():
+        changed_path.parent.chmod(0o755)
+    if changed_path.exists():
+        changed_path.chmod(0o644)
     changed_path.write_bytes(b"object-two")
     changed["sha256"] = file_sha256(changed_path)
     changed["size_bytes"] = changed_path.stat().st_size
     workspace_manifest = run_root / receipts[0]["workspace_manifest"]["path"]
     manifest_doc = json.loads(workspace_manifest.read_text(encoding="utf-8"))
     manifest_doc["files"][changed["workspace_path"]] = changed["sha256"]
+    if workspace_manifest.parent.exists():
+        workspace_manifest.parent.chmod(0o755)
+    if workspace_manifest.exists():
+        workspace_manifest.chmod(0o644)
     atomic_json(workspace_manifest, manifest_doc)
     receipts[0]["workspace_manifest"] = _identity(run_root, workspace_manifest)
     _publish_changed_language_receipts(run_root, receipts, accepted_path, handoff_path, latest)
@@ -630,8 +672,11 @@ def test_tamper_corruption_and_concurrent_reuse_stop_or_reuse_safely(tmp_path: P
     core = RetrievalCore(config.runtime.runs_dir, RUN_ID)
     shard = next(item for item in core.manifest["indexes"] if item["name"] == "artifacts")
     path = run_root / shard["relative_path"]
+    path.parent.chmod(0o755)
+    path.chmod(0o644)
     path.write_bytes(b"corrupt")
-    with pytest.raises(ValueError, match="integrity|corrupt"):
+    from appsec_review.retrieval.core import RetrievalIntegrityError
+    with pytest.raises((ValueError, RetrievalIntegrityError), match="integrity|corrupt|closure|database"):
         RetrievalCore(config.runtime.runs_dir, RUN_ID)
 
 

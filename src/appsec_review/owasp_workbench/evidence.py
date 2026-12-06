@@ -22,9 +22,30 @@ from .subject_selection import (
 )
 
 
-from appsec_review.jobs.job_owasp_control_assessment.datasets import CONTRACT
-
-UPSTREAM_JOBS = CONTRACT.consumes
+UPSTREAM_JOBS: tuple[str, ...] = (
+    "job_artifact_indexing",
+    "job_artifact_security_analysis",
+    "job_binary_evidence_indexing",
+    "job_ci_configuration_analysis",
+    "job_clang_static_analysis",
+    "job_code_graph_index",
+    "job_codeql_analysis",
+    "job_cpg_analysis",
+    "job_cpp_compiled_analysis",
+    "job_cpp_symbol_index",
+    "job_dependency_intelligence",
+    "job_evidence_collection",
+    "job_language_build",
+    "job_post_build_security_assessment",
+    "job_profile_data",
+    "job_review_prioritization",
+    "job_security_tagging",
+    "job_svf_alias_analysis",
+    "job_target_analysis_plan",
+    "job_target_catalog",
+    "job_test_coverage",
+    "job_tree_sitter_ast",
+)
 # The phrase that marks the first-party exclusion gap of component_evidence (run 2026-11-17-0003).
 FIRST_PARTY_EXCLUSION = "outside the first-party disposition"
 UPSTREAM_INDEXES = ("source", "components", "build", "artifacts", "build_security", "compiled",

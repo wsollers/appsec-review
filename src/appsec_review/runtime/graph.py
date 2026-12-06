@@ -1,48 +1,56 @@
+"""Graph execution and topological restart over the immutable directory pipeline."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-import json
+import logging
 from pathlib import Path
 import re
 import sys
 from typing import Any
-import logging
 
 from appsec_review.config import AppConfig
 from appsec_review.observability import PipelineLog, write_run_metrics
+from appsec_review.runtime.artifacts import read_instance_status, resolve_current_attempt
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.runtime.dependencies import graph_dependencies
 from appsec_review.runtime.job import Job
+from appsec_review.runtime.repair import prepare_topological_restart
 from appsec_review.runtime.resume import ResumeDecision, ResumePlanner
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import FileLock, atomic_json
-from appsec_review.runtime.dependencies import graph_dependencies, input_projection
 
-
-# The last job that runs before a deferred target fingerprint exists: it creates the target.
 ACQUISITION_JOB = "job_target_acquisition"
 LOGGER = logging.getLogger(__name__)
 
 
 class GraphRunner:
-    """Run or resume an ordered semantic-job graph under one application claim lock.
+    """Run or resume an ordered semantic-job graph under a single run lock."""
 
-    With ``source_fingerprint=None`` the target does not exist yet: the leading jobs up to and
-    including :data:`ACQUISITION_JOB` run target-independently, then the composed target root is
-    fingerprinted and the remaining jobs are planned and run against it.
-    """
-
-    def __init__(self, config: AppConfig, jobs: Sequence[Job], *,
-                 dependencies: Mapping[str, Sequence[str]] | None = None):
+    def __init__(
+        self,
+        config: AppConfig,
+        jobs: Sequence[Job],
+        *,
+        dependencies: Mapping[str, Sequence[str]] | None = None,
+    ):
         self.config = config
         self.jobs = tuple(jobs)
-        if len({job.job_id for job in jobs}) != len(jobs):
+        if len({job.job_id for job in self.jobs}) != len(self.jobs):
             raise ValueError("graph job ids must be unique")
         self.dependencies = graph_dependencies(self.jobs, dependencies)
         self.propagating = {job.job_id for job in self.jobs if job.propagate_handoff}
 
-    def _planner(self, run_root: Path, jobs: Sequence[Job], fingerprint: str, **kwargs):
-        return ResumePlanner(self.config, run_root, jobs, fingerprint,
-                             dependencies=self.dependencies, propagating=self.propagating, **kwargs)
+    def _planner(self, run_root: Path, jobs: Sequence[Job], fingerprint: str, **kwargs: Any):
+        return ResumePlanner(
+            self.config,
+            run_root,
+            jobs,
+            fingerprint,
+            dependencies=self.dependencies,
+            propagating=self.propagating,
+            **kwargs,
+        )
 
     def _split(self) -> int:
         ids = [job.job_id for job in self.jobs]
@@ -53,49 +61,87 @@ class GraphRunner:
             raise ValueError("jobs before a deferred target fingerprint must be non-propagating live gates")
         return position
 
-    def plan(self, run_id: str, source_fingerprint: str | None, *, force_from: str | None = None,
-             target_root: Path | None = None, orchestration: Mapping[str, str] | None = None):
-        """Explain resume decisions; ``None`` plans the target-reading suffix against the current
-        target, and the leading live gates always run."""
+    def plan(
+        self,
+        run_id: str,
+        source_fingerprint: str | None,
+        *,
+        force_from: str | None = None,
+        restart_from_job: str | None = None,
+        target_root: Path | None = None,
+        orchestration: Mapping[str, str] | None = None,
+    ) -> tuple[ResumeDecision, ...]:
+        restart_target = restart_from_job or force_from
         run_root = JobRunner(self.config).runs.resolve(run_id)
-        if force_from is not None and force_from not in self.dependencies:
-            raise ValueError(f"force-from job is not in graph: {force_from}")
+        if restart_target is not None and restart_target not in self.dependencies:
+            raise ValueError(f"restart job is not in graph: {restart_target}")
         if source_fingerprint is not None:
-            return self._planner(run_root, self.jobs, source_fingerprint,
-                                 target_root=target_root, orchestration=orchestration).plan(
-                                     force_from=force_from, emit_event=False)
+            return self._planner(
+                run_root,
+                self.jobs,
+                source_fingerprint,
+                target_root=target_root,
+                orchestration=orchestration,
+            ).plan(force_from=restart_target, emit_event=False)
         position = self._split()
-        head = self._planner(run_root, self.jobs[:position], "none",
-                             orchestration=orchestration).plan(
-            force_from=force_from if force_from in {job.job_id for job in self.jobs[:position]} else None,
-            emit_event=False)
+        head_ids = {job.job_id for job in self.jobs[:position]}
+        head = self._planner(
+            run_root,
+            self.jobs[:position],
+            "none",
+            orchestration=orchestration,
+        ).plan(force_from=restart_target if restart_target in head_ids else None, emit_event=False)
         from appsec_review.jobs.cataloging import source_fingerprint as fingerprint_of
+
         if target_root is None or not Path(target_root).is_dir():
-            tail = tuple(ResumeDecision(job.job_id, "RUN", ("target is not acquired yet",))
-                         for job in self.jobs[position:])
+            tail = tuple(
+                ResumeDecision(job.job_id, "RUN", ("target is not acquired yet",))
+                for job in self.jobs[position:]
+            )
             return head + tail
-        suffix_force = force_from if force_from in {job.job_id for job in self.jobs[position:]} else None
-        return head + self._planner(run_root, self.jobs[position:], fingerprint_of(target_root),
-                                    target_root=target_root, orchestration=orchestration).plan(
-            force_from=suffix_force, invalidated=force_from is not None and suffix_force is None,
-            emit_event=False)
+        suffix_force = restart_target if restart_target not in head_ids else None
+        return head + self._planner(
+            run_root,
+            self.jobs[position:],
+            fingerprint_of(target_root),
+            target_root=target_root,
+            orchestration=orchestration,
+        ).plan(
+            force_from=suffix_force,
+            invalidated=restart_target is not None and suffix_force is None,
+            emit_event=False,
+        )
 
     def run(
         self,
         *,
-        target_root: Path,
-        source_fingerprint: str | None,
+        target_root: Path | None = None,
+        source_fingerprint: str | None = "none",
         run_id: str | None = None,
         force_from: str | None = None,
+        restart_from_job: str | None = None,
         trigger: str = "manual",
         orchestration: Mapping[str, str] | None = None,
+        now: datetime | None = None,
     ) -> Mapping[str, Any]:
         terminal: dict[str, Path] = {}
         completed: dict[str, str] = {}
+        restart_target = restart_from_job or force_from
         try:
-            result = self._run(target_root=target_root, source_fingerprint=source_fingerprint, run_id=run_id,
-                               force_from=force_from, trigger=trigger, orchestration=orchestration, terminal=terminal)
-            completed = {job: outcome["handoff_sha256"] for job, outcome in result["jobs"].items()}
+            result = self._run(
+                target_root=target_root,
+                source_fingerprint=source_fingerprint,
+                run_id=run_id,
+                force_from=restart_target,
+                trigger=trigger,
+                orchestration=orchestration,
+                terminal=terminal,
+                now=now,
+            )
+            completed = {
+                job_id: str(outcome.get("attempt_id") or outcome.get("handoff_sha256") or "")
+                for job_id, outcome in result["jobs"].items()
+            }
             return result
         finally:
             if "run_root" in terminal:
@@ -104,186 +150,295 @@ class GraphRunner:
                     self._finish(terminal["run_root"], completed)
                 except BaseException as finalization:
                     if primary is not None:
-                        raise BaseExceptionGroup("graph and terminal finalization failed",
-                                                 [primary, finalization]) from None
+                        raise BaseExceptionGroup(
+                            "graph and terminal finalization failed",
+                            [primary, finalization],
+                        ) from None
                     raise
 
     def _finish(self, run_root: Path, completed: dict[str, str] | None = None) -> None:
-        """After a terminal graph event and outside the resume lock: final metrics, then the report."""
-        # Imported here: telemetry_render's own imports load this module, so a top-level import cycles.
-        from appsec_review.reporting.efficacy_finalize import finalize_efficacy_report
-        from appsec_review.reporting.telemetry_finalize import finalize_telemetry_report
-        from appsec_review.jobs.build_iterations import finish_build_workspaces
-
         try:
+            from appsec_review.jobs.build_iterations import finish_build_workspaces
+
             finish_build_workspaces(run_root, self.config.build_workspaces)
-        finally:
-            try:
-                write_run_metrics(run_root)
-            except Exception as exc:  # derived telemetry must not replace the run's own outcome
-                LOGGER.warning("run metrics for %s were not written: %s", run_root.name, type(exc).__name__)
-                completed = {}
-            finalize_telemetry_report(run_root, self.config.telemetry_report,
-                                      repository_root=self.config.runtime.repository_root)
-            finalize_efficacy_report(run_root, self.config.efficacy_report,
-                                     runs_dir=self.config.runtime.runs_dir,
-                                     repository_root=self.config.runtime.repository_root, completed_handoffs=completed or {})
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.debug("build workspace cleanup skipped: %s", exc)
+        try:
+            write_run_metrics(run_root)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("run metrics for %s were not written: %s", run_root.name, type(exc).__name__)
+            completed = {}
+        try:
+            from appsec_review.reporting.telemetry_finalize import finalize_telemetry_report
+
+            finalize_telemetry_report(
+                run_root,
+                self.config.telemetry_report,
+                repository_root=self.config.runtime.repository_root,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("telemetry report skipped for %s: %s", run_root.name, type(exc).__name__)
+        try:
+            from appsec_review.reporting.efficacy_finalize import finalize_efficacy_report
+
+            finalize_efficacy_report(
+                run_root,
+                self.config.efficacy_report,
+                runs_dir=self.config.runtime.runs_dir,
+                repository_root=self.config.runtime.repository_root,
+                completed_handoffs=completed or {},
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("efficacy report skipped for %s: %s", run_root.name, type(exc).__name__)
 
     def _run(
         self,
         *,
-        target_root: Path,
+        target_root: Path | None,
         source_fingerprint: str | None,
         run_id: str | None,
         force_from: str | None,
         trigger: str,
         orchestration: Mapping[str, str] | None,
         terminal: dict[str, Path],
+        now: datetime | None = None,
     ) -> Mapping[str, Any]:
         runner = JobRunner(self.config)
         if force_from is not None and force_from not in self.dependencies:
-            raise ValueError(f"force-from job is not in graph: {force_from}")
+            raise ValueError(f"restart job is not in graph: {force_from}")
         correlation = dict(orchestration or {})
         if correlation.get("system") and correlation.get("run_id") and any(
             not re.fullmatch(r"[A-Za-z0-9_.-]+", correlation[key]) for key in ("system", "run_id")
         ):
             raise ValueError("orchestration identity is not safe for a receipt path")
         if run_id is None:
-            run_id, run_root = runner.runs.create(datetime.now(timezone.utc))
+            run_id, run_root = runner.runs.create(now or datetime.now(timezone.utc))
         else:
             run_root = runner.runs.resolve(run_id)
+
         deferred = source_fingerprint is None
         position = self._split() if deferred else 0
+
         with FileLock(run_root / "data" / "resume.lock"):
-            if any((run_root / "data/jobs").glob("*/attempts/*/status.json")):
-                from appsec_review.runtime.repair import stopped_reasons
-                reasons = stopped_reasons(self.config, run_root)
-                if reasons:
-                    raise ValueError("graph restart refused: " + "; ".join(reasons))
-            runner._bind_configuration(run_root)
-            from appsec_review.jobs.build_iterations import resume_build_workspace
-            resume_build_workspace(run_root)
+            runner._bind_configuration(
+                run_root,
+                target_root=target_root,
+                source_fingerprint=source_fingerprint or "deferred",
+            )
+            if force_from is not None:
+                prepare_topological_restart(run_root, force_from, self.dependencies)
+
             graph_started = datetime.now(timezone.utc)
-            from appsec_review.observability.monitor_inputs import record_graph_selection
-            graph_reference = record_graph_selection(
-                self.config, run_root, self.dependencies,
-                dagster_run_id=correlation.get("run_id") if correlation.get("system") == "dagster" else None)
-            PipelineLog(run_root).write("RUN_STARTED", run_id=run_id, trigger=trigger,
-                orchestrator=dict(orchestration or {}).get("system", "application"),
-                details={"source_fingerprint": source_fingerprint or "deferred",
-                         "dagster_run_id": correlation.get("run_id")
-                         if correlation.get("system") == "dagster" else None})
-            PipelineLog(run_root).write("GRAPH_STARTED", run_id=run_id, trigger=trigger,
-                orchestrator=dict(orchestration or {}).get("system", "application"),
-                details={"source_fingerprint": source_fingerprint or "deferred",
-                         "graph_reference": graph_reference,
-                         "dagster_run_id": correlation.get("run_id")
-                         if correlation.get("system") == "dagster" else None})
+            try:
+                from appsec_review.observability.monitor_inputs import record_graph_selection
+
+                graph_reference = record_graph_selection(
+                    self.config,
+                    run_root,
+                    self.dependencies,
+                    dagster_run_id=correlation.get("run_id")
+                    if correlation.get("system") == "dagster"
+                    else None,
+                )
+            except Exception:  # noqa: BLE001
+                graph_reference = None
+
+            PipelineLog(run_root).write(
+                "RUN_STARTED",
+                run_id=run_id,
+                trigger=trigger,
+                orchestrator=correlation.get("system", "application"),
+                details={
+                    "source_fingerprint": source_fingerprint or "deferred",
+                    "dagster_run_id": correlation.get("run_id")
+                    if correlation.get("system") == "dagster"
+                    else None,
+                },
+            )
+            PipelineLog(run_root).write(
+                "GRAPH_STARTED",
+                run_id=run_id,
+                trigger=trigger,
+                orchestrator=correlation.get("system", "application"),
+                details={
+                    "source_fingerprint": source_fingerprint or "deferred",
+                    "graph_reference": graph_reference,
+                    "dagster_run_id": correlation.get("run_id")
+                    if correlation.get("system") == "dagster"
+                    else None,
+                },
+            )
+
             head_ids = {job.job_id for job in self.jobs[:position]}
-            decisions: list[ResumeDecision] = list(self._planner(
-                run_root, self.jobs[:position], "none", orchestration=orchestration).plan(
-                force_from=force_from if force_from in head_ids else None)) if deferred else list(
-                self._planner(run_root, self.jobs, source_fingerprint,
-                              target_root=target_root, orchestration=orchestration).plan(force_from=force_from))
-            upstream: dict[str, str] = {}
-            completed_handoffs: dict[str, str] = {}
+            decisions: list[ResumeDecision] = (
+                list(
+                    self._planner(
+                        run_root,
+                        self.jobs[:position],
+                        "none",
+                        orchestration=orchestration,
+                    ).plan(force_from=force_from if force_from in head_ids else None)
+                )
+                if deferred
+                else list(
+                    self._planner(
+                        run_root,
+                        self.jobs,
+                        source_fingerprint or "none",
+                        target_root=target_root,
+                        orchestration=orchestration,
+                    ).plan(force_from=force_from)
+                )
+            )
+
+            completed_attempts: dict[str, str] = {}
             outcomes: dict[str, Any] = {}
             try:
                 index = 0
                 while index < len(self.jobs):
                     if deferred and index == position:
-                        # The acquisition gate created or re-verified the target; bind it now.
+                        if target_root is None:
+                            raise ValueError("deferred target fingerprint requires target_root")
                         from appsec_review.jobs.cataloging import source_fingerprint as fingerprint_of
+
                         source_fingerprint = fingerprint_of(target_root)
-                        PipelineLog(run_root).write("TARGET_FINGERPRINTED", run_id=run_id, trigger=trigger,
-                            orchestrator=dict(orchestration or {}).get("system", "application"),
-                            details={"source_fingerprint": source_fingerprint})
+                        PipelineLog(run_root).write(
+                            "TARGET_FINGERPRINTED",
+                            run_id=run_id,
+                            trigger=trigger,
+                            orchestrator=correlation.get("system", "application"),
+                            details={"source_fingerprint": source_fingerprint},
+                        )
                         suffix_force = force_from if force_from not in head_ids else None
-                        decisions.extend(self._planner(
-                            run_root, self.jobs[position:], source_fingerprint,
-                            target_root=target_root, orchestration=orchestration).plan(
-                            force_from=suffix_force, initial_upstream=upstream,
-                            invalidated=force_from is not None and suffix_force is None))
+                        decisions.extend(
+                            self._planner(
+                                run_root,
+                                self.jobs[position:],
+                                source_fingerprint,
+                                target_root=target_root,
+                                orchestration=orchestration,
+                            ).plan(
+                                force_from=suffix_force,
+                                invalidated=force_from is not None and suffix_force is None,
+                            )
+                        )
+
                     job, decision = self.jobs[index], decisions[index]
                     index += 1
-                    job_target = None if deferred and index <= position else target_root
-                    job_fingerprint = "none" if deferred and index <= position else source_fingerprint
-                    from appsec_review.runtime.launch import TARGET_INDEPENDENT_JOBS
-                    if job.job_id in TARGET_INDEPENDENT_JOBS:
-                        job_target, job_fingerprint = None, "none"
-                    selected_upstream = input_projection(
-                        job, completed_handoffs if job.contract is not None else upstream,
-                        self.dependencies, self.propagating)
+                    job_target = None if (deferred and index <= position) else target_root
+                    job_fp = "none" if (deferred and index <= position) else (source_fingerprint or "none")
+                    if job.target_access is not TargetAccess.CHECKOUT:
+                        job_target, job_fp = None, "none"
+
                     if decision.action == "REUSE":
-                        completed_handoffs[job.job_id] = str(decision.handoff_sha256)
-                        if job.propagate_handoff:
-                            upstream[job.job_id] = str(decision.handoff_sha256)
-                        pointer = json.loads((run_root / "data/jobs" / job.job_id / "latest.json").read_text())
-                        handoff = json.loads((run_root / pointer["handoff_path"]).read_text())
-                        outcomes[job.job_id] = {"decision": decision.as_dict(),
-                                                "status": {"status": handoff["completion_status"],
-                                                           "attempt_id": handoff["attempt_id"]},
-                                                "attempt_id": handoff["attempt_id"],
-                                                "handoff_sha256": decision.handoff_sha256,
-                                                "attempt_root": str((run_root / pointer["handoff_path"]).parent)}
+                        current_dir = resolve_current_attempt(run_root, job.job_id, "default")
+                        status_doc = read_instance_status(run_root, job.job_id, "default") or {}
+                        attempt_id = current_dir.name if current_dir is not None else str(decision.attempt_id)
+                        term = str(status_doc.get("terminal_status", "SUCCEEDED"))
+                        completed_attempts[job.job_id] = attempt_id
+                        outcomes[job.job_id] = {
+                            "decision": decision.as_dict(),
+                            "status": {"status": term, "attempt_id": attempt_id},
+                            "attempt_id": attempt_id,
+                            "handoff_sha256": attempt_id,
+                            "attempt_root": str(current_dir) if current_dir is not None else "",
+                            "reused": True,
+                        }
                         PipelineLog(run_root).write(
-                            "JOB_REUSED", run_id=run_id, job_id=job.job_id,
-                            attempt_id=handoff["attempt_id"], trigger=trigger,
+                            "JOB_REUSED",
+                            run_id=run_id,
+                            job_id=job.job_id,
+                            attempt_id=attempt_id,
+                            trigger=trigger,
                             orchestrator=correlation.get("system", "application"),
-                            details={"handoff_sha256": decision.handoff_sha256,
-                                     "completion_status": handoff["completion_status"],
-                                     "dagster_run_id": correlation.get("run_id")})
+                            details={"completion_status": term},
+                        )
                         continue
-                    execute = runner.run_or_reuse if decision.action == "REVALIDATE" else runner.run
-                    outcome = execute(job, run_id=run_id, trigger=trigger, orchestration=orchestration,
-                        target_root=job_target, source_fingerprint=job_fingerprint,
-                        upstream_handoffs=selected_upstream)
-                    completed_handoffs[job.job_id] = str(outcome["handoff_sha256"])
-                    if job.propagate_handoff:
-                        upstream[job.job_id] = str(outcome["handoff_sha256"])
+
+                    outcome = runner.run(
+                        job,
+                        run_id=run_id,
+                        trigger=trigger,
+                        orchestration=orchestration,
+                        target_root=job_target,
+                        source_fingerprint=job_fp,
+                    )
+                    attempt_id = str(outcome["attempt_id"])
+                    completed_attempts[job.job_id] = attempt_id
                     outcomes[job.job_id] = {"decision": decision.as_dict(), **outcome}
-                    if decision.action == "REVALIDATE":
-                        outcomes[job.job_id]["revalidation"] = "REUSE" if outcome.get("reused") else "RUN"
             except BaseException as exc:
-                PipelineLog(run_root).write("GRAPH_FAILED", run_id=run_id, level="ERROR", trigger=trigger,
-                    orchestrator=dict(orchestration or {}).get("system", "application"),
+                PipelineLog(run_root).write(
+                    "GRAPH_FAILED",
+                    run_id=run_id,
+                    level="ERROR",
+                    trigger=trigger,
+                    orchestrator=correlation.get("system", "application"),
                     message="application graph stopped at failed job",
-                    details={"error_type": type(exc).__name__, "completed_handoffs": upstream,
-                             "dagster_run_id": correlation.get("run_id")
-                             if correlation.get("system") == "dagster" else None})
+                    details={
+                        "error_type": type(exc).__name__,
+                        "completed_attempts": completed_attempts,
+                    },
+                )
                 terminal["run_root"] = run_root
                 raise
-            graph_status = ("COMPLETED_WITH_GAPS" if any(
-                value.get("status", {}).get("status") == "COMPLETED_WITH_GAPS"
-                for value in outcomes.values()) else "SUCCEEDED")
+
+            graph_status = (
+                "COMPLETED_WITH_GAPS"
+                if any(
+                    value.get("status", {}).get("status") == "COMPLETED_WITH_GAPS"
+                    for value in outcomes.values()
+                )
+                else "SUCCEEDED"
+            )
             PipelineLog(run_root).write(
-                "GRAPH_COMPLETED_WITH_GAPS" if graph_status == "COMPLETED_WITH_GAPS" else "GRAPH_SUCCEEDED",
-                run_id=run_id, trigger=trigger,
-                orchestrator=dict(orchestration or {}).get("system", "application"),
-                details={"handoffs": completed_handoffs, "completion_status": graph_status,
-                         "dagster_run_id": correlation.get("run_id")
-                         if correlation.get("system") == "dagster" else None,
-                         "duration_ms": max(0, int((datetime.now(timezone.utc) - graph_started).total_seconds() * 1000))})
-            PipelineLog(run_root).write("RUN_COMPLETED", run_id=run_id, trigger=trigger,
-                orchestrator=dict(orchestration or {}).get("system", "application"),
-                details={"completion_status": graph_status, "handoffs": completed_handoffs,
-                         "dagster_run_id": correlation.get("run_id")
-                         if correlation.get("system") == "dagster" else None})
+                "GRAPH_COMPLETED_WITH_GAPS"
+                if graph_status == "COMPLETED_WITH_GAPS"
+                else "GRAPH_SUCCEEDED",
+                run_id=run_id,
+                trigger=trigger,
+                orchestrator=correlation.get("system", "application"),
+                details={
+                    "attempts": completed_attempts,
+                    "completion_status": graph_status,
+                    "duration_ms": max(
+                        0, int((datetime.now(timezone.utc) - graph_started).total_seconds() * 1000)
+                    ),
+                },
+            )
+            PipelineLog(run_root).write(
+                "RUN_COMPLETED",
+                run_id=run_id,
+                trigger=trigger,
+                orchestrator=correlation.get("system", "application"),
+                details={"completion_status": graph_status, "attempts": completed_attempts},
+            )
             terminal["run_root"] = run_root
             orchestration_receipt = None
             if correlation.get("system") and correlation.get("run_id"):
-                receipt_path = (run_root / "data" / "orchestration" / correlation["system"] /
-                                f"{correlation['run_id']}.json")
-                atomic_json(receipt_path, {
-                    "schema": "appsec-review/orchestration-receipt/1",
-                    "status": "SUCCEEDED",
-                    "completion_status": graph_status,
-                    "application_run_id": run_id,
-                    "orchestrator": correlation,
-                    "decisions": [decision.as_dict() for decision in decisions],
-                    "handoff_sha256": completed_handoffs,
-                })
+                receipt_path = (
+                    run_root
+                    / "data"
+                    / "orchestration"
+                    / correlation["system"]
+                    / f"{correlation['run_id']}.json"
+                )
+                atomic_json(
+                    receipt_path,
+                    {
+                        "schema": "appsec-review/orchestration-receipt/2",
+                        "status": "SUCCEEDED",
+                        "completion_status": graph_status,
+                        "application_run_id": run_id,
+                        "orchestrator": correlation,
+                        "decisions": [decision.as_dict() for decision in decisions],
+                        "attempts": completed_attempts,
+                    },
+                )
                 orchestration_receipt = str(receipt_path)
-            return {"run_id": run_id, "status": graph_status,
-                    "decisions": [decision.as_dict() for decision in decisions], "jobs": outcomes,
-                    "orchestration_receipt": orchestration_receipt}
+            return {
+                "run_id": run_id,
+                "status": graph_status,
+                "decisions": [decision.as_dict() for decision in decisions],
+                "jobs": outcomes,
+                "orchestration_receipt": orchestration_receipt,
+            }

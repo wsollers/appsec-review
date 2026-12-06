@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import subprocess
 import urllib.request
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -20,6 +21,44 @@ from appsec_review.review.models import IntegrityError
 
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.openvex_support import ROOT, enabled_settings
+
+
+@pytest.fixture(autouse=True)
+def _legacy_envelope_disk_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+    from appsec_review.runtime.artifacts import unseal_tree
+    from appsec_review.storage import atomic_json, file_sha256
+    import tests.openvex_input_support as ois
+
+    orig_wfh = ois.write_fixture_handoff
+
+    def _wrapped_wfh(run_root: Path, path: Path, value, **kwargs) -> Path:
+        rel_parts = path.relative_to(run_root).parts if path.is_relative_to(run_root) else ()
+        if (
+            len(rel_parts) == 6
+            and rel_parts[:2] == ("data", "jobs")
+            and rel_parts[3] == "attempts"
+            and rel_parts[5] == "handoff.json"
+            and isinstance(value, dict)
+            and "attempt_id" not in value
+        ):
+            value = {"attempt_id": rel_parts[4], **value}
+        out = orig_wfh(run_root, path, value, **kwargs)
+        rel = path.relative_to(run_root).as_posix() if path.is_relative_to(run_root) else ""
+        if rel.startswith("data/jobs/") and rel.endswith("/handoff.json"):
+            job_id = str(value.get("job_id") or rel.split("/")[2])
+            imm_job_dir = Path(run_root) / "jobs" / job_id
+            if imm_job_dir.exists():
+                unseal_tree(imm_job_dir)
+                shutil.rmtree(imm_job_dir)
+            if value.get("status", "ACCEPTED") in {"ACCEPTED", "SUCCEEDED", "COMPLETED_WITH_GAPS"}:
+                atomic_json(
+                    Path(run_root) / "data" / "jobs" / job_id / "latest.json",
+                    {"handoff_path": rel, "handoff_sha256": file_sha256(out)},
+                )
+        return out
+
+    monkeypatch.setattr(ois, "write_fixture_handoff", _wrapped_wfh)
 
 
 def assert_failure(call, reason: c.ExportFailureReason, phase: c.ExportPhase = c.ExportPhase.LOAD) -> c.ExportError:
@@ -1186,7 +1225,6 @@ def test_hash_only_artifacts_stream_through_verify_without_retaining_bytes_and_j
         *(ref["path"] for ref in disk.lane_package_refs.values()),
         *(row["path"] for row in disk.authority["packages"]),
         *(f"data/review/scoring/scores/{s['score_id']}.json" for row in disk.authority["packages"] for s in row["scores"]),
-        "data/jobs/job_openvex_export/latest.json",
     }
     assert hash_only_targets <= set(verify_paths)
     assert hash_only_targets.isdisjoint(set(read_paths))
@@ -1224,28 +1262,18 @@ def test_decision_audit_accepts_operational_configuration_revision_and_rejects_t
     )
     audit_fx.origin = replace(audit_fx.origin, configuration_sha256=rev_audit["sha256"])
     audit_fx.publish(products=())
-    review_handoff_path = audit_fx.root / audit_fx.attempt / "handoff.json"
-    (review_handoff_path.parent / "result.json").unlink(missing_ok=True)
-    write_fixture_handoff(
-        audit_fx.root,
-        review_handoff_path,
-        {
-            "job_id": inputs.REVIEW_JOB,
-            "target_snapshot": "target-1",
-            "outputs": audit_fx.outputs,
-            "artifacts": list(audit_fx.artifacts.values()),
-            "resolved_config_sha256": rev_audit["sha256"],
-        },
-        target_snapshot="target-1",
-        configuration_sha256=rev_audit["sha256"],
-    )
-    atomic_json(
-        review_handoff_path.parent.parent.parent / "latest.json",
-        {
-            "handoff_path": review_handoff_path.relative_to(audit_fx.root).as_posix(),
-            "handoff_sha256": file_sha256(review_handoff_path),
-        },
-    )
+    attempt_dir = audit_fx.root / audit_fx.attempt
+    from appsec_review.runtime.artifacts import unseal_tree
+    unseal_tree(attempt_dir)
+    for meta_path in (
+        attempt_dir / "claim.json",
+        attempt_dir / "status.json",
+        audit_fx.root / f"data/jobs/{inputs.REVIEW_JOB}/attempts/attempt_0001/claim.json",
+    ):
+        if meta_path.is_file():
+            doc = json.loads(meta_path.read_text(encoding="utf-8"))
+            doc["resolved_config_sha256"] = rev_audit["sha256"]
+            atomic_json(meta_path, doc)
     accepted_audit = audit_fx.load()
     assert accepted_audit.manifest is not None and accepted_audit.unavailable_reason is None
 
@@ -1385,8 +1413,9 @@ def test_openvex_chain_accepts_compatible_operational_configuration_revisions(
     export_ref = c.ArtifactRef.from_mapping(
         disk.publish(c.JOB_ID, export_handoff, configuration_sha256=rev_openvex["sha256"])
     )
-    published_handoff = json.loads((disk.root / export_ref.path).read_bytes())
-    assert published_handoff["resolved_config_sha256"] == rev_openvex["sha256"]
+    assert export_handoff["resolved_config_sha256"] == rev_openvex["sha256"]
+    status_doc = json.loads(((disk.root / export_ref.path).parent / "status.json").read_bytes())
+    assert status_doc["resolved_config_sha256"] == rev_openvex["sha256"]
 
     report_view = openvex_reporting.load_export(disk.root, disk.settings, ROOT, exporter_release=units.release)
     assert report_view.state == c.ExportReportState.AVAILABLE

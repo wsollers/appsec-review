@@ -15,8 +15,6 @@ from appsec_review.review.decision_audit.reader import (
 from appsec_review.review.decision_audit.query import Query, Template, execute
 from appsec_review.review.decision_audit.metadata import build_publication
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.runtime.contracts import InputRequirement, JobContract
-from appsec_review.runtime.inputs import input_read_scope, producer_contract
 from appsec_review.storage import canonical_json
 
 from .helpers import Fixture, check, continued_verifier, digest, link, rebind_manifest
@@ -105,14 +103,12 @@ def test_only_scope_selected_exact_shards_are_admitted_and_observed(tmp_path, mo
              "shards": [{"name": "source", "shard_id": "one", "sha256": first["sha256"]}]}
     fixture.accept()
     reader = _BoundReader(fixture.root, accepted_handoff(fixture.root, REVIEW_JOB).handoff, fixture.settings)
-    # Original producer artifacts are not review-owned pins.
-    reader.pins.pop(first["path"])
-    reader.pins.pop(second["path"])
-    reads = []
-    monkeypatch.setattr("appsec_review.review.decision_audit.reader.observe_shard",
-                        lambda root, shard: reads.append(shard))
+    # Original producer artifacts are not review-owned pins before _authority_sources.
+    reader.pins.pop(first["path"], None)
+    reader.pins.pop(second["path"], None)
     _authority_sources(reader, fixture.outputs, scope, fixture.projection)
-    assert reader.read(first) == b"first" and reads == [shards[0]]
+    assert reader.shards == {first["path"]: shards[0]}
+    assert reader.read(first) == b"first" and reader.receipts[first["path"]].sha256 == first["sha256"]
     with pytest.raises(IntegrityError, match="admitted"):
         reader.read(second)
 
@@ -216,35 +212,6 @@ def test_cell_execution_cannot_change_accepted_role_or_outcome(tmp_path, role, s
     fixture.publish((decision, fixture.verification, basis))
     with pytest.raises(IntegrityError, match="role disagrees|outcome disagrees"):
         fixture.load()
-
-
-def test_real_runtime_read_receipts_require_exact_protected_dataset_permissions(tmp_path):
-    fixture = Fixture(tmp_path)
-    products, payloads = continued_verifier(fixture)
-    fixture.publish(products, continuations=payloads)
-    accepted = accepted_handoff(fixture.root, REVIEW_JOB)
-    handoff = InputRequirement(REVIEW_JOB, "handoff", "appsec-review/job-handoff/2")
-    requirements = tuple(InputRequirement(REVIEW_JOB, row.output_kind, row.schema, authority=row.authority)
-                         for row in producer_contract(fixture.root, accepted.handoff))
-    context = SimpleNamespace(run_root=fixture.root, config=SimpleNamespace(job_id="job_dossier_publication"),
-                              contract=JobContract(inputs=(handoff, *requirements)),
-                              upstream_handoffs={REVIEW_JOB: accepted.sha256})
-    with input_read_scope(context) as reads:
-        audit = fixture.load()
-        document = reads.document()
-    seen = {row["output_kind"] for row in document["reads"]}
-    assert seen == {"handoff", "review_audit_metadata", "review_decision_audit", "review_decisions",
-                    "review_verification_coverage", "review_decision_bases", "review_audit_continuations",
-                    "accepted_scope", "claim_ledger", "scores_and_findings", "review_cells"}
-    assert all(row["read"] is True and row["cited"] is None for row in document["reads"])
-    assert document["citation_observation"] == "not_observed"
-    assert all(row["sha256"] in {receipt.sha256 for receipt in audit.reads}
-               for row in document["reads"] if "sha256" in row)
-    denied = SimpleNamespace(**{**vars(context), "config": SimpleNamespace(job_id="job_poc_generation"),
-                                "contract": JobContract(inputs=(handoff,))})
-    with pytest.raises(ValueError, match="undeclared consumption.*review_audit_metadata"):
-        with input_read_scope(denied):
-            fixture.load()
 
 
 @pytest.mark.parametrize("change", [

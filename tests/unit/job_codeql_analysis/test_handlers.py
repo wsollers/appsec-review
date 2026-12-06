@@ -22,8 +22,7 @@ from appsec_review.config.assurance import (
 )
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_codeql_analysis import job as mod
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS
-from appsec_review.runtime.datasets import dataset_contract
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
 from appsec_review.jobs.job_codeql_analysis.job import (
     DATABASE_CHECKPOINT_SCHEMA,
@@ -60,7 +59,6 @@ from appsec_review.jobs.job_codeql_analysis.job import (
 )
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLScope, PLAN_SCHEMA, SCOPE_SCHEMA
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
-from appsec_review.runtime.consume import upstream_scope
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 
@@ -91,8 +89,8 @@ def _make_unit(
     fp: str = "snap-1",
 ):
     run_root = tmp_path / "run-1"
-    attempt_root = run_root / "data" / "jobs" / "job_codeql_analysis" / "attempts" / "attempt_0001"
-    unit_root = attempt_root / "steps" / "plan" / "tasks" / "inventory"
+    attempt_root = run_root / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001"
+    unit_root = attempt_root / "inventory" / "plan"
     metadata_root = tmp_path / "meta"
     target = target_root or (tmp_path / "target")
     for p in (run_root, attempt_root, unit_root, metadata_root, target):
@@ -131,7 +129,7 @@ def _write_accepted_handoff(
     artifacts: list[dict[str, Any]] | None = None,
     snapshot: str = "snap-1",
 ) -> dict[str, str]:
-    attempt_dir = run_root / "data" / "jobs" / job_id / "attempts" / "attempt_0001"
+    attempt_dir = run_root / "jobs" / job_id / "default" / "attempt_0001"
     attempt_dir.mkdir(parents=True, exist_ok=True)
     handoff_path = attempt_dir / "handoff.json"
     write_fixture_handoff(
@@ -145,19 +143,10 @@ def _write_accepted_handoff(
         },
         target_snapshot=snapshot,
     )
-    rel = handoff_path.relative_to(run_root).as_posix()
-    sha = file_sha256(handoff_path)
-    latest_dir = run_root / "data" / "jobs" / job_id
-    atomic_json(
-        latest_dir / "latest.json",
-        {
-            "job_id": job_id,
-            "attempt_id": "attempt_0001",
-            "handoff_path": rel,
-            "handoff_sha256": sha,
-        },
-    )
-    return {"path": rel, "sha256": sha}
+    acc = accepted_handoff(run_root, job_id)
+    assert acc is not None
+    p = (run_root / acc.path).resolve()
+    return {"path": acc.path, "sha256": file_sha256(p) if p.is_file() else acc.sha256}
 
 
 def test_settings_artifact_safe_json_and_handoff_manifest_helpers(tmp_path: Path) -> None:
@@ -184,7 +173,7 @@ def test_settings_artifact_safe_json_and_handoff_manifest_helpers(tmp_path: Path
     idx_path = unit.job.run_root / "data" / "indices" / "observations" / "dummy.sqlite"
     Builder = IndexBuilder(idx_path, name="observations", fingerprint="f" * 64, target_snapshot="snap-1", shard_id="s1")
     idx_sha = Builder.build()
-    manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / "cat.json"
+    manifest_path = unit.job.run_root / "jobs" / "job_target_catalog" / "default" / "attempt_0001" / "out" / "index_manifest" / "cat.json"
     write_manifest(
         manifest_path,
         run_id="run-1",
@@ -213,16 +202,13 @@ def test_settings_artifact_safe_json_and_handoff_manifest_helpers(tmp_path: Path
         },
         snapshot="snap-1",
     )
-    with upstream_scope(
-        unit.job.run_root, "job_codeql_analysis", {"job_target_catalog": cat_id["sha256"]}, contract=mod.CONTRACT
-    ):
-        assert _accepted_handoff_identity(unit.job.run_root, "job_target_catalog")["sha256"] == cat_id["sha256"]
-        assert _optional_accepted_handoff_identity(unit.job.run_root, "job_cpg_analysis") is None
-        manifests = _accepted_index_manifests(unit.job.run_root, cat_id)
-        assert len(manifests) == 1 and manifests[0]["sha256"] == manifest_ref["sha256"]
+    assert _accepted_handoff_identity(unit.job.run_root, "job_target_catalog")["sha256"] == cat_id["sha256"]
+    assert _optional_accepted_handoff_identity(unit.job.run_root, "job_cpg_analysis") is None
+    manifests = _accepted_index_manifests(unit.job.run_root, cat_id, job_id="job_target_catalog")
+    assert len(manifests) == 1 and manifests[0]["sha256"] == manifest_ref["sha256"]
 
-        with pytest.raises(FrameworkIntegrityError, match="handoff is required"):
-            _accepted_handoff_identity(unit.job.run_root, "job_language_build")
+    with pytest.raises(FrameworkIntegrityError, match="handoff is required"):
+        _accepted_handoff_identity(unit.job.run_root, "job_language_build")
 
     bad_handoff = _json_artifact(
         unit.job.run_root,
@@ -549,6 +535,7 @@ def test_database_query_export_and_normalize_edge_branches(tmp_path: Path, monke
         _location(unit, {"path": "app.py", "file_sha256": "0" * 64, "start_line": 1, "end_line": 1, "start_column": 1, "end_column": 1})
 
     oversized_sarif = unit.job.run_root / "data" / "big.sarif"
+    oversized_sarif.parent.mkdir(parents=True, exist_ok=True)
     oversized_sarif.write_bytes(b"x" * 32)
     small_settings = replace(_settings(unit), sarif_bytes_limit=8)
     unit_small = _make_unit(tmp_path / "norm-small", settings=small_settings)
@@ -671,7 +658,7 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
         def __init__(self, **_kwargs: Any) -> None:
             pass
 
-        def execute(self, action: str, argv: tuple[str, ...], *, scratch_root: Path):
+        def execute(self, action: str, argv: tuple[str, ...], *, scratch_root: Path, database_source: Path | None = None):
             exec_dir = scratch_root / "executions" / action
             exec_dir.mkdir(parents=True, exist_ok=True)
             atomic_json(
@@ -786,19 +773,13 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
         {
             **actor,
             "attempt_path": unit.job.attempt_root.relative_to(run_root).as_posix(),
-            "dataset_contract": dataset_contract(
-                "job_codeql_analysis", ("plan", "execution", "acceptance"), DATASETS
-            ),
         },
     )
     owner = SharedArtifacts(
         run_root, unit.job.attempt_root, {**actor, "claim": reference(run_root, unit.job.attempt_root / "claim.json")}
     )
 
-    with (
-        upstream_scope(run_root, "job_codeql_analysis", pinned, contract=mod.CONTRACT),
-        publication_scope_for_owner(owner),
-    ):
+    with publication_scope_for_owner(owner):
         plan_out = plan_fn(unit)
         assert plan_out["scope_count"] == 1
         assert "job_evidence_collection" in plan_out["upstream_handoffs"]
@@ -817,7 +798,7 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
         assert reused_exec_out["queries"][0]["query_reused"] is True
 
         # Strip query_execution from checkpoint to exercise fallback provenance lookup on reuse.
-        for qcp in (run_root / "data" / "codeql" / "scopes").rglob("query-checkpoint.json"):
+        for qcp in unit.job.attempt_root.rglob("query-checkpoint.json"):
             doc = json.loads(qcp.read_text(encoding="utf-8"))
             doc.pop("query_execution", None)
             atomic_json(qcp, doc)
@@ -871,7 +852,7 @@ def test_build_job_plan_runtime_failure_and_admitted_recovery(
     job = build_job()
     plan_fn, exec_fn, pub_fn = (u.handler for u in job.units)
 
-    with upstream_scope(run_root, "job_codeql_analysis", pinned, contract=mod.CONTRACT):
+    if True:
         # Runtime failure in plan records a named gap instead of crashing.
         plan_out = plan_fn(unit)
         assert any("CodeQL runtime dependency is unavailable (RuntimeError)" in g for g in plan_out["gaps"])
@@ -923,7 +904,7 @@ def test_build_job_plan_runtime_failure_and_admitted_recovery(
             SCOPE_SCHEMA, "s-py", "python", ("Python",), "none", ".", ({"path": "app.py", "sha256": app_sha},), None, None, "e" * 64, False
         )
         synthetic_plan = CodeQLPlan(PLAN_SCHEMA, fp, ("python",), (py_scope,), (), (), ())
-        plan_art = _json_artifact(run_root, unit.job.attempt_root / "artifacts" / "codeql" / "plan2.json", synthetic_plan.as_dict())
+        plan_art = _json_artifact(run_root, unit.job.attempt_root / "out" / "codeql_plan_and_summary" / "plan2.json", synthetic_plan.as_dict())
         unit._stored["plan.inventory"] = {**plan_out, "plan": plan_art}
 
         monkeypatch.setattr(

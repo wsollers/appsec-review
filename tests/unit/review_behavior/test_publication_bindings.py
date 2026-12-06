@@ -48,7 +48,7 @@ def test_model_references_cannot_escape_the_run(tmp_path):
 
 def test_model_artifacts_propagate_into_the_gate_certification_bindings(tmp_path, monkeypatch):
     root, document = bound_model(tmp_path)
-    manifest = {**document, "content_sha256": "a" * 64}
+    manifest = {**document, "content_sha256": "a" * 64, "unit_contexts": []}
     calls = []
 
     def verify(path, *, run_root):

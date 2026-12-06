@@ -45,7 +45,7 @@ from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.container_runtime.project_images import project_dependency_environment
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_codeql_analysis import job as codeql
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS
+from appsec_review.jobs.job_codeql_analysis.job import PRODUCES as CODEQL_PRODUCES
 from appsec_review.jobs.job_codeql_analysis.planning import SCOPE_SCHEMA, CodeQLScope
 from appsec_review.jobs.job_project_build.job import _probe_environment
 from appsec_review.runtime import Job, JobRunner, Unit, UnitContext
@@ -534,7 +534,7 @@ def _unit(tmp_path: Path, settings: dict, releases: dict) -> UnitContext:
                   for entry in settings["preinstalled_runtimes"])
         + _table("review_policy", policy))
     job = Job(predecessor.JOB, "fixture", lambda context: {},
-              units=(Unit("execution.scopes", lambda context: {}),), datasets=DATASETS)
+              units=(Unit("execution.scopes", lambda context: {}),), produces=CODEQL_PRODUCES)
     runner = JobRunner(load_config(path))
     claim = runner.begin_attempt(job, target_root=target, source_fingerprint=source_fingerprint(target),
                                  now=datetime(2026, 10, 29, tzinfo=timezone.utc))

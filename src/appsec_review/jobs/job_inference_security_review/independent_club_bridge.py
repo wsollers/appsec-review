@@ -1,7 +1,7 @@
 """Downstream blind ``independent_verifier`` and R5 adjudication bridge for Independent Review Club.
 
-Consumes ``job_independent_review_club`` exclusively through ``runtime.consume.accepted_upstream``
-and ``runtime.inputs.input_file``. Every ``NeutralVerifierProposition`` (including those disputed by
+Consumes ``job_independent_review_club`` through immutable ``Artifact`` inputs and verified
+``accepted_handoff`` bounds. Every ``NeutralVerifierProposition`` (including those disputed by
 Embedded Blue) is evaluated in a fresh blinded ``independent_verifier`` session receiving ONLY
 ``proposition.verifier_view()``—zero club prose, zero votes, and zero ``blue_disposition``.
 ``verify_independence()`` enforces strict blindness against ``origin_actor_records`` and
@@ -12,11 +12,11 @@ Embedded Blue) is evaluated in a fresh blinded ``independent_verifier`` session 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 import contextlib
 from dataclasses import asdict, dataclass
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
@@ -86,10 +86,12 @@ from appsec_review.review.models import (
     Role,
     SecurityPredicate,
 )
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
+from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
+from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.inputs import input_file
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import current as current_shared_owner, publish_named
@@ -161,14 +163,10 @@ def _read_declared_club_json(
     output_kind: str,
     reference: Mapping[str, Any],
 ) -> Any:
-    opened = input_file(run_root, CLUB_JOB_ID, output_kind, reference)
-    expected_sha = str(opened.identity["sha256"])
-    if not opened.path.is_file() or file_sha256(opened.path) != expected_sha:
-        raise IntegrityError(f"upstream {CLUB_JOB_ID}/{output_kind} bytes changed after acceptance")
     try:
-        return json.loads(opened.path.read_text(encoding="utf-8"))
+        return read_bound_json(run_root, reference)
     except ValueError as exc:
-        raise IntegrityError(f"upstream {CLUB_JOB_ID}/{output_kind} is not valid JSON") from exc
+        raise IntegrityError(f"upstream {CLUB_JOB_ID}/{output_kind} is invalid or missing: {exc}") from exc
 
 
 def _parse_proposition(raw: Mapping[str, Any]) -> NeutralVerifierProposition:
@@ -252,11 +250,12 @@ def verify_independent_club_propositions(
 ) -> IndependentClubVerificationResult | None:
     """Verify and adjudicate upstream ``job_independent_review_club`` propositions when supplied."""
     run_root = Path(unit.job.run_root).resolve()
-    accepted = accepted_upstream(run_root, CLUB_JOB_ID, required=False)
-    if accepted is None:
+    binding = accepted_handoff_binding(run_root, CLUB_JOB_ID)
+    if binding is None:
         return None
-
+    accepted, club_handoff_ref = binding
     club_envelope = accepted.handoff
+
     if club_envelope.get("job_id") != CLUB_JOB_ID:
         raise IntegrityError(f"unexpected upstream job_id for club handoff: {club_envelope.get('job_id')!r}")
     published = (club_envelope.get("outputs") or {}).get("publication.publish_handoff")
@@ -306,12 +305,13 @@ def verify_independent_club_propositions(
     if selection.view_identity(scope.manifest_sha256) != expected_read_view:
         raise IntegrityError("club board read_view_sha256 does not match reconstructed IndexSelection")
 
-    blind_raw_core = RetrievalCore(
-        run_root.parent,
-        unit.job.run_id,
+    blind_raw_core = open_club_retrieval_core(
+        run_root,
         manifest_path=scope.manifest_path,
         manifest_sha256=scope.manifest_sha256,
         selection=selection,
+        read_view_sha256=expected_read_view,
+        run_id=unit.job.run_id,
         limits=_RETRIEVAL_LIMITS,
     )
 
@@ -341,7 +341,7 @@ def verify_independent_club_propositions(
             raise IntegrityError("club verifier_views entry disagrees with canonical proposition.verifier_view()")
         propositions.append(prop)
 
-    out_dir = Path(unit.job.attempt_root).resolve() / "artifacts" / "independent-club-verification"
+    out_dir = unit.job.output_dir(INDEPENDENT_CLUB_VERIFICATION).resolve()
     cells_dir = out_dir / "cells"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -782,7 +782,7 @@ def verify_independent_club_propositions(
         "cohort": COHORT_ID,
         "sast_blind": True,
         "read_view_sha256": expected_read_view,
-        "club_handoff": {"path": accepted.path, "sha256": accepted.sha256},
+        "club_handoff": dict(club_handoff_ref),
         "club_summary": {
             "path": str(club_summary_ref["path"]),
             "sha256": str(club_summary_ref["sha256"]),

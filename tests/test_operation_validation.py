@@ -198,7 +198,7 @@ def test_copy_accounting_counts_payloads_without_hashing_or_per_file_events(tmp_
     assert len(pipeline.read()[0]) == 2
     with operation_span(events, "fixture.publication_copy") as span:
         reference = put_private_file(tmp_path, source / "b")
-    assert span.counters["copy_bytes"] == 5 and span.counters["copy_objects"] == 1
+    assert "copy_bytes" not in span.counters and span.counters["fsync_calls"] == 1
     assert (tmp_path / reference["path"]).read_bytes() == b"12345"
 
 

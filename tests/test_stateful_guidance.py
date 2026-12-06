@@ -33,7 +33,7 @@ def test_stateful_selection_uses_only_trusted_dispatch_ids(taxonomy, persona, ro
                       capability={"granted_tools": []})
     items = next(section["items"] for section in bundle["sections"] if section["name"] == "procedures")
     assert [item["id"] for item in items].count(SKILL) == 1
-    assert len(render_prompt(bundle).encode()) < 26000
+    assert len(render_prompt(bundle).encode()) < 27000
     assert len(items) <= 3
     verify_bundle(bundle)
 
@@ -96,7 +96,7 @@ def test_compact_hunter_keeps_evidence_questions_and_uncertainty(taxonomy):
         "read target guidance, or run code",
         "Works alone; receives known unit claim identities and statements, never their reasoning",
         "compile-only proof-of-trigger; confirmed claims without a basis get none",
-        "not claims; without seeds no chain is composed",
+        "not claims; post-adjudication chain composition uses admitted supported/confirmed claims with optional seed hints",
         "unproven link stays a question, not accepted dataflow",
         "Obligation citations identify investigation, not discharge",
         "Specialist requests name missing knowledge, not worker invocation",

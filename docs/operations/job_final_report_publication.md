@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_report_publication"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # final_report_publication
@@ -18,7 +18,7 @@ completion limitations. It does not reassess vulnerabilities, upgrade assurance,
 from build checks or turn a publication status into permission to ship.
 
 <!-- generated:begin job=job_final_report_publication -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 final_report_publication
@@ -30,18 +30,17 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L310) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L134) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L148) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L202) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L252) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L332) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L152) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L166) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L222) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L273) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_final_publication_gate` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_final_publication_gate` | `publication_gate_decisions` | `appsec-review/final-publication-gate/2` | handoff | optional | gap |
+| `job_final_publication_gate` | `publication_gate_decisions` | `appsec-review/final-publication-gate/2` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -78,15 +77,10 @@ Declared predecessors: `job_final_publication_gate`.
 flowchart LR
   job["job_final_report_publication"]
   producer0["job_final_publication_gate"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["publication_gate_decisions"]
+  input_schema0["appsec-review/final-publication-gate/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_final_publication_gate"]
-  input1["publication_gate_decisions"]
-  input_schema1["appsec-review/final-publication-gate/2"]
-  producer1 --> input1 --> job
-  input1 -. schema .-> input_schema1
   output0["final_report_publications"]
   output_schema0["appsec-review/final-report/4"]
   job --> output0
@@ -112,9 +106,11 @@ The [handler](../../src/appsec_review/jobs/job_final_report_publication/job.py) 
 
 ### `load`
 
-1. In `load.accepted_gate`, require the accepted gate handoff to match the attempt's upstream pin.
+1. In `load.accepted_gate`, resolve `publication_gate_decisions` (`job_final_publication_gate`)
+   via `Job.consumes` (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
+   `jobs/job_final_publication_gate/*/current/out/` and require the bound gate document.
 2. Verify its document and all certified bindings against the gate/review schemas. Retain gate
-   handoff/document references, review status, package counts and binding count.
+   artifact/document references, review status, package counts and binding count.
 3. Fail on missing or changed accepted material; do not discover substitute attachments.
 
 ### `report`
@@ -122,13 +118,14 @@ The [handler](../../src/appsec_review/jobs/job_final_report_publication/job.py) 
 1. In `report.assemble`, read the bound gate and verified configuration-profile identity.
    Build report sections from certified gate data without changing package state, scoring,
    independence, shipment or nonexecution assurance.
-2. Validate the report schema and write attempt-owned `final-report.json`. Keep publishable
-   findings, verification backlog and withheld records in separate sections. The same task writes
-   protected `findings.sarif` and `sarif-export-result.json`, retaining export omissions and the
-   gate's scoped gap records.
+2. Validate the report schema and write `final-report.json` under `out/final_report_publications/`.
+   Keep publishable findings, verification backlog and withheld records in separate sections. The
+   same task writes `findings.sarif` and `sarif-export-result.json`, retaining export omissions and
+   the gate's scoped gap records.
 3. In `report.render`, render Markdown from that JSON and the gate-certified private format
-   references using configured evidence/gap display bounds. Load only the gate-certified dossier JSON for executive HTML's bounded narratives,
-   using the same projection as executive LaTeX. Require repeat rendering to produce identical text.
+   references using configured evidence/gap display bounds. Load only the gate-certified dossier
+   JSON for executive HTML's bounded narratives, using the same projection as executive LaTeX.
+   Require repeat rendering to produce identical text.
 4. In `report.render_pdf`, render the executive LaTeX source with gate-bound dossiers and, when
    configured, invoke the pinned PDF tool. Unknown metrics remain N/A in the source; the receipt
    distinguishes rendered, disabled and failed outcomes.
@@ -197,17 +194,21 @@ See [private format custody](dossier-publication.md#private-format-custody).
 ### `acceptance`
 
 1. In `acceptance.publish_handoff`, reverify the gate snapshot and report schema.
-2. Re-render Markdown from JSON plus its certified format references and HTML/LaTeX from JSON plus the same bound dossier projection;
-   require byte equality and require report provenance to name the loaded accepted gate handoff.
-3. Publish hash-bound references with unchanged statuses, counts and limitations. The handoff
-   item count is publishable plus backlog, not the total including withheld.
+2. Re-render Markdown from JSON plus its certified format references and HTML/LaTeX from JSON plus
+   the same bound dossier projection; require byte equality and require report provenance to name
+   the loaded gate artifact.
+3. Write hash-bound references under `out/final_report_publications/` with unchanged statuses,
+   counts and limitations, stream canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`,
+   write `<16 KB` `status.json` (`appsec-review/instance-status/1`) whose item count is publishable
+   plus backlog (excluding withheld), seal `jobs/job_final_report_publication/default/attempt_<NNNN>/`
+   read-only (`chmod a-w`), and atomically flip `current -> attempt_<NNNN>`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
   job["job_final_report_publication"] --> load["load.accepted_gate"]
-  gate["job_final_publication_gate / publication_gate_decisions"] --> load
+  gate["jobs/job_final_publication_gate/*/current/out/publication_gate_decisions/"] --> load
   load --> assemble["report.assemble"]
   assemble --> json["final-report.json"]
   assemble --> sarif["findings.sarif + sarif-export-result.json"]
@@ -222,29 +223,29 @@ flowchart LR
   formats --> pdf
   json --> pdf
   pdf --> tex["final-report.tex / PDF outcome receipt"]
-  json --> accept["acceptance.publish_handoff"]
+  json --> accept["acceptance.publish_handoff -> out/final_report_publications/"]
   md --> accept
   html --> accept
   tex --> accept
   sarif --> accept
-  accept --> out["final_report_publications"]
+  accept --> out["chmod a-w + atomic current -> attempt_<NNNN>"]
   gate -. "gap / not_run / notice retained" .-> accept
   accept -. "binding or rerender mismatch" .-> reject["reject publication"]
 ```
 
-The [input contract](../architecture/job-input-contracts.md#admission-and-read-receipts) confines
-this job to certified artifacts. Rendering does not grant payload retrieval access or bypass
+The [input contract](../architecture/job-input-contracts.md) confines this job to certified
+artifacts. Rendering does not grant payload retrieval access or bypass
 [signing enforcement](signing.md).
 
 ## Gaps
 
 The projection retains the gate's limitation IDs and statements unchanged in report JSON.
 SARIF accounting carries each `gap` limitation as a `producer-gap/1` record, scoped by that
-limitation ID; it supplies no new retryability classification. Publication reuses those records,
-not an additional string copy of each gate limitation. PDF-unit gaps likewise retain their
-canonical records when forwarded to publication, so runtime outcome aggregation counts each once.
-The [gate gap table](job_final_publication_gate.md#gaps) names those causes.
-`not_run` and `notice` remain separate report limitations. In particular,
+limitation ID; it supplies no new retryability classification. Publication streams those records to
+`gaps.jsonl` rather than emitting an additional string copy of each gate limitation. PDF-unit gaps
+likewise retain their canonical records when forwarded to publication, so runtime outcome
+aggregation counts each once. The [gate gap table](job_final_publication_gate.md#gaps) names those
+causes. `not_run` and `notice` remain separate report limitations. In particular,
 `compile_only_nonexecution` is not a claim that runtime checks passed.
 
 Ledger `gap_ids`, gate limitation counts, capability counts, radar-domain gaps and named gap rows
@@ -263,32 +264,37 @@ An aggregate confidence value without all domain percentages is N/A with
 original schemas and are labelled legacy estimates; no accepted artifact is rewritten.
 
 Gate/reference corruption, schema mismatch and Markdown unequal to a fresh rendering raise
-integrity errors and prevent publication. Use the handoff's verified
-[canonical outcomes](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope)
-for walk counts, not repeated Markdown gap labels. The accepted handoff's `pdf` field carries
-the renderer receipt's actual outcome, not the pre-render declaration in `final-report.json`.
+integrity errors and prevent publication. Use streamed `gaps.jsonl` (`appsec-review/producer-gap/1`)
+outcomes ([job interchange](../architecture/job-interchange.md)) for walk counts, not repeated
+Markdown gap labels. The published summary's `pdf` field carries the renderer receipt's actual
+outcome, not the pre-render declaration in `final-report.json`.
 
 ## Acceptance
 
-1. **A. Inputs:** Compare the accepted gate handoff/document hash with the claim and report
-   provenance. Verify the bound configuration profile and every certified attachment reference.
+1. **A. Inputs:** Compare consumed `job_final_publication_gate` `current` attempt bindings and
+   document hash with report provenance. Verify the bound configuration profile and every certified
+   attachment reference.
 2. **B. Independent comparison:** Independently count gate bucket memberships and compare with
    report findings, backlog and withheld IDs. Compare state, score, ship-block and limitation
    fields with the gate. Re-render Markdown with the frozen settings and compare exact bytes;
-   verify handoff item count excludes withheld.
-3. **C. Gaps:** Reconcile canonical outcomes with the gate's gap limitations and ledger/coverage
-   counts. Record presentation truncation and `not_run`/notice limitations separately.
-   Publication with limitations is not a clean review.
+   verify item count excludes withheld.
+3. **C. Gaps:** Reconcile streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) outcomes with the
+   gate's gap limitations and ledger/coverage counts. Record presentation truncation and
+   `not_run`/notice limitations separately. Publication with limitations is not a clean review.
 4. **D. Baseline:** Save an authorized `stepwise.py accept` baseline and corpus namespace, with
    gate, JSON and Markdown hashes, bucket counts and display settings. Distinguish presentation
    changes from accepted-evidence changes on the next comparison.
 
 ## Resume and invalidation
 
-The job has no model, independent result cache, or sub-job unit salvage. Whole-job
-[runtime reuse](../architecture/jobs-and-runtime.md#wave-1-resumability) binds the accepted gate
-pin, configuration (up to compatible `[operational.*]` tuning), dataset contract, target/input and
-component identities; changed gate bytes or material display settings invalidate the report without
-re-adjudicating the review, and any rerun re-executes as a whole in a fresh
-`attempts/<attempt_id>/` workspace, revalidating bindings and rerendering Markdown/HTML/PDF. See
-[job-local operational tuning](job-tuning.md) and [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication).
+The job has no model, independent result cache, or sub-job unit salvage. `ResumePlanner` reuses
+`jobs/job_final_report_publication/default/current` when its `<16 KB` `status.json`
+(`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256` (up to
+compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt bindings
+match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
+unlinks `current` on `job_final_report_publication` while keeping valid upstream `*/current`
+symlinks and historical `attempt_<NNNN>` directories intact; any rerun executes as a whole inside a
+fresh `jobs/job_final_report_publication/default/attempt_<NNNN>/` directory, revalidating bindings,
+rerendering Markdown/HTML/PDF, sealing `out/` read-only (`chmod a-w`), and atomically flipping
+`current -> attempt_<NNNN>`. See [job-local operational tuning](job-tuning.md) and
+[final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication).

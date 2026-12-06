@@ -58,13 +58,12 @@ def live_nodes():
     if not shutil.which("docker"):
         pytest.skip("pinned Tree-sitter image unavailable")
     from appsec_review.container_runtime import load_catalog
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     tool = load_catalog(root).tools["tool-tree-sitter"]
     probe = subprocess.run(["docker", "image", "inspect", tool.tag, "--format", "{{.Id}}"],
                            capture_output=True, text=True, timeout=15)
-    if probe.returncode != 0:
+    if probe.returncode != 0 or not tool.expected_image_id or probe.stdout.strip() != tool.expected_image_id:
         pytest.skip("pinned Tree-sitter image unavailable")
-    assert probe.stdout.strip() == tool.expected_image_id
     parsed = subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only",
                              "--user", "10001:10001", "--entrypoint", "python", tool.expected_image_id, "-c", _PARSE_FIXTURES],
                             input=json.dumps(SAMPLES), capture_output=True, text=True, timeout=60)

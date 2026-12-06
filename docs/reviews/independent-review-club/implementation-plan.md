@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club", "job_inference_security_review"]
-last reconciled: "ba56cc2d42cd4cafcfbb14edf2abbd41fc93da74"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Independent Review Club: autonomous vertical-slice plan
 

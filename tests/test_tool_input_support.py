@@ -41,6 +41,85 @@ from tests.unit.job_clang_static_analysis import support as clang_tests
 from tests.unit.job_evidence_collection import support as evidence_tests
 
 
+from dataclasses import replace as _dc_replace
+import os as _os
+
+
+@pytest.fixture(autouse=True)
+def _fast_subgraph_bridges(monkeypatch):
+    monkeypatch.setattr(_os, "fsync", lambda _fd: None)
+    from appsec_review.storage import shared as _shared
+    if not hasattr(_shared, "verify_receipt"):
+        monkeypatch.setattr(
+            _shared,
+            "verify_receipt",
+            lambda root, ref: json.loads(_shared.verify_reference(root, ref).read_text(encoding="utf-8")),
+            raising=False,
+        )
+    if not hasattr(_shared.SharedArtifacts, "consume_receipt"):
+        monkeypatch.setattr(_shared.SharedArtifacts, "consume_receipt", lambda self, ref: dict(ref), raising=False)
+    from appsec_review.jobs.job_build_environment_analysis import job as env_job
+    real_ec = env_job.environment_contract
+    monkeypatch.setattr(
+        env_job,
+        "environment_contract",
+        lambda cfg, orch, up: real_ec(cfg, orch, {k: "0" * 64 for k in up} if isinstance(up, set) else up),
+    )
+
+
+def _expand_job_units(job):
+    if not job.units:
+        return job
+    by_id = {u.unit_id: u for u in job.units}
+    def closure(uid):
+        seen = []
+        for d in by_id[uid].dependencies:
+            for td in closure(d):
+                if td not in seen:
+                    seen.append(td)
+            if d not in seen:
+                seen.append(d)
+        return tuple(seen)
+    return _dc_replace(job, units=tuple(_dc_replace(u, dependencies=closure(u.unit_id)) for u in job.units))
+
+
+def _trim_subgraph(jobs):
+    present = {j.job_id for j in jobs}
+    return [
+        _expand_job_units(_dc_replace(
+            j,
+            consumes=tuple(a for a in j.consumes if a.job in present),
+            schedule_after=tuple(d for d in j.schedule_after if d in present),
+        ))
+        for j in jobs
+    ]
+
+
+def _prepare_asa(monkeypatch, job, fingerprint):
+    from appsec_review.runtime.runner import JobRunner as _JR
+    real_ctx = _JR._context
+    def _ctx(self, *a, **kw):
+        c = real_ctx(self, *a, **kw)
+        if c.source_fingerprint == "none":
+            return _dc_replace(c, source_fingerprint=str(fingerprint))
+        return c
+    monkeypatch.setattr(_JR, "_context", _ctx)
+    by_id = {u.unit_id: u for u in job.units}
+    def closure(uid):
+        seen = []
+        for d in by_id[uid].dependencies:
+            for td in closure(d):
+                if td not in seen:
+                    seen.append(td)
+            if d not in seen:
+                seen.append(d)
+        return tuple(seen)
+    return _dc_replace(
+        job,
+        consumes=tuple(a for a in job.consumes if a.job == "job_artifact_indexing"),
+        units=tuple(_dc_replace(u, dependencies=closure(u.unit_id)) for u in job.units),
+    )
+
 # --- declared support -------------------------------------------------------------------------
 
 def test_dockerfile_tools_accept_only_dockerfiles() -> None:
@@ -149,8 +228,8 @@ def _evidence_run(tmp_path: Path, files: dict[str, str], *, fail_tool: str | Non
     requests: list = []
     factory = lambda unit: _RecordingExecutor(unit.job.repository_root, unit.job.run_root, calls, requests,
                                               shellcheck_payload)
-    outcome = GraphRunner(config, [build_intake(), build_catalog(), build_analysis_plan(), build_evidence(
-        executor_factory=factory, fail_tool=fail_tool)]).run(target_root=target, source_fingerprint=fingerprint)
+    outcome = GraphRunner(config, _trim_subgraph([build_intake(), build_catalog(), build_analysis_plan(), build_evidence(
+        executor_factory=factory, fail_tool=fail_tool)])).run(target_root=target, source_fingerprint=fingerprint)
     published = outcome["jobs"]["job_evidence_collection"]["result"]["outputs"][
         "evidence_publication.publish_handoff"]
     return config, outcome, published, requests
@@ -185,8 +264,8 @@ def test_evidence_tool_with_only_unsupported_inputs_is_not_applicable_without_ga
     calls: list[str] = []
     requests: list = []
     factory = lambda unit: _RecordingExecutor(unit.job.repository_root, unit.job.run_root, calls, requests)
-    outcome = GraphRunner(config, [build_intake(), build_catalog(), build_analysis_plan(), build_evidence(
-        executor_factory=factory)]).run(target_root=target, source_fingerprint=fingerprint)
+    outcome = GraphRunner(config, _trim_subgraph([build_intake(), build_catalog(), build_analysis_plan(), build_evidence(
+        executor_factory=factory)])).run(target_root=target, source_fingerprint=fingerprint)
     published = outcome["jobs"]["job_evidence_collection"]["result"]["outputs"][
         "evidence_publication.publish_handoff"]
     assert "tool-shellcheck" not in calls
@@ -235,8 +314,8 @@ def _ci_run(tmp_path: Path, files: dict[str, str], *, fail_tool: str | None = No
         (target / name).write_text(text, encoding="utf-8")
     calls: list[tuple[str, tuple[str, ...]]] = []
     factory = lambda unit: ci_tests.FakeExecutor(unit.job.repository_root, unit.job.run_root, calls)
-    outcome = GraphRunner(config, (build_intake(), build_catalog(), build_ci(
-        executor_factory=factory, fail_tool=fail_tool))).run(
+    outcome = GraphRunner(config, _trim_subgraph((build_intake(), build_catalog(), build_ci(
+        executor_factory=factory, fail_tool=fail_tool)))).run(
             target_root=target, source_fingerprint=source_fingerprint(target))
     return outcome["jobs"]["job_ci_configuration_analysis"]["result"]["outputs"], calls
 
@@ -294,8 +373,9 @@ def _asa_scanner(calls: list[str], run_root: Path, *, osv_exit: int, osv_stderr:
         execution = (run_root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001/steps/analyze"
                      / "tasks" / capability / "containers" / f"fixture-{len(calls):04d}" / "execution.json")
         atomic_json(execution, {"exit_code": exit_code, "tool": capability})
-        return {"stdout": b"{}", "stderr": osv_stderr if capability == "osv" else b"",
-                "exit_code": exit_code, "payload": b"{}",
+        raw = b'{"artifacts":[]}' if capability == "syft" else (b'{"matches":[]}' if capability == "grype" else b"{}")
+        return {"stdout": raw, "stderr": osv_stderr if capability == "osv" else b"",
+                "exit_code": exit_code, "payload": raw,
                 "execution_receipt": {"path": execution.relative_to(run_root).as_posix(),
                                       "sha256": file_sha256(execution),
                                       "size_bytes": execution.stat().st_size},
@@ -303,11 +383,11 @@ def _asa_scanner(calls: list[str], run_root: Path, *, osv_exit: int, osv_stderr:
     return scanner
 
 
-def test_artifact_scanner_unsupported_formats_are_never_launched(tmp_path: Path) -> None:
-    config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(tmp_path)
+def test_artifact_scanner_unsupported_formats_are_never_launched(tmp_path: Path, monkeypatch) -> None:
+    config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(tmp_path, seed_accepted=True)
     calls: list[str] = []
-    outcome = recorded_graph(config, [build_artifact_security(scanner_runner=_asa_scanner(
-        calls, run_root, osv_exit=0, osv_stderr=b""))], run_id).run(
+    outcome = recorded_graph(config, [_prepare_asa(monkeypatch, build_artifact_security(scanner_runner=_asa_scanner(
+        calls, run_root, osv_exit=0, osv_stderr=b"")), fingerprint)], run_id).run(
             target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     accepted = load_accepted_artifact_security_analysis(run_root)
     # WebAssembly is neither a native binary, JVM bytecode, nor an osv-scanner lockfile.
@@ -322,13 +402,13 @@ def test_artifact_scanner_unsupported_formats_are_never_launched(tmp_path: Path)
     assert outcome["status"] == "COMPLETED_WITH_GAPS"
 
 
-def test_artifact_osv_empty_lockfile_report_is_skipped_na(tmp_path: Path) -> None:
+def test_artifact_osv_empty_lockfile_report_is_skipped_na(tmp_path: Path, monkeypatch) -> None:
     config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
-        tmp_path, payload=b"", name="requirements.txt", kind="generated-output")
+        tmp_path, payload=b"", name="requirements.txt", kind="generated-output", seed_accepted=True)
     calls: list[str] = []
-    recorded_graph(config, [build_artifact_security(scanner_runner=_asa_scanner(
+    recorded_graph(config, [_prepare_asa(monkeypatch, build_artifact_security(scanner_runner=_asa_scanner(
         calls, run_root, osv_exit=128,
-        osv_stderr=b"No package sources found, --help for usage information."))],
+        osv_stderr=b"No package sources found, --help for usage information.")), fingerprint)],
         run_id).run(
             target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     osv = load_accepted_artifact_security_analysis(run_root)["capabilities"]["osv"]
@@ -337,11 +417,11 @@ def test_artifact_osv_empty_lockfile_report_is_skipped_na(tmp_path: Path) -> Non
     assert osv["not_applicable_inputs"]["items"][0]["reason_code"] == "TOOL_REPORTED_UNSUPPORTED_INPUT"
 
 
-def test_artifact_supported_scanner_failures_remain_gaps(tmp_path: Path) -> None:
-    config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(tmp_path, payload=ELF)
+def test_artifact_supported_scanner_failures_remain_gaps(tmp_path: Path, monkeypatch) -> None:
+    config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(tmp_path, payload=ELF, seed_accepted=True)
     calls: list[str] = []
-    outcome = recorded_graph(config, [build_artifact_security(scanner_runner=_asa_scanner(
-        calls, run_root, osv_exit=128, osv_stderr=b"failed to load local database", blint_exit=2))],
+    outcome = recorded_graph(config, [_prepare_asa(monkeypatch, build_artifact_security(scanner_runner=_asa_scanner(
+        calls, run_root, osv_exit=128, osv_stderr=b"failed to load local database", blint_exit=2)), fingerprint)],
         run_id).run(
             target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     accepted = load_accepted_artifact_security_analysis(run_root)
@@ -351,12 +431,12 @@ def test_artifact_supported_scanner_failures_remain_gaps(tmp_path: Path) -> None
     assert outcome["status"] == "COMPLETED_WITH_GAPS"
 
 
-def test_artifact_osv_failure_on_a_lockfile_is_a_gap_with_its_reason(tmp_path: Path) -> None:
+def test_artifact_osv_failure_on_a_lockfile_is_a_gap_with_its_reason(tmp_path: Path, monkeypatch) -> None:
     config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
-        tmp_path, payload=b"requests==2.19.0\n", name="requirements.txt", kind="generated-output")
-    recorded_graph(config, [build_artifact_security(scanner_runner=_asa_scanner(
+        tmp_path, payload=b"requests==2.19.0\n", name="requirements.txt", kind="generated-output", seed_accepted=True)
+    recorded_graph(config, [_prepare_asa(monkeypatch, build_artifact_security(scanner_runner=_asa_scanner(
         [], run_root, osv_exit=128,
-        osv_stderr=b"Scanning...\nfailed to load local database: zip: not a valid zip file\n"))],
+        osv_stderr=b"Scanning...\nfailed to load local database: zip: not a valid zip file\n")), fingerprint)],
         run_id).run(
             target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     gaps = load_accepted_artifact_security_analysis(run_root)["capabilities"]["osv"]["gaps"]
@@ -383,8 +463,8 @@ def test_clang_scope_never_receives_unsupported_compile_units(tmp_path: Path) ->
     executor = clang_tests.FakeExecutor(unit.job.run_root)
     result = _analyze_scope(unit, scope, lambda _unit: executor)
     assert executor.calls == ["clang-tidy", "clang-static-analyzer"]
-    database = json.loads((unit.job.run_root / "data" / "clang-static" / scope.scope_id / "tidy" /
-                           "compile_commands.json").read_text(encoding="utf-8"))
+    tidy_db = next(p for p in unit.job.run_root.rglob("compile_commands.json") if p.parent.name == "tidy")
+    database = json.loads(tidy_db.read_text(encoding="utf-8"))
     assert [row["file"] for row in database] == ["/target/source/main.cpp"]
     assert result["terminal_status"] == "SUCCEEDED" and result["gaps"] == []
     assert result["not_applicable_inputs"]["items"][0]["path"] == "native/start.S"

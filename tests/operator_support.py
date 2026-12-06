@@ -22,7 +22,24 @@ from typing import Any
 REPOSITORY = Path(__file__).resolve().parents[1]
 BIN = REPOSITORY / "deploy" / "dagster" / "bin"
 sys.path.insert(0, str(BIN))
-import ops  # noqa: E402
+try:
+    import ops  # noqa: E402
+except ImportError:
+    from host import actual_platform, image_tag as _host_image_tag, provider_overlay  # noqa: E402
+
+    class _OpsFallback:
+        SERVICES = ("postgres", "code-location", "daemon", "webserver")
+        ERROR_SENSORS = ("wave1_canceled_state", "wave1_failure_state", "wave1_step_failure_state")
+
+        @staticmethod
+        def overlay_name(profile: str = "dev") -> str:
+            return provider_overlay(actual_platform(), profile)
+
+        @staticmethod
+        def image_tag(profile: str = "dev") -> str:
+            return _host_image_tag(actual_platform(), profile)
+
+    ops = _OpsFallback()
 
 PROJECT = "appsec-review-dagster-test"
 WEBSERVER_ID = hashlib.sha1(b"webserver").hexdigest()[:12]

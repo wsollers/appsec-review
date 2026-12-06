@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-SCHEMA_MAX_PACKAGES = 10000
+SCHEMA_MAX_PACKAGES = 1_000_000
 _KEYS = frozenset({"enabled", "max_packages"})
 
 

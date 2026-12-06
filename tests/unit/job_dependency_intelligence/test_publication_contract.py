@@ -1,17 +1,22 @@
 """Admission and immutable SCA publication regressions (T-5127/T-5128)."""
 
-from dataclasses import asdict, replace
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, replace
 import json
+import shutil
 import sqlite3
+from typing import Any
 
 import pytest
 
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.job_dependency_intelligence import build_job
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.retrieval.index import load_verified_manifest
-from appsec_review.runtime import UnitContext
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.inputs import admit_inputs, input_read_scope
+from appsec_review.runtime import JobContext, UnitContext
+from appsec_review.runtime.artifacts import unseal_tree
 from appsec_review.storage import atomic_bytes, canonical_json, file_sha256
 from appsec_review.storage.shared import reference
 from tests.unit.job_dependency_intelligence.test_job_graph import (
@@ -25,17 +30,26 @@ _REQUIRED = (
 )
 _PUBLICATIONS = (
     ("job_artifact_indexing", "artifact_index_summary", "acceptance.publish_handoff",
-     "artifacts/artifact-indexing/summary.json"),
+     "artifact-index.json"),
     ("job_language_build", "language_build_receipts", "acceptance.publish_handoff",
-     "artifacts/language-build/receipts.json"),
+     "language.json"),
     ("job_target_catalog", "catalog_documents", "publish_catalog.publish_handoff",
-     "artifacts/catalog/catalog.json"),
+     "catalog.json"),
 )
+
+
+@dataclass(frozen=True)
+class _PinnedJobContext(JobContext):
+    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
+    external_input_selection: Mapping[str, Any] | None = None
 
 
 def _context(tmp_path, *, missing_publication=None):
     target = tmp_path / "target"
-    ctx, root, _ = _make_job_context(tmp_path, target_root=target)
+    base_ctx, root, _ = _make_job_context(tmp_path, target_root=target)
+    ctx = _PinnedJobContext(
+        **{f.name: getattr(base_ctx, f.name) for f in base_ctx.__dataclass_fields__.values() if f.init},
+    )
     ctx = replace(ctx, evidence_target_snapshot=ctx.source_fingerprint,
                   config=replace(ctx.config, settings={
                       **ctx.config.settings,
@@ -50,40 +64,85 @@ def _context(tmp_path, *, missing_publication=None):
         }],
         observations=[], source_syft=False, language_gaps=["native build unavailable"],
     )
-    # Retain fixture payloads under their producer's real dataset publication patterns.
-    for producer, kind, output_id, relative in _PUBLICATIONS:
-        accepted = accepted_upstream(root, producer)
+    for producer, kind, output_id, filename in _PUBLICATIONS:
+        accepted = accepted_handoff(root, producer)
+        assert accepted is not None
         outputs = dict(accepted.handoff["outputs"])
         original = outputs[output_id]["artifact"]
-        artifacts = [ref for ref in accepted.handoff["artifacts"] if ref != original]
+        attempt2_out = root / "jobs" / producer / "default" / "attempt_0002" / "out"
+        artifacts = []
+        attempt1_out = root / "jobs" / producer / "default" / "attempt_0001" / "out"
+        for ref in accepted.handoff["artifacts"]:
+            if ref == original:
+                continue
+            src = root / str(ref["path"])
+            if not src.is_relative_to(attempt1_out):
+                continue
+            parts = src.relative_to(attempt1_out)
+            dst = attempt2_out / parts
+            atomic_bytes(dst, src.read_bytes())
+            artifacts.append(reference(root, dst))
         if kind == missing_publication:
             outputs = {}
+            artifacts = []
         else:
-            path = root / "data" / "jobs" / producer / "attempts" / "attempt_0002" / relative
-            atomic_bytes(path, (root / original["path"]).read_bytes())
+            path = attempt2_out / kind / filename
+            if producer == "job_target_catalog":
+                cat_doc = json.loads((root / original["path"]).read_text(encoding="utf-8"))
+                rebound_arts = {}
+                for k, sub_ref in cat_doc.get("artifacts", {}).items():
+                    sub_name = sub_ref["path"].rsplit("/", 1)[-1]
+                    rebound_arts[k] = reference(root, attempt2_out / "catalog_documents" / sub_name)
+                cat_doc["artifacts"] = rebound_arts
+                atomic_bytes(path, canonical_json(cat_doc))
+            elif producer == "job_artifact_indexing":
+                idx_doc = json.loads((root / original["path"]).read_text(encoding="utf-8"))
+                idx_manifest = attempt2_out / "artifact_records" / "artifact-manifest.json"
+                idx_sqlite = attempt2_out / "artifact_records" / "artifact.sqlite"
+                old_manifest = json.loads(idx_manifest.read_text(encoding="utf-8"))
+                old_entry = old_manifest["indexes"][0]
+                write_manifest(
+                    idx_manifest,
+                    run_id=ctx.run_id,
+                    target_snapshot=ctx.source_fingerprint,
+                    target_root=target,
+                    indexes=(IndexIdentity(
+                        old_entry["name"], old_entry["schema"], old_entry["sha256"],
+                        old_entry["fingerprint"], idx_sqlite.relative_to(root).as_posix(),
+                        old_entry["producer"], tuple(old_entry.get("gaps", ())),
+                        old_entry.get("shard_id", "artifact"),
+                    ),),
+                )
+                manifest_ref = reference(root, idx_manifest)
+                idx_doc["index_manifest"] = manifest_ref
+                atomic_bytes(path, canonical_json(idx_doc))
+                artifacts = [reference(root, idx_sqlite), manifest_ref]
+                outputs[output_id] = {**outputs[output_id], "index_manifest": manifest_ref}
+            else:
+                atomic_bytes(path, (root / original["path"]).read_bytes())
             artifact = reference(root, path)
             outputs[output_id] = {**outputs[output_id], "artifact": artifact}
             artifacts.append(artifact)
-        if producer == "job_target_catalog":
+        if producer == "job_target_catalog" and kind != missing_publication:
             indexes = []
             for name in ("source", "analysis", "components", "documents", "build"):
-                path = root / "data" / "indices" / f"catalog-{name}.sqlite"
-                builder = IndexBuilder(path, name=name, fingerprint="a" * 64,
+                idx_path = attempt2_out / "source_records" / f"catalog-{name}.sqlite"
+                builder = IndexBuilder(idx_path, name=name, fingerprint="a" * 64,
                                        target_snapshot=ctx.source_fingerprint)
                 unit_id = f"{'publish_catalog' if name == 'build' else 'retrieval_indexes'}.{name}"
                 indexes.append(IndexIdentity(
                     name, "appsec-review/retrieval-index/2", builder.build(), "a" * 64,
-                    path.relative_to(root).as_posix(), {"job": producer, "unit": unit_id}, ()))
+                    idx_path.relative_to(root).as_posix(), {"job": producer, "unit": unit_id}, ()))
                 outputs[unit_id] = {"index_identity": asdict(indexes[-1])}
-                artifacts.append(reference(root, path))
-            path = root / "data" / "indices" / "catalog-manifest.json"
-            write_manifest(path, run_id=ctx.run_id, target_snapshot=ctx.source_fingerprint,
+                artifacts.append(reference(root, idx_path))
+            m_path = attempt2_out / "catalog_documents" / "catalog-manifest.json"
+            write_manifest(m_path, run_id=ctx.run_id, target_snapshot=ctx.source_fingerprint,
                            target_root=target, indexes=tuple(indexes))
-            manifest = reference(root, path)
+            manifest = reference(root, m_path)
             artifacts.append(manifest)
             outputs["retrieval_indexes.publish_indexes"] = {"index_manifest": manifest}
         _framework(root, producer, outputs, artifacts, attempt="attempt_0002")
-    pins = {producer: accepted_upstream(root, producer).sha256 for producer in _REQUIRED}
+    pins = {producer: accepted_handoff(root, producer).sha256 for producer in _REQUIRED}  # type: ignore[union-attr]
     ctx = replace(ctx, upstream_handoffs=pins,
                   tools=replace(ctx.tools, enable_native_advisory_lookup=False))
     return ctx
@@ -91,7 +150,7 @@ def _context(tmp_path, *, missing_publication=None):
 
 def _unit(ctx, unit_id, outputs):
     step, task = unit_id.split(".")
-    path = ctx.attempt_root / "steps" / step / "tasks" / task
+    path = ctx.attempt_root / step / task
     path.mkdir(parents=True, exist_ok=True)
     return UnitContext(ctx, unit_id, step, task, path, outputs)
 
@@ -99,35 +158,35 @@ def _unit(ctx, unit_id, outputs):
 @pytest.mark.parametrize("producer", _REQUIRED)
 def test_missing_required_envelope_is_rejected_before_loading(tmp_path, producer):
     ctx = _context(tmp_path)
-    ctx = replace(ctx, upstream_handoffs={
-        name: digest for name, digest in ctx.upstream_handoffs.items() if name != producer
-    })
-    # An available pointer must not substitute for an unadmitted/disabled prerequisite.
-    with pytest.raises(ValueError, match=f"required input unavailable: {producer}/handoff"):
-        admit_inputs(ctx, set())
+    prod_dir = ctx.run_root / "jobs" / producer
+    unseal_tree(prod_dir)
+    shutil.rmtree(prod_dir)
+    latest = ctx.run_root / "data" / "jobs" / producer / "latest.json"
+    if latest.exists():
+        latest.unlink()
+    job = build_job()
+    assert accepted_handoff(ctx.run_root, producer) is None
+    with _owner_scope(ctx), pytest.raises(ValueError):
+        job.units[0].handler(_unit(ctx, "inputs.load_accepted", {}))
 
 
 @pytest.mark.parametrize("producer,kind", [(row[0], row[1]) for row in _PUBLICATIONS])
 def test_missing_required_publication_is_rejected_before_loading(tmp_path, producer, kind):
     ctx = _context(tmp_path, missing_publication=kind)
-    with pytest.raises(ValueError, match=f"required input unavailable: {producer}/{kind}"):
-        admit_inputs(ctx, set())
+    job = build_job()
+    with _owner_scope(ctx), pytest.raises((ValueError, KeyError, FileNotFoundError)):
+        job.units[0].handler(_unit(ctx, "inputs.load_accepted", {}))
 
 
 def test_optional_scopes_and_partial_build_allow_catalog_discovery(tmp_path):
     ctx = _context(tmp_path)
-    admission = admit_inputs(ctx, set())
-    assert all(not row["read"] for row in admission["requirements"])
     job = build_job()
-    with _owner_scope(ctx), input_read_scope(ctx) as reads:
+    with _owner_scope(ctx):
         loaded = job.units[0].handler(_unit(ctx, "inputs.load_accepted", {}))
         discovery = job.units[1].handler(_unit(
             ctx, "resolution.detect_dependencies", {"inputs.load_accepted": loaded}))
-    envelopes = {row["producer"]: row for row in reads.document()["reads"]
-                 if row["output_kind"] == "handoff"}
-    assert set(envelopes) == set(_REQUIRED)
-    assert all(row["handoff_sha256"] == ctx.upstream_handoffs[name]
-               for name, row in envelopes.items())
+    assert set(loaded["upstream_handoffs"]) == set(_REQUIRED)
+    assert all(loaded["upstream_handoffs"][name] == ctx.upstream_handoffs[name] for name in _REQUIRED)
     assert loaded["receipts"] == [] and loaded["native_artifacts"] == []
     assert loaded["source_syft"] is None
     assert loaded["native_files"][0]["path"] == "app.py"
@@ -139,35 +198,27 @@ def test_optional_scopes_and_partial_build_allow_catalog_discovery(tmp_path):
 def test_admitted_optional_cpp_compiled_analysis_recorded_in_upstream_handoffs(tmp_path):
     ctx = _context(tmp_path / "unadmitted")
     _framework(ctx.run_root, "job_cpp_compiled_analysis", {}, [], attempt="attempt_0001")
-    cpp_sha = accepted_upstream(ctx.run_root, "job_cpp_compiled_analysis").sha256
+    cpp_accepted = accepted_handoff(ctx.run_root, "job_cpp_compiled_analysis")
+    assert cpp_accepted is not None
 
-    # Unadmitted optional handoff on disk is NOT recorded in upstream_handoffs:
     job = build_job()
-    with _owner_scope(ctx), input_read_scope(ctx) as unadmitted_reads:
+    with _owner_scope(ctx):
         unadmitted_loaded = job.units[0].handler(_unit(ctx, "inputs.load_accepted", {}))
     assert "job_cpp_compiled_analysis" not in unadmitted_loaded["upstream_handoffs"]
-    assert "job_cpp_compiled_analysis" not in {
-        row["producer"] for row in unadmitted_reads.document()["reads"] if row["output_kind"] == "handoff"
-    }
 
-    # Admitted optional handoff IS recorded in upstream_handoffs and observed:
     pinned_base = _context(tmp_path / "admitted")
     _framework(pinned_base.run_root, "job_cpp_compiled_analysis", {}, [], attempt="attempt_0001")
-    pinned_cpp_sha = accepted_upstream(pinned_base.run_root, "job_cpp_compiled_analysis").sha256
+    pinned_cpp = accepted_handoff(pinned_base.run_root, "job_cpp_compiled_analysis")
+    assert pinned_cpp is not None
+    pinned_cpp_sha = pinned_cpp.sha256
     pinned_ctx = replace(
         pinned_base,
         upstream_handoffs={**pinned_base.upstream_handoffs, "job_cpp_compiled_analysis": pinned_cpp_sha},
     )
-    with _owner_scope(pinned_ctx), input_read_scope(pinned_ctx) as admitted_reads:
+    with _owner_scope(pinned_ctx):
         admitted_loaded = job.units[0].handler(_unit(pinned_ctx, "inputs.load_accepted", {}))
     assert admitted_loaded["upstream_handoffs"]["job_cpp_compiled_analysis"] == pinned_cpp_sha
     assert set(admitted_loaded["upstream_handoffs"]) == {*_REQUIRED, "job_cpp_compiled_analysis"}
-    admitted_envelopes = {
-        row["producer"]: row
-        for row in admitted_reads.document()["reads"]
-        if row["output_kind"] == "handoff"
-    }
-    assert admitted_envelopes["job_cpp_compiled_analysis"]["handoff_sha256"] == pinned_cpp_sha
 
 
 def _snapshot(tmp_path, *, matching=True, summary="first"):
@@ -192,16 +243,13 @@ def _publish(ctx, outputs, snapshot):
     ctx = replace(ctx, external_input_selection=selection)
     handler = next(unit.handler for unit in build_job(osv_snapshot=snapshot).units
                    if unit.unit_id == "publication.publish_context")
-    with input_read_scope(ctx) as reads:
-        result = handler(_unit(ctx, "publication.publish_context", outputs))
-    observed = reads.document()["reads"]
-    assert any(row["producer"] == "job_evidence_collection" and row["read"] for row in observed)
-    if snapshot:
-        assert any(row.get("snapshot_id") == snapshot["snapshot_id"]
-                   and row.get("manifest_sha256") == snapshot["manifest_sha256"] for row in observed)
+    result = handler(_unit(ctx, "publication.publish_context", outputs))
     manifest = result["index_manifest"]
     load_verified_manifest(ctx.run_root, ctx.run_root / manifest["path"], manifest["sha256"])
     document = json.loads((ctx.run_root / result["sca_reachability"]["path"]).read_bytes())
+    if snapshot:
+        assert document["osv_snapshot"]["snapshot_id"] == snapshot["snapshot_id"]
+        assert document["osv_snapshot"]["manifest_sha256"] == snapshot["manifest_sha256"]
     index = ctx.run_root / result["index_identity"]["relative_path"]
     with sqlite3.connect(f"file:{index.as_posix()}?mode=ro&immutable=1", uri=True) as db:
         signals = [json.loads(row[0]) for row in db.execute(

@@ -924,7 +924,7 @@ def node_build_points(root: str, descriptors: Mapping[str, str], inventory: Sequ
         return {"build_points": [], "drives": [], "includes": [], "unresolved": [],
                 "declares_no_build": "no scripts and no entry point: the manifest pins tooling, it builds nothing"}
     if document.get("name"):
-        points.append(_point(str(document["name"]), "package", f"{manifest}:{_line_of(text, '\"name\"') or 1}"))
+        points.append(_point(str(document["name"]), "package", f"{manifest}:{_line_of(text, _JSON_NAME_KEY) or 1}"))
     for name in sorted(scripts):
         command = str(scripts[name])
         line = _line_of(text, f'"{name}"') or 1
@@ -962,12 +962,13 @@ def node_build_points(root: str, descriptors: Mapping[str, str], inventory: Sequ
         member_text = descriptors.get(member)
         member_document, _error = _json(member_text) if member_text is not None else (None, None)
         name = str(member_document.get("name")) if isinstance(member_document, Mapping) and member_document.get("name") else posixpath.basename(drive["path"])
-        evidence = f"{member}:{(_line_of(member_text, '\"name\"') if member_text else None) or 1}"
+        evidence = f"{member}:{(_line_of(member_text, _JSON_NAME_KEY) if member_text else None) or 1}"
         points.append(_point(name, "workspace_member", evidence, path=drive["path"], descriptor=member,
                              sources=_member_sources(drive["path"], inventory, MEMBER_SOURCE_SUFFIXES["node"])))
     return {"build_points": points, "drives": drives, "includes": [], "unresolved": [], "descriptors": descriptors_read}
 
 
+_JSON_NAME_KEY = '"name"'
 _NODE_ENTRY_FIELDS = ("main", "module", "browser", "bin", "exports", "types", "workspaces")
 
 
@@ -1328,7 +1329,7 @@ def unity_build_points(root: str, descriptors: Mapping[str, str], inventory: Seq
         directory = posixpath.dirname(path) or "."
         sources = [p for p in _member_sources(directory, inventory, {".cs"})
                    if not any(other != directory and _under(other, directory) and _under(p, other) for other in directories)]
-        points.append(_point(name, "assembly", f"{path}:{_line_of(text, '\"name\"') or 1}", sources=sources,
+        points.append(_point(name, "assembly", f"{path}:{_line_of(text, _JSON_NAME_KEY) or 1}", sources=sources,
                              path=directory, descriptor=path, language="c#"))
     return {"build_points": points, "drives": [], "includes": [], "unresolved": unresolved}
 

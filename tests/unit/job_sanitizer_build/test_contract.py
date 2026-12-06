@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import (
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    SANITIZER_BUILD_INDEX,
+    SANITIZER_BUILD_SUMMARY,
+    SANITIZER_BUILD_WORKSPACES,
+)
 from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
 from appsec_review.jobs.job_sanitizer_build import JOB_ID, build_job
-from appsec_review.jobs.job_sanitizer_build.datasets import CONSUMES, CONTRACT, DATASETS
-from appsec_review.jobs.job_sanitizer_build.job import _validate
+from appsec_review.jobs.job_sanitizer_build.job import CONSUMES, PRODUCES, _validate
 from appsec_review.orchestration.topology import describe_wave1, wave1_dependencies
-from appsec_review.runtime.contracts import (
-    Availability,
-    DispatchClass,
-    EvidenceAuthority,
-    MissingPolicy,
-    TargetAccess,
-)
+from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 
 
@@ -40,28 +43,37 @@ def test_job_identity_and_unit_dag() -> None:
 
 
 def test_datasets_and_contract_declarations() -> None:
-    assert len(DATASETS) == 2
-    assert {item.output_kind: item.disposition for item in DATASETS} == {
+    assert PRODUCES == (
+        SANITIZER_BUILD_SUMMARY,
+        SANITIZER_BUILD_INDEX,
+        SANITIZER_BUILD_WORKSPACES,
+    )
+    assert {item.name: item.disposition for item in PRODUCES} == {
         "sanitizer_build_summary": "artifact_only",
+        "sanitizer_build_index": "indexed",
         "sanitizer_build_workspaces": "protected",
     }
-    protected = next(item for item in DATASETS if item.disposition == "protected")
-    assert protected.artifacts == ("data/sanitizer/**",)
+    protected = SANITIZER_BUILD_WORKSPACES
+    assert isinstance(protected, Artifact)
+    assert protected.kind == "dir" and protected.pattern == "."
     assert protected.sensitivity == "sensitive"
 
-    assert len(CONTRACT.inputs) == 6
-    assert CONSUMES == ("job_language_build",)
-    handoff_req = CONTRACT.inputs[0]
-    assert handoff_req.producer == "job_language_build"
-    assert handoff_req.output_kind == "handoff"
-    assert handoff_req.availability is Availability.REQUIRED
-    assert handoff_req.missing is MissingPolicy.REJECT
-    assert all(inp.authority is EvidenceAuthority.PRODUCER_EVIDENCE for inp in CONTRACT.inputs)
-    assert CONTRACT.schedule_after == ("job_language_build",)
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
+    assert CONSUMES == (
+        LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+        BUILD_ACTIONS,
+        JVM_BUILD_ACTIONS,
+        LANGUAGE_BUILD_RECEIPTS,
+        BUILD_WORKSPACES,
+    )
+    assert {item.job for item in CONSUMES} == {"job_language_build"}
+    assert LANGUAGE_BUILD_RECEIPTS.optional is False
+    assert all(inp.authority == "producer_evidence" for inp in CONSUMES)
+    job = build_job()
+    assert job.produces == PRODUCES and job.consumes == CONSUMES
+    assert job.upstream_jobs == ("job_language_build",)
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.CHECKOUT
+    assert job.always_execute is False
 
 
 def test_topology_places_the_job_after_language_build_with_one_terminal_job() -> None:
@@ -69,9 +81,9 @@ def test_topology_places_the_job_after_language_build_with_one_terminal_job() ->
     registry = builtin_registry()
     jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     assert jobs[JOB_ID]["dependencies"] == ["job_language_build"]
-    assert "job_language_build" in jobs[JOB_ID]["upstream_handoffs"]
+    assert "job_language_build" in {c["job"] for c in jobs[JOB_ID]["consumes"]}
     depended = {dependency for item in jobs.values() for dependency in item["dependencies"]}
-    assert set(jobs) - depended == {"job_final_report_publication", "job_openvex_export"}
+    assert set(jobs) - depended == {"job_final_report_publication", "job_openvex_export", "job_detailed_finding_report", "job_build_iteration"}
     consumers = [job_id for job_id, item in jobs.items() if JOB_ID in item["dependencies"]]
     assert consumers == ["job_review_data_indexing"]
     for sibling in (
@@ -81,18 +93,16 @@ def test_topology_places_the_job_after_language_build_with_one_terminal_job() ->
         "job_post_build_security_assessment",
         "job_security_tagging",
     ):
-        assert JOB_ID not in jobs[sibling]["upstream_handoffs"]
+        assert JOB_ID not in {c["job"] for c in jobs[sibling]["consumes"]}
 
 
 def test_only_the_dataset_inventory_declares_the_job_as_consumed() -> None:
-    declaring = []
-    for job_id in builtin_registry().job_ids():
-        try:
-            module = importlib.import_module(f"appsec_review.jobs.{job_id}.datasets")
-        except ModuleNotFoundError:
-            continue
-        if JOB_ID in getattr(module, "CONSUMES", ()):
-            declaring.append(job_id)
+    registry = builtin_registry()
+    declaring = [
+        job_id
+        for job_id in registry.job_ids()
+        if JOB_ID in registry.build(job_id).upstream_jobs
+    ]
     assert declaring == ["job_review_data_indexing"]
 
 

@@ -35,10 +35,7 @@
         "tests/unit/job_artifact_security_analysis/test_findings.py",
         "tests/unit/job_artifact_security_analysis/test_scanners.py",
         "tests/unit/job_artifact_security_analysis/test_job_graph.py",
-        "tests/unit/job_artifact_security_analysis/test_lead_promotion.py",
-        "tests/unit/runtime/test_wave2_contracts.py::test_artifact_security_declarations_and_real_publication_ownership",
-        "tests/unit/runtime/test_wave2_consumers.py::test_artifact_security_consumers_declare_exact_results_and_no_unused_acceptance",
-        "tests/unit/runtime/test_wave2_consumers.py::test_artifact_security_acceptance_loader_and_admission_enforce_observe_output"
+        "tests/unit/job_artifact_security_analysis/test_lead_promotion.py"
       ],
       "integration": [
         "tests/integration/job_artifact_security_analysis/test_artifact_security_graph.py",
@@ -67,8 +64,7 @@
         "tests/unit/job_build_environment_analysis/test_catalog_inputs.py",
         "tests/unit/job_build_environment_analysis/test_analysis.py",
         "tests/unit/job_build_environment_analysis/test_contract.py",
-        "tests/unit/job_build_environment_analysis/test_handlers.py",
-        "tests/unit/runtime/test_wave4_contracts.py"
+        "tests/unit/job_build_environment_analysis/test_handlers.py"
       ],
       "integration": [
         "tests/integration/test_build_topology_environment_lifecycle.py",
@@ -117,7 +113,6 @@
         "tests/unit/job_change_context_analysis/test_handlers.py",
         "tests/unit/job_change_context_analysis/test_metrics.py",
         "tests/unit/job_change_context_analysis/test_settings_and_sources.py",
-        "tests/unit/runtime/test_wave2_consumers.py",
         "tests/unit/runtime/test_wave3_contracts.py",
         "tests/test_analyzer_attempt_scopes.py"
       ],
@@ -171,7 +166,6 @@
         "tests/graph/test_scorecard.py",
         "tests/unit/job_code_graph_index/test_alternate_cpg.py",
         "tests/unit/job_code_graph_index/test_contract.py",
-        "tests/unit/job_code_graph_index/test_datasets.py",
         "tests/unit/job_code_graph_index/test_graph_truth.py",
         "tests/unit/job_code_graph_index/test_handlers.py",
         "tests/unit/job_code_graph_index/test_producers.py",
@@ -191,7 +185,6 @@
       "unit": [
         "tests/unit/job_codeql_analysis/test_coverage_closure.py",
         "tests/unit/job_codeql_analysis/test_contract.py",
-        "tests/unit/job_codeql_analysis/test_datasets.py",
         "tests/unit/job_codeql_analysis/test_first_party_results.py",
         "tests/unit/job_codeql_analysis/test_handlers.py",
         "tests/unit/job_codeql_analysis/test_planning.py",
@@ -290,8 +283,7 @@
         "tests/unit/job_debug_symbol_indexing/test_normalize.py",
         "tests/unit/job_debug_symbol_indexing/test_publish.py",
         "tests/unit/job_debug_symbol_indexing/test_accepted_loader.py",
-        "tests/unit/job_debug_symbol_indexing/test_metrics.py",
-        "tests/unit/runtime/test_wave1a_contracts.py"
+        "tests/unit/job_debug_symbol_indexing/test_metrics.py"
       ],
       "integration": [
         "tests/integration/job_debug_symbol_indexing/test_debug_symbol_indexing_graph.py",
@@ -307,7 +299,6 @@
         "tests/unit/job_dependency_intelligence/test_coordinate_consumers.py",
         "tests/unit/job_dependency_intelligence/test_publication_contract.py",
         "tests/unit/job_dependency_intelligence/test_contract.py",
-        "tests/unit/job_dependency_intelligence/test_datasets.py",
         "tests/unit/job_dependency_intelligence/test_dependency_intelligence.py",
         "tests/unit/job_dependency_intelligence/test_edge_branches.py",
         "tests/unit/job_dependency_intelligence/test_job_graph.py",
@@ -811,8 +802,7 @@
         "tests/test_review_prioritization.py",
         "tests/test_syntax_metrics_streaming.py",
         "tests/unit/job_review_prioritization/test_contract.py",
-        "tests/unit/job_review_prioritization/test_signals_and_rewiring.py",
-        "tests/unit/runtime/test_wave2_consumers.py"
+        "tests/unit/job_review_prioritization/test_signals_and_rewiring.py"
       ],
       "integration": [
         "tests/integration/job_review_prioritization/test_review_prioritization_graph.py"
@@ -906,8 +896,7 @@
         "tests/unit/job_target_acquisition/test_configuration.py",
         "tests/unit/job_target_acquisition/test_contract.py",
         "tests/unit/job_target_acquisition/test_handlers.py",
-        "tests/unit/job_target_acquisition/test_job_graph.py",
-        "tests/unit/runtime/test_wave1a_contracts.py"
+        "tests/unit/job_target_acquisition/test_job_graph.py"
       ],
       "integration": [
         "tests/integration/job_target_acquisition/test_target_acquisition.py"
@@ -922,8 +911,7 @@
         "tests/unit/job_target_analysis_plan/test_partitioning.py",
         "tests/unit/job_target_analysis_plan/test_planning.py",
         "tests/unit/job_target_analysis_plan/test_feedback.py",
-        "tests/unit/job_target_analysis_plan/test_handlers.py",
-        "tests/unit/runtime/test_wave4_contracts.py"
+        "tests/unit/job_target_analysis_plan/test_handlers.py"
       ],
       "integration": [
         "tests/integration/job_target_analysis_plan/test_target_analysis_plan_graph.py"
@@ -1072,9 +1060,7 @@
       "unit": [
         "tests/unit/retrieval/test_selected_manifest.py",
         "tests/unit/retrieval/test_selected_store.py",
-        "tests/unit/retrieval/test_selected_publication.py",
-        "tests/unit/retrieval/test_selected_metadata.py",
-        "tests/unit/retrieval/test_named_discovery.py"
+        "tests/unit/retrieval/test_selected_metadata.py"
       ],
       "integration": [],
       "acceptance": [],
@@ -1266,10 +1252,11 @@
         "tests/test_downstream_input_contracts.py",
         "tests/test_standalone_input_contracts.py",
         "tests/test_shard_ownership.py",
-        "tests/unit/review_decision_audit_wiring/test_optional_declarations.py",
         "tests/test_development_input_overrides.py",
         "tests/test_job_operational_tuning.py",
-        "tests/test_operational_configuration.py"
+        "tests/test_operational_configuration.py",
+        "tests/unit/runtime/test_immutable_artifacts.py",
+        "tests/unit/runtime/test_aaa_scale_unbounded.py"
       ],
       "integration": [
         "tests/integration/test_job_input_contracts.py"

@@ -54,6 +54,7 @@ def test_verify_shard_accepts_matching_metadata_and_names_changed_or_corrupt_sha
     for change in ({"fingerprint": "0" * 64}, {"shard_id": "other"}, {"target_snapshot": "other"}, {"name": "build"}):
         with pytest.raises(ArtifactIndexIntegrityError, match="shard metadata changed"):
             _verify_shard(path, **{**expected, **change})
+    path.chmod(0o644)
     path.write_bytes(b"corrupt")
     with pytest.raises(ArtifactIndexIntegrityError, match="shard is corrupt"):
         _verify_shard(path, **expected)
@@ -64,6 +65,7 @@ def test_a_completed_shard_with_foreign_metadata_stops_the_rerun_instead_of_bein
     _finish_shard(_builder(path), path)
     with pytest.raises(ArtifactIndexIntegrityError, match="shard metadata changed"):
         _finish_shard(_builder(path, fingerprint="0" * 64), path)
+    path.chmod(0o644)
     path.write_bytes(b"corrupt")
     with pytest.raises(ArtifactIndexIntegrityError, match="shard is corrupt"):
         _finish_shard(_builder(path), path)
@@ -83,7 +85,7 @@ def test_the_shard_lock_is_waited_for_until_the_deadline_then_refused(tmp_path: 
 def test_index_identity_records_the_shard_its_producer_and_deduplicated_gaps(tmp_path: Path) -> None:
     unit = unit_context(tmp_path, "index.members")
     path = _shard_path(unit, "f" * 64, "members-unit-0000")
-    assert path == tmp_path / "data/indices/artifacts" / ("f" * 64 + ".sqlite")
+    assert path == tmp_path / "jobs/job_artifact_indexing/default/attempt_0001/out/artifact_catalog" / ("f" * 64 + ".sqlite")
     identity, reused = _index_identity(unit, _builder(path, shard_id="members-unit-0000"),
                                        ["a: gap", "b: gap", "a: gap"], "members", {"build_unit_id": "unit", "batch": 0})
     fingerprint = identity["fingerprint"]
@@ -91,7 +93,7 @@ def test_index_identity_records_the_shard_its_producer_and_deduplicated_gaps(tmp
     path = tmp_path / identity["relative_path"]
     assert reused is False
     assert identity == {"name": "artifacts", "schema": INDEX_SCHEMA, "sha256": file_sha256(path), "fingerprint": fingerprint,
-                        "relative_path": f"data/indices/artifacts/{fingerprint}.sqlite",
+                        "relative_path": f"jobs/job_artifact_indexing/default/attempt_0001/out/artifact_catalog/{fingerprint}.sqlite",
                         "producer": {"job": "job_artifact_indexing", "unit": "index.members", "family": "members",
                                      "build_unit_id": "unit", "batch": 0},
                         "gaps": ("a: gap", "b: gap"), "shard_id": "members-unit-0000"}
@@ -103,6 +105,7 @@ def test_index_identity_records_the_shard_its_producer_and_deduplicated_gaps(tmp
 def test_verify_shard_rejects_integrity_check_failure_even_with_matching_metadata(tmp_path: Path) -> None:
     path = tmp_path / "shard.sqlite"
     _builder(path).build()
+    path.chmod(0o644)
     with sqlite3.connect(path) as database:
         database.execute("PRAGMA journal_mode=DELETE")
         database.execute("CREATE TABLE broken (value INTEGER)")

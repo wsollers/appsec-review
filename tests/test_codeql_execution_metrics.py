@@ -169,7 +169,7 @@ class _AnalyzeExecutor:
     def __init__(self, *, image, run_root, settings) -> None:
         self.run_root = run_root
 
-    def execute(self, action: str, argv, *, scratch_root: Path):
+    def execute(self, action: str, argv, *, scratch_root: Path, database_source: Path | None = None):
         assert action == "query"
         code, timed_out = self.outcome
         if not code and not timed_out:

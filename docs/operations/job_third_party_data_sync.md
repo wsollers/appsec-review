@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_third_party_data_sync"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # third_party_data_sync
@@ -25,7 +25,7 @@ ASVS-to-failure-mode judgments. The [diagram](../assets/control-crosswalk.svg) s
 judgments from the upstream references.
 
 <!-- generated:begin job=job_third_party_data_sync -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 third_party_data_sync
@@ -37,27 +37,27 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `cve_bin_tool_db_build` | `cve_bin_tool_db_build.build` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L234) |
-| `cve_bin_tool_db_build` | `cve_bin_tool_db_build.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L238) |
-| `cve_bin_tool_db_build` | `cve_bin_tool_db_build.resolve_nvd_snapshot` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L230) |
-| `epss_sync` | `epss_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L178) |
-| `epss_sync` | `epss_sync.normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L181) |
-| `epss_sync` | `epss_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L184) |
-| `grype_db_sync` | `grype_db_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L200) |
-| `grype_db_sync` | `grype_db_sync.import` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L204) |
-| `grype_db_sync` | `grype_db_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L216) |
-| `kev_sync` | `kev_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L178) |
-| `kev_sync` | `kev_sync.normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L181) |
-| `kev_sync` | `kev_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L184) |
-| `mitre_sync` | `mitre_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L157) |
-| `mitre_sync` | `mitre_sync.normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L160) |
-| `mitre_sync` | `mitre_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L163) |
-| `nvd_sync` | `nvd_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L119) |
-| `nvd_sync` | `nvd_sync.process` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L124) |
-| `nvd_sync` | `nvd_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L132) |
-| `osv_sync` | `osv_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L140) |
-| `osv_sync` | `osv_sync.index` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L143) |
-| `osv_sync` | `osv_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L146) |
+| `cve_bin_tool_db_build` | `cve_bin_tool_db_build.build` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L276) |
+| `cve_bin_tool_db_build` | `cve_bin_tool_db_build.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L280) |
+| `cve_bin_tool_db_build` | `cve_bin_tool_db_build.resolve_nvd_snapshot` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L272) |
+| `epss_sync` | `epss_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L222) |
+| `epss_sync` | `epss_sync.normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L225) |
+| `epss_sync` | `epss_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L228) |
+| `grype_db_sync` | `grype_db_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L244) |
+| `grype_db_sync` | `grype_db_sync.import` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L248) |
+| `grype_db_sync` | `grype_db_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L258) |
+| `kev_sync` | `kev_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L222) |
+| `kev_sync` | `kev_sync.normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L225) |
+| `kev_sync` | `kev_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L228) |
+| `mitre_sync` | `mitre_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L201) |
+| `mitre_sync` | `mitre_sync.normalize` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L204) |
+| `mitre_sync` | `mitre_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L207) |
+| `nvd_sync` | `nvd_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L125) |
+| `nvd_sync` | `nvd_sync.process` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L130) |
+| `nvd_sync` | `nvd_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L138) |
+| `osv_sync` | `osv_sync.fetch` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L184) |
+| `osv_sync` | `osv_sync.index` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L187) |
+| `osv_sync` | `osv_sync.publish` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_third_party_data_sync/job.py#L190) |
 
 ### Accepted input declarations
 
@@ -221,10 +221,14 @@ cve-bin-tool branch depends on this execution's NVD publication.
 4. Verify the snapshot and publish global metadata. The population-level score is not a
    measurement of this target's risk.
 
-Every unit validates its expected result schema. The job result transform records global job
-metadata, and the final validator requires the complete unit-receipt set. Shared snapshot
-publication is per feed, not one transaction across all branches; successful earlier
-publications are not rolled back when another branch fails.
+Every unit validates its expected result schema. On completion, the job writes `FEED_SYNC_WORK`
+(`out/feed_sync_work/third-party-data-sync.json`,
+`appsec-review/job-result/third-party-data-sync/1`) inside
+`jobs/job_third_party_data_sync/default/attempt_<NNNN>/out/`, seals `attempt_<NNNN>` read-only
+(`chmod a-w`), writes compact `<16 KB` `status.json` (`appsec-review/instance-status/1`) plus
+`gaps.jsonl` (`appsec-review/producer-gap/1`), and atomically flips `current -> attempt_<NNNN>`.
+Shared snapshot publication is per feed, not one transaction across all branches; successful
+earlier feed snapshots are not rolled back when another branch fails.
 
 ## Dataflow
 
@@ -246,8 +250,8 @@ flowchart LR
   epss --> snapshots
   cve --> snapshots
   snapshots --> metadata["global feed metadata"]
-  job --> work["feed_sync_work"]
-  nvd -. "transport / integrity exception" .-> failed["rejected attempt diagnostics"]
+  job --> work["current/out/feed_sync_work/third-party-data-sync.json"]
+  nvd -. "transport / integrity exception" .-> failed["rejected attempt_<NNNN> + status.json"]
   grype -. "import / freshness exception" .-> failed
   cve -. "builder / NVD binding exception" .-> failed
 ```
@@ -255,43 +259,45 @@ flowchart LR
 ## Gaps
 
 This strict-gap job does not manufacture successful `producer-gap/1` feed results. Failures
-are exceptions with failed task receipts and dependent work blocked; a failed whole attempt
-has no accepted handoff. Framework diagnostics can account for failed/blocked tasks using
-`producer_failed`/`producer_blocked` with `retryable=True`. That runtime classification is
-not a promise that an unchanged integrity error will heal, nor a feed-specific advisory.
+are exceptions with failed task receipts and dependent work blocked; a failed `attempt_<NNNN>`
+does not advance `current`. Runtime diagnostics record failed/blocked tasks in `status.json` and
+`gaps.jsonl` using `producer_failed`/`producer_blocked` with `retryable=True`. That runtime
+classification is not a promise that an unchanged integrity error will heal, nor a feed-specific
+advisory.
 
 | Boundary | Failure conditions |
 | --- | --- |
 | Configuration/transport | Unsafe roots, invalid selection/settings, disallowed URL, timeout/HTTP failure, download size/length mismatch, exhausted bounded NVD transport retries. |
-| NVD | Invalid metadata/hash/size/CVE, duplicate yearly IDs, malformed or discontinuous pagination, clock before cursor, changed parent/current identity, cyclic/damaged chain or blob/index failure. |
-| OSV/MITRE | Unsafe archive or expansion/record bounds, invalid advisory/STIX/XML, pin/version mismatch, prohibited XML declarations or SQLite integrity failure. |
-| Grype | Stale/future/unsupported listing, checksum mismatch, unsafe or truncated archive, import/tool/status/cache mismatch, changed bytes or publication identity. |
-| cve-bin-tool | Changed bound NVD selection/layers, unavailable/mismatched image, builder timeout/failure, wrong tool/source/count or invalid/empty databases. |
-| KEV/EPSS | Invalid version/date/header/IDs, duplicate records, count or byte bound, invalid probabilities, unreadable compressed data, empty EPSS scores or SQLite integrity failure. |
-| Publication | Unsafe/missing/changed payload, manifest collision, missing provenance, writer contention or metadata/publication failure. |
+| NVD | Invalid metadata/hash/size/CVE, duplicate yearly IDs, malformed or discontinuous pagination, clock before cursor, changed parent/current identity, cyclic/damaged chain, or blob/index failure. |
+| OSV/MITRE | Unsafe archive or expansion/record bounds, invalid advisory/STIX/XML, pin/version mismatch, prohibited XML declarations, or SQLite integrity failure. |
+| Grype | Stale/future/unsupported listing, checksum mismatch, unsafe or truncated archive, import/tool/status/cache mismatch, changed bytes, or publication identity. |
+| cve-bin-tool | Changed bound NVD selection/layers, unavailable/mismatched image, builder timeout/failure, wrong tool/source/count, or invalid/empty databases. |
+| KEV/EPSS | Invalid version/date/header/IDs, duplicate records, count or byte bound, invalid probabilities, unreadable compressed data, empty EPSS scores, or SQLite integrity failure. |
+| Publication | Unsafe/missing/changed payload, manifest collision, missing provenance, writer contention, or metadata/publication failure. |
 
 MITRE consequence truncation is retained as `consequence_truncated_weaknesses`, not emitted
 as a canonical gap record. Feed limitations and configured ecosystem/source subsets are
 coverage facts, not claims that unselected references do not exist. During a walk, inspect
-those counts as well as canonical outcomes; no understood limitation is automatically on
-the expected-gaps list. See [job interchange](../architecture/job-interchange.md).
+those counts as well as `status.json` and `gaps.jsonl`; no understood limitation is automatically
+on the expected-gaps list. See [job interchange](../architecture/job-interchange.md).
 
 ## Acceptance
 
-1. **A. Inputs:** Confirm maintenance dispatch has no target or semantic upstream inputs.
-   Match frozen source selections/pins, tool identities, raw download hashes and NVD parent
-   selection to the attempt; cve-bin-tool must bind this execution's NVD publication.
+1. **A. Inputs:** Confirm maintenance dispatch has `Job.consumes = ()` (no target or semantic
+   upstream inputs). Match frozen source selections/pins, tool identities, raw download hashes, and
+   NVD parent selection to `attempt_<NNNN>`; cve-bin-tool must bind this execution's NVD
+   publication.
 2. **B. Independent comparison:** Independently count unique source CVEs/advisories/entries
    and compare normalized database counts, distinguishing NVD changed-layer counts from
    total indexed CVEs. Compare KEV declared count, EPSS date/model, OSV whole-ecosystem
-   coverage, MITRE per-source/truncation counts and Grype raw version/status records.
+   coverage, MITRE per-source/truncation counts, and Grype raw version/status records.
    Rehash sampled manifest payloads and compare derived NVD database counts with builder records.
-3. **C. Gaps:** Read rejected or accepted canonical outcomes as appropriate and inspect each
-   branch's publication identity. A prior usable snapshot is not a successful failed refresh.
-   Record unselected-source and truncation costs; stop on unexpected causes rather than
-   accepting tooling/integrity failure as clean coverage.
+3. **C. Gaps:** Read `status.json` and `gaps.jsonl` on rejected or completed attempts and inspect
+   each branch's publication identity. A prior usable snapshot is not a successful failed refresh.
+   Record unselected-source and truncation costs; stop on unexpected causes rather than accepting
+   tooling/integrity failure as clean coverage.
 4. **D. Baseline:** Record the approved corpus namespace and saved standalone snapshot/count
-   baseline, including all feed manifest hashes, NVD chain and cve-bin-tool binding. This
+   baseline, including all feed manifest hashes, NVD chain, and cve-bin-tool binding. This
    maintenance job is outside the review graph: do not claim `stepwise.py accept` accepted a
    review stage merely because feed pointers advanced. The walk must name its baseline
    admission procedure before asserting all four checks are satisfied.
@@ -299,16 +305,20 @@ the expected-gaps list. See [job interchange](../architecture/job-interchange.md
 ## Resume and invalidation
 
 The maintenance contract is target-independent (`none`) and `always_execute=True`: each dispatch
-executes as a whole in a fresh `attempts/<attempt_id>/` workspace rather than reusing a
-target-review handoff or salvaging failed-stage unit checkpoints. Feed-level artifact verification
-is narrower: NVD reuses verified yearly downloads only against fresh upstream metadata or extends a
+executes in a fresh `jobs/job_third_party_data_sync/default/attempt_<NNNN>/out/` directory, seals
+it read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>` rather than reusing a
+target-review output or salvaging failed-stage unit state. Running
+`--restart-from-job job_third_party_data_sync` unlinks `current` on `job_third_party_data_sync`
+while preserving historical `attempt_<NNNN>` forensics. Feed-level artifact verification is
+narrower: NVD reuses verified yearly downloads only against fresh upstream metadata or extends a
 verified parent cursor/index/metadata chain (never unverified or corrupt bytes), and other feed
 snapshots are content-addressed from manifest/source/index identities after full verification.
 
-Shared producer provenance binds configuration, publisher release, manifest inputs and the
-producing claim; consuming attempts pin exact snapshots rather than following later pointer
+Shared producer provenance binds configuration, publisher release, manifest inputs, and the
+producing attempt; consuming jobs pin exact feed snapshots rather than following later pointer
 movement, with cve-bin-tool binding NVD snapshot/manifest and tool identity and Grype binding
 validated tool/version/schema/build identity and freshness. See
 [immutable publication provenance](third-party-data-sync.md#immutable-publication-provenance),
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability),
-[job-local operational tuning](job-tuning.md) and [third-party-data-sync](third-party-data-sync.md#tuning-and-whole-job-recovery-job_third_party_data_sync).
+[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
+[job-local operational tuning](job-tuning.md), and
+[third-party-data-sync](third-party-data-sync.md#tuning-and-whole-job-recovery-job_third_party_data_sync).

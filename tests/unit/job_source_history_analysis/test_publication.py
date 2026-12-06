@@ -112,7 +112,7 @@ def test_index_handler_preserves_entities_locations_coverage_and_manifest(tmp_pa
     assert result["index_identity"]["schema"] == "appsec-review/retrieval-index/2"
     assert manifests[0][1]["run_id"] == "fixture" and manifests[0][1]["target_snapshot"] == "snapshot"
     assert manifests[0][1]["indexes"][0].sha256 == result["index_identity"]["sha256"]
-    assert len(verified) == 2 and result["manifest"]["path"].endswith("git-history-attempt_0001.json")
+    assert len(verified) == 2 and result["manifest"]["path"].endswith("out/history_documents/git-history-index-manifest.json")
     built = builders[0]
     coverage = {item[0]: item[1:] for item in built.coverage}
     assert coverage["git-history"][0] == ("unavailable" if kind == "unavailable" else "partial" if kind == "partial" else "complete")
@@ -287,7 +287,7 @@ def rank_population(unit, file_count, symbol_count, *, name="population"):
         symbol_values[symbol["symbol_id"]] = symbol
     unit.outputs["analyze.symbol_signals"]["artifact"] = artifact(
         unit, f"{name}-symbol-signals.json", {"symbols": symbol_values})
-    unit.outputs["analyze.rank"] = invoke(replace(unit, unit_root=unit.unit_root / name))
+    unit.outputs["analyze.rank"] = invoke(replace(unit, unit_root=unit.unit_root / "sources" / name))
     return unit.outputs["analyze.rank"]
 
 

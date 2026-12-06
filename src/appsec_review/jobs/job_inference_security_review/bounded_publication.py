@@ -162,13 +162,15 @@ def _packet(ctx: ReviewContext, scope: AcceptedScope, work: PackageWork, questio
 
 def publish_club(*, scope: AcceptedScope, ctx: ReviewContext, works: Sequence[PackageWork],
                  register: ClubRegister, root: Path, ledger_head: str, claim_states: Mapping[str, str],
-                 compare: Compare) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+                 compare: Compare,
+                 report_dir: Path | None = None) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """A write-once intake and pre-dispatch card survive job failure; neither authorizes a retry."""
     if register.target_snapshot != scope.target_snapshot or ctx.core.manifest_sha256 != scope.manifest_sha256:
         raise IntegrityError("bounded club approval does not match the accepted snapshot or manifest")
     if any(q.claim_id is not None and q.claim_id not in claim_states for q in register.questions):
         raise IntegrityError("bounded club approved question names a claim absent from the sealed ledger")
     root = Path(root)
+    resolved_report_dir = Path(report_dir) if report_dir is not None else root
     raw = asdict(register)
     origin = {"run_id": scope.run_id, "attempt_id": ctx.attempt_id, "target_snapshot": scope.target_snapshot,
               "manifest_sha256": scope.manifest_sha256, "ledger_head_sha256": ledger_head,
@@ -270,5 +272,5 @@ def publish_club(*, scope: AcceptedScope, ctx: ReviewContext, works: Sequence[Pa
               "decided": answers["property_supported"] + answers["mismatch_supported"],
               "pending_human_referrals": answers["mismatch_supported"]}
     report = {"schema": REPORT_SCHEMA, **origin, "intake": intake, "records": records, "counts": counts}
-    reference = _save(scope.run_root, root / "report.json", report)
+    reference = _save(scope.run_root, resolved_report_dir / "report.json", report)
     return reference, counts, [reference, *artifacts]

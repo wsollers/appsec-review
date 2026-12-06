@@ -12,40 +12,126 @@ report remains on disk as run-owned evidence.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-import hashlib
 from datetime import datetime, timezone
-import importlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from appsec_review import osv_matching
-from appsec_review.indexing import input_matrix, matrix, products
+from appsec_review.indexing import fts_worker, input_matrix, matrix, products
 from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
-from appsec_review.indexing import fts_worker
+from appsec_review.indexing.build_facts import build_command_facts, capture_events
 from appsec_review.indexing.derive import Derived, publish_derived
-from appsec_review.storage.shared import SharedArtifacts
 from appsec_review.indexing.inventory import InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id
 from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
-from appsec_review.indexing.build_facts import build_command_facts, capture_events
 from appsec_review.indexing.metrics import build_metric_vectors
 from appsec_review.indexing.products_base import AcceptedShards, merge_product, to_derived
 from appsec_review.indexing.sast import build_scanner_correlation
-from appsec_review.indexing.store import AcceptedHandoff, ShardSet, accepted_handoff, as_identity, digest, \
-    handoff_manifests, shard_key
+from appsec_review.indexing.store import (
+    AcceptedHandoff,
+    ShardSet,
+    accepted_handoff,
+    as_identity,
+    digest,
+    handoff_manifests,
+    shard_key,
+)
+from appsec_review.jobs.artifacts import (
+    ACCEPTED_INPUT_SUMMARY,
+    ARTIFACTS_BY_JOB,
+    COVERAGE_MATRICES,
+    CROSS_DOMAIN_LINKS,
+    DATASET_AUDIT_REPORT,
+    DATASET_INVENTORY,
+    DERIVED_CHECKPOINTS,
+    FTS_IMAGE_VALIDATION,
+    PRECOMPUTED_PRODUCTS,
+    REVIEW_INDEX_MANIFEST,
+)
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, resolved_job_is_enabled
-from appsec_review.runtime.inputs import feed_input_identity
-from appsec_review.storage import atomic_json, file_sha256
-
-from .datasets import CONTRACT, DATASETS
+from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
+from appsec_review.storage.shared import SharedArtifacts
 
 
 JOB_ID = "job_review_data_indexing"
 SCHEMA = "appsec-review/review-data-indexing/1"
 INVENTORY_RULE = "appsec-review/dataset-inventory-index/2"
+INDEX_MANIFEST = REVIEW_INDEX_MANIFEST
+
+PRODUCES = (
+    ACCEPTED_INPUT_SUMMARY,
+    CROSS_DOMAIN_LINKS,
+    PRECOMPUTED_PRODUCTS,
+    DERIVED_CHECKPOINTS,
+    FTS_IMAGE_VALIDATION,
+    DATASET_AUDIT_REPORT,
+    COVERAGE_MATRICES,
+    DATASET_INVENTORY,
+    INDEX_MANIFEST,
+)
+
+_UPSTREAM_REVIEW_JOBS = (
+    "job_model_connectivity",
+    "job_image_pin_verification",
+    "job_target_acquisition",
+    "job_review_intake",
+    "job_target_catalog",
+    "job_target_analysis_plan",
+    "job_build_environment_analysis",
+    "job_ci_configuration_analysis",
+    "job_source_history_analysis",
+    "job_change_context_analysis",
+    "job_project_build",
+    "job_language_build",
+    "job_sanitizer_build",
+    "job_tree_sitter_ast",
+    "job_dependency_intelligence",
+    "job_artifact_indexing",
+    "job_debug_symbol_indexing",
+    "job_artifact_security_analysis",
+    "job_post_build_security_assessment",
+    "job_binary_evidence_indexing",
+    "job_test_coverage",
+    "job_profile_data",
+    "job_cpp_compiled_analysis",
+    "job_cpp_symbol_index",
+    "job_clang_static_analysis",
+    "job_cbmc_analysis",
+    "job_cpg_analysis",
+    "job_svf_alias_analysis",
+    "job_evidence_collection",
+    "job_codeql_analysis",
+    "job_code_graph_index",
+    "job_review_prioritization",
+    "job_security_tagging",
+    "job_owasp_control_assessment",
+    "job_threat_model_generation",
+    "job_threat_model_report",
+)
+
+CONSUMES = tuple(
+    artifact
+    for upstream_job in _UPSTREAM_REVIEW_JOBS
+    for artifact in ARTIFACTS_BY_JOB[upstream_job]
+)
+
+SCHEDULE_AFTER = (
+    "job_binary_evidence_indexing",
+    "job_dependency_intelligence",
+    "job_owasp_control_assessment",
+    "job_profile_data",
+    "job_sanitizer_build",
+    "job_test_coverage",
+    "job_threat_model_generation",
+    "job_threat_model_report",
+)
+
 PRODUCT_SETS = ("build_provenance", "artifact_inventory", "dependency_advisories", "scanner_correlation",
                 "ci_trust", "history_context", "control_evidence", "reference_intelligence", "symbol_links",
                 "document_context", "threat_boundaries")
@@ -53,6 +139,8 @@ TOPOLOGY = {"load": ("accepted_inputs",), "links": ("cross_domain",), "precomput
             "fts": ("image_validation",), "audit": ("inventory",), "matrix": ("coverage",),
             "publish": ("inventory_index",)}
 Providers = Callable[[], tuple[tuple[str, ...], Mapping[str, Sequence[Any]], Mapping[str, Sequence[str]]]]
+
+
 def downstream_jobs() -> frozenset[str]:
     return frozenset(name for name, _ in input_matrix.downstream_consumers(JOB_ID))
 
@@ -64,7 +152,7 @@ def __getattr__(name: str):
 
 
 def registry_providers() -> tuple[tuple[str, ...], dict[str, tuple[Any, ...]], dict[str, tuple[str, ...]]]:
-    """All registered file owners, their datasets, and consumed upstream jobs."""
+    """All registered file owners, their declared Artifact outputs, and consumed upstream jobs."""
     from appsec_review.runtime.registry import builtin_registry
     registry = builtin_registry()
     job_ids = registry.job_ids()
@@ -72,8 +160,8 @@ def registry_providers() -> tuple[tuple[str, ...], dict[str, tuple[Any, ...]], d
     consumes: dict[str, tuple[str, ...]] = {}
     for job_id in job_ids:
         job = registry.build(job_id)
-        declarations[job_id] = job.datasets
-        consumes[job_id] = job.consumes
+        declarations[job_id] = job.produces
+        consumes[job_id] = tuple(sorted(job.consumed_jobs))
     return job_ids, declarations, consumes
 
 
@@ -86,6 +174,42 @@ def _read(run_root: Path, reference: Mapping[str, Any]) -> Any:
     if run_root.resolve() not in path.parents or file_sha256(path) != reference["sha256"]:
         raise ValueError(f"run-owned artifact changed after acceptance: {reference['path']}")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _stage_derived_output(
+    unit: UnitContext,
+    published: Mapping[str, Any],
+    *,
+    artifact: Artifact,
+    index: str,
+    shard_id: str,
+) -> dict[str, Any]:
+    """Expose a content-addressed derived SQLite shard and checkpoint in immutable ``out/``."""
+    run_root = unit.job.run_root
+    fp = str(published["fingerprint"])
+    src_sqlite = (run_root / str(published["index_identity"]["relative_path"])).resolve()
+    dest_sqlite = unit.job.output_file(artifact, f"{shard_id}-{fp[:16]}.sqlite")
+    if not dest_sqlite.exists():
+        try:
+            os.link(src_sqlite, dest_sqlite)
+        except OSError:
+            atomic_bytes(dest_sqlite, src_sqlite.read_bytes())
+            try:
+                os.chmod(dest_sqlite, 0o444)
+            except OSError:
+                pass
+    src_ckpt = run_root / "data" / "indexing" / "checkpoints" / index / shard_id / f"{fp}.json"
+    if src_ckpt.is_file():
+        dest_ckpt = unit.job.output_file(DERIVED_CHECKPOINTS, f"{index}-{shard_id}-{fp[:16]}.json")
+        if not dest_ckpt.exists():
+            atomic_bytes(dest_ckpt, src_ckpt.read_bytes())
+    return {
+        **published,
+        "index_identity": {
+            **dict(published["index_identity"]),
+            "relative_path": dest_sqlite.relative_to(run_root).as_posix(),
+        },
+    }
 
 
 def _bound_composed_product(derived: Derived, query_set: str, maximum: int) -> Derived:
@@ -211,21 +335,17 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
                      for ref in (accepted.handoff.get("artifacts") or ())
                      if isinstance(ref, Mapping) and isinstance(ref.get("path"), str)
                      and "/pieces/" not in str(ref.get("path", ""))}
-    from appsec_review.runtime.inputs import observe_output
     loaded: dict[str, Any] = {}
     kind_map = {
-        "dfd": ("dfd.json", "generated_dfd"),
-        "threat_model": ("threat-model.json", "generated_threat_model"),
-        "result": ("result.json", "threat_model_documents"),
+        "dfd": "dfd.json",
+        "threat_model": "threat-model.json",
+        "result": "result.json",
     }
-    for key, (filename, output_kind) in kind_map.items():
+    for key, filename in kind_map.items():
         ref = named_artifacts.get(filename) or top_artifacts.get(filename)
         if not isinstance(ref, Mapping) or not isinstance(ref.get("path"), str) or not isinstance(ref.get("sha256"), str):
             continue
-        data = _read(run_root, ref)
-        observe_output(run_root, "job_threat_model_generation", output_kind,
-                       {"path": ref["path"], "sha256": ref["sha256"]})
-        loaded[key] = data
+        loaded[key] = _read(run_root, ref)
     if not loaded.get("dfd") and not loaded.get("threat_model"):
         return {"status": "unavailable", "handoff_sha256": accepted.sha256,
                 "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json"}
@@ -248,7 +368,6 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
 def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -> dict[str, Any]:
     """Read only the admitted summary, never the protected build tree or a floating handoff."""
     from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
-    from appsec_review.runtime.inputs import observe_output
     from appsec_review.storage.shared import safe_path
 
     job_id = "job_sanitizer_build"
@@ -260,7 +379,19 @@ def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -
     handoff = accepted.handoff
     if handoff["source_fingerprint"] != snapshot or handoff["target_snapshot"] != snapshot:
         raise ValueError("sanitizer summary target snapshot differs from indexing")
-    reference = (handoff["outputs"].get("acceptance.publish_handoff") or {}).get("artifact")
+    reference = (handoff.get("outputs", {}).get("acceptance.publish_handoff") or {}).get("artifact")
+    if not isinstance(reference, Mapping):
+        reference = next(
+            (
+                ref for ref in (handoff.get("artifacts") or ())
+                if isinstance(ref, Mapping)
+                and (
+                    str(ref.get("path", "")).endswith("/out/sanitizer_build_summary/sanitizer-build-handoff.json")
+                    or Path(str(ref.get("path", ""))).name == "sanitizer-build-handoff.json"
+                )
+            ),
+            None,
+        )
     if not isinstance(reference, Mapping):
         return {"status": "unavailable", "reason": "accepted sanitizer handoff has no summary artifact"}
     path = safe_path(run_root, reference["path"])
@@ -268,18 +399,23 @@ def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -
             or not any(ref["path"] == reference["path"] and ref["sha256"] == reference["sha256"]
                        for ref in handoff["artifacts"])):
         raise ValueError("sanitizer summary is not pinned to its accepted attempt")
-    observe_output(run_root, job_id, "sanitizer_build_summary", reference)
     summary = _read(run_root, reference)
     if summary.get("schema") != SANITIZER_BUILD_HANDOFF_SCHEMA:
         raise ValueError("sanitizer summary schema mismatch")
-    identity = {"run_id": handoff["run_id"], "attempt_id": handoff["attempt_id"],
+    expected_attempt = (
+        str(summary.get("attempt_id") or handoff["attempt_id"])
+        if handoff.get("attempt_id") == "multi-instance"
+        else handoff["attempt_id"]
+    )
+    identity = {"run_id": handoff["run_id"], "attempt_id": expected_attempt,
                 "source_fingerprint": snapshot}
     for key, value in identity.items():
         if key in summary and summary[key] != value:
             raise ValueError(f"sanitizer summary {key} mismatch")
     language_hash = (summary.get("upstream") or {}).get("language_build_handoff_sha256")
-    if language_hash != handoff["upstream_handoff_sha256"].get("job_language_build"):
-        raise ValueError("sanitizer summary language-build lineage mismatch")
+    if "upstream_handoff_sha256" in handoff:
+        if language_hash != handoff["upstream_handoff_sha256"].get("job_language_build"):
+            raise ValueError("sanitizer summary language-build lineage mismatch")
     units = [item for key in ("units", "omitted_units", "not_applicable_units")
              for item in summary.get(key, ())]
     ids = [item.get("build_unit_id") for item in units]
@@ -416,12 +552,11 @@ def build_job(*, providers: Providers = registry_providers,
         resolved_jobs = (resolved_doc.get("jobs") or {})
         disabled = {job_id for job_id, value in resolved_jobs.items()
                     if not resolved_job_is_enabled(job_id, value)}
-        from appsec_review.runtime.contracts import DispatchClass
-        from appsec_review.runtime.registry import builtin_contracts
-        contracts = builtin_contracts()
+        from appsec_review.runtime.registry import builtin_jobs
+        jobs_map = builtin_jobs()
         active_steps = _resolved_steps(run_root, expected_sha256=config_sha)
         active = {name for name in active_steps
-                  if name not in contracts or contracts[name].dispatch is DispatchClass.REVIEW_GRAPH} - downstream_jobs()
+                  if name not in jobs_map or jobs_map[name].dispatch is DispatchClass.REVIEW_GRAPH} - downstream_jobs()
         job_ids = tuple(job_id for job_id in job_ids if job_id in active)
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
@@ -454,11 +589,17 @@ def build_job(*, providers: Providers = registry_providers,
             "shards": accepted, "restored_shards": restored, "shard_conflicts": conflicts,
             "registry_jobs": list(job_ids), "registry_configuration_mismatch": mismatch, "job_steps": job_steps,
             "registered_jobs": list(registered_jobs),
-            "dispatch_classes": {name: contracts[name].dispatch.value for name in registered_jobs
-                                 if name in contracts},
+            "dispatch_classes": {name: jobs_map[name].dispatch.value for name in registered_jobs
+                                 if name in jobs_map},
             "file_job_steps": file_job_steps,
             "disabled_jobs": sorted(disabled),
-            "declarations": {job_id: [item.output_kind for item in values] for job_id, values in declarations.items()},
+            "declarations": {
+                job_id: [
+                    item.name if isinstance(item, Artifact) else getattr(item, "output_kind", str(item))
+                    for item in values
+                ]
+                for job_id, values in declarations.items()
+            },
             "consumes": {job_id: list(values) for job_id, values in consumes.items()},
             "handoffs": {job_id: None if value is None else {
                 "sha256": value.sha256, "path": value.path, "attempt_id": value.handoff.get("attempt_id"),
@@ -472,7 +613,7 @@ def build_job(*, providers: Providers = registry_providers,
                 resolved_source_dispositions.record() if resolved_source_dispositions.configured else None
             ),
         }
-        path = unit.unit_root / "accepted-inputs.json"
+        path = unit.job.output_file(ACCEPTED_INPUT_SUMMARY, "accepted-inputs.json")
         atomic_json(path, document)
         unit.job.events.write("DATASET_INPUTS_LOADED", shard_count=len(accepted), restored_count=len(restored),
                               conflict_count=len(conflicts), job_count=len(job_ids))
@@ -488,14 +629,17 @@ def build_job(*, providers: Providers = registry_providers,
         published = []
         for rule in LINK_RULES:
             selected = rule.select(view.store)
-            published.append(publish_derived(
-                unit.job.run_root, index="links", shard_id="links-" + rule.family.replace("_", "-"), job_id=JOB_ID,
+            shard_id = "links-" + rule.family.replace("_", "-")
+            raw = publish_derived(
+                unit.job.run_root, index="links", shard_id=shard_id, job_id=JOB_ID,
                 unit_id=unit.unit_id, rule=rule.family, rule_version=versions[rule.family],
                 snapshot=document["target_snapshot"],
                 inputs={"shards": ShardSet.identities(selected), "max_links": context.max_links,
                         "link_budget_rule": "emitted-relations/2"},
                 build=lambda rule=rule, selected=selected: rule.build(context, selected),
-                producer={"link_family": rule.family}, shared=SharedArtifacts.for_job(unit.job)))
+                producer={"link_family": rule.family}, shared=SharedArtifacts.for_job(unit.job))
+            published.append(_stage_derived_output(
+                unit, raw, artifact=CROSS_DOMAIN_LINKS, index="links", shard_id=shard_id))
         gaps = [f"links/{item['rule']}: {gap}" for item in published for gap in item["gaps"]]
         return {"links": published, "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
@@ -563,6 +707,15 @@ def build_job(*, providers: Providers = registry_providers,
                 if prioritization is not None:
                     syntax_reference = (prioritization.handoff.get("outputs", {}).get("extract.syntax_metrics")
                                         or {}).get("artifact")
+                    if not isinstance(syntax_reference, Mapping):
+                        syntax_reference = next(
+                            (
+                                ref for ref in (prioritization.handoff.get("artifacts") or ())
+                                if isinstance(ref, Mapping)
+                                and Path(str(ref.get("path", ""))).name == "syntax-facts.json"
+                            ),
+                            None,
+                        )
                 if isinstance(syntax_reference, Mapping):
                     syntax = _read(run_root, syntax_reference)
                 evidence = accepted_handoff(run_root, "job_evidence_collection")
@@ -602,10 +755,13 @@ def build_job(*, providers: Providers = registry_providers,
                         area="build_provenance:command_facts"), query_set, max_facts)
             else:
                 build = lambda: rule.build(context, selected)
-            published = publish_derived(run_root, index="precomputed", shard_id=f"qs-{query_set}", job_id=JOB_ID,
-                                        unit_id=unit.unit_id, rule=query_set, rule_version=version, snapshot=snapshot,
-                                        inputs=inputs, build=build, producer={"query_set": query_set},
-                                        shared=SharedArtifacts.for_job(unit.job))
+            shard_id = f"qs-{query_set}"
+            raw = publish_derived(run_root, index="precomputed", shard_id=shard_id, job_id=JOB_ID,
+                                  unit_id=unit.unit_id, rule=query_set, rule_version=version, snapshot=snapshot,
+                                  inputs=inputs, build=build, producer={"query_set": query_set},
+                                  shared=SharedArtifacts.for_job(unit.job))
+            published = _stage_derived_output(
+                unit, raw, artifact=PRECOMPUTED_PRODUCTS, index="precomputed", shard_id=shard_id)
             status = {"SUCCEEDED": "complete", "UNAVAILABLE": "unavailable"}.get(published["terminal_status"], "partial")
             unit.job.events.write("PRECOMPUTED_PRODUCT_PUBLISHED", query_set=query_set, status=status,
                                   fact_count=published["counts"].get("entities", 0), reused=published["reused"],
@@ -616,6 +772,7 @@ def build_job(*, providers: Providers = registry_providers,
                     "counts": published["counts"], "gaps": published["gaps"], "index_identity": published["index_identity"],
                     "terminal_status": "SUCCEEDED" if status == "complete" else "COMPLETED_WITH_GAPS"}
         return handler
+
     def image_validation(unit: UnitContext) -> Mapping[str, Any]:
         """Rebuild this job's published shard text with the pinned FTS5 image and cross-check it."""
         from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest
@@ -640,20 +797,21 @@ def build_job(*, providers: Providers = registry_providers,
                 _fts_catalog(unit), run_root)
 
         receipt = fts_worker.validate_shards(
-            run_root, run_root / "data" / "indexing" / "fts" / unit.job.attempt_id, shards, mode=mode,
+            run_root, unit.job.output_dir(FTS_IMAGE_VALIDATION), shards, mode=mode,
             expected_image_id=expected, executor_factory=factory, request_type=ExecutionRequest,
             max_records=int(settings["fts_max_records"]), max_input_bytes=int(settings["fts_max_input_bytes"]),
             max_text_bytes=int(settings["fts_max_text_bytes"]))
+        receipt_path = run_root / str(receipt["receipt"]["path"])
+        artifact_ref = _artifact(run_root, receipt_path) if receipt_path.is_file() else dict(receipt["receipt"])
         unit.job.events.write("FTS_IMAGE_VALIDATION_COMPLETED", status=receipt["status"],
                               record_count=receipt.get("record_count"), image_id=receipt.get("image_id"))
-        return {"artifact": receipt["receipt"], "summary": fts_worker.receipt_summary(receipt),
+        return {"artifact": artifact_ref, "summary": fts_worker.receipt_summary(receipt),
                 "gaps": list(receipt["gaps"]),
                 "terminal_status": "SUCCEEDED" if receipt["status"] == "verified" and not receipt["gaps"]
                 else "COMPLETED_WITH_GAPS"}
 
     def audit(unit: UnitContext) -> Mapping[str, Any]:
         document = inputs_of(unit)
-        settings = settings_of(unit)
         run_root = unit.job.run_root
         _job_ids, declarations, consumes = providers()
         file_job_steps = document["file_job_steps"]
@@ -663,14 +821,19 @@ def build_job(*, providers: Providers = registry_providers,
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
                     for job_id, values in consumes.items() if job_id in active}
         handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in document["registry_jobs"] if job_id != JOB_ID}
+        artifacts_by_job = {
+            job_id: tuple(item for item in values if isinstance(item, Artifact))
+            for job_id, values in declarations.items()
+            if job_id != JOB_ID
+        }
         inventory = build_inventory(InventoryInputs(
             run_root=run_root, run_id=unit.job.run_id, target_snapshot=document["target_snapshot"],
             job_steps=document["job_steps"], declarations=declarations, consumes=consumes, handoffs=handoffs,
             unit_statuses=document["unit_statuses"], shards=[*document["shards"], *document["restored_shards"]],
             restored_shards=document["restored_shards"], shard_conflicts=document["shard_conflicts"],
-            max_files=int(settings["max_run_files"]),
             managed_publications=unit.job.review_policy.mode.value == "first_party_managed",
-            file_job_steps=file_job_steps, file_declarations=file_declarations))
+            file_job_steps=file_job_steps, file_declarations=file_declarations,
+            artifacts=artifacts_by_job))
         violations = inventory["audit"]["violations"]
         for job_id in document["registry_configuration_mismatch"]:
             violations.append({"code": "registry_configuration_mismatch", "job_id": job_id, "subject": job_id,
@@ -678,9 +841,9 @@ def build_job(*, providers: Providers = registry_providers,
         for job_id in document["registry_jobs"]:
             if not declarations.get(job_id):
                 violations.append({"code": "undeclared_job", "job_id": job_id, "subject": job_id,
-                                   "detail": "registered job declares no datasets"})
+                                   "detail": "registered job declares no artifacts"})
         inventory["audit"]["status"] = "FAILED" if violations else "PASSED"
-        path = unit.unit_root / "inventory.json"
+        path = unit.job.output_file(DATASET_AUDIT_REPORT, "inventory.json")
         atomic_json(path, inventory)
         unit.job.events.write("DATASET_AUDIT_COMPLETED", status=inventory["audit"]["status"],
                               violation_count=len(violations), warning_count=len(inventory["audit"]["warnings"]),
@@ -705,15 +868,30 @@ def build_job(*, providers: Providers = registry_providers,
             if key.startswith("lead_language:"):
                 language = matrix.canonical_language(key.split(":", 1)[1])
                 leads[language] = leads.get(language, 0) + int(value)
+        product_outputs = [unit.output(f"precompute.{name}") for name in PRODUCT_SETS]
+        link_outputs = unit.output("links.cross_domain")["links"]
         product_status = {name: {"status": unit.output(f"precompute.{name}")["status"],
                                  "gaps": unit.output(f"precompute.{name}")["gaps"][:10]} for name in PRODUCT_SETS}
         jobs = [{"job_id": job_id, "status": "self" if job_id == JOB_ID else
                  "accepted" if document["handoffs"].get(job_id) else "not_executed"}
                 for job_id in document["registry_jobs"]]
+        reconcile_rows = [
+            *(row for row in inventory["rows"] if row["job_id"] != JOB_ID),
+            *_self_rows(
+                unit.job.run_id,
+                document["target_snapshot"],
+                product_outputs,
+                link_outputs,
+                {
+                    "accepted_input_summary": unit.output("load.accepted_inputs")["artifact"],
+                    "fts_image_validation": unit.output("fts.image_validation")["artifact"],
+                    "dataset_audit_report": unit.output("audit.inventory")["artifact"],
+                },
+            ),
+        ]
         reconciled, discrepancies = input_matrix.reconcile(
-            document["registered_jobs"], jobs, inventory["rows"], product_status, JOB_ID,
+            document["registered_jobs"], jobs, reconcile_rows, product_status, JOB_ID,
             disabled_jobs=document.get("disabled_jobs", ()))
-        from appsec_review.runtime.inputs import read_input_observations
         consumer_handoffs = {job_id: accepted_handoff(unit.job.run_root, job_id)
                              for job_id in document["registry_jobs"] if job_id != JOB_ID}
         matrices = {"schema": "appsec-review/coverage-matrices/2", "target_snapshot": document["target_snapshot"],
@@ -724,12 +902,11 @@ def build_job(*, providers: Providers = registry_providers,
                         target_snapshot=document["target_snapshot"]),
                     "producer_consumer": matrix.producer_consumer_matrix(
                         jobs, document["consumes"], handoffs=consumer_handoffs,
-                        observations={name: read_input_observations(unit.job.run_root, value.handoff)
-                                      for name, value in consumer_handoffs.items() if value is not None}),
+                        observations={}),
                     "input_sources": reconciled, "input_source_discrepancies": discrepancies,
                     "query_sets": product_status}
         matrices["graph_follow_up"] = graph_follow_up(matrices["languages"])
-        path = unit.unit_root / "coverage-matrices.json"
+        path = unit.job.output_file(COVERAGE_MATRICES, "coverage-matrices.json")
         atomic_json(path, matrices)
         return {"artifact": _artifact(unit.job.run_root, path), "language_count": len(matrices["languages"]),
                 "build_unit_count": len(matrices["build_units"]), "gaps": discrepancies,
@@ -746,12 +923,19 @@ def build_job(*, providers: Providers = registry_providers,
         fts_summary = unit.output("fts.image_validation")["summary"]
         readiness = products.sanitizer_readiness(
             snapshot, document.get("sanitizer") or {}, int(settings_of(unit)["max_facts_per_product"]))
-        completed_self_artifacts = {"accepted_input_summary", "derived_checkpoints", "fts_image_validation"}
-        rows = [row for row in inventory["rows"] if row["job_id"] != JOB_ID or
-                (row["output_kind"] in completed_self_artifacts and row["disposition"] != "unavailable")]
-        rows += _self_rows(unit.job.run_id, snapshot, product_outputs, link_outputs,
-                           {"dataset_audit_report": unit.output("audit.inventory")["artifact"],
-                            "coverage_matrices": unit.output("matrix.coverage")["artifact"]})
+        rows = [row for row in inventory["rows"] if row["job_id"] != JOB_ID]
+        rows += _self_rows(
+            unit.job.run_id,
+            snapshot,
+            product_outputs,
+            link_outputs,
+            {
+                "accepted_input_summary": unit.output("load.accepted_inputs")["artifact"],
+                "fts_image_validation": unit.output("fts.image_validation")["artifact"],
+                "dataset_audit_report": unit.output("audit.inventory")["artifact"],
+                "coverage_matrices": unit.output("matrix.coverage")["artifact"],
+            },
+        )
 
         def build() -> Derived:
             derived = Derived(entities=list(readiness.entities), coverage=list(readiness.coverage),
@@ -797,7 +981,7 @@ def build_job(*, providers: Providers = registry_providers,
                 derived.gap("input-source matrix discrepancies: " + "; ".join(matrices["input_source_discrepancies"][:5]))
             return derived
 
-        published = publish_derived(
+        raw_inventory = publish_derived(
             run_root, index="inventory", shard_id="dataset-inventory", job_id=JOB_ID, unit_id=unit.unit_id,
             rule="dataset_inventory", rule_version=INVENTORY_RULE, snapshot=snapshot,
             inputs={"inventory": digest(rows), "audit": digest(inventory["audit"]), "matrices": digest(matrices),
@@ -805,13 +989,15 @@ def build_job(*, providers: Providers = registry_providers,
                     "sanitizer_projection": "per-unit-readiness/2",
                     "max_readiness_facts": int(settings_of(unit)["max_facts_per_product"])},
             build=build, shared=SharedArtifacts.for_job(unit.job))
+        published = _stage_derived_output(
+            unit, raw_inventory, artifact=DATASET_INVENTORY, index="inventory", shard_id="dataset-inventory")
         manifest_reference = document["accepted_manifest"]
         upstream, _ = load_verified_manifest(run_root, run_root / manifest_reference["path"], manifest_reference["sha256"])
         indexes = [as_identity(item) for item in upstream["indexes"] if item.get("producer", {}).get("job") != JOB_ID]
         indexes.extend(as_identity(item) for item in document["restored_shards"])
         indexes.extend(as_identity(item["index_identity"]) for item in [*link_outputs, *product_outputs])
         indexes.append(as_identity(published["index_identity"]))
-        manifest_path = run_root / "data" / "indices" / "manifests" / f"review-data-indexing-{unit.job.attempt_id}.json"
+        manifest_path = unit.job.output_file(INDEX_MANIFEST, "index-manifest.json")
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=snapshot,
                        target_root=Path(upstream["target_root"]), indexes=indexes,
                        upstream_manifests=(manifest_reference,))
@@ -856,9 +1042,21 @@ def build_job(*, providers: Providers = registry_providers,
     units.append(Unit("publish.inventory_index", publish,
                       ("load.accepted_inputs", "links.cross_domain", *product_units, "fts.image_validation",
                        "audit.inventory", "matrix.coverage")))
-    return Job(JOB_ID, "review_data_indexing", UnitExecutor(tuple(units)).execute, input_validators=(_validate,),
-               schema_identity=SCHEMA, units=tuple(units),
-               datasets=DATASETS, contract=CONTRACT, external_input_identity=feed_input_identity)
+    return Job(
+        JOB_ID,
+        "review_data_indexing",
+        UnitExecutor(tuple(units)).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=SCHEDULE_AFTER,
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.CHECKOUT,
+        always_execute=False,
+        propagate_handoff=True,
+        input_validators=(_validate,),
+        schema_identity=SCHEMA,
+        units=tuple(units),
+    )
 
 
 # Query sets this job does not produce: the stage-3 compositions over accepted graph families and
@@ -895,25 +1093,116 @@ def graph_follow_up(languages: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     return rows
 
 
+_SELF_OUTPUT_META: dict[str, dict[str, Any]] = {
+    "accepted_input_summary": {
+        "step": "load",
+        "family": "inventory",
+        "description": ACCEPTED_INPUT_SUMMARY.description or "Verified upstream index, handoff, configuration, and feed input summary",
+        "schema": "appsec-review/review-data-indexing-inputs/2",
+        "sensitivity": "internal",
+        "disposition": "artifact_only",
+        "store": "artifact",
+        "query_route": None,
+        "reason": "sanitized summary is indexed as dataset inventory rows",
+    },
+    "cross_domain_links": {
+        "step": "links",
+        "family": "links",
+        "description": CROSS_DOMAIN_LINKS.description or "Cross-domain link index shards",
+        "schema": CROSS_DOMAIN_LINKS.schema or "appsec-review/retrieval-index/2",
+        "sensitivity": "internal",
+        "disposition": "indexed",
+        "store": "retrieval",
+        "query_route": "trace/find index=links",
+        "reason": None,
+    },
+    "precomputed_products": {
+        "step": "precompute",
+        "family": "precomputed",
+        "description": PRECOMPUTED_PRODUCTS.description or "Stage-1 precomputed product shards",
+        "schema": PRECOMPUTED_PRODUCTS.schema or "appsec-review/retrieval-index/2",
+        "sensitivity": "internal",
+        "disposition": "indexed",
+        "store": "retrieval",
+        "query_route": "query_precomputed; query_observations",
+        "reason": None,
+    },
+    "derived_checkpoints": {
+        "step": "precompute",
+        "family": "precomputed",
+        "description": DERIVED_CHECKPOINTS.description or "Content-addressed derived shard checkpoints",
+        "schema": "appsec-review/derived-shard/1",
+        "sensitivity": "internal",
+        "disposition": "artifact_only",
+        "store": "artifact",
+        "query_route": None,
+        "reason": "reuse bookkeeping; the shards themselves are indexed",
+    },
+    "fts_image_validation": {
+        "step": "fts",
+        "family": "inventory",
+        "description": FTS_IMAGE_VALIDATION.description or "Pinned SQLite FTS5 container validation receipt",
+        "schema": "appsec-review/sqlite-fts-validation/1",
+        "sensitivity": "internal",
+        "disposition": "artifact_only",
+        "store": "artifact",
+        "query_route": None,
+        "reason": "validation-only rebuild of already-indexed shard text",
+    },
+    "dataset_audit_report": {
+        "step": "audit",
+        "family": "inventory",
+        "description": DATASET_AUDIT_REPORT.description or "Dataset publication audit and inventory report",
+        "schema": "appsec-review/dataset-inventory/1",
+        "sensitivity": "internal",
+        "disposition": "artifact_only",
+        "store": "artifact",
+        "query_route": None,
+        "reason": "every row is indexed in the dataset inventory shard",
+    },
+    "coverage_matrices": {
+        "step": "matrix",
+        "family": "inventory",
+        "description": COVERAGE_MATRICES.description or "Language, build-unit, producer-consumer, and input-source coverage matrices",
+        "schema": "appsec-review/coverage-matrices/2",
+        "sensitivity": "internal",
+        "disposition": "artifact_only",
+        "store": "artifact",
+        "query_route": None,
+        "reason": "every cell is indexed in the dataset inventory shard",
+    },
+    "dataset_inventory": {
+        "step": "publish",
+        "family": "inventory",
+        "description": DATASET_INVENTORY.description or "Indexed dataset inventory, audit, and coverage cells",
+        "schema": DATASET_INVENTORY.schema or "appsec-review/retrieval-index/2",
+        "sensitivity": "internal",
+        "disposition": "indexed",
+        "store": "retrieval",
+        "query_route": "query_dataset_inventory",
+        "reason": "self hash resolves through accepted manifest",
+    },
+}
+
+
 def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str, Any]],
                link_outputs: Sequence[Mapping[str, Any]],
                completed_artifacts: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Inventory rows for this job's own indexed outputs, which exist only after its units ran."""
-    declarations = {item.output_kind: item for item in DATASETS}
     rows: list[dict[str, Any]] = []
 
     def row(kind: str, scope: str, identity: Mapping[str, Any], state: str, gaps: Sequence[str],
             query_set: str | None = None) -> dict[str, Any]:
-        declaration = declarations[kind]
+        meta = _SELF_OUTPUT_META[kind]
         return {"schema": "appsec-review/dataset-inventory-row/1",
-                "dataset_id": dataset_id(run_id, JOB_ID, declaration.step, scope, kind), "run_id": run_id,
-                "job_id": JOB_ID, "step": declaration.step, "output_kind": kind, "scope": scope,
-                "family": declaration.family, "description": declaration.description,
-                "dataset_schema": declaration.schema, "target_snapshot": snapshot,
-                "sensitivity": declaration.sensitivity, "declared_disposition": declaration.disposition,
-                "disposition": "unavailable" if state == "unavailable" else declaration.disposition,
-                "query_route": declaration.query_route, "exception_reason": declaration.reason,
-                "store": declaration.store, "producer": {"job": JOB_ID},
+                "dataset_id": dataset_id(run_id, JOB_ID, meta["step"], scope, kind), "run_id": run_id,
+                "job_id": JOB_ID, "step": meta["step"], "output_kind": kind, "scope": scope,
+                "family": meta["family"], "description": meta["description"],
+                "dataset_schema": meta["schema"], "target_snapshot": snapshot,
+                "sensitivity": meta["sensitivity"], "declared_disposition": meta["disposition"],
+                "disposition": "unavailable" if state == "unavailable" else meta["disposition"],
+                "query_route": meta["query_route"], "exception_reason": meta["reason"],
+                "store": meta["store"], "producer": {"job": JOB_ID},
                 "index": {"name": identity["name"], "shard_id": identity["shard_id"], "sha256": identity["sha256"],
                           "fingerprint": identity["fingerprint"], "schema": identity["schema"]},
                 "artifacts": None, "record_count": None, "relation_count": None, "query_set": query_set,
@@ -928,16 +1217,16 @@ def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str
         rows.append(row("cross_domain_links", item["rule"], item["index_identity"], state, item["gaps"]))
 
     for kind, reference in sorted(completed_artifacts.items()):
-        declaration = declarations[kind]
+        meta = _SELF_OUTPUT_META[kind]
         rows.append({"schema": "appsec-review/dataset-inventory-row/1",
-                     "dataset_id": dataset_id(run_id, JOB_ID, declaration.step, "run", kind),
-                     "run_id": run_id, "job_id": JOB_ID, "step": declaration.step,
-                     "output_kind": kind, "scope": "run", "family": declaration.family,
-                     "description": declaration.description, "dataset_schema": declaration.schema,
-                     "target_snapshot": snapshot, "sensitivity": declaration.sensitivity,
-                     "declared_disposition": declaration.disposition, "disposition": declaration.disposition,
-                     "query_route": declaration.query_route, "exception_reason": declaration.reason,
-                     "store": declaration.store, "producer": {"job": JOB_ID}, "index": None,
+                     "dataset_id": dataset_id(run_id, JOB_ID, meta["step"], "run", kind),
+                     "run_id": run_id, "job_id": JOB_ID, "step": meta["step"],
+                     "output_kind": kind, "scope": "run", "family": meta["family"],
+                     "description": meta["description"], "dataset_schema": meta["schema"],
+                     "target_snapshot": snapshot, "sensitivity": meta["sensitivity"],
+                     "declared_disposition": meta["disposition"], "disposition": meta["disposition"],
+                     "query_route": meta["query_route"], "exception_reason": meta["reason"],
+                     "store": meta["store"], "producer": {"job": JOB_ID}, "index": None,
                      "artifacts": {"file_count": 1, "size_bytes": reference.get("size_bytes"),
                                    "references": [{"reference": reference["path"],
                                                    "sha256": reference["sha256"]}]},
@@ -947,16 +1236,16 @@ def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str
 
     # A shard cannot contain its own SHA-256 without a recursive hash. Its accepted manifest
     # supplies the content hash, and the row names the exact shard identity to resolve there.
-    declaration = declarations["dataset_inventory"]
+    meta = _SELF_OUTPUT_META["dataset_inventory"]
     rows.append({"schema": "appsec-review/dataset-inventory-row/1",
-                 "dataset_id": dataset_id(run_id, JOB_ID, declaration.step, "self", "dataset_inventory"),
-                 "run_id": run_id, "job_id": JOB_ID, "step": declaration.step,
-                 "output_kind": "dataset_inventory", "scope": "self", "family": declaration.family,
-                 "description": declaration.description, "dataset_schema": declaration.schema,
-                 "target_snapshot": snapshot, "sensitivity": declaration.sensitivity,
-                 "declared_disposition": declaration.disposition, "disposition": "indexed",
-                 "query_route": declaration.query_route, "exception_reason": "self hash resolves through accepted manifest",
-                 "store": declaration.store, "producer": {"job": JOB_ID},
+                 "dataset_id": dataset_id(run_id, JOB_ID, meta["step"], "self", "dataset_inventory"),
+                 "run_id": run_id, "job_id": JOB_ID, "step": meta["step"],
+                 "output_kind": "dataset_inventory", "scope": "self", "family": meta["family"],
+                 "description": meta["description"], "dataset_schema": meta["schema"],
+                 "target_snapshot": snapshot, "sensitivity": meta["sensitivity"],
+                 "declared_disposition": meta["disposition"], "disposition": "indexed",
+                 "query_route": meta["query_route"], "exception_reason": "self hash resolves through accepted manifest",
+                 "store": meta["store"], "producer": {"job": JOB_ID},
                  "index": {"name": "inventory", "shard_id": "dataset-inventory",
                            "hash_resolution": "accepted_manifest"},
                  "artifacts": None, "record_count": None, "relation_count": None,

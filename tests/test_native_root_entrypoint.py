@@ -274,8 +274,8 @@ def signed_release(tmp_path):
 
 def _run_root_entrypoint(release: Path, config: Path, scratch: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-I", "-S", "-B", "-c", ROOT_SIMULATION, str(release / "root_entrypoint.py"),
-         str(config), str(scratch)],
+        [os.path.realpath(sys.executable), "-I", "-S", "-B", "-c", ROOT_SIMULATION,
+         str((release / "root_entrypoint.py").resolve()), str(config.resolve()), str(scratch.resolve())],
         capture_output=True, text=True, timeout=120, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
 
 

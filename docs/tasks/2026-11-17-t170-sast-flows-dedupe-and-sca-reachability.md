@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_cpp_compiled_analysis", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_evidence_collection", "job_inference_security_review"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Task plan T-170: Preserve Semgrep codeFlows deduplicate scanner leads and verify SCA reachability
 

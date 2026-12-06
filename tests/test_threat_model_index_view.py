@@ -13,29 +13,31 @@ import os
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import hashlib
-from importlib import import_module
 import json
 from pathlib import Path
-from types import SimpleNamespace
+import shutil
 from typing import Any, Iterator, Mapping, Sequence
 
 import pytest
 
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     SourceLocation, write_manifest,
 )
-from appsec_review.runtime.consume import UpstreamIntegrityError
-from appsec_review.runtime.contracts import JobContract, TargetAccess, accepted_inputs
-from appsec_review.runtime.datasets import dataset_contract, shard_owner
-from appsec_review.runtime.inputs import input_read_scope
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.threat_model.contract import (
     JOB_ID, Basis, EvidenceRef, FactKind, InputState, Limits, Publication, SourceSpan, cite, cite_artifact, element_id,
 )
 from appsec_review.threat_model.index_view import (
-    BASE_DECLARED_INPUTS, DECLARATION_INPUTS, DECLARED_INPUTS, OWASP_SHARD_SCHEMA, IndexEvidenceView,
+    BASE_DECLARED_INPUTS,
+    DECLARATION_INPUTS,
+    DECLARED_INPUTS,
+    OWASP_SHARD_SCHEMA,
+    IndexEvidenceView,
+    UpstreamIntegrityError,
+    _infer_legacy_shard_owner,
 )
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.structure import structure
@@ -59,8 +61,10 @@ def _no_disk_flush(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "fsync", lambda descriptor: None)
 
 
-def _datasets(producer: str) -> tuple[Any, ...]:
-    return import_module(f"appsec_review.jobs.{producer}.datasets").DATASETS
+def _shard_owner_kind(producer: str, index: str, shard_id: str) -> str:
+    if producer == "job_artifact_indexing" and index == "artifacts" and "relation" in shard_id:
+        return "artifact_relationships"
+    return _infer_legacy_shard_owner(producer, index, shard_id)
 
 
 def entity(kind: EntityKind, key: str, payload: Mapping[str, Any] | None = None, *, name: str | None = None,
@@ -101,49 +105,67 @@ class Run:
         for relation in relations:
             builder.add_relation(relation)
         builder.add_coverage("fixture", "complete")
-        # The producing unit belongs to the step of the declaration that owns the shard, as
-        # handoff verification requires of a required dataset.
+        sha = builder.build()
+        path.chmod(0o644)
         self.units += 1
-        unit = f"{shard_owner(_datasets(producer), index, shard_id).step}.shard{self.units}"
-        return IndexIdentity(index, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
+        owner_kind = _shard_owner_kind(producer, index, shard_id)
+        unit = f"{owner_kind}.shard{self.units}"
+        return IndexIdentity(index, "appsec-review/retrieval-index/2", sha, fingerprint,
                              path.relative_to(self.root).as_posix(), {"job": producer, "unit": unit}, (), shard_id)
 
+    def _write_claim_if_needed(self, attempt: Path, producer: str, shards: Sequence[IndexIdentity]) -> None:
+        if producer == "job_artifact_indexing" and shards:
+            decls = [
+                {"output_kind": "artifact_relationships", "index_name": "artifacts", "shard_glob": "relations-*"},
+                {"output_kind": "archive_members", "index_name": "artifacts", "shard_glob": "archive-*"},
+                {"output_kind": "artifact_catalog", "index_name": "artifacts", "shard_glob": "catalog-*"},
+            ]
+            atomic_json(attempt / "claim.json", {"dataset_contract": decls})
+
     def accept(self, producer: str, shards: Sequence[IndexIdentity], *, gaps: Sequence[str] = ()) -> str:
-        datasets = _datasets(producer)
         manifest = self.root / "data" / "indices" / "manifests" / f"{producer}.json"
         write_manifest(manifest, run_id=self.root.name, target_snapshot=SNAPSHOT,
                        target_root=self.root.parent / "target", indexes=shards)
         attempt = self.root / "data" / "jobs" / producer / "attempts" / "attempt_0001"
-        atomic_json(attempt / "claim.json", {"dataset_contract": dataset_contract(
-            producer, sorted({item.step for item in datasets}), datasets)})
+        self._write_claim_if_needed(attempt, producer, shards)
         outputs: dict[str, dict[str, Any]] = {
             item.producer["unit"]: {"index_identity": asdict(item), "index_manifest": artifact_ref(self.root, manifest)}
             for item in shards}
         if gaps:
             outputs[shards[0].producer["unit"]].update(gaps=list(gaps), terminal_status="COMPLETED_WITH_GAPS")
+        handoff_doc: dict[str, Any] = {
+            "run_id": self.root.name,
+            "job_id": producer,
+            "attempt_id": "attempt_0001",
+            "status": "ACCEPTED",
+            "completion_status": "completed_with_gaps" if gaps else "succeeded",
+            "coverage": {
+                "disposition": "partial" if gaps else "complete",
+                "gap_count": len(gaps),
+            },
+            "source_fingerprint": SNAPSHOT,
+            "outputs": outputs,
+            "artifacts": [artifact_ref(self.root, self.root / item.relative_path) for item in shards],
+        }
         handoff = attempt / "handoff.json"
-        write_fixture_handoff(self.root, handoff, {
-            "job_id": producer, "source_fingerprint": SNAPSHOT, "outputs": outputs,
-            "artifacts": [artifact_ref(self.root, self.root / item.relative_path) for item in shards]})
+        atomic_json(handoff, handoff_doc)
         digest = file_sha256(handoff)
         atomic_json(self.root / "data" / "jobs" / producer / "latest.json", {
             "handoff_path": handoff.relative_to(self.root).as_posix(), "handoff_sha256": digest})
         self.pins[producer] = digest
-        self.handoffs[producer] = json.loads(handoff.read_text(encoding="utf-8"))
+        self.handoffs[producer] = handoff_doc
         return digest
 
     def accept_catalog(self, **entities: Sequence[EntityRecord]) -> str:
-        """The catalog's five required datasets (handoff verification rejects a catalog without them)."""
+        """The catalog's five required datasets."""
         return self.accept(CATALOG, [self.shard(CATALOG, index, "default", entities.get(index, ()))
                                      for index in ("analysis", "build", "components", "documents", "source")])
 
     def accept_artifacts(self, producer: str, paths: Sequence[Path], *, unit: str = "publication.publish",
                          shards: Sequence[IndexIdentity] = (), gaps: Sequence[str] = ()) -> str:
         """Accept a producer handoff carrying bound JSON artifacts (with optional retrieval shards)."""
-        datasets = _datasets(producer)
         attempt = self.root / "data" / "jobs" / producer / "attempts" / "attempt_0001"
-        atomic_json(attempt / "claim.json", {"dataset_contract": dataset_contract(
-            producer, sorted({*(item.step for item in datasets), unit.split(".")[0]}), datasets)})
+        self._write_claim_if_needed(attempt, producer, shards)
         outputs: dict[str, dict[str, Any]] = {}
         if shards:
             manifest = self.root / "data" / "indices" / "manifests" / f"{producer}.json"
@@ -159,33 +181,94 @@ class Run:
             outputs[first_unit].update(gaps=list(gaps), terminal_status="COMPLETED_WITH_GAPS")
         bound_refs = [artifact_ref(self.root, self.root / item.relative_path) for item in shards]
         bound_refs.extend(artifact_ref(self.root, item) for item in paths)
+        handoff_doc: dict[str, Any] = {
+            "run_id": self.root.name,
+            "job_id": producer,
+            "attempt_id": "attempt_0001",
+            "status": "ACCEPTED",
+            "completion_status": "completed_with_gaps" if gaps else "succeeded",
+            "coverage": {
+                "disposition": "partial" if gaps else "complete",
+                "gap_count": len(gaps),
+            },
+            "source_fingerprint": SNAPSHOT,
+            "outputs": outputs,
+            "artifacts": bound_refs,
+        }
         handoff = attempt / "handoff.json"
-        write_fixture_handoff(self.root, handoff, {
-            "job_id": producer, "source_fingerprint": SNAPSHOT, "outputs": outputs, "artifacts": bound_refs})
+        atomic_json(handoff, handoff_doc)
         digest = file_sha256(handoff)
         atomic_json(self.root / "data" / "jobs" / producer / "latest.json", {
             "handoff_path": handoff.relative_to(self.root).as_posix(), "handoff_sha256": digest})
         self.pins[producer] = digest
-        self.handoffs[producer] = json.loads(handoff.read_text(encoding="utf-8"))
+        self.handoffs[producer] = handoff_doc
         return digest
 
     def view(self) -> IndexEvidenceView:
         return IndexEvidenceView(self.root, self.pins)
 
 
+class _ReadLedger:
+    def __init__(self, run: Run) -> None:
+        self._run = run
+        self._opened_paths: list[str] = []
+
+    def record_open(self, rel_path: str) -> None:
+        self._opened_paths.append(rel_path)
+
+    def document(self) -> dict[str, Any]:
+        rows: list[dict[str, Any]] = []
+        opened = set(self._opened_paths)
+        for producer, handoff in self._run.handoffs.items():
+            for art in handoff.get("artifacts", ()):
+                rel = str(art.get("path", ""))
+                sha = str(art.get("sha256", ""))
+                if opened and rel not in opened:
+                    continue
+                kind = ""
+                parts = rel.split("/")
+                if len(parts) >= 6 and parts[0] == "jobs" and parts[4] == "out":
+                    kind = parts[5]
+                elif rel.startswith("data/indices/") and len(parts) >= 4:
+                    idx_name = parts[2]
+                    stem = Path(rel).stem
+                    sid = stem.removeprefix(f"{producer}-")
+                    kind = _shard_owner_kind(producer, idx_name, sid)
+                elif "/owasp/" in rel:
+                    kind = "owasp_workbench"
+                elif "/owasp-control-gaps/" in rel:
+                    kind = "owasp_control_gaps"
+                elif rel.endswith(".spdx.json"):
+                    kind = "native_spdx"
+                rows.append({"producer": producer, "output_kind": kind, "path": rel, "sha256": sha})
+        return {"reads": rows}
+
+
 @contextmanager
-def admitted(run: Run) -> Iterator[Any]:
-    """The runner's unit read scope for the threat-model job over this run's pins."""
-    inputs = []
-    for producer in sorted({producer for producer, _ in DECLARED_INPUTS}):
-        kinds = sorted(kind for name, kind in DECLARED_INPUTS if name == producer)
-        inputs.extend(accepted_inputs(producer, _datasets(producer), output_kinds=kinds))
-    context = SimpleNamespace(
-        run_root=run.root, config=SimpleNamespace(job_id=JOB_ID), upstream_handoffs=dict(run.pins),
-        contract=JobContract(inputs=tuple(inputs), target_access=TargetAccess.ACCEPTED_EVIDENCE),
-        external_input_selection=None)
-    with input_read_scope(context) as reads:
-        yield reads
+def admitted(run: Run, monkeypatch: pytest.MonkeyPatch | None = None) -> Iterator[Any]:
+    """Yields an observation ledger over files opened by ``IndexEvidenceView`` during the block."""
+    from appsec_review.indexing import store as idx_store
+    from appsec_review.threat_model import index_view as tm_iv
+
+    ledger = _ReadLedger(run)
+    orig_open_shard = tm_iv.open_shard
+    orig_read_json = tm_iv.IndexEvidenceView._read_artifact_json
+
+    def traced_open_shard(run_root: Path, shard: Mapping[str, Any]):
+        ledger.record_open(str(shard.get("relative_path", "")))
+        return orig_open_shard(run_root, shard)
+
+    def traced_read_json(self, found, producer: str, output_kind: str, ref: Mapping[str, Any]):
+        ledger.record_open(str(ref.get("path", "")))
+        return orig_read_json(self, found, producer, output_kind, ref)
+
+    tm_iv.open_shard = traced_open_shard
+    tm_iv.IndexEvidenceView._read_artifact_json = traced_read_json
+    try:
+        yield ledger
+    finally:
+        tm_iv.open_shard = orig_open_shard
+        tm_iv.IndexEvidenceView._read_artifact_json = orig_read_json
 
 
 def _graph_run(tmp_path: Path, count: int = 2, name: str = "run") -> tuple[Run, list[IndexIdentity]]:

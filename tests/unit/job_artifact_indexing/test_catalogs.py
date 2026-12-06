@@ -48,7 +48,7 @@ def test_one_shard_per_build_unit_and_family_in_family_order_with_bound_fingerpr
         family = index["shard_id"].rsplit("-", 1)[1]
         assert index["producer"] == {"job": "job_artifact_indexing", "unit": "index.catalogs", "family": family}
         assert index["name"] == "artifacts" and index["schema"] == INDEX_SCHEMA and index["gaps"] == ()
-        assert index["relative_path"] == f"data/indices/artifacts/{index['fingerprint']}.sqlite"
+        assert index["relative_path"] == f"jobs/job_artifact_indexing/default/attempt_0001/out/artifact_catalog/{index['fingerprint']}.sqlite"
         dependencies = artifact_index_fingerprint(
             name="artifacts", target_snapshot=SNAPSHOT, receipt=receipt, artifacts=by_family[family],
             upstream_manifests=_manifest_entries(receipt, by_family[family]), extractor_identity="none",

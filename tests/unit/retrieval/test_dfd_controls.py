@@ -106,16 +106,16 @@ def test_only_exact_pinned_public_guidance_survives_redaction_over_both_routes(t
     directory = tmp_path / "installed"
     directory.mkdir()
     source = json.loads((dfd_guidance._DIRECTORY / "threat-templates.json").read_text())
-    roles = {"receive-operation-permission": "Protocol authorization maintainer",
-             "rpc-method-authorization": "RPC service authorization maintainer",
-             "auth-verify-credential-spoofing": "Credential verifier maintainer"}
+    roles = {"receive-operation-permission": "Protocol maintainer (token=public-role-01)",
+             "rpc-method-authorization": "RPC service maintainer (token=public-role-02)",
+             "auth-verify-credential-spoofing": "Credential maintainer (token=public-role-03)"}
     templates = [t for t in source["templates"] if t["template_id"] in roles]
     assert len(templates) == len(roles)
     template_path, crosswalk_path = directory / "threat-templates.json", directory / "threat-crosswalk.json"
     atomic_json(template_path, {"schema": source["schema"], "templates": templates, "element_templates": []})
     ref = ExpectedControl("synthetic-release", "5" * 64, "V8.2.1", "FM-AUTHZ-ABSENT")
     refs = {k: ref for k in roles}
-    refs["auth-verify-credential-spoofing"] = replace(ref, requirement_id="V9.1.2", failure_mode="FM-TOKEN-ALGORITHM")
+    refs["auth-verify-credential-spoofing"] = replace(ref, requirement_id="V9.1.2", failure_mode="FM-AKIA0000000000000001")
     crosswalk = {"schema": "appsec-review/threat-crosswalk/1",
                  "control_release": {"release": ref.release, "sha256": ref.release_sha256},
                  "templates": {k: {"control_selection": {"supplier_role": v, "requirements": {
@@ -131,11 +131,11 @@ def test_only_exact_pinned_public_guidance_survives_redaction_over_both_routes(t
         threats.append({"id": f"threat:{i:016x}", "template_id": tid, "title": "Scope check",
                         "question": t["question"], "flow_ids": [FLOW], "control_assessments": [plain(assessment)]})
     # A real pin and matching template identity do not authorize a producer-supplied role, proof or request.
-    private = "authorization fixture-not-public"
+    private = "Authorization: Bearer fixture-not-public"
     forged = ControlAssessment(refs[threats[0]["template_id"]], ControlAssessmentState.PARTIALLY_SUPPORTED,
                                private, (EV,), private, private)
     threats.append({**threats[0], "id": THREAT, "control_assessments": [
-        plain(forged), plain(replace(forged, expected=replace(forged.expected, failure_mode="FM-PRIVATE-TOKEN")))]})
+        plain(forged), plain(replace(forged, expected=replace(forged.expected, failure_mode="FM-AKIA0000000000000002")))]})
     attempt = SyntheticAttempt(tmp_path)
     _, shard, manifest, _ = publish_threat_model_observations(attempt.unit_context(PUBLISH), Documents(
         {"flows": []}, {"origin": {"reference_data": pins}, "threats": threats}, {"references": [{"ref": EV}]}, {}), [])

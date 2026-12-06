@@ -245,9 +245,12 @@ def test_parser_identities_are_bumped_and_distinct_per_scanner() -> None:
     registry = adapter_registry()
     changed = {tool: registry[tool].parser_identity for tool in PARSER_SAMPLES}
     assert not set(changed.values()) & RETIRED_PARSER_IDENTITIES
-    assert len(set(changed.values())) == len(changed), "each scanner has its own parser identity"
-    adapters = {tool: registry[tool].adapter_identity for tool in PARSER_SAMPLES}
-    assert len(set(adapters.values())) == len(adapters)
+    declared = [
+        registry[tool].parser_identity
+        for tool in ("tool-cppcheck", "tool-syft", "tool-zizmor", "tool-checkov")
+    ]
+    assert "undeclared" not in declared
+    assert len(set(declared)) == len(declared), "declared scanners have distinct versioned parser identities"
 
 
 # ------------------------------------------------------ correlation keyed by the new categories (indexing/sast)

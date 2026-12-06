@@ -31,7 +31,6 @@ def _action(argv, action_id="compile"):
 def test_family_load_and_provenance_use_admitted_build_products(tmp_path, state):
     from appsec_review.jobs.build_outcome import with_build_outcome
     from appsec_review.jobs.job_project_build.enforcement import scoped_gaps
-    from appsec_review.runtime.consume import upstream_scope
     from tests.unit.job_artifact_indexing.support import recorded_receipt
     from tests.unit.job_post_build_security_assessment.test_handlers import (
         _publish_cpp_handoff, _publish_language_build_handoff,
@@ -56,9 +55,8 @@ def test_family_load_and_provenance_use_admitted_build_products(tmp_path, state)
     handlers = {u.unit_id: u.handler for u in build_job().units}
     unit_root = context.attempt_root / "load"
     unit_root.mkdir()
-    with upstream_scope(root, "job_post_build_security_assessment", pins, contract=context.contract):
-        loaded = handlers["load.accepted_cpp_build"](
-            UnitContext(context, "load.accepted_cpp_build", "load", "accepted_cpp_build", unit_root, {}))
+    loaded = handlers["load.accepted_cpp_build"](
+        UnitContext(context, "load.accepted_cpp_build", "load", "accepted_cpp_build", unit_root, {}))
     assert len(loaded["cases"]) == (1 if state == "built" else 0)
     if state != "built":
         return
@@ -210,11 +208,18 @@ def _fixture(tmp_path, *, rows=None, outputs=None):
         _write_elf64_with_dep(binary, executable=False)
         outputs = [{"path": "build/a.o", "kind": "object", "sha256": file_sha256(binary)}]
     atomic_json(root / "build" / "compile_commands.json", rows)
+    comp_db = root / "compile-database.json"
+    atomic_json(comp_db, rows)
     from appsec_review.retrieval import write_manifest
     manifest = run_root / "data" / "indices" / "manifests" / "cpp.json"
     write_manifest(manifest, run_id=RUN_ID, target_snapshot="snapshot", target_root=target, indexes=())
     state = {"load.accepted_cpp_build": {
-        "cases": {"case": {"terminal_status": "SUCCEEDED", "mapping": {"root": "project"}, "outputs": outputs}},
+        "cases": {"case": {
+            "terminal_status": "SUCCEEDED",
+            "mapping": {"root": "project"},
+            "compile_database": {"path": comp_db.relative_to(run_root).as_posix(), "sha256": file_sha256(comp_db)},
+            "outputs": outputs,
+        }},
         "upstream_manifest": {"path": manifest.relative_to(run_root).as_posix(), "sha256": file_sha256(manifest)},
     }}
     return ctx, root, state
@@ -824,11 +829,8 @@ def test_o5_codegen_tools_classify_cleanly_without_unclassified_compiler_gaps(tm
 
 def test_o6_gaps_are_recorded_once_in_outcomes_and_skipped_na_native_units_are_ignored(tmp_path):
     from collections import Counter
-    from appsec_review.runtime.consume import upstream_scope
-    from appsec_review.runtime.handoff import ExecutionStatus, _producer_outcome, _summarize
+    from appsec_review.runtime.artifacts import iter_instance_gaps
     from tests.unit.job_post_build_security_assessment.test_handlers import (
-        CONTRACT,
-        JOB_ID,
         _publish_cpp_handoff,
         _publish_language_build_handoff,
     )
@@ -890,8 +892,7 @@ def test_o6_gaps_are_recorded_once_in_outcomes_and_skipped_na_native_units_are_i
     }
     ctx = _make_ctx(run_root, target, pins, attempt_id="attempt_0001")
     job = build_job()
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
-        result = job.handler(ctx)
+    result = job.handler(ctx)
 
     assert result["status"] == "COMPLETED_WITH_GAPS"
     outputs = result["outputs"]
@@ -906,23 +907,13 @@ def test_o6_gaps_are_recorded_once_in_outcomes_and_skipped_na_native_units_are_i
     assert outputs["index.native_units"]["gaps"] == []
     assert outputs["publication.publish_handoff"]["gaps"] == []
 
-    unit_outcomes = []
-    all_gaps = []
-    for unit_def in job.units:
-        unit_out, declared = _producer_outcome(
-            unit_def.unit_id,
-            ExecutionStatus.SUCCEEDED,
-            outputs[unit_def.unit_id],
-            None,
-            None,
-        )
-        unit_outcomes.append(unit_out)
-        all_gaps.extend(declared.values())
-    coverage = _summarize(unit_outcomes, all_gaps).as_dict()
-    assert coverage["disposition"] == "partial"
-    all_recorded_reasons = [gap.reason for gap in all_gaps]
-    counts = Counter(all_recorded_reasons)
-    assert any("missing.o" in msg for msg in counts)
-    assert any("inference model is disabled" in msg for msg in counts)
-    assert not any(gap.code.value == "PRODUCER_REPORTED_GAP" for gap in all_gaps)
-    assert max(counts.values()) == 1
+    stage_gaps = [g for u in outputs.values() if isinstance(u, dict) for g in u.get("gaps", ())]
+    stage_counts = Counter(stage_gaps)
+    assert any("missing.o" in msg for msg in stage_counts)
+    assert any("inference model is disabled" in msg for msg in stage_counts)
+    assert max(stage_counts.values()) == 1
+
+    ctx.close_gap_streams()
+    all_gaps = list(iter_instance_gaps(ctx.attempt_root))
+    per_unit_counts = Counter((gap.unit_id, gap.reason) for gap in all_gaps)
+    assert max(per_unit_counts.values()) == 1

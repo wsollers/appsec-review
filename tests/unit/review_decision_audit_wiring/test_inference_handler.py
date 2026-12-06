@@ -24,7 +24,7 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
                      poc_candidates=[{"original": "eligibility is unchanged"}])
     f.handoff_bytes = canonical_json(f.handoff)
     f.accounting = SimpleNamespace(review_incomplete=incomplete, claims_total=2, to_json=lambda: {"claims": 2})
-    f.projection = SimpleNamespace(head=HASH)
+    f.projection = SimpleNamespace(head=HASH, cells={}, to_json=lambda: {"claims": [], "cells": {}})
     f.chain_cells = {}
     f.triage = {"schema": "appsec-review/lead-triage/1", "enabled": triage_enabled, "leads": [
         {"lead_id": "unadmitted-low-lead", "assessed": None,
@@ -39,9 +39,14 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
         "triage.lead_severity": f.triage,
     }
     for lane in ("lead", "hunt"):
+        manifest_ref = put(
+            f.root, ATTEMPT + f"/steps/packages/tasks/assemble_{lane}_packages/package-manifest.json",
+            {"schema": "appsec-review/inference-review-package-manifest/1", "lane": lane,
+             "unit_contexts": [], "packages": []})
         documents[f"packages.assemble_{lane}_packages"] = {
             "schema": "appsec-review/inference-review-lane-packages/1",
-            "lane": lane, "package_manifest_content_sha256": sha256_hex(lane), "packages": []}
+            "lane": lane, "package_manifest": manifest_ref,
+            "package_manifest_content_sha256": sha256_hex(lane), "packages": []}
     for unit_id in job.LEDGER_UNITS[4:7]:
         cell = "cell-" + sha256_hex(unit_id)
         f.chain_cells[cell] = "hunt"
@@ -51,12 +56,18 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
     for unit_id, document in documents.items():
         step, task = unit_id.split(".")
         f.outputs[unit_id] = {"artifact": put(f.root, ATTEMPT + f"/steps/{step}/tasks/{task}/source.json", document)}
+    for lane in ("lead", "hunt"):
+        f.outputs[f"packages.assemble_{lane}_packages"]["package_manifest"] = put(
+            f.root, ATTEMPT + f"/steps/packages/tasks/assemble_{lane}_packages/package-manifest.json",
+            {"schema": "appsec-review/inference-review-package-manifest/1", "lane": lane,
+             "unit_contexts": [], "packages": []})
     for unit_id in job.LEDGER_UNITS:
         f.outputs[unit_id]["ledger_shard"] = put(
             f.root, ATTEMPT + f"/{unit_id.replace('.', '-')}.jsonl", b"")
     f.outputs["attack_chains.verify_weakest_links"]["attack_chain_manifest"] = put(
         f.root, ATTEMPT + "/chain-manifest.json", {})
     monkeypatch.setattr(job, "_scope", lambda unit: f.scope)
+    monkeypatch.setattr(job, "collect_leads", lambda *args, **kwargs: LeadCollection((), (), {}, None))
     monkeypatch.setattr(job.stages, "audit", lambda *args, **kwargs: (
         f.accounting, f.projection, SimpleNamespace(events=())))
     f.findings = [{"original": "finding and ship-block decision"}]
@@ -104,7 +115,7 @@ def test_publication_passes_actual_collection_triage_pins_and_chain_cells_withou
     monkeypatch.setattr(audit, "publish_decision_audit", publish)
     result = f.handler(f.unit)
     expected_assessments = assessments_from_document(f.triage) if triage_enabled else None
-    assert collector_calls == [(f.scope, expected_assessments, f.unit.job.config.typed_settings.lead_filters)]
+    assert collector_calls == [(f.scope, expected_assessments, f.unit.job.config.typed_settings.lead_filters)] * 2
     assert len(calls) == 1
     called = calls[0]
     assert called["collection"] is collection
@@ -165,7 +176,7 @@ def test_only_named_unavailability_publishes_descriptor_and_honest_status(
     assert result["terminal_status"] == (
         "SUCCEEDED" if status == "COMPLETE" and reason == "disabled" else "COMPLETED_WITH_GAPS")
     assert any(gap.startswith("decision_audit_") for gap in result["gaps"]) is (reason != "disabled")
-    assert bool(collector_calls) is (reason != "disabled")
+    assert len(collector_calls) == (1 if reason == "disabled" else 2)
     assert (f.root / result["artifact"]["path"]).read_bytes() == f.handoff_bytes
     event = next(data for event, data in f.unit.job.events.rows if event == "INFERENCE_REVIEW_DECISION_AUDIT_UNAVAILABLE")
     assert event == {"reason": reason, "detail": detail}

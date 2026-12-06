@@ -9,7 +9,7 @@ from appsec_review.codeql import predecessor, runtime
 from appsec_review.config import load_config
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_codeql_analysis import job as codeql
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS
+from appsec_review.jobs.job_codeql_analysis.job import PRODUCES
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLScope, SCOPE_SCHEMA
 from appsec_review.runtime import Job, JobRunner, Unit, UnitContext
 from tests.capture_fakes import build_capture_toml
@@ -90,11 +90,11 @@ def harness(tmp_path, monkeypatch):
         )
         config = load_config(path, host_pins=host)
         job = Job(predecessor.JOB, "fixture", lambda context: {},
-                  units=(Unit("execution.scopes", lambda context: {}),), datasets=DATASETS)
+                  units=(Unit("execution.scopes", lambda context: {}),), produces=PRODUCES)
         runner = JobRunner(config)
         claim = runner.begin_attempt(job, target_root=target, source_fingerprint=snapshot,
                                      now=datetime(2026, 10, 29, tzinfo=timezone.utc))
-        context = runner._context_from_claim(job, claim)
+        context = runner._context(job, claim)
         return UnitContext(context, "execution.scopes", "execution", "scopes",
                            context.attempt_root / "steps/execution/tasks/scopes", {"plan.inventory": {}})
 
@@ -115,6 +115,14 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(codeql, "_plan_from", lambda unit: SimpleNamespace(scopes=SCOPES))
     monkeypatch.setattr(codeql, "_receipt_map", lambda unit: RECEIPTS)
     monkeypatch.setattr(codeql, "_normalize_one", lambda unit, value: {**value, "observation_count": 0})
+    _orig_job_output_file = codeql._job_output_file
+    monkeypatch.setattr(
+        codeql,
+        "_job_output_file",
+        lambda job_ctx, artifact, filename, *, instance=None: _orig_job_output_file(
+            job_ctx, artifact, filename, instance=instance or "default"
+        ),
+    )
     execution = next(item for item in codeql.build_job().units if item.unit_id == "execution.scopes")
     return SimpleNamespace(destination=destination, execute=execution.handler, engine=engine,
                            reservations=reservations, imports=imports)
@@ -231,8 +239,14 @@ def test_helper_matches_the_environment_database_one_resolves(harness, monkeypat
         4: (settings.source_image_tag, SOURCE, USER),
     }[index]
     assert codeql._scope_runtime_environment(scope, RECEIPTS, settings) == expected
-    assert seen == [{"build_image_tag": expected[0], "build_image_id": expected[1],
-                     "runtime_user": expected[2], "scope_id": scope.scope_id, "build_image_derived_from": None}]
+    assert len(seen) == 1
+    assert {k: v for k, v in seen[0].items() if k != "build_image_metadata"} == {
+        "build_image_tag": expected[0],
+        "build_image_id": expected[1],
+        "runtime_user": expected[2],
+        "scope_id": scope.scope_id,
+        "build_image_derived_from": None,
+    }
 
 
 def test_helper_keeps_missing_build_unit_an_integrity_failure(harness):

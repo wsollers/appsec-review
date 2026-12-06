@@ -1,4 +1,4 @@
-"""Contract, registry, topology, dataset, and config-validator tests for job_cpp_compiled_analysis."""
+"""Contract, registry, topology, artifact, and config-validator tests for job_cpp_compiled_analysis."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,16 +6,22 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import Artifact
 from appsec_review.jobs.job_cpp_compiled_analysis import PROJECT_TASKS, build_job
-from appsec_review.jobs.job_cpp_compiled_analysis.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_cpp_compiled_analysis.job import (
     BRANCHES,
     BRANCH_IDENTITY,
+    CONSUMES,
+    PRODUCES,
     SCHEMA,
     _implementation_files,
     _validate_config,
 )
-from appsec_review.runtime.contracts import Availability, DispatchClass, MissingPolicy, TargetAccess
+from appsec_review.jobs.job_evidence_collection.job import PRODUCES as EVIDENCE_PRODUCES
+from appsec_review.jobs.job_language_build.job import PRODUCES as LANGUAGE_PRODUCES
+from appsec_review.jobs.job_target_analysis_plan.job import PRODUCES as PLAN_PRODUCES
+from appsec_review.jobs.job_target_catalog.job import PRODUCES as CATALOG_PRODUCES
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 
 
@@ -56,7 +62,9 @@ def test_job_identity_units_and_implementation_files() -> None:
 
 
 def test_datasets_and_contract_declarations() -> None:
-    by_id = {ds.output_kind: ds for ds in DATASETS}
+    assert all(isinstance(item, Artifact) for item in PRODUCES)
+    assert all(isinstance(item, Artifact) for item in CONSUMES)
+    by_id = {art.name: art for art in PRODUCES}
     assert set(by_id) == {
         "cpp_build_graph",
         "clang_ast",
@@ -75,25 +83,29 @@ def test_datasets_and_contract_declarations() -> None:
     assert by_id["cpp_blocked_branches"].disposition == "indexed"
     assert by_id["cpp_plan_and_summary"].disposition == "artifact_only"
     assert by_id["cpp_case_material"].disposition == "protected"
+    assert by_id["cpp_build_graph"].optional is False
+    assert by_id["cpp_plan_and_summary"].optional is False
 
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-    assert CONTRACT.schedule_after == ("job_language_build", "job_evidence_collection")
-    assert len(CONTRACT.inputs) == 22
-    producers = {req.producer for req in CONTRACT.inputs}
-    assert producers == {
+    job = build_job()
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.CHECKOUT
+    assert job.always_execute is False
+    assert job.schedule_after == ("job_language_build", "job_evidence_collection")
+    assert len(CONSUMES) == 18
+    assert job.upstream_jobs == (
         "job_evidence_collection",
         "job_language_build",
         "job_target_analysis_plan",
         "job_target_catalog",
+    )
+    upstream_pool = {
+        (art.job, art.name): art
+        for art in (*EVIDENCE_PRODUCES, *LANGUAGE_PRODUCES, *PLAN_PRODUCES, *CATALOG_PRODUCES)
     }
-    required = [req for req in CONTRACT.inputs if req.availability == Availability.REQUIRED]
-    assert len(required) == 1
-    assert required[0].producer == "job_language_build"
-    assert required[0].output_kind == "handoff"
-    assert required[0].missing == MissingPolicy.REJECT
+    for consumed in CONSUMES:
+        assert upstream_pool[(consumed.job, consumed.name)] == consumed
 
 
 def test_registry_and_central_config_parity() -> None:
@@ -103,7 +115,8 @@ def test_registry_and_central_config_parity() -> None:
     job_cfg = config.job("job_cpp_compiled_analysis")
     context = SimpleNamespace(config=job_cfg)
     _validate_config(context, {})
-    assert job.consumes == (
+    assert job.consumes == CONSUMES
+    assert job.upstream_jobs == (
         "job_evidence_collection",
         "job_language_build",
         "job_target_analysis_plan",

@@ -38,18 +38,12 @@ def _route_key(value: str) -> str:
 
 
 def _non_first_party_paths(view: AcceptedShards) -> set[str]:
-    from appsec_review.runtime.inputs import _READS
-
-    analysis_shards = list(view.select("analysis"))
-    reads = _READS.get()
-    if reads is not None:
-        allowed_producers = set(reads.producers) | set(getattr(reads.context, "upstream_handoffs", None) or {})
-        analysis_shards = [
-            shard
-            for shard in analysis_shards
-            if (shard.get("producer") or {}).get("job") in allowed_producers
-            and (shard.get("producer") or {}).get("job") in {"job_target_analysis_plan", "job_target_catalog"}
-        ]
+    analysis_shards = [
+        shard
+        for shard in view.select("analysis")
+        if not str((shard.get("producer") or {}).get("job") or "").startswith("job_")
+        or (shard.get("producer") or {}).get("job") in {"job_target_analysis_plan", "job_target_catalog"}
+    ]
     excluded: set[str] = set()
     if analysis_shards:
         for row in view.entities(

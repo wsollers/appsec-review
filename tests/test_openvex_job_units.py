@@ -12,7 +12,8 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.config.assurance import parse_review_policy
-from appsec_review.interchange import handoff_input_projection, input_set_sha256
+from appsec_review.interchange import HANDOFF_SCHEMA, OUTCOMES_SCHEMA, handoff_input_projection, input_set_sha256
+from tests.handoff_fixture import frozen_job_config_sha256
 from appsec_review.jobs.job_openvex_export.contracts import (
     ArtifactRef, ExportError, ExportReportState, JOB_ID, OPENVEX_EXPORT_HANDOFF_SCHEMA,
     SizedArtifactRef, VerifiedInputs, canonical_bytes,
@@ -30,6 +31,8 @@ from tests.openvex_support import enabled_settings
 
 class ExportUnits:
     def __init__(self, disk: AcceptedInputDisk):
+        if disk.settings.timeout_seconds < 30:
+            disk.settings = replace(disk.settings, timeout_seconds=30)
         self.disk = disk
         manifest_path = disk.root / disk.config_manifest_ref["path"]
         manifest = json.loads(manifest_path.read_bytes())
@@ -39,19 +42,23 @@ class ExportUnits:
         config = load_config(ROOT / "appsec-review.toml", profile="dev", overlay="")
         policy = parse_review_policy(disk.resolved.get("review_policy", {}))
         settings = replace(config.job(JOB_ID), settings=disk.settings.to_mapping(), typed_settings=disk.settings)
-        attempt = disk.root / "data" / "jobs" / JOB_ID / "attempts" / "unit"
+        inst = disk.root / "jobs" / JOB_ID / "default"
+        existing = sorted(p.name for p in inst.glob("attempt_*") if p.is_dir()) if inst.is_dir() else []
+        attempt_id = f"attempt_{len(existing) + 1:04d}"
+        attempt = inst / attempt_id
+        attempt.mkdir(parents=True, exist_ok=True)
         self.context = JobContext(
-            run_id=disk.gate["run_id"], attempt_id="unit", trigger="manual", repository_root=ROOT,
+            run_id=disk.gate["run_id"], attempt_id=attempt_id, trigger="manual", repository_root=ROOT,
             run_root=disk.root, attempt_root=attempt, metadata_root=disk.root / "metadata",
             orchestration={}, config=settings, review_policy=policy,
             events=EventLog(attempt / "logs" / "events.jsonl", PipelineLog(disk.root), {
-                "run_id": disk.gate["run_id"], "job_id": JOB_ID, "attempt_id": "unit",
+                "run_id": disk.gate["run_id"], "job_id": JOB_ID, "attempt_id": attempt_id,
             }),
         )
         self.implementation_identity = self.job.identities(ROOT, policy.releases)["implementation"]
         self.release = self.implementation_identity
         disk.put((attempt / "claim.json").relative_to(disk.root).as_posix(), {
-            "started_at": datetime.now(timezone.utc).isoformat(),
+            "started_at": (datetime.now(timezone.utc) - timedelta(milliseconds=500)).isoformat(),
         })
         self.outputs = {}
 
@@ -100,7 +107,86 @@ class ExportUnits:
         })
         self.reference = ArtifactRef.from_mapping(self.disk.publish(
             JOB_ID, handoff, configuration_sha256=configuration_sha256))
-        return json.loads((self.disk.root / self.reference.path).read_bytes())
+        cfg_sha = configuration_sha256 or self.disk.config_ref["sha256"]
+        upstream = {
+            "job_final_publication_gate": self.disk.gate_job_ref["sha256"],
+            "job_inference_security_review": self.disk.review_job_ref["sha256"],
+        }
+        legacy_attempt = f"data/jobs/{JOB_ID}/attempts/unit"
+
+        def _sized(ref):
+            return {**ref, "size_bytes": (self.disk.root / ref["path"]).stat().st_size}
+
+        legacy_artifacts = {}
+        for path_key, ref in artifacts.items():
+            legacy_artifacts[path_key] = _sized(ref)
+        unit_rows = []
+        for unit_id, unit_out in self.outputs.items():
+            step, task = unit_id.split(".")
+            res_ref = self.disk.put(f"{legacy_attempt}/steps/{step}/tasks/{task}/result.json", unit_out)
+            st_ref = self.disk.put(
+                f"{legacy_attempt}/steps/{step}/tasks/{task}/status.json",
+                {"status": "SUCCEEDED", "result_sha256": res_ref["sha256"]},
+            )
+            legacy_artifacts[res_ref["path"]] = _sized(res_ref)
+            legacy_artifacts[st_ref["path"]] = _sized(st_ref)
+            unit_rows.append({
+                "unit_id": unit_id, "step_id": step, "task_id": task,
+                "execution_status": "SUCCEEDED", "coverage_disposition": "complete", "gap_ids": [],
+            })
+        coverage = {"disposition": "complete", "gap_count": 0, "retry_required": False}
+        outcomes_ref = _sized(self.disk.put(
+            f"{legacy_attempt}/outcomes.json",
+            {"schema": OUTCOMES_SCHEMA, "target_snapshot": self.disk.snapshot,
+             "coverage": coverage, "units": unit_rows, "gaps": []},
+        ))
+        result_ref = _sized(self.disk.put(
+            f"{legacy_attempt}/result.json",
+            {"status": self.outputs["acceptance.publish_handoff"]["terminal_status"], "outputs": outputs},
+        ))
+        claim_ref = _sized(self.disk.put(
+            f"{legacy_attempt}/claim.json",
+            {"run_id": self.disk.root.name, "job_id": JOB_ID, "attempt_id": "unit",
+             "source_fingerprint": self.disk.snapshot, "configuration_sha256": cfg_sha,
+             "upstream_handoffs": upstream, "unit_ids": list(self.outputs)},
+        ))
+        for meta_ref in (outcomes_ref, result_ref, claim_ref):
+            legacy_artifacts[meta_ref["path"]] = meta_ref
+        legacy_handoff = {
+            "schema": HANDOFF_SCHEMA,
+            "run_id": self.disk.root.name,
+            "job_id": JOB_ID,
+            "attempt_id": "unit",
+            "status": "ACCEPTED",
+            "completion_status": self.outputs["acceptance.publish_handoff"]["terminal_status"],
+            "execution_status": "SUCCEEDED",
+            "outputs": outputs,
+            "artifacts": list(legacy_artifacts.values()),
+            "upstream_handoff_sha256": upstream,
+            "resolved_config_sha256": cfg_sha,
+            "job_config_sha256": frozen_job_config_sha256(self.disk.resolved, JOB_ID),
+            "source_fingerprint": self.disk.snapshot,
+            "target_snapshot": self.disk.snapshot,
+            "implementation_identity": self.implementation_identity,
+            "schema_identity": OPENVEX_EXPORT_HANDOFF_SCHEMA,
+            "validation_identity": f"{JOB_ID}/validation/1",
+            "tool_identity": {},
+            "input_identity": {"kind": "upstream_handoffs", "upstream": sorted(upstream)},
+            "input_manifest": None,
+            "dataset_contract_sha256": "0" * 64,
+            "coverage": coverage,
+            "outcomes": outcomes_ref,
+            "resolving_paths": {
+                "attempt": legacy_attempt,
+                "result": result_ref["path"],
+                "handoff": f"{legacy_attempt}/altered-handoff.json",
+            },
+            "started_at": "2026-10-28T14:00:00+00:00",
+            "completed_at": "2026-10-28T14:00:01+00:00",
+        }
+        legacy_handoff["input_set_sha256"] = input_set_sha256(handoff_input_projection(legacy_handoff))
+        self.handoff = deepcopy(legacy_handoff)
+        return deepcopy(legacy_handoff)
 
     def view(self, **overrides):
         return load_export(self.disk.root, self.disk.settings, ROOT,
@@ -301,12 +387,9 @@ def test_a_new_valid_gate_pointer_does_not_invalidate_old_bytes_but_makes_export
     units.assemble()
     units.accept()
     handoff = deepcopy(disk.gate_handoff)
+    handoff["attempt_id"] = "attempt_0002"
     handoff["completed_at"] = "2026-10-28T15:00:00+00:00"
-    handoff["input_set_sha256"] = input_set_sha256(handoff_input_projection(handoff))
-    reference = disk.put("data/jobs/job_final_publication_gate/attempts/two/handoff.json", handoff)
-    disk.put("data/jobs/job_final_publication_gate/latest.json", {
-        "handoff_path": reference["path"], "handoff_sha256": reference["sha256"],
-    })
+    disk.publish("job_final_publication_gate", handoff)
     assert read_accepted_export(disk.root, units.reference, disk.settings, ROOT)
     assert units.view().state == ExportReportState.STALE
 
@@ -346,8 +429,8 @@ def test_historical_reader_requires_authentic_common_envelope_accounting(tmp_pat
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
     units = ExportUnits(disk)
     units.assemble()
-    units.accept()
-    handoff = json.loads((disk.root / units.reference.path).read_bytes())
+    handoff = units.accept()
+    assert read_accepted_export(disk.root, altered_handoff(disk, deepcopy(handoff)), disk.settings, ROOT)
     if mutation == "legacy_schema":
         handoff["schema"] = "appsec-review/job-handoff/1"
     else:
@@ -400,7 +483,7 @@ def test_new_local_json_is_not_accepted_with_duplicate_keys_even_after_ref_rehas
 
 
 def test_original_attempt_deadline_applies_across_units_and_never_emits_completion(tmp_path, monkeypatch):
-    disk = AcceptedInputDisk(tmp_path, monkeypatch)
+    disk = AcceptedInputDisk(tmp_path, monkeypatch, settings=replace(enabled_settings(), timeout_seconds=30))
     units = ExportUnits(disk)
     units.assemble()
     claim = units.context.attempt_root / "claim.json"

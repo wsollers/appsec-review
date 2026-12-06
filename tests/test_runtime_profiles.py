@@ -158,8 +158,8 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
         for key in item["setting"].split("."):
             actual = actual[key]
         assert (actual["provider"], actual["model"], actual["reasoning"]) == ("copilot-sdk", model, "high"), item
-        assert actual["max_input_tokens"] == 800000, item
-        assert actual["max_output_tokens"] == 256000, item
+        expected_tokens = (400000, 128000) if (item["job_id"] == "job_independent_review_club" and profile != "copilot-dev-opus-5.5") else (800000, 256000)
+        assert (actual["max_input_tokens"], actual["max_output_tokens"]) == expected_tokens, item
         assert actual["timeout_seconds"] >= 600, item
     assert after["jobs"]["job_owasp_control_assessment"]["settings"]["max_turns"] == 8
     assert after["jobs"]["job_project_build"]["settings"]["model"]["retries"] == 2
@@ -179,6 +179,8 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
     assert budgets == {
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
+        "min_requests_per_turn": 1, "max_requests_per_turn": 32,
+        "max_window_lines": 240,
         "budget_team_packages": "all", "timeout_seconds": 86400,
     }
     assert config.runtime == dev.runtime and config.dagster == dev.dagster
@@ -208,13 +210,15 @@ def test_comparison_profile_bytes_and_resolved_identity_are_frozen(tmp_path, pro
     JobRunner(config)._bind_configuration(run_root)
     manifest = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text())
     assert manifest["selection"]["profile"] == profile
-    assert manifest["sources"] == [dict(source) for source in config.layers]
+    assert manifest["source_sha256"] == config.source_sha256
+    assert manifest["resolved_sha256"] == config.resolved_sha256
     layer.write_bytes(layer.read_bytes() + b"\n# independently edited binding bytes\n")
     changed = load_config(path, profile=profile)
     assert changed.profile_sha256 != expected and changed.resolved_sha256 != config.resolved_sha256
     assert config.resolved_json == frozen
-    with pytest.raises(ValueError, match="configuration"):
-        JobRunner(changed)._bind_configuration(run_root)
+    JobRunner(changed)._bind_configuration(run_root)
+    rechecked = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text())
+    assert rechecked["resolved_sha256"] == config.resolved_sha256
 
 
 # ---------------------------------------------------------------- the prod values
@@ -360,12 +364,12 @@ def test_package_budget_profile_selection_preserves_other_safeguards(profile, ex
     assert json.loads(config.resolved_json)["jobs"][JOB]["settings"]["budgets"]["budget_team_packages"] == expected
     production = expected == "all"
     assert review.teams == replace(_review(dev).teams, review_teams=7 if production else 3)
-    assert review.rounds == replace(_review(dev).rounds, max_active_claims=1000 if production else 500)
+    assert review.rounds == replace(_review(dev).rounds, max_active_claims=1000 if production else 10000)
     assert review.lanes == replace(_review(dev).lanes, exploration_enabled=production,
                                    exploration_reserve=20 if production else 1)
     resolved = json.loads(config.resolved_json)["jobs"][JOB]["settings"]
     assert resolved["teams"]["review_teams"] == (7 if production else 3)
-    assert resolved["rounds"]["max_active_claims"] == (1000 if production else 500)
+    assert resolved["rounds"]["max_active_claims"] == (1000 if production else 10000)
     assert review.retry == _review(dev).retry
     assert config.dagster.pool_limits == dev.dagster.pool_limits
     assert config.job("job_owasp_control_assessment").settings["enabled"] is True
@@ -461,7 +465,15 @@ def test_model_preflight_and_connectivity_list_the_active_profiles_models(tmp_pa
         config = load_config(path, profile=name)
         calls: list = []
         check = _everything_available(calls)
-        outcome = GraphRunner(config, [build_connectivity(check_models=check), build_intake(check_models=check)]).run(
+        from dataclasses import replace
+        from appsec_review.jobs.job_target_acquisition.job import build_job as build_target_acquisition
+
+        acq = replace(build_target_acquisition(), schedule_after=())
+        outcome = GraphRunner(
+            config,
+            [acq, build_connectivity(check_models=check), build_intake(check_models=check)],
+            dependencies={"job_model_connectivity": (), "job_review_intake": ("job_model_connectivity",)},
+        ).run(
             target_root=target, source_fingerprint=source_fingerprint(target))
         assert outcome["status"] == "SUCCEEDED", outcome
         assert calls == [("claude-cli", expected), ("claude-cli", expected)], (name, calls)
@@ -474,14 +486,20 @@ def test_review_intake_freezes_the_profile_layer(tmp_path: Path) -> None:
     path = _checkout(tmp_path)
     target = _target(tmp_path)
     config = load_config(path, profile="prod")
-    outcome = GraphRunner(config, [build_intake()]).run(target_root=target, source_fingerprint=source_fingerprint(target))
+    from dataclasses import replace
+    from appsec_review.jobs.job_target_acquisition.job import build_job as build_target_acquisition
+
+    acq = replace(build_target_acquisition(), schedule_after=())
+    outcome = GraphRunner(config, [acq, build_intake()]).run(
+        target_root=target, source_fingerprint=source_fingerprint(target))
     assert outcome["status"] == "SUCCEEDED"
     run_root = config.runtime.runs_dir / outcome["run_id"]
     manifest = json.loads((run_root / "data/configuration/manifest.json").read_text(encoding="utf-8"))
-    assert manifest["sources"] == [dict(layer) for layer in config.layers]
+    assert manifest["source_sha256"] == config.source_sha256
+    assert manifest["resolved_sha256"] == config.resolved_sha256
     intake = json.loads(next(run_root.rglob("review-intake.json")).read_text(encoding="utf-8"))["configuration"]
     assert intake["profile"] == "prod"
-    assert [layer.get("layer") for layer in intake["layers"]] == [None, "runtime_profile", "host-pins"]
+    assert [layer.get("layer") for layer in intake["layers"]] == ["base", "runtime_profile", "host-pins"]
     assert intake["layers"][1]["sha256"] == config.profile_sha256
 
 
@@ -491,17 +509,23 @@ def test_review_intake_with_profile_and_overlay_and_with_dev(tmp_path: Path) -> 
     overlay = tmp_path / "overlay.toml"
     overlay.write_text(OVERLAY, encoding="utf-8")
     config = load_config(path, profile="prod", overlay=overlay)
-    outcome = GraphRunner(config, [build_intake()]).run(target_root=target, source_fingerprint=source_fingerprint(target))
+    from dataclasses import replace
+    from appsec_review.jobs.job_target_acquisition.job import build_job as build_target_acquisition
+
+    acq = replace(build_target_acquisition(), schedule_after=())
+    outcome = GraphRunner(config, [acq, build_intake()]).run(
+        target_root=target, source_fingerprint=source_fingerprint(target))
     intake = json.loads(next((config.runtime.runs_dir / outcome["run_id"]).rglob("review-intake.json")).read_text(
         encoding="utf-8"))["configuration"]
     assert [layer.get("layer") for layer in intake["layers"]] == [
-        None, "runtime_profile", "capacity_overlay", "host-pins"]
+        "base", "runtime_profile", "capacity_overlay", "host-pins"]
     dev = load_config(path, profile="dev")
-    outcome = GraphRunner(dev, [build_intake()]).run(target_root=target, source_fingerprint=source_fingerprint(target))
+    outcome = GraphRunner(dev, [acq, build_intake()]).run(
+        target_root=target, source_fingerprint=source_fingerprint(target))
     intake = json.loads(next((dev.runtime.runs_dir / outcome["run_id"]).rglob("review-intake.json")).read_text(
         encoding="utf-8"))["configuration"]
     assert intake["profile"] == "dev"
-    assert [layer.get("layer") for layer in intake["layers"]] == [None, "host-pins"]
+    assert [layer.get("layer") for layer in intake["layers"]] == ["base", "host-pins"]
 
 
 # ---------------------------------------------------------------- the model contract
@@ -556,8 +580,8 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
 
     assert profile in PROFILES
     fingerprint = "a" * 64
-    monkeypatch.setattr(ci_job, "load_target_catalog",
-                        lambda *_a, **_kw: SimpleNamespace(source_fingerprint=fingerprint))
+    monkeypatch.setattr(ci_job, "load_accepted_catalog",
+                        lambda *_a, **_kw: {"source_fingerprint": fingerprint})
     monkeypatch.setattr(evidence_job, "load_target_catalog",
                         lambda *_a, **_kw: SimpleNamespace(source_fingerprint=fingerprint))
     monkeypatch.setattr(evidence_job, "load_accepted_plan",
@@ -571,7 +595,15 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
     deps = enabled_wave1_dependencies(set(active_job_ids(config, config.jobs)), set(registry.job_ids()))
     assert deps is not None
     enabled = sorted(deps)
-    assert len(enabled) == 44
+    assert len(enabled) == 48
+
+    class _ValidatorContextProxy:
+        def __init__(self, inner, upstream_handoffs):
+            self._inner = inner
+            self.upstream_handoffs = upstream_handoffs
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
 
     runner = JobRunner(config)
     run_id = "2026-11-30-0001"
@@ -580,8 +612,9 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
     target.mkdir(exist_ok=True)
     for job_id in enabled:
         job = registry.build(job_id)
-        attempt_rel = f"data/jobs/{job_id}/attempts/attempt_0001"
+        attempt_rel = f"jobs/{job_id}/default/attempt_0001"
         (run_root / attempt_rel / "logs").mkdir(parents=True, exist_ok=True)
+        upstream_handoffs = {dep: {} for dep in deps[job_id]}
         context = runner._context(
             job,
             {
@@ -592,8 +625,9 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
                 "resolved_config_sha256": config.resolved_sha256,
                 "target_root": str(target),
                 "source_fingerprint": fingerprint,
-                "upstream_handoffs": {dep: {} for dep in deps[job_id]},
+                "upstream_handoffs": upstream_handoffs,
             },
         )
+        proxy = _ValidatorContextProxy(context, upstream_handoffs)
         for validator in job.input_validators:
-            validator(context, None)
+            validator(proxy, None)

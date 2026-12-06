@@ -92,6 +92,18 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Path, Mapping[str, Any]] | None:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    instances = completed_instances(run_root, job_id)
+    if instances:
+        _inst, current_dir, status = instances[0]
+        result_doc = _read_bounded_json(current_dir / "result.json")
+        combined: dict[str, Any] = dict(status)
+        if isinstance(result_doc, Mapping):
+            for k, v in result_doc.items():
+                combined.setdefault(k, v)
+        return current_dir / "status.json", combined
+
     job_dir = run_root / "data" / "jobs" / job_id
     latest = _read_bounded_json(job_dir / "latest.json")
     if latest is not None and isinstance(latest.get("handoff_path"), str):
@@ -107,6 +119,22 @@ def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Path, Mapping[str, A
     if direct is not None:
         return job_dir / "handoff.json", direct
     return None
+
+
+def _immutable_artifact_docs(run_root: Path, job_id: str, artifact_names: tuple[str, ...]) -> list[Mapping[str, Any]]:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    docs: list[Mapping[str, Any]] = []
+    for _inst, current_dir, _status in completed_instances(run_root, job_id):
+        for art_name in artifact_names:
+            out_dir = current_dir / "out" / art_name
+            if not out_dir.is_dir():
+                continue
+            for f in sorted(p for p in out_dir.rglob("*.json") if p.is_file() and not p.is_symlink()):
+                doc = _read_bounded_json(f)
+                if doc is not None:
+                    docs.append(doc)
+    return docs
 
 
 def _handoff_artifacts_matching(run_root: Path, handoff: Mapping[str, Any], suffix: str) -> list[Mapping[str, Any]]:
@@ -190,7 +218,7 @@ def resolve_target_identity(
     *,
     repository_root: Path | None = None,
 ) -> ResolvedTargetIdentity:
-    """Resolve canonical ``target_id`` and ``source_revision`` from accepted run handoffs."""
+    """Resolve canonical ``target_id`` and ``source_revision`` from accepted run artifacts."""
     run_root = Path(run_root)
     raw_target: str | None = None
     repository: str | None = None
@@ -198,13 +226,32 @@ def resolve_target_identity(
     source_fingerprint: str | None = None
     resolution_source = "fallback_unknown"
 
+    run_meta = _read_bounded_json(run_root / "run.json")
+    if run_meta is not None:
+        source_fingerprint = _valid_fingerprint(run_meta.get("source_fingerprint"))
+        snapshot_commit = _valid_commit(run_meta.get("target_git_sha") or run_meta.get("snapshot_commit"))
+        repo_meta = _normalize_repository(run_meta.get("repository") or run_meta.get("github_repository"))
+        if repo_meta:
+            repository = repo_meta
+            raw_target = repo_meta
+            resolution_source = "run_metadata"
+        elif isinstance(run_meta.get("target_id"), str) and run_meta.get("target_id"):
+            raw_target = str(run_meta["target_id"])
+            resolution_source = "run_metadata"
+
     # 1. Inspect accepted job_target_acquisition handoff/artifacts if present.
     acq = _accepted_handoff(run_root, "job_target_acquisition")
     if acq is not None:
         _, acq_handoff = acq
         source_fingerprint = source_fingerprint or _valid_fingerprint(acq_handoff.get("source_fingerprint"))
-        docs = [acq_handoff, *_handoff_artifacts_matching(run_root, acq_handoff, "target-acquisition-handoff.json"),
-                *_handoff_artifacts_matching(run_root, acq_handoff, "target-acquisition-plan.json")]
+        docs = [
+            acq_handoff,
+            *_immutable_artifact_docs(
+                run_root, "job_target_acquisition", ("target_acquisition_handoff", "target_acquisition_plan")
+            ),
+            *_handoff_artifacts_matching(run_root, acq_handoff, "target-acquisition-handoff.json"),
+            *_handoff_artifacts_matching(run_root, acq_handoff, "target-acquisition-plan.json"),
+        ]
         for doc in docs:
             if doc.get("status") == "NOT_REQUESTED" and not doc.get("system_id") and not doc.get("repository"):
                 continue
@@ -230,7 +277,9 @@ def resolve_target_identity(
 
     # 2. Inspect accepted job_source_history_analysis -> binding.json.
     hist = _accepted_handoff(run_root, "job_source_history_analysis")
-    binding_docs: list[Mapping[str, Any]] = []
+    binding_docs: list[Mapping[str, Any]] = [
+        *_immutable_artifact_docs(run_root, "job_source_history_analysis", ("source_history_binding",))
+    ]
     if hist is not None:
         hist_path, hist_handoff = hist
         source_fingerprint = source_fingerprint or _valid_fingerprint(hist_handoff.get("source_fingerprint"))

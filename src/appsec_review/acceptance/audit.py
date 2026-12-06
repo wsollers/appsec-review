@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import stat as stat_module
+from typing import Any
 
 SCRATCH_NAMES = re.compile(
     r"^(\.appsec-review-build-scratch\..+|\.tmp-.+|.+\.tmp|.+\.partial|tmp|scratch|\.scratch)$")
@@ -139,29 +140,112 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _is_immutable_attempt(run_root: Path, attempt_root: Path, status_doc: Mapping[str, Any]) -> bool:
+    if (attempt_root / "handoff.json").is_file():
+        return False
+    if status_doc.get("schema") == "appsec-review/instance-status/1":
+        return True
+    try:
+        rel = attempt_root.resolve().relative_to(run_root.resolve())
+    except ValueError:
+        return False
+    return len(rel.parts) == 4 and rel.parts[0] == "jobs"
+
+
+def _audit_immutable_attempt(
+    run_root: Path,
+    job_id: str,
+    attempt_root: Path,
+    status_doc: Mapping[str, Any],
+    *,
+    verify_hashes: bool,
+) -> list[AuditFinding]:
+    from appsec_review.runtime.artifacts import resolve_current_attempt
+
+    findings: list[AuditFinding] = []
+    instance = attempt_root.parent.name
+    current_link = attempt_root.parent / "current"
+    resolved_current = resolve_current_attempt(run_root, job_id, instance)
+    if resolved_current is None:
+        findings.append(AuditFinding("missing-expected", str(current_link), "accepted current symlink unreadable"))
+    elif resolved_current.resolve() != attempt_root.resolve():
+        findings.append(AuditFinding("missing-expected", str(current_link), "current symlink names another attempt"))
+    for artifact_name in status_doc.get("published_artifacts", ()):
+        out_dir = (attempt_root / "out" / str(artifact_name)).resolve()
+        if run_root.resolve() not in out_dir.parents:
+            findings.append(AuditFinding("artifact-mismatch", str(out_dir), "artifact escapes the run"))
+        elif not out_dir.exists():
+            findings.append(AuditFinding("missing-expected", str(out_dir), "published artifact directory missing"))
+    try:
+        result_doc = json.loads((attempt_root / "result.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        result_doc = {}
+
+    def check_refs(value: object) -> None:
+        if isinstance(value, Mapping):
+            rel = value.get("path")
+            digest = value.get("sha256")
+            if isinstance(rel, str) and isinstance(digest, str) and rel.split("/", 1)[0] in {"data", "jobs"}:
+                path = (run_root / rel).resolve()
+                if run_root.resolve() not in path.parents:
+                    findings.append(AuditFinding("artifact-mismatch", str(path), "artifact escapes the run"))
+                elif not path.is_file():
+                    findings.append(AuditFinding("missing-expected", str(path), "referenced artifact missing"))
+                elif os.access(path, os.R_OK):
+                    if value.get("size_bytes") is not None and path.stat().st_size != value["size_bytes"]:
+                        findings.append(AuditFinding("artifact-mismatch", str(path), "size differs from result"))
+                    elif verify_hashes and _sha256(path) != digest:
+                        findings.append(AuditFinding("artifact-mismatch", str(path), "sha256 differs from result"))
+            for child in value.values():
+                check_refs(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_refs(child)
+
+    check_refs(result_doc)
+    return findings
+
+
 def audit_attempt(run_root: Path, job_id: str, attempt_root: Path | None, *,
                   dagster_status: str | None = None, verify_hashes: bool = True) -> list[AuditFinding]:
     """Check the receipts and accepted handoff a finished job attempt must leave."""
 
     run_root = Path(run_root)
     if attempt_root is None:
-        return [AuditFinding("missing-expected", str(run_root / "data" / "jobs" / job_id),
-                             "job produced no attempt")]
+        missing_root = (
+            run_root / "jobs" / job_id
+            if (run_root / "jobs").is_dir()
+            else run_root / "data" / "jobs" / job_id
+        )
+        return [AuditFinding("missing-expected", str(missing_root), "job produced no attempt")]
     findings: list[AuditFinding] = []
-    for name in ("claim.json", "status.json"):
-        if not (attempt_root / name).is_file():
-            findings.append(AuditFinding("missing-expected", str(attempt_root / name)))
+    if not (attempt_root / "status.json").is_file():
+        findings.append(AuditFinding("missing-expected", str(attempt_root / "status.json")))
     try:
-        status = json.loads((attempt_root / "status.json").read_text(encoding="utf-8")).get("status")
+        status_doc = json.loads((attempt_root / "status.json").read_text(encoding="utf-8"))
+        status = (
+            (status_doc.get("terminal_status") or status_doc.get("status"))
+            if isinstance(status_doc, Mapping)
+            else None
+        )
     except (OSError, ValueError):
+        status_doc = {}
         status = None
+    immutable = isinstance(status_doc, Mapping) and _is_immutable_attempt(run_root, attempt_root, status_doc)
+    if not immutable and not (attempt_root / "claim.json").is_file():
+        findings.append(AuditFinding("missing-expected", str(attempt_root / "claim.json")))
     if dagster_status in {"SUCCESS", "FAILURE", "CANCELED"} and status not in TERMINAL_STATUSES:
         findings.append(AuditFinding("stale-status", str(attempt_root / "status.json"),
                                      f"attempt status {status} after Dagster {dagster_status}"))
-    if status in TERMINAL_STATUSES and status != "FAILED" and not (attempt_root / "result.json").is_file():
+    if not immutable and status in TERMINAL_STATUSES and status != "FAILED" and not (attempt_root / "result.json").is_file():
         findings.append(AuditFinding("missing-expected", str(attempt_root / "result.json")))
     if status not in ACCEPTED_STATUSES:
         return findings
+    if immutable:
+        return [
+            *findings,
+            *_audit_immutable_attempt(run_root, job_id, attempt_root, status_doc, verify_hashes=verify_hashes),
+        ]
     handoff_path = attempt_root / "handoff.json"
     if not handoff_path.is_file():
         return [*findings, AuditFinding("missing-expected", str(handoff_path))]

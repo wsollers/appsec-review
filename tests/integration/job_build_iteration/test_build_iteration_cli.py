@@ -83,7 +83,7 @@ def build(replay_build, tmp_path):  # noqa: F811
 @pytest.fixture
 def recovery(build, monkeypatch):
     run = build.workspace.run_dir
-    config = load_config(Path(__file__).parents[1] / "appsec-review.toml")
+    config = load_config(Path(__file__).parents[3] / "appsec-review.toml")
     config = replace(config, runtime=replace(config.runtime, runs_dir=run.parent))
     monkeypatch.setattr(cli, "load_config", lambda *_, **__: config)
     directory = run / "data/configuration"
@@ -187,11 +187,11 @@ def accepted_plan(build, recovery):
     plan = load_accepted_plan(run)
     assert plan["build_topology"]["executable_graph"] == read_reference(run, context.inputs["graph"])
     assert context.validation_unit in plan["build_topology"]["build_actions"]
-    pointer = json.loads((run / "data/jobs/job_target_analysis_plan/latest.json").read_bytes())
-    handoff = json.loads(verify_reference(run, {
-        "path": pointer["handoff_path"], "sha256": pointer["handoff_sha256"]}).read_bytes())
-    assert handoff["status"] == "ACCEPTED"
-    assert handoff["outcomes"]["path"].startswith("artifacts/")
+    from appsec_review.runtime.artifacts import resolve_current_attempt
+    current = resolve_current_attempt(run, "job_target_analysis_plan", "default")
+    assert current is not None and (current / "result.json").is_file()
+    status_doc = json.loads((current / "status.json").read_bytes())
+    assert (status_doc.get("status") or status_doc.get("terminal_status")) in {"SUCCEEDED", "COMPLETED_WITH_GAPS"} or status_doc.get("state") == "completed"
     return config, context
 
 

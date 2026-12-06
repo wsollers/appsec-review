@@ -114,7 +114,7 @@ def test_handoff_schema_and_summary_artifact_are_immutable(monkeypatch, tmp_path
     manifest.write_text("{}", encoding="utf-8")
     identity = {"path": "manifest.json", "sha256": file_sha256(manifest),
                 "size_bytes": manifest.stat().st_size}
-    monkeypatch.setattr(module, "publish_scope_indexes", lambda *_args, **_kwargs: identity)
+    monkeypatch.setattr(module, "_publish_scope_artifacts", lambda *_args, **_kwargs: identity)
     job = build_job(executor_factory=lambda _unit: None)
     handler = next(unit.handler for unit in job.units if unit.unit_id == "acceptance.publish_handoff")
     context = _unit(tmp_path)
@@ -417,11 +417,8 @@ def test_clang_common_record_cites_the_retained_wrapper_output_inside_an_attempt
     run_root = unit.job.run_root
     attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001"
     actor = {"run_id": run_root.name, "job_id": JOB_ID, "attempt_id": "attempt_0001", "orchestration": {"system": "fixture"}}
-    from appsec_review.jobs.job_clang_static_analysis.datasets import DATASETS
-    from appsec_review.runtime.datasets import dataset_contract
     atomic_json(attempt_root / "claim.json", {
-        **actor, "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-        "dataset_contract": dataset_contract(JOB_ID, ("load", "analyze", "acceptance"), DATASETS)})
+        **actor, "attempt_path": attempt_root.relative_to(run_root).as_posix()})
     owner = SharedArtifacts(run_root, attempt_root, {**actor, "claim": reference(run_root, attempt_root / "claim.json")})
     with publication_scope_for_owner(owner):
         result = _analyze_scope(unit, scope, lambda _unit: FakeExecutor(run_root))
@@ -450,16 +447,13 @@ def test_repeated_clang_diagnostics_inside_an_attempt_collapse_to_one_observatio
     selector, so one evidence identity reached the shard builder with two payloads ("conflicting entities")."""
     from appsec_review.storage import atomic_json
     from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
-    from appsec_review.jobs.job_clang_static_analysis.datasets import DATASETS
-    from appsec_review.runtime.datasets import dataset_contract
 
     scope, unit = _scope(tmp_path), _unit(tmp_path)
     run_root = unit.job.run_root
     attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001"
     actor = {"run_id": run_root.name, "job_id": JOB_ID, "attempt_id": "attempt_0001", "orchestration": {"system": "fixture"}}
     atomic_json(attempt_root / "claim.json", {
-        **actor, "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-        "dataset_contract": dataset_contract(JOB_ID, ("load", "analyze", "acceptance"), DATASETS)})
+        **actor, "attempt_path": attempt_root.relative_to(run_root).as_posix()})
     owner = SharedArtifacts(run_root, attempt_root, {**actor, "claim": reference(run_root, attempt_root / "claim.json")})
     with publication_scope_for_owner(owner):
         result = _analyze_scope(unit, scope, lambda _unit: FakeExecutor(run_root, duplicate="clang-tidy"))

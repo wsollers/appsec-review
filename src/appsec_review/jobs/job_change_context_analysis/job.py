@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing
@@ -25,9 +23,9 @@ from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.jobs.source_lanes import (
-    combine_indexes, map_commits, per_source, source_identity, source_key, source_of,
+    map_commits, per_source, source_identity, source_key, source_of,
 )
-from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.storage import canonical_json, file_sha256
 
 from . import metrics as change_metrics
 from .attribution import (
@@ -39,7 +37,28 @@ from .sources import (
     deployments_from_export, identity_hash, load_export, normalize_review_record, organization_from_export,
     review_records_from_export,
 )
-from appsec_review.jobs.job_change_context_analysis.datasets import CONTRACT, DATASETS
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS, CATALOG_DOCUMENTS, CHANGE_CONTEXT, CHANGE_CONTEXT_DOCUMENTS,
+    CHANGE_CONTEXT_TOOL_IO, CHANGE_OPERATOR_EXPORTS, COMPONENTS, DECLARATION_SYMBOLS,
+    GENERATED_SOURCE_BACKING, HISTORY_DOCUMENTS, HISTORY_SIGNALS, HISTORY_TOOL_IO,
+    RAW_GIT_HISTORY, SOURCE_FILES, TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS, TREE_SITTER_ACCEPTANCE, TREE_SITTER_AST, TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS, TREE_SITTER_TOOL_IO,
+)
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+
+OPERATOR_EXPORTS = CHANGE_OPERATOR_EXPORTS
+PRODUCES = (CHANGE_CONTEXT, CHANGE_CONTEXT_DOCUMENTS, CHANGE_OPERATOR_EXPORTS, CHANGE_CONTEXT_TOOL_IO)
+CONSUMES = (
+    TARGET_ARTIFACT_INPUTS, SOURCE_FILES, DECLARATION_SYMBOLS,
+    COMPONENTS, TARGET_DOCUMENTS, BUILD_UNITS, CATALOG_DOCUMENTS,
+    HISTORY_SIGNALS, HISTORY_DOCUMENTS, RAW_GIT_HISTORY, HISTORY_TOOL_IO,
+    TREE_SITTER_AST, TREE_SITTER_COVERAGE, TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_ACCEPTANCE, GENERATED_SOURCE_BACKING, TREE_SITTER_TOOL_IO,
+)
 
 
 SCHEMA = "appsec-review/change-context-analysis/1"
@@ -65,11 +84,38 @@ def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
     return {"path": _rel(run_root, path), "sha256": file_sha256(path), "size_bytes": path.stat().st_size}
 
 
+def _lane_tag(unit: UnitContext) -> str:
+    return unit.unit_root.name if unit.unit_root.parent.name == "sources" else ""
+
+
 def _write(unit: UnitContext, name: str, value: Any) -> dict[str, Any]:
-    path = unit.unit_root / "artifacts" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json(path, value)
+    lane = _lane_tag(unit)
+    if not lane and unit.unit_id == "publish.publish_handoff" and name == "change-context.json":
+        filename = name
+    else:
+        prefix = f"{lane}-{unit.unit_id.replace('.', '-')}" if lane else unit.unit_id.replace(".", "-")
+        filename = f"{prefix}-{name}"
+    path = unit.job.write_json(CHANGE_CONTEXT_DOCUMENTS, filename, value)
     return _artifact(unit.job.run_root, path)
+
+
+def _combine_change_context_indexes(unit: UnitContext, output: Mapping[str, Any]) -> Mapping[str, Any]:
+    upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+    upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
+    job_id = unit.job.config.job_id
+    indexes = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+               for item in upstream["indexes"] if item.get("producer", {}).get("job") != job_id]
+    indexes.extend(IndexIdentity(**{**value["index_identity"],
+                                    "gaps": tuple(value["index_identity"].get("gaps", ()))})
+                   for value in output["by_source"].values())
+    path = unit.job.output_file(CHANGE_CONTEXT_DOCUMENTS, "index-manifest.json")
+    write_manifest(path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
+                   target_root=(unit.job.target_root or Path()).resolve(), indexes=indexes,
+                   upstream_manifests=({"path": _rel(unit.job.run_root, upstream_path),
+                                        "sha256": upstream_sha},))
+    digest = file_sha256(path)
+    load_verified_manifest(unit.job.run_root, path, digest)
+    return {"manifest": _artifact(unit.job.run_root, path)}
 
 
 def _read_bytes(run_root: Path, identity: Mapping[str, Any]) -> bytes:
@@ -84,32 +130,39 @@ def _read(run_root: Path, identity: Mapping[str, Any]) -> Any:
 
 
 def _accepted_handoff(run_root: Path, job_id: str, *, required: bool) -> tuple[Mapping[str, Any], str] | None:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, job_id, required=required)
-    return None if accepted is None else accepted.as_tuple()
+    accepted = accepted_handoff(run_root, job_id)
+    if accepted is None:
+        if required:
+            raise ValueError(f"accepted upstream output is unavailable: {job_id}")
+        return None
+    return accepted.as_tuple()
 
 
 def _accepted_outputs(run_root: Path, handoff: Mapping[str, Any]) -> Mapping[str, Any]:
     """Return the full unit outputs of an accepted attempt, verified through its handoff."""
-    result_path = str(handoff["resolving_paths"]["result"])
-    entry = next((item for item in handoff.get("artifacts", ()) if item.get("path") == result_path), None)
-    if entry is None:
-        raise ValueError("accepted handoff does not pin its result")
-    return _read(run_root, entry)["outputs"]
+    result_path = str(handoff.get("resolving_paths", {}).get("result", ""))
+    if result_path:
+        entry = next((item for item in handoff.get("artifacts", ()) if item.get("path") == result_path), None)
+        if entry is not None:
+            return _read(run_root, entry)["outputs"]
+        candidate = (run_root / result_path).resolve()
+        if run_root.resolve() in candidate.parents and candidate.is_file():
+            return json.loads(candidate.read_text(encoding="utf-8"))["outputs"]
+    if isinstance(handoff.get("outputs"), Mapping) and handoff["outputs"]:
+        return handoff["outputs"]
+    raise ValueError("accepted handoff does not pin its result")
 
 
 def _iter_tree_sitter_lines(run_root: Path, accepted_tree: Mapping[str, Any]) -> Iterator[bytes]:
-    from appsec_review.runtime.inputs import observe_output
     from appsec_review.storage.shared import verify_reference
     for value in accepted_tree.get("dispositions", ()):
         if isinstance(value, Mapping) and isinstance(value.get("artifact"), Mapping):
             shard_artifact = value["artifact"]
-            observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_node_shards", shard_artifact)
             with verify_reference(run_root, shard_artifact).open("rb") as handle:
                 yield from handle
 
 
-def _resolved_job_settings(run_root: Path, job_id: str) -> Mapping[str, Any]:
+def _resolved_job_settings(run_root: Path, job_id: str, repository_root: Path | None = None) -> Mapping[str, Any]:
     """Read another job's settings from the run-owned, hash-verified resolved configuration."""
     from appsec_review.runtime.configuration import configuration_snapshot
     accepted = _accepted_handoff(run_root, job_id, required=False)
@@ -130,22 +183,23 @@ def _resolved_job_settings(run_root: Path, job_id: str) -> Mapping[str, Any]:
                 return json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
         snapshot = configuration_snapshot(run_root, config_sha)
         return snapshot.document["jobs"][job_id]["settings"]
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if file_sha256(resolved_path) != manifest.get("resolved_sha256"):
-        raise ValueError("configuration snapshot hash mismatch")
-    return json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if file_sha256(resolved_path) != manifest.get("resolved_sha256"):
+            raise ValueError("configuration snapshot hash mismatch")
+        return json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
+    if repository_root is not None:
+        from appsec_review.config import load_config
+        return load_config(repository_root).job(job_id).settings
+    raise ValueError("configuration snapshot manifest is unavailable")
 
 
 def _load_catalog(run_root: Path) -> dict[str, Any]:
-    accepted = _accepted_handoff(run_root, "job_target_catalog", required=True)
-    assert accepted is not None
-    catalog = _read(run_root, accepted[0]["outputs"]["publish_catalog.publish_handoff"]["artifact"])
-    if catalog.get("schema") != "appsec-review/target-catalog/1":
-        raise ValueError("change context catalog schema is unsupported")
-    components = _read(run_root, catalog["artifacts"]["component_discovery.catalog_components"])
-    return {"source_fingerprint": catalog["source_fingerprint"], "catalog_handoff_sha256": accepted[1],
+    catalog = load_accepted_catalog(run_root)
+    return {"source_fingerprint": catalog["source_fingerprint"],
+            "catalog_handoff_sha256": catalog["catalog_handoff_sha256"],
             "components": [{"component_id": item["component_id"], "root": item.get("root") or "."}
-                           for item in components.get("components", ())]}
+                           for item in catalog.get("components", ())]}
 
 
 def _settings(context) -> ChangeContextSettings:
@@ -188,9 +242,13 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
     def runner(unit: UnitContext) -> GitRunner:
         source = git_source(unit)
         assert source is not None
-        history_settings = _resolved_job_settings(unit.job.run_root, "job_source_history_analysis")
+        history_settings = _resolved_job_settings(
+            unit.job.run_root, "job_source_history_analysis", unit.job.repository_root,
+        )
         limits = GitLimits.from_settings(history_settings["git"])
-        return GitRunner(factory(unit), unit.job.target_root or Path(), unit.unit_root / "scratch", source,
+        lane = _lane_tag(unit) or "default"
+        scratch = unit.job.output_dir(CHANGE_CONTEXT_TOOL_IO) / unit.unit_id.replace(".", "_") / lane
+        return GitRunner(factory(unit), unit.job.target_root or Path(), scratch, source,
                          limits, path_prefix=source_of(unit).get("root", "."))
 
     def load_history(unit: UnitContext) -> Mapping[str, Any]:
@@ -256,7 +314,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             return {**base, "available": False, "reason": reason,
                     "gaps": source_gaps, "terminal_status": "PARTIAL" if source_gaps else "SKIPPED_NA"}
         eligible = outputs["resolve_sources.bind_snapshot"]["eligible"]
-        history_settings = _resolved_job_settings(run_root, "job_source_history_analysis")
+        history_settings = _resolved_job_settings(run_root, "job_source_history_analysis", unit.job.repository_root)
         raw_log = outputs["acquire.git_history"]["raw_log"]
         commits = map_commits(parse_log(_read_bytes(run_root, raw_log)), resolved.get("source", {}).get("root", "."))
         walked = int(normalized["walked_change_count"])
@@ -311,8 +369,9 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
 
         def keep(name: str, data: bytes | None) -> None:
             if data is not None:
-                path = unit.unit_root / "artifacts" / "inputs" / f"{name}.json"
-                atomic_bytes(path, data)
+                lane = _lane_tag(unit)
+                filename = f"{lane}-{name}.json" if lane else f"{name}.json"
+                path = unit.job.write_bytes(CHANGE_OPERATOR_EXPORTS, filename, data)
                 raw_copies[name] = _artifact(unit.job.run_root, path)
 
         review_source = settings.review.source
@@ -408,10 +467,18 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             gaps.append("function_spans_unavailable:tree_sitter_not_accepted")
             unreliable = {path: "function_spans_unavailable" for path in callable_selected}
         elif selected:
-            from appsec_review.runtime.inputs import observe_output
-            tree_artifact = tree[0]["outputs"]["acceptance.publish_handoff"]["artifact"]
-            observe_output(run_root, "job_tree_sitter_ast", "tree_sitter_acceptance", tree_artifact)
-            accepted_tree = _read(run_root, tree_artifact)
+            published_tree = tree[0].get("outputs", {}).get("acceptance.publish_handoff", {})
+            if isinstance(published_tree, Mapping) and isinstance(published_tree.get("artifact"), Mapping):
+                accepted_tree = _read(run_root, published_tree["artifact"])
+            else:
+                resolved_trees = resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE)
+                chosen_tree = next(
+                    (item for item in resolved_trees if item.path.name == "accepted-tree-sitter-ast.json"),
+                    resolved_trees[0] if resolved_trees else None,
+                )
+                if chosen_tree is None:
+                    raise ValueError("accepted Tree-sitter AST document is unavailable")
+                accepted_tree = _read(run_root, _artifact(run_root, chosen_tree.path))
             if accepted_tree.get("target_snapshot") != unit.job.source_fingerprint:
                 raise ValueError("Tree-sitter snapshot does not match the change context target")
             if callable_selected:
@@ -773,7 +840,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             mapping_identity="git-blob-binding+tree-sitter-span/1")
         source = source_of(unit)
         shard_id = SHARD_ID + (f"-{source_key(source)}" if source.get("root", ".") != "." else "")
-        path = run_root / "data" / "indices" / "history" / "attempts" / PRODUCER / unit.job.attempt_id / shard_id / f"{fingerprint}.sqlite"
+        path = unit.job.open_sqlite_output(CHANGE_CONTEXT, f"{shard_id}-{fingerprint}.sqlite")
         eligible = loaded.get("eligible", {})
         builder = IndexBuilder(path, name="history", fingerprint=fingerprint, target_snapshot=snapshot, shard_id=shard_id)
         change_ids: dict[str, str] = {}
@@ -891,7 +958,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         upstream, _ = load_verified_manifest(run_root, upstream_path, upstream_sha)
         base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))}) for item in upstream["indexes"]
                 if item.get("producer", {}).get("job") != PRODUCER]
-        manifest_path = run_root / "data" / "indices" / "manifests" / f"{shard_id}-{unit.job.attempt_id}.json"
+        manifest_path = unit.job.output_file(CHANGE_CONTEXT_DOCUMENTS, f"{shard_id}-index-manifest.json")
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=snapshot,
                        target_root=(unit.job.target_root or Path()).resolve(), indexes=[*base, identity],
                        upstream_manifests=({"path": _rel(run_root, upstream_path), "sha256": upstream_sha},))
@@ -979,9 +1046,11 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
     )
     units = tuple(replace(item, handler=per_source(
         item.handler, "load.accepted_history",
-        combine_indexes if item.unit_id == "publish.index_change_context" else
+        _combine_change_context_indexes if item.unit_id == "publish.index_change_context" else
         publish_sources if item.unit_id == "publish.publish_handoff" else None))
         if item.unit_id != "load.accepted_history" else item for item in units)
-    return Job(PRODUCER, "change_context_analysis", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=SCHEMA, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(PRODUCER, "change_context_analysis", UnitExecutor(units).execute,
+               produces=PRODUCES, consumes=CONSUMES,
+               dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
+               always_execute=False, propagate_handoff=True,
+               input_validators=(_validate,), schema_identity=SCHEMA, units=units)

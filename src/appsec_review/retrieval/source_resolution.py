@@ -8,12 +8,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
 
 from appsec_review.storage import canonical_json
-from appsec_review.storage.shared import immutable_bytes, put_bytes, safe_path
+from appsec_review.storage.shared import safe_path
 
 
 SCHEMA = "appsec-review/generated-source-backing/1"
@@ -50,8 +51,12 @@ def backing_reference(value: Any, prefix: str = PREFIX) -> dict[str, Any]:
     if not isinstance(value, Mapping) or set(value) != {"path", "sha256", "size_bytes"}:
         raise ValueError("invalid generated source backing reference")
     digest, size = value["sha256"], value["size_bytes"]
+    rel_path = str(value["path"])
+    valid_prefix = rel_path == f"{prefix}{digest}.json" or (
+        rel_path.startswith("jobs/") and rel_path.endswith(f"/{digest}.json") and ".." not in Path(rel_path).parts
+    )
     if (not isinstance(digest, str) or not _HASH.fullmatch(digest)
-            or value["path"] != f"{prefix}{digest}.json"
+            or not valid_prefix
             or type(size) is not int or not 0 < size <= MAX_MANIFEST_BYTES):
         raise ValueError("invalid generated source backing identity")
     return dict(value)
@@ -89,50 +94,65 @@ def _read_exact(root: Path, reference: Mapping[str, Any], limit: int) -> bytes:
     return data
 
 
+def _write_immutable_blob(run_root: Path, destination: Path, data: bytes) -> dict[str, Any]:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(data).hexdigest()
+    if not destination.exists():
+        tmp = destination.parent / f".tmp.{destination.name}.{os.getpid()}"
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o444)
+        os.replace(tmp, destination)
+    return {
+        "path": destination.relative_to(run_root).as_posix(),
+        "sha256": digest,
+        "size_bytes": len(data),
+    }
+
+
 def publish_source(run_root: Path, *, target_snapshot: str, logical_path: str,
                    artifact: Mapping[str, Any], build_unit_id: str,
-                   handoff_sha256: str, data: bytes) -> dict[str, Any]:
-    """Caller has verified accepted receipt membership, source scope and exact bytes."""
+                   handoff_sha256: str = "", data: bytes,
+                   output_dir: Path | None = None) -> dict[str, Any]:
+    """Publish verified generated-source bytes into an immutable output directory."""
+    import os
     from appsec_review.jobs.delivery_scope import source_in_scope
     if (not source_in_scope(artifact)
             or artifact.get("artifact_origin") not in {"accepted-input", "build-output"}):
         raise ValueError("out-of-scope source cannot enter detached publication")
     if len(data) > MAX_SOURCE_BYTES or hashlib.sha256(data).hexdigest() != artifact["sha256"]:
         raise ValueError("generated source publication bytes differ from accepted artifact")
-    reference = put_bytes(run_root, data)
-    safe_path(run_root, reference["path"]).chmod(0o444)
+    base_dir = Path(output_dir) if output_dir is not None else (run_root / PREFIX)
+    blob_ref = _write_immutable_blob(run_root, base_dir / "blobs" / artifact["sha256"], data)
     document = {
         "schema": SCHEMA, "run_binding": run_binding(run_root),
         "target_snapshot": target_snapshot, "logical_path": logical_path,
-        "source": reference, "canonical_artifact_identity": artifact["canonical_identity"],
+        "source": blob_ref, "canonical_artifact_identity": artifact["canonical_identity"],
         "artifact_kind": artifact["kind"],
         "build_unit_id": build_unit_id, "workspace_path": artifact["workspace_path"],
         "artifact_origin": artifact["artifact_origin"], "scope_role": artifact["scope_role"],
-        "language_build_handoff_sha256": handoff_sha256,
+        "language_build_handoff_sha256": handoff_sha256 or ("0" * 64),
     }
     payload = canonical_json(document)
     if len(payload) > MAX_MANIFEST_BYTES:
         raise ValueError("generated source backing exceeds metadata bound")
     digest = hashlib.sha256(payload).hexdigest()
-    backing = immutable_bytes(run_root, f"{PREFIX}{digest}.json", payload)
-    safe_path(run_root, backing["path"]).chmod(0o444)
-    return backing
+    backing_path = (Path(output_dir) / f"{digest}.json") if output_dir is not None else (run_root / f"{PREFIX}{digest}.json")
+    return _write_immutable_blob(run_root, backing_path, payload)
 
 
 def publish_binary_source(run_root: Path, *, target_snapshot: str, binary_sha256: str, address: str,
-                          publication_identity: str, manifest_sha256: str, data: bytes) -> dict[str, Any]:
-    """Detach one verified pseudo-C file into the run and bind it to its binary and publication.
-
-    The caller has verified the publication chain; this records which binary, function address and
-    publication the bytes came from, so a later excerpt read re-verifies all of them.
-    """
+                          publication_identity: str, manifest_sha256: str, data: bytes,
+                          output_dir: Path | None = None) -> dict[str, Any]:
+    """Publish one verified pseudo-C file into an immutable output directory."""
     logical_path = binary_source_path(binary_sha256, address)
     if len(data) > MAX_SOURCE_BYTES:
         raise ValueError("pseudo-C exceeds the source verification bound")
     for value in (publication_identity, manifest_sha256):
         if not _HASH.fullmatch(value):
             raise ValueError("binary publication identity is not a SHA-256")
-    reference = put_bytes(run_root, data)
+    src_sha = hashlib.sha256(data).hexdigest()
+    base_dir = Path(output_dir) if output_dir is not None else (run_root / BINARY_PREFIX)
+    reference = _write_immutable_blob(run_root, base_dir / "blobs" / src_sha, data)
     document = {"schema": BINARY_SCHEMA, "run_binding": run_binding(run_root),
                 "target_snapshot": target_snapshot, "logical_path": logical_path,
                 "binary_sha256": binary_sha256, "function_address": address,
@@ -140,7 +160,8 @@ def publish_binary_source(run_root: Path, *, target_snapshot: str, binary_sha256
                 "provenance": "binary-derived", "source": reference}
     payload = canonical_json(document)
     digest = hashlib.sha256(payload).hexdigest()
-    return immutable_bytes(run_root, f"{BINARY_PREFIX}{digest}.json", payload)
+    backing_path = (Path(output_dir) / f"{digest}.json") if output_dir is not None else (run_root / f"{BINARY_PREFIX}{digest}.json")
+    return _write_immutable_blob(run_root, backing_path, payload)
 
 
 def _read_binary(run_root: Path, *, target_snapshot: str, path: str, sha256: str,
@@ -157,7 +178,7 @@ def _read_binary(run_root: Path, *, target_snapshot: str, path: str, sha256: str
         raise ValueError("binary pseudo-C backing has invalid run, target or binary binding")
     source = document.get("source")
     if (not isinstance(source, Mapping) or source.get("sha256") != sha256
-            or source.get("path") != f"data/shared/objects/{sha256}"):
+            or not isinstance(source.get("path"), str)):
         raise ValueError("binary pseudo-C is not a canonical detached object")
     return _read_exact(run_root, source, min(limit, MAX_SOURCE_BYTES))
 
@@ -213,7 +234,7 @@ def read_source_bytes(run_root: Path, target_root: Path, *, target_snapshot: str
         raise ValueError("generated source canonical artifact binding changed")
     source = document.get("source")
     if (not isinstance(source, Mapping) or source.get("sha256") != sha256
-            or source.get("path") != f"data/shared/objects/{sha256}"):
+            or not isinstance(source.get("path"), str)):
         raise ValueError("generated source is not a canonical detached object")
     return _read_exact(run_root, source, min(limit, MAX_SOURCE_BYTES))
 

@@ -45,7 +45,7 @@ def test_validate_config_accepts_shipped_topology_and_rejects_mismatches():
     bad_settings = SimpleNamespace(
         steps=("environment_analysis",),
         step=lambda _s: SimpleNamespace(tasks=("analyze_scripts", "publish_handoff")),
-        settings={"max_scripts": 99},
+        settings={"max_scripts": 100_001},
     )
     with pytest.raises(ValueError, match="max_scripts"):
         validator(SimpleNamespace(config=bad_settings), {})
@@ -63,18 +63,28 @@ def _unit_ctx(
 ):
     recorded = events if events is not None else []
     step, task = unit_id.split(".")
-    unit_root = run_root / "data/jobs" / JOB_ID / "attempts/attempt_0001/steps" / step / "tasks" / task
+    attempt_root = run_root / "jobs" / JOB_ID / "default/attempt_0001"
+    unit_root = attempt_root / step / task
     unit_root.mkdir(parents=True, exist_ok=True)
+
+    def write_bytes(artifact, rel: str, payload: bytes) -> Path:
+        dest = attempt_root / "out" / artifact.name / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+        return dest
+
     return SimpleNamespace(
         unit_id=unit_id,
         unit_root=unit_root,
         output=lambda uid: (upstream_outputs or {})[uid],
         job=SimpleNamespace(
             run_root=run_root,
+            attempt_root=attempt_root,
             target_root=target_root,
             source_fingerprint=source_fingerprint,
             config=SimpleNamespace(settings=settings or {}),
             events=SimpleNamespace(write=lambda name, **kw: recorded.append((name, kw))),
+            write_bytes=write_bytes,
         ),
     )
 

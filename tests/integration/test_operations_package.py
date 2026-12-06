@@ -8,6 +8,8 @@ import sys
 import time
 from urllib.request import Request, urlopen
 
+import pytest
+
 from appsec_review.observability.diagnostics import read_execution_receipt
 from appsec_review.observability.events import PipelineLog
 from appsec_review.observability.operator import OperatorFollower
@@ -17,7 +19,8 @@ from appsec_review.storage.verify import run_artifact
 
 
 def test_real_writers_receipts_dagster_and_collector(tmp_path):
-    assert os.environ.get("APPSEC_OPERATIONS_ISOLATED_SERVICES") == "1", "explicit isolated-service opt-in required"
+    if os.environ.get("APPSEC_OPERATIONS_ISOLATED_SERVICES") != "1":
+        pytest.skip("explicit isolated-service opt-in required (APPSEC_OPERATIONS_ISOLATED_SERVICES=1)")
     dagster = os.environ["APPSEC_OPERATIONS_DAGSTER_URL"]
     collector = os.environ["APPSEC_OPERATIONS_OTLP_URL"]
     log = PipelineLog(tmp_path)

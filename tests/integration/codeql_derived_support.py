@@ -14,11 +14,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import socket
 import subprocess
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -26,13 +28,14 @@ import zipfile
 
 import pytest
 
-from appsec_review.codeql.runtime import CodeQLExecution, CodeQLExecutor, CodeQLImage, CodeQLImageResolver, tree_manifest
+from appsec_review.codeql.runtime import CodeQLExecution, CodeQLExecutor, CodeQLImage, CodeQLImageResolver
 from appsec_review.config import load_config
 from appsec_review.container_runtime import profiles_from_settings
 from appsec_review.container_runtime.build_executor import _run
 from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.container_runtime.project_images import project_dependency_environment
-from tests.test_live_codeql_toolchains import _write_replay
+from appsec_review.jobs.job_codeql_analysis.job import _accepted_replay
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +47,56 @@ TOOLCHAIN_ENV = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "GRADLE_OPTS",
                  "GRADLE_USER_HOME", "GOTOOLCHAIN", "GOMODCACHE", "NUGET_PACKAGES", "PYTHONPATH",
                  "NODE_PATH", "CARGO_HOME", "HOME")
 DATABASE_TIMEOUT_SECONDS = 900
+
+
+def _write_replay(
+    path: Path,
+    run_root: Path,
+    build_image_id: str,
+    commands: tuple[tuple[str, tuple[str, ...], dict[str, str]], ...],
+) -> None:
+    rows, configure, build = [], [], []
+    protected = path.parent / "accepted-build-commands"
+    protected.mkdir(parents=True, exist_ok=True)
+    for ordinal, (working_directory, argv, environment) in enumerate(commands, 1):
+        role = "configure" if len(commands) > 1 and ordinal == 1 else "build"
+        (configure if role == "configure" else build).append(list(argv))
+        command_path = protected / f"command-{ordinal:03d}.json"
+        atomic_json(
+            command_path,
+            {
+                "schema": "appsec-review/protected-build-command/2",
+                "argv": list(argv),
+                "working_directory": working_directory,
+                "environment": environment,
+                "access": "run-owned-protected",
+            },
+        )
+        argv_sha256 = hashlib.sha256(canonical_json(list(argv))).hexdigest()
+        rows.append(
+            {
+                "ordinal": ordinal,
+                "role": role,
+                "argv_sha256": argv_sha256,
+                "working_directory": working_directory,
+                "image_id": build_image_id,
+                "protected_argv": {
+                    "path": command_path.relative_to(run_root).as_posix(),
+                    "sha256": file_sha256(command_path),
+                },
+            }
+        )
+    receipt = {
+        "schema": "appsec-review/language-build-receipt/1",
+        "terminal_status": "SUCCEEDED",
+        "recipe_identity": "1" * 64,
+        "recipe": {"configure_commands": configure, "build_commands": build},
+        "image": {"image_id": build_image_id, "dependency_hashes": {}},
+        "commands": rows,
+    }
+    replay = _accepted_replay(SimpleNamespace(job=SimpleNamespace(run_root=run_root)), receipt)  # type: ignore[arg-type]
+    assert [tuple(item["argv"]) for item in replay["commands"]] == [item[1] for item in commands]
+    atomic_json(path, replay)
 
 
 def docker_usable() -> bool:
@@ -250,10 +303,15 @@ class DerivedEnvironment:
     def assert_database(self, execution: CodeQLExecution, scratch: Path, detail: str) -> set[str]:
         assert not execution.timed_out, f"database creation exceeded {DATABASE_TIMEOUT_SECONDS}s"
         assert execution.exit_code == 0, detail[-12000:]
-        manifest = tree_manifest(scratch / "database", file_limit=self.settings.database_file_limit,
-                                 bytes_limit=self.settings.database_bytes_limit)
-        assert manifest["file_count"] > 0 and manifest["tree_sha256"]
-        sources = database_sources(scratch / "database")
+        db_root = scratch / "database"
+        assert (db_root / "codeql-database.yml").is_file(), "database missing codeql-database.yml"
+        files = [path for path in db_root.rglob("*") if path.is_file() and not path.is_symlink()]
+        assert files, "database directory contains no regular files"
+        if self.settings.database_file_limit > 0:
+            assert len(files) <= self.settings.database_file_limit
+        if self.settings.database_bytes_limit > 0:
+            assert sum(path.stat().st_size for path in files) <= self.settings.database_bytes_limit
+        sources = database_sources(db_root)
         assert sources, "database has no source archive entries"
         return sources
 

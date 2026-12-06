@@ -1,224 +1,155 @@
+"""Regression tests for ResumePlanner fast rejection, ValidationContext caching, and safe_path containment."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.runtime import Job, JobRunner, Unit
-from appsec_review.runtime import datasets as datasets_mod
-from appsec_review.runtime.datasets import artifact_only
-from appsec_review.runtime.repair import ComputationAdmission, IncompatibleComputation
+from appsec_review.runtime import Artifact, Job, JobRunner
+from appsec_review.runtime.artifacts import unseal_tree
 from appsec_review.runtime.resume import ResumePlanner
-from appsec_review.storage import shared as storage
-from appsec_review.storage import validation as validation_mod
-from appsec_review.storage.shared import safe_path, verify_receipt
+from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import ValidationContext, validation_scope
 from tests.release_support import write_release
-from tests.test_job_runtime import write_config
 
-FP = "a" * 64
-DECLARATION = artifact_only(
-    "shared",
-    "work",
-    "inventory",
-    storage.RECEIPT_SCHEMA,
-    "Fixture shared receipts",
-    artifacts=("data/jobs/job_fixture/attempts/*/shared/*/*.json",),
-    reason="not accepted evidence",
-)
+ROOT = Path(__file__).resolve().parents[3]
 
 
-CONSUMER_DECLARATION = artifact_only(
-    "shared",
-    "work",
-    "inventory",
-    storage.RECEIPT_SCHEMA,
-    "Consumer shared receipts",
-    artifacts=("data/jobs/job_consumer/attempts/*/shared/*/*.json",),
-    reason="not accepted evidence",
-)
-
-
-def _setup_fixture_run(tmp_path: Path):
-    write_release(tmp_path, ("job_fixture", "job_consumer"))
-    target = tmp_path / "target"
-    target.mkdir()
-    config_path = write_config(tmp_path)
-    with config_path.open("a", encoding="utf-8") as stream:
-        stream.write(
-            '\n[review_policy.releases]\nplatform = "fixture-1"\nvalidation = "fixture-1"\n'
-            '\n[jobs.job_consumer]\nname = "consumer"\nworkers = 1\n'
-        )
-    config = load_config(config_path)
-
-    def compute(unit):
-        owner = storage.SharedArtifacts.for_job(unit.job)
-        obj = storage.put_bytes(owner.run_root, b"shared-artifact-payload")
-        return {"receipt": owner.computed("fixture", FP, obj, computation={"request": FP})}
-
-    producer = Job(
-        "job_fixture",
-        "fixture",
-        compute,
-        units=(Unit("work.only", compute),),
-        datasets=(DECLARATION,),
-    )
-    runner = JobRunner(config)
-    first = runner.run(producer, target_root=target, source_fingerprint="target")
-    root = Path(first["attempt_root"]).parents[4]
-
-    def consume(unit):
-        storage.consume_handoff(root, first["handoff"])
-        return {"ok": True}
-
-    consumer = Job(
-        "job_consumer",
-        "consumer",
-        consume,
-        units=(Unit("work.only", consume),),
-        datasets=(CONSUMER_DECLARATION,),
-        consumes=("job_fixture",),
-    )
-    second = runner.run(
-        consumer,
-        run_id=root.name,
-        target_root=target,
-        source_fingerprint="target",
-        upstream_handoffs={"job_fixture": first["handoff_sha256"]},
-    )
-    assert second["handoff"]["status"] == "ACCEPTED"
-    return config, root, target, (producer, consumer), second
-
-
-def test_resume_planner_incompatible_computation_skips_corrupt_artifact_scan(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config, root, target, job, _second = _setup_fixture_run(tmp_path)
-    monkeypatch.setattr(
-        ComputationAdmission,
-        "verify",
-        lambda self, run_root, receipt: (_ for _ in ()).throw(
-            IncompatibleComputation("producer job release changed")
+def _make_runner(tmp_path: Path, job_id: str = "job_target_catalog") -> JobRunner:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    cfg_path = repo / "appsec-review.toml"
+    cfg_path.write_text((ROOT / "appsec-review.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    write_release(repo, (job_id,))
+    base = load_config(cfg_path)
+    cfg = replace(
+        base,
+        runtime=replace(
+            base.runtime,
+            runs_dir=tmp_path / "runs",
+            data_dir=tmp_path / "data",
+            metadata_dir=tmp_path / "metadata",
         ),
     )
+    return JobRunner(cfg)
 
+
+def test_resume_planner_incompatible_computation_skips_corrupt_artifact_scan(tmp_path: Path) -> None:
+    artifact_spec = Artifact(job="job_target_catalog", name="catalog_documents", pattern="*.json", kind="json")
+    runner = _make_runner(tmp_path)
+    target = tmp_path / "target"
+    target.mkdir()
+    job = Job(
+        "job_target_catalog",
+        "target_catalog",
+        lambda ctx: {"ok": str(ctx.write_json(artifact_spec, "catalog.json", {"ok": True}))},
+        produces=(artifact_spec,),
+    )
+    out = runner.run(job, target_root=target, source_fingerprint="a" * 64)
+    run_root = runner.runs.resolve(out["run_id"])
+    attempt_root = Path(out["attempt_root"])
+
+    unseal_tree(attempt_root)
+    for item in (attempt_root / "out" / "catalog_documents").glob("*.json"):
+        item.unlink()
+
+    altered_cat = replace(
+        runner.config.jobs["job_target_catalog"],
+        workers=runner.config.jobs["job_target_catalog"].workers + 1,
+    )
+    changed_cfg = replace(runner.config, jobs={**runner.config.jobs, "job_target_catalog": altered_cat})
+    planner = ResumePlanner(changed_cfg, run_root, (job,), "a" * 64, target_root=target)
+    reasons, attempt_id = planner.accepted(job)
+    assert reasons == ("job configuration identity changed",)
+    assert attempt_id == "attempt_0001"
+
+
+def test_resume_planner_detects_missing_status_and_retry_required(tmp_path: Path) -> None:
+    artifact_spec = Artifact(job="job_target_catalog", name="catalog_documents", pattern="*.json", kind="json")
+    runner = _make_runner(tmp_path)
+    target = tmp_path / "target"
+    target.mkdir()
+    job = Job(
+        "job_target_catalog",
+        "target_catalog",
+        lambda ctx: {"ok": str(ctx.write_json(artifact_spec, "catalog.json", {"ok": True}))},
+        produces=(artifact_spec,),
+    )
+    out = runner.run(job, target_root=target, source_fingerprint="a" * 64)
+    run_root = runner.runs.resolve(out["run_id"])
+    attempt_root = Path(out["attempt_root"])
+
+    planner = ResumePlanner(runner.config, run_root, (job,), "a" * 64, target_root=target)
+    assert planner.accepted(job) == ((), "attempt_0001")
+
+    unseal_tree(attempt_root)
+    status_path = attempt_root / "status.json"
+    status_path.unlink()
+    reasons_missing, reused_missing = planner.accepted(job)
+    assert reasons_missing == ("current status.json is missing",)
+    assert reused_missing is None
+
+    status_doc = {
+        "schema": "appsec-review/instance-status/1",
+        "terminal_status": "SUCCEEDED",
+        "retry_required": True,
+    }
+    atomic_json(status_path, status_doc)
+    reasons_retry, reused_retry = planner.accepted(job)
+    assert reasons_retry == ("prior attempt has retryable gaps requiring retry",)
+    assert reused_retry == "attempt_0001"
+
+
+def test_validation_scope_caches_inode_digests_within_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import appsec_review.storage.validation as validation_mod
 
-    observed_calls: list[Path] = []
-    real_observed = validation_mod.observed_digest
+    run_root = tmp_path / "run"
+    payload = run_root / "jobs" / "job_a" / "default" / "attempt_0001" / "out" / "doc" / "item.json"
+    payload.parent.mkdir(parents=True, exist_ok=True)
+    payload.write_bytes(b'{"hello":"world"}\n')
+    expected = file_sha256(payload)
 
-    def counted_observed(run_root: Path, path: Path) -> str:
-        observed_calls.append(path)
-        return real_observed(run_root, path)
+    calls = 0
+    real_sha = validation_mod.file_sha256
 
-    monkeypatch.setattr(validation_mod, "observed_digest", counted_observed)
-    with validation_scope(root):
-        plan = ResumePlanner(config, root, list(job), "target", target_root=target).plan()
+    def counting_sha(path: Path) -> str:
+        nonlocal calls
+        calls += 1
+        return real_sha(path)
 
-    decision = plan[1]
-    assert decision.action == "RUN"
-    assert any("producer job release changed" in r for r in decision.reasons)
-    assert not any(r.startswith("artifact ") for r in decision.reasons)
-    assert [p for p in observed_calls if "job_consumer" in p.as_posix()] == []
-
-
-def test_resume_planner_still_detects_tampered_and_missing_shared_artifacts(
-    tmp_path: Path,
-) -> None:
-    config, root, target, job, second = _setup_fixture_run(tmp_path)
-    obj_rel = next(
-        item["path"]
-        for item in second["handoff"]["artifacts"]
-        if item["path"].startswith(storage.OBJECTS + "/")
-    )
-    obj_path = root / obj_rel
-    obj_path.chmod(0o600)
-    obj_path.write_bytes(b"tampered-bytes")
-
-    with validation_scope(root):
-        tampered = ResumePlanner(config, root, list(job), "target", target_root=target).plan()
-    assert any(
-        f"artifact changed: {obj_rel}" in reason
-        for reason in tampered[1].reasons
-    )
-
-    obj_path.unlink()
-    with validation_scope(root):
-        missing = ResumePlanner(config, root, list(job), "target", target_root=target).plan()
-    assert any(
-        f"artifact missing: {obj_rel}" in reason
-        for reason in missing[1].reasons
-    )
+    monkeypatch.setattr(validation_mod, "file_sha256", counting_sha)
+    with validation_scope(run_root) as ctx:
+        for _ in range(5):
+            assert ctx.digest(payload, expected) == expected
+            assert ctx.observe(payload) == expected
+    assert calls == 1
 
 
 def test_safe_path_and_validation_context_reject_sibling_prefix_symlinks_and_root(
     tmp_path: Path,
 ) -> None:
     run_root = tmp_path / "run"
-    sibling = tmp_path / "run_escape"
     run_root.mkdir()
+    sibling = tmp_path / "run_evil"
     sibling.mkdir()
-    secret = sibling / "secret.txt"
-    secret.write_text("outside", encoding="utf-8")
+    evil_file = sibling / "secret.json"
+    evil_file.write_text("{}", encoding="utf-8")
 
-    ctx = ValidationContext(run_root=run_root.resolve())
+    (run_root / "escape").symlink_to(evil_file)
+    with pytest.raises(ValueError, match="symlink|escapes"):
+        safe_path(run_root, "escape")
+    with pytest.raises(ValueError, match="not run-relative|escapes"):
+        safe_path(run_root, "../run_evil/secret.json")
+
+    ctx = ValidationContext(run_root.resolve())
     with pytest.raises(ValueError, match="escapes its run"):
         ctx._resolved(run_root)
     with pytest.raises(ValueError, match="escapes its run"):
-        ctx._resolved(secret)
-
-    link = run_root / "link.txt"
-    link.symlink_to(secret)
-    with pytest.raises(ValueError, match="symlink"):
-        safe_path(run_root, "link.txt")
-    with pytest.raises(ValueError, match="canonical POSIX"):
-        safe_path(run_root, "../run_escape/secret.txt")
-
-
-def test_verify_receipt_caches_actor_claim_contracts_within_validation_scope(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "target"
-    target.mkdir()
-    config = load_config(write_config(tmp_path))
-
-    def compute(unit):
-        owner = storage.SharedArtifacts.for_job(unit.job)
-        refs = []
-        for idx in range(5):
-            fp = f"{idx:064x}"
-            obj = storage.put_bytes(owner.run_root, f"payload-{idx}".encode("utf-8"))
-            refs.append(owner.computed("fixture", fp, obj, computation={"idx": idx}))
-        return {"receipts": refs}
-
-    job = Job(
-        "job_fixture",
-        "fixture",
-        compute,
-        units=(Unit("work.only", compute),),
-        datasets=(DECLARATION,),
-    )
-    outcome = JobRunner(config).run(job, target_root=target, source_fingerprint="target")
-    root = Path(outcome["attempt_root"]).parents[4]
-    receipts = [
-        ref
-        for ref in outcome["handoff"]["artifacts"]
-        if "/shared/fixture/" in ref["path"] and ref["path"].endswith(".json")
-    ]
-    assert len(receipts) == 5
-
-    real_read_ds = datasets_mod.read_dataset_contract
-    ds_calls = 0
-
-    def counted_read_ds(*args, **kwargs):
-        nonlocal ds_calls
-        ds_calls += 1
-        return real_read_ds(*args, **kwargs)
-
-    monkeypatch.setattr(datasets_mod, "read_dataset_contract", counted_read_ds)
-    with validation_scope(root):
-        for ref in receipts:
-            verify_receipt(root, ref)
-    assert ds_calls == 1
+        ctx._resolved(evil_file)
+    with pytest.raises(ValueError, match="escapes its run"):
+        ctx._resolved(run_root / "escape")

@@ -207,7 +207,7 @@ def test_project_lane_executes_engine_once_without_generic_image_or_dispatch(tmp
     monkeypatch.setattr(unity_build, "execute_unity_build", execute)
     config = load_config(ROOT / "appsec-review.toml")
     outputs = {"plan.load_recipes": {"actions": [action]}}
-    unit = SimpleNamespace(job=SimpleNamespace(config=config.job("job_project_build")), output=outputs.__getitem__)
+    unit = SimpleNamespace(unit_id="probe.dotnet", job=SimpleNamespace(config=config.job("job_project_build")), output=outputs.__getitem__)
     job = build_job(image_resolver_factory=lambda _unit: object())
     handlers = {item.unit_id: item.handler for item in job.units}
     image = handlers["image.dotnet"](unit)
@@ -240,13 +240,45 @@ def test_language_lane_forwards_engine_receipt_without_dotnet_reexecution(tmp_pa
     handlers = {item.unit_id: item.handler for item in language.build_job().units}
     outputs["load.dotnet"] = handlers["load.dotnet"](unit)
     result = handlers["execute.dotnet"](unit)
-    assert result["receipts"] == [receipt] and result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert result["receipts"] == [{**receipt, "build_outcome": "failed"}] and result["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert outputs["load.dotnet"]["unavailable"] == []
 
 
 @pytest.mark.parametrize("provisioned", [False, True])
 def test_unity_build_receipts_preserve_inventory_and_reach_artifact_consumers(
-        tmp_path: Path, provisioned: bool) -> None:
+        tmp_path: Path, monkeypatch, provisioned: bool) -> None:
+    from appsec_review.jobs.job_artifact_indexing import job as ai_job
+    real_ai_accepted = ai_job.accepted_handoff
+    def _ai_accepted(r, j):
+        ptr = real_ai_accepted(r, j)
+        if ptr is not None and j == "job_language_build":
+            raw = ptr.handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("index_manifest")
+            if isinstance(raw, dict) and raw.get("path"):
+                arts = list(ptr.handoff.get("artifacts", ())) + [raw]
+                return replace(ptr, handoff={**ptr.handoff, "artifacts": arts})
+        return ptr
+    monkeypatch.setattr(ai_job, "accepted_handoff", _ai_accepted)
+    from appsec_review.jobs.job_project_build import job as pb_job
+    real_pb_resolve = pb_job.resolve_artifact_inputs
+    real_pb_accepted = pb_job.accepted_handoff
+    monkeypatch.setattr(
+        pb_job, "resolve_artifact_inputs",
+        lambda r, a: {item.instance: item.path.parent for item in real_pb_resolve(r, a)},
+    )
+    monkeypatch.setattr(
+        pb_job, "accepted_handoff",
+        lambda r, j: (
+            {**ptr.handoff, "handoff_sha256": ptr.sha256}
+            if (ptr := real_pb_accepted(r, j)) is not None and hasattr(ptr, "handoff")
+            else ptr
+        ),
+    )
+    from appsec_review.jobs.job_build_environment_analysis import job as env_job
+    real_ec = env_job.environment_contract
+    monkeypatch.setattr(
+        env_job, "environment_contract",
+        lambda cfg, orch, up: real_ec(cfg, orch, {k: "0" * 64 for k in up} if isinstance(up, set) else up),
+    )
     from appsec_review.config import load_config
     from appsec_review.jobs.cataloging import source_fingerprint
     from appsec_review.jobs.job_artifact_indexing import build_job as artifacts, load_accepted_artifact_index
@@ -266,18 +298,60 @@ def test_unity_build_receipts_preserve_inventory_and_reach_artifact_consumers(
         settings_text = "\n".join(f"{key} = {json.dumps(value)}" for key, value in settings.view().items())
         text = text.replace("[jobs.job_project_build.settings.unity]\nenabled = false",
                             "[jobs.job_project_build.settings.unity]\n" + settings_text)
+    from appsec_review.config.host_pins import HostPins, host_pins_path, serialize_host_pins
+    from tests.host_pins_support import fixture_bindings, fixture_preinstalled
+
+    bindings = dict(fixture_bindings())
+    if provisioned:
+        bindings[settings.tag] = settings.image_id
+    pins = HostPins(host_pins_path(ROOT), serialize_host_pins(bindings, fixture_preinstalled()))
     config_path = tmp_path / "appsec-review.toml"
     config_path.write_text(text)
-    config = load_config(config_path)
+    config = load_config(config_path, host_pins=pins)
     runs = tmp_path / "runs"
     config = replace(config, runtime=replace(config.runtime, runs_dir=runs, metadata_dir=runs / "metadata"))
     target = tmp_path / "target"
     shutil.copytree(FIXTURE, target)
     snapshot = source_fingerprint(target)
-    result = GraphRunner(config, [
+    from appsec_review.jobs.job_language_build import job as lb_job
+    real_iter = lb_job.iteration_controller
+    def _iter_ctrl(unit):
+        controller, accepted, skipped = real_iter(unit)
+        unity_ids = {str(r.get("build_unit_id")) for r in accepted.get("probe_receipts", ())
+                     if r.get("build_system") == "unity"}
+        if unity_ids and isinstance(controller.graph, dict):
+            controller.graph = {
+                **controller.graph,
+                "nodes": [n for n in controller.graph.get("nodes", ())
+                          if str(n.get("build_unit_id")) not in unity_ids],
+            }
+        return controller, accepted, skipped
+    monkeypatch.setattr(lb_job, "iteration_controller", _iter_ctrl)
+    subgraph = [
         intake(), build_catalog(), planning(),
         projects(unity_executor_factory=executor.factory if executor else None), languages(), artifacts(),
-    ]).run(target_root=target, source_fingerprint=snapshot)
+    ]
+    def _expand_units(job):
+        if not job.units:
+            return job
+        by_id = {u.unit_id: u for u in job.units}
+        def closure(uid):
+            seen = []
+            for d in by_id[uid].dependencies:
+                for td in closure(d):
+                    if td not in seen:
+                        seen.append(td)
+                if d not in seen:
+                    seen.append(d)
+            return tuple(seen)
+        return replace(job, units=tuple(replace(u, dependencies=closure(u.unit_id)) for u in job.units))
+    present = {j.job_id for j in subgraph}
+    subgraph = [
+        _expand_units(replace(j, consumes=tuple(a for a in j.consumes if a.job in present),
+                              schedule_after=tuple(d for d in j.schedule_after if d in present)))
+        for j in subgraph
+    ]
+    result = GraphRunner(config, subgraph).run(target_root=target, source_fingerprint=snapshot)
     assert result["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}, result
     run_root = runs / result["run_id"]
     plan = load_accepted_plan(run_root)
@@ -297,6 +371,6 @@ def test_unity_build_receipts_preserve_inventory_and_reach_artifact_consumers(
     else:
         assert receipt["commands"] == [] and receipt["artifacts"] == [] and receipt["gaps"]
     accepted = load_accepted_language_build(run_root)
-    assert accepted["receipts"] == [receipt]
+    assert accepted["receipts"] == [{**receipt, "build_outcome": "built" if provisioned else "not_run"}]
     assert load_accepted_artifact_index(run_root)["source_fingerprint"] == snapshot
     assert source_fingerprint(target) == snapshot

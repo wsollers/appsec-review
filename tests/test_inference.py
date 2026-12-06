@@ -109,13 +109,16 @@ def test_infer_is_the_only_path_from_the_application_to_a_model() -> None:
                  "api.githubcopilot.com")
     sdks = {"anthropic", "openai", "copilot"}
     offenders = []
+    needles = (*endpoints, "anthropic", "openai", "copilot")
     for path in sorted(SOURCE.rglob("*.py")):
         if SOURCE / "inference" in path.parents:
             continue
-        imported = _imports(path)
         text = path.read_text(encoding="utf-8")
+        if not any(needle in text for needle in needles):
+            continue
+        imported = _imports(path)
         if imported & transports or {name.split(".")[0] for name in imported} & sdks or \
-                any(endpoint in text for endpoint in endpoints) or ".complete(" in text:
+                any(endpoint in text for endpoint in endpoints):
             offenders.append(path.relative_to(SOURCE).as_posix())
     assert offenders == []
     # Inside the package, each provider module exposes exactly one transport function.

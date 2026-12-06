@@ -19,9 +19,12 @@ from typing import Any, Iterable, Mapping
 
 def internal_producers() -> frozenset[str]:
     from appsec_review.runtime.contracts import DispatchClass
-    from appsec_review.runtime.registry import builtin_contracts
-    return frozenset(name for name, contract in builtin_contracts().items()
-                     if contract.dispatch is DispatchClass.INTERNAL_TRANSACTION)
+    from appsec_review.runtime.registry import builtin_registry
+    registry = builtin_registry()
+    return frozenset(
+        name for name in registry.job_ids()
+        if registry.build(name).dispatch is DispatchClass.INTERNAL_TRANSACTION
+    )
 
 # (source, producers, design state, precomputed query sets, MCP endpoints)
 INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str, ...]], ...] = (
@@ -151,11 +154,15 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
 
 def downstream_consumers(producer: str = "job_inference_security_review") -> tuple[tuple[str, tuple[str, ...]], ...]:
     from appsec_review.orchestration.topology import wave1_dependencies, upstream_closure
-    from appsec_review.runtime.registry import builtin_contracts
-    contracts = builtin_contracts()
-    graph = wave1_dependencies(set(contracts)) or {}
-    return tuple((name, contracts[name].consumes) for name in graph
-                 if producer in upstream_closure(name, graph, set(graph)))
+    from appsec_review.runtime.registry import builtin_registry
+    registry = builtin_registry()
+    jobs = {name: registry.build(name) for name in registry.job_ids()}
+    graph = wave1_dependencies(set(jobs)) or {}
+    return tuple(
+        (name, jobs[name].upstream_jobs)
+        for name in graph
+        if producer in upstream_closure(name, graph, set(graph))
+    )
 
 
 def __getattr__(name: str):

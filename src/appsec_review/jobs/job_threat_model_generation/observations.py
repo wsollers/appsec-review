@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterator, Mapping, Sequence
 
+from appsec_review.jobs.artifacts import THREAT_MODEL_DOCUMENTS, THREAT_MODEL_OBSERVATIONS
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.provenance import common_metadata
 from appsec_review.retrieval import (
@@ -147,7 +148,8 @@ def _resolve_upstream_manifest(
         return resolve_context_manifest(unit.job)
     except RetrievalGap:
         pass
-    if not unit.job.upstream_handoffs:
+    upstream_handoffs = getattr(unit.job, "upstream_handoffs", None)
+    if not upstream_handoffs:
         return None
     try:
         return materialize_attempt_input_manifest(
@@ -156,7 +158,7 @@ def _resolve_upstream_manifest(
             run_id=unit.job.run_id,
             target_snapshot=target_snapshot,
             target_root=unit.job.target_root,
-            upstream_handoffs=unit.job.upstream_handoffs,
+            upstream_handoffs=upstream_handoffs,
             evidence_target_snapshot=target_snapshot,
         )
     except RetrievalGap:
@@ -214,15 +216,9 @@ def publish_threat_model_observations(
         upstream_manifests=(upstream_resolved[1],) if upstream_resolved is not None else (),
     )
 
-    shard_path = (
-        unit.job.run_root
-        / "data"
-        / "indices"
-        / "observations"
-        / "attempts"
-        / JOB_ID
-        / unit.job.attempt_id
-        / f"{SHARD_ID}-{fingerprint[:16]}.sqlite"
+    shard_path = unit.job.output_file(
+        THREAT_MODEL_OBSERVATIONS,
+        f"{SHARD_ID}-{fingerprint[:16]}.sqlite",
     )
     builder = IndexBuilder(
         shard_path,
@@ -404,12 +400,9 @@ def publish_threat_model_observations(
         effective_target_root = unit.job.repository_root
     identities.append(obs_identity)
 
-    manifest_path = (
-        unit.job.run_root
-        / "data"
-        / "indices"
-        / "manifests"
-        / f"threat-model-{unit.job.attempt_id}.json"
+    manifest_path = unit.job.output_file(
+        THREAT_MODEL_DOCUMENTS,
+        f"threat-model-{unit.job.attempt_id}.json",
     )
     write_manifest(
         manifest_path,

@@ -11,7 +11,7 @@ from appsec_review.config.host_pins import parse_host_pins, serialize_host_pins
 PIN_A = "sha256:" + "a" * 64
 PIN_B = "sha256:" + "b" * 64
 UNITS = ("selection.resolve_pins", "verification.inspect_images", "publication.publish_handoff")
-ATTEMPT = "data/jobs/job_image_pin_verification/attempts/attempt_0001"
+ATTEMPT = "jobs/job_image_pin_verification/default/attempt_0001"
 CATALOG = b'[[images]]\nid = "tool"\nstate = "enabled"\ntag = "fixture/tool:1"\n'
 
 
@@ -35,8 +35,9 @@ def context(tmp_path: Path, unit_id: str, outputs=None):
     events, reads = [], []
     outputs = {} if outputs is None else outputs
     run_root = tmp_path / "run"
+    attempt_root = run_root / ATTEMPT
     step, task = unit_id.split(".")
-    unit_root = run_root / ATTEMPT / "steps" / step / "tasks" / task
+    unit_root = attempt_root / task / step
     unit_root.mkdir(parents=True)
 
     def output(key):
@@ -46,6 +47,7 @@ def context(tmp_path: Path, unit_id: str, outputs=None):
     return SimpleNamespace(
         job=SimpleNamespace(
             config=config(), repository_root=tmp_path / "repository", run_root=run_root,
+            attempt_root=attempt_root,
             review_policy=SimpleNamespace(releases=SimpleNamespace(values={"platform": "platform-fixture"})),
             events=SimpleNamespace(write=lambda event, **fields: events.append((event, fields))),
         ),
@@ -80,7 +82,7 @@ def matching_runner(argv, timeout):
 
 
 def artifact(unit, name):
-    path = unit.unit_root / name
+    path = unit.job.attempt_root / "out" / "image_pin_verification" / name
     content = path.read_bytes()
     identity = {
         "path": path.relative_to(unit.job.run_root).as_posix(),

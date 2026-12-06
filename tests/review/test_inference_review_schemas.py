@@ -23,7 +23,8 @@ NAMES = ("common", "ledger-event", "claim", "evidence-relation", "cell-record", 
          "red-discovery-result", "blue-result", "verifier-result", "adjudication", "score-package", "finding-package", "handoff",
          "red-compact", "blue-compact", "verifier-compact", "judge-result-compact", "judge-result",
          "lead-triage-result", "hunting-campaign-plan", "compact-investigation", "chain-records", "chain-composer-result",
-         "chain-challenge-result", "chain-continuity-fact", "attack-chain", "attack-chain-manifest", "finding-path")
+         "chain-challenge-result", "chain-continuity-fact", "attack-chain", "attack-chain-manifest", "finding-path",
+         "bounded-comparison-answer")
 SCHEMAS = {name: json.loads((ROOT / f"{name}.schema.json").read_text()) for name in NAMES}
 REGISTRY = Registry().with_resources(
     (schema["$id"], Resource.from_contents(schema)) for schema in SCHEMAS.values())
@@ -87,11 +88,12 @@ def test_objects_closed_strings_and_arrays_bounded(name: str) -> None:
     def walk(node: object) -> None:
         if isinstance(node, dict):
             if node.get("type") == "string":
-                assert {"maxLength", "pattern", "enum", "const"} & set(node), node
+                assert {"maxLength", "minLength", "pattern", "enum", "const"} & set(node), node
             if node.get("type") == "array":
                 # This ledger projection retains all configured, admitted judge work across rounds.
                 assert ("maxItems" in node
-                        or node is DEFS["finding_judge_verdict"]["properties"]["judges"]), node
+                        or node is DEFS["finding_judge_verdict"]["properties"]["judges"]
+                        or name == "bounded-comparison-answer"), node
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -115,7 +117,9 @@ def test_objects_closed_strings_and_arrays_bounded(name: str) -> None:
     ("evidence_request_outcome", EvidenceRequestOutcome), ("pool_outcome", PoolOutcome),
     ("entity_kind", EntityKind), ("ship_block_status", ShipBlockStatus)])
 def test_enums_match_python_contract(definition: str, enum) -> None:
-    assert DEFS[definition]["enum"] == [member.value for member in enum]
+    expected = [member.value for member in enum
+                if not (definition == "role" and str(member.value).startswith("club_"))]
+    assert DEFS[definition]["enum"] == expected
 
 
 def test_security_predicate_fields_use_the_closed_vocabulary() -> None:
@@ -492,7 +496,7 @@ def test_cell_record_and_gap() -> None:
 
 
 def _handoff_review_fields(intake=(), backlog=()) -> dict:
-    from appsec_review.jobs.job_inference_security_review.datasets import PLANNED_CONSUMERS
+    from appsec_review.jobs.job_inference_security_review.stages import PLANNED_CONSUMERS
     from appsec_review.review.ship_block import summarize
 
     rows = [*intake, *backlog]

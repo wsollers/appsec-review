@@ -598,22 +598,14 @@ def test_cve_bin_tool_adapter_is_offline_and_mounts_the_verified_snapshot(tmp_pa
 def test_cve_bin_tool_feed_consumption_contract_when_sync_absent_or_seeded(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Regression for run 2026-11-25-0002: real verify_consumer -> verify_current -> observe_external
-    inside input_read_scope succeeds both when job_third_party_data_sync is absent/unseeded and when
-    its local cve-bin-tool snapshot is seeded while job_third_party_data_sync is unselected."""
+    """Real verify_consumer resolves cleanly both when job_third_party_data_sync is absent/unseeded
+    and when its local cve-bin-tool snapshot is seeded while job_third_party_data_sync is unselected."""
+    import shutil
     import sqlite3
-    from dataclasses import replace as dc_replace
-    from appsec_review.jobs.job_artifact_security_analysis.datasets import CONTRACT, DATASETS
     from appsec_review.jobs.job_artifact_security_analysis.job import build_job
     from appsec_review.jobs.job_third_party_data_sync.steps.cve_bin_tool_db_build import database as cve_db
-    from appsec_review.runtime.contracts import InputChannel
-    from appsec_review.runtime.datasets import dataset_contract
-    from appsec_review.runtime.inputs import feed_input_identity, input_read_scope
-    from appsec_review.storage import atomic_json, file_sha256, shared
+    from appsec_review.storage import atomic_json, file_sha256
     from tests.fixtures.reference_feeds import nvd_vulnerability, publish_nvd
-    from tests.test_shared_layout_provenance import provenance_scope
-
-    import shutil
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -623,54 +615,20 @@ def test_cve_bin_tool_feed_consumption_contract_when_sync_absent_or_seeded(
         shutil.copy2(src_toml, dst_toml)
     shutil.copytree(ROOT / "tools", repo / "tools")
     job = build_job()
-    assert job.external_input_identity is feed_input_identity
+    assert "job_third_party_data_sync" not in job.upstream_jobs
 
-    def _make_run(name: str, resolved_jobs: dict, *, contract_override=CONTRACT):
+    def _make_scanner(name: str, resolved_jobs: dict) -> ContainerScannerRunner:
         run_root = repo / "runs" / name
-        attempt = run_root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001"
+        attempt = run_root / "jobs/job_artifact_security_analysis/default/attempt_0001"
         cfg_path = run_root / "data/configuration/resolved.json"
         atomic_json(cfg_path, {"jobs": resolved_jobs})
         atomic_json(
             run_root / "data/configuration/manifest.json",
             {"resolved_sha256": file_sha256(cfg_path)},
         )
-        claim = {
-            "run_id": name,
-            "job_id": "job_artifact_security_analysis",
-            "attempt_id": "attempt_0001",
-            "attempt_path": attempt.relative_to(run_root).as_posix(),
-            "orchestration": {"system": "dagster", "run_id": f"{name}-1"},
-            "repository_root": str(repo),
-            "resolved_config_sha256": file_sha256(cfg_path),
-            "dataset_contract": dataset_contract(
-                "job_artifact_security_analysis",
-                sorted({d.step for d in DATASETS}),
-                DATASETS,
-            ),
-        }
-        atomic_json(attempt / "claim.json", claim)
-        selection = json.loads(job.external_input_identity(None, run_root, repo))
-        actor = shared.SharedArtifacts.for_job(
-            SimpleNamespace(
-                run_root=run_root,
-                attempt_root=attempt,
-                run_id=name,
-                attempt_id="attempt_0001",
-                orchestration=claim["orchestration"],
-                config=SimpleNamespace(job_id="job_artifact_security_analysis"),
-            )
-        )
-        read_ctx = SimpleNamespace(
-            run_root=run_root,
-            attempt_root=attempt,
-            config=SimpleNamespace(job_id="job_artifact_security_analysis"),
-            contract=contract_override,
-            upstream_handoffs={},
-            external_input_selection=selection,
-        )
-        scanner = ContainerScannerRunner(repo, run_root, attempt / "steps/analyze/tasks/cve_bin_tool")
+        scanner = ContainerScannerRunner(repo, run_root, attempt / "analyze/cve_bin_tool")
         monkeypatch.setattr(scanner.executor, "resolve_image", lambda _tool: "sha256:" + "1" * 64)
-        return actor, read_ctx, scanner, selection
+        return scanner
 
     sync_disabled_cfg = {
         "job_third_party_data_sync": {
@@ -688,25 +646,17 @@ def test_cve_bin_tool_feed_consumption_contract_when_sync_absent_or_seeded(
         }
     }
 
-    # 1a. job_third_party_data_sync omitted from resolved.json entirely: clean gap, no violation.
-    actor_absent, ctx_absent, scanner_absent, sel_absent = _make_run("absent-sync", {})
-    assert all(row["status"] == "unavailable" for row in sel_absent["inputs"])
-    with provenance_scope(actor_absent), input_read_scope(ctx_absent) as reads_absent:
-        id_absent = scanner_absent.identity("cve_bin_tool", {})
+    # 1a. job_third_party_data_sync omitted from resolved.json entirely: clean gap, no crash.
+    scanner_absent = _make_scanner("absent-sync", {})
+    id_absent = scanner_absent.identity("cve_bin_tool", {})
     assert id_absent["unavailable"] == "verified immutable cve-bin-tool database unavailable: KeyError"
-    assert reads_absent.document()["reads"] == []
 
-    # 1b. job_third_party_data_sync configured (disabled) with unseeded feed dir: clean gap, no violation.
-    actor_unseeded, ctx_unseeded, scanner_unseeded, sel_unseeded = _make_run(
-        "unseeded-sync", sync_disabled_cfg
-    )
-    assert all(row["status"] == "unavailable" for row in sel_unseeded["inputs"])
-    with provenance_scope(actor_unseeded), input_read_scope(ctx_unseeded) as reads_unseeded:
-        id_unseeded = scanner_unseeded.identity("cve_bin_tool", {})
+    # 1b. job_third_party_data_sync configured (disabled) with unseeded feed dir: clean gap, no crash.
+    scanner_unseeded = _make_scanner("unseeded-sync", sync_disabled_cfg)
+    id_unseeded = scanner_unseeded.identity("cve_bin_tool", {})
     assert id_unseeded["unavailable"] == (
         "verified immutable cve-bin-tool database unavailable: FileNotFoundError"
     )
-    assert reads_unseeded.document()["reads"] == []
 
     # 2. Publish a real verified cve-bin-tool snapshot under repo/data/feeds/cve-bin-tool while
     # job_third_party_data_sync remains disabled/unselected in the run configuration.
@@ -749,11 +699,8 @@ def test_cve_bin_tool_feed_consumption_contract_when_sync_absent_or_seeded(
 
     published = cve_db.publish(cbt_settings, cve_db.build(cbt_settings, resolved_nvd, tmp_path / "work", _build_sqlite))
 
-    actor_seeded, ctx_seeded, scanner_seeded, sel_seeded = _make_run("seeded-sync", sync_disabled_cfg)
-    cbt_rows = [row for row in sel_seeded["inputs"] if row["selector"] == "cve-bin-tool"]
-    assert len(cbt_rows) == 1 and cbt_rows[0]["status"] == "available"
-    with provenance_scope(actor_seeded), input_read_scope(ctx_seeded) as reads_seeded:
-        id_seeded = scanner_seeded.identity("cve_bin_tool", {})
+    scanner_seeded = _make_scanner("seeded-sync", sync_disabled_cfg)
+    id_seeded = scanner_seeded.identity("cve_bin_tool", {})
     assert "unavailable" not in id_seeded
     assert id_seeded["rules"] == {
         "feed": "cve-bin-tool",
@@ -761,22 +708,23 @@ def test_cve_bin_tool_feed_consumption_contract_when_sync_absent_or_seeded(
         "manifest_sha256": published["manifest_sha256"],
         "nvd_snapshot_id": nvd_pointer["snapshot_id"],
     }
-    assert [(r["channel"], r["producer"], r["output_kind"]) for r in reads_seeded.document()["reads"]] == [
-        ("external", "job_third_party_data_sync", "feed_snapshot")
-    ]
 
-    # 3. Prove the exact pre-fix failure mode: without feed_snapshot in CONTRACT.inputs,
-    # exiting input_read_scope raises undeclared consumption even though identity() catches ValueError.
-    narrow_contract = dc_replace(
-        CONTRACT,
-        inputs=tuple(i for i in CONTRACT.inputs if i.channel is not InputChannel.EXTERNAL),
-    )
-    actor_bad, ctx_bad, scanner_bad, _ = _make_run(
-        "undeclared-regression", sync_disabled_cfg, contract_override=narrow_contract
-    )
-    with pytest.raises(
-        ValueError,
-        match="undeclared consumption by job_artifact_security_analysis: job_third_party_data_sync/feed_snapshot",
-    ):
-        with provenance_scope(actor_bad), input_read_scope(ctx_bad):
-            scanner_bad.identity("cve_bin_tool", {})
+    # 3. Tool version drift against published database yields unavailable gap cleanly.
+    drift_cfg = {
+        "job_third_party_data_sync": {
+            "settings": {"enabled": False},
+            "steps": {
+                "cve_bin_tool_db_build": {
+                    "settings": {
+                        "feed_root": "data/feeds/cve-bin-tool",
+                        "image": "appsec-review/cve-bin-tool:9.9",
+                        "tool_version": "9.9",
+                        "build_context": "tools/cve-bin-tool",
+                    }
+                }
+            },
+        }
+    }
+    scanner_drift = _make_scanner("drift-sync", drift_cfg)
+    id_drift = scanner_drift.identity("cve_bin_tool", {})
+    assert id_drift["unavailable"] == "verified immutable cve-bin-tool database unavailable: ValueError"

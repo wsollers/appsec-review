@@ -50,6 +50,9 @@ def test_actual_fresh_adapter_order_keeps_initial_admission_and_progress(tmp_pat
     from tests.test_repair_admission import fixture
 
     config, _, _ = fixture(tmp_path, ("job_a", "job_b"))
+    target_dir = tmp_path / "targets" / "appsec-multi-vuln"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
     with config.source_path.open("a") as stream:
         for job in ("job_a", "job_b"):
             stream.write(f"\n[jobs.{job}.steps.work.tasks.only]\nworkers = 1\n")

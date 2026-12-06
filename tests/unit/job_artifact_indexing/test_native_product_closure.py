@@ -56,8 +56,8 @@ def test_partial_native_closure_must_cover_every_admitted_product_before_catalog
 
     with pytest.raises(ArtifactIndexIntegrityError, match="native artifact.*closure"):
         _index_and_read_debug(root, receipt)
-    assert not (root / "data/jobs/job_artifact_indexing/latest.json").exists()
-    assert not (root / "data/indices/artifacts").exists()
+    assert not (root / "jobs/job_artifact_indexing/default/current").exists()
+    assert not (root / "jobs/job_artifact_indexing/default/attempt_0001/out").exists()
     assert receipt["gaps"][0]["reason"] == REASON
 
 
@@ -85,6 +85,7 @@ def test_partial_native_closure_allows_bound_products_without_covering_unrelated
     assert any(REASON in gap for gap in result["gaps"])
     summary = json.loads((root / published["artifact"]["path"]).read_bytes())
     assert summary["artifact_count"] == len(receipt["artifacts"])
-    assert len(result["artifacts"]) == len(receipt["artifacts"])
+    expected_debug = [item for item in receipt["artifacts"] if item["kind"] != "generated-source"]
+    assert len(result["artifacts"]) == len(expected_debug)
     assert {item["reference"]["sha256"] for item in result["artifacts"]} == {
-        item["sha256"] for item in receipt["artifacts"]}
+        item["sha256"] for item in expected_debug}

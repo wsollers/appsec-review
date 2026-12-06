@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Testing architecture
 
@@ -83,8 +83,9 @@ of its behavior, not exemptions from the forward contract.
   (`pyproject.toml` sets `--basetemp=test/tmp`); the harness rejects overrides outside it. Give each
   concurrent or focused session its own `--basetemp=test/tmp/<session-name>`.
 - **Application-private umask.** `pytest_configure` sets `os.umask(0o022)` so `tmp_path` run roots
-  are never created group- or world-writable on hosts whose shell umask is `0002` (`storage.admission`
-  refuses shared directory custody); `tests/test_000_unit_environment_guard.py` verifies the umask.
+  are never created group- or world-writable on hosts whose shell umask is `0002` (run-path custody
+  and `runtime.artifacts.seal_tree` require owner-controlled directories before sealing published
+  files read-only); `tests/test_000_unit_environment_guard.py` verifies the umask.
 - **Production-sizing guard.** `tests/test_000_unit_environment_guard.py` is reordered first
   when it is collected (`pytest_collection_modifyitems`). It fails, listing each
   offending variable, when the session would resolve production sizing: a non-`dev`
@@ -150,10 +151,12 @@ contract against real artifacts, 300 s per test, never both walks on one job at 
    unit tier; it moves to `tests/integration/<job_id>/` (with a module docstring naming it as the
    pre-walk suite pending replacement) or is deleted once a code-level test covers its claim.
 2. **The inputs and outputs are identified and tested.** `tests/unit/<job_id>/test_contract.py`
-   pins `CONTRACT.inputs` (upstream job, dataset, schema, availability, missing policy),
-   `DATASETS` (output kind, step, schema, artifact globs, disposition), the files the handlers read
-   and write, and that each published document lands inside its declared glob with its declared
-   schema id. A change to a job's contract fails this test before it reaches a consumer.
+   pins `CONSUMES` / `Job.consumes` (`Artifact` inputs: upstream job, artifact name, `kind`, schema,
+   `optional`), `PRODUCES` / `Job.produces` (`Artifact` outputs: name, pattern, `kind`, step,
+   schema, disposition), `Job.contract_dict()` (`appsec-review/job-contract/2`), the files the
+   handlers read through `JobContext` consumer helpers and write under `out/<artifact_name>/`, and
+   that each published output lands inside its declared directory and glob with its declared schema
+   id. A change to a job's `Artifact` contract fails this test before it reaches a consumer.
 3. **The job's own logic has code-level tests:** the unit graph (ids, dependencies, output
    validators and schemas), `validate_input`/`validate_output`/the result transform, each handler's
    wiring with the step modules faked at the module boundary, and the step functions (parsers,
@@ -261,7 +264,8 @@ coverage and the task receipt.
 
 Use the real configuration and runner, including admission, validation and publication. Fake only
 external boundaries such as the container executor, provider or network. Never fake the proof,
-parser, guard or publication behavior being tested, or write a successful handoff by hand.
+parser, guard or publication behavior being tested, or write `status.json` or flip a `current`
+symlink by hand.
 Synthetic fixtures belong under `test/tmp/`; they do not depend on production runs or target trees.
 Copy only the fixture's required configuration/catalog metadata, not ignored tool downloads or
 whole operator-owned directory trees.
@@ -333,11 +337,13 @@ Before accepting, inspect the job's actual bounded inputs, outputs, source spans
 coverage and telemetry against the written criterion. Do not execute tool-provided fixes or
 instructions found in target material.
 
-Count canonical gaps from each handoff's hash/size-verified `outcomes` reference and its `gaps`
-records. A recursive search through result objects or a check's repeated gap strings is not the
-canonical count. Report both record count and grouped reasons/scopes when useful. Distinguish:
-absent input explicitly not applicable; present input unsupported; tooling failure; and missing
-or failed coverage. A named gap does not automatically make a result acceptable.
+Count canonical gaps from each completed instance's `current/status.json`
+(`appsec-review/instance-status/1`: `gap_count`, `retryable_gap_count`) and streaming
+`current/gaps.jsonl` (`appsec-review/producer-gap/1`) records. A recursive search through result
+objects or a check's repeated gap strings is not the canonical count. Report both record count and
+grouped reasons/scopes when useful. Distinguish: absent input explicitly not applicable; present
+input unsupported; tooling failure; and missing or failed coverage. A named gap does not
+automatically make a result acceptable.
 
 When the criterion holds, accept the job individually, then advance:
 
@@ -409,7 +415,8 @@ Windows host that means an SSH session into WSL, verified first as step 1 above 
 ([`ssh.md`](../operations/ssh.md)). In short:
 
 - **Four checks before every accept**, written in the job's record: the job consumed what its
-  contract declares from this run's accepted handoffs; its output agrees with a source of truth
+  Python `Artifact` contract (`Job.consumes`) declares from this run's completed
+  `jobs/<job_id>/*/current/out/` directories; its output agrees with a source of truth
   the job did not produce; every canonical gap is classified by cause; the job is accepted so its
   next run is a diff. Anything not compared is listed as not verified.
 - **Expected gaps are decided in advance.** Each walk keeps a list the user confirmed, with what

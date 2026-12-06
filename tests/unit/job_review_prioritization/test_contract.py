@@ -19,10 +19,10 @@ from appsec_review.jobs.job_review_prioritization import (
     load_accepted_prioritization,
 )
 from appsec_review.jobs.job_review_prioritization.composite import CompositePrioritizationSettings
-from appsec_review.jobs.job_review_prioritization.datasets import (
+from appsec_review.jobs.job_review_prioritization.job import (
     CONSUMES,
-    CONTRACT,
-    DATASETS,
+    PRODUCES,
+    SCHEDULE_AFTER,
 )
 from appsec_review.jobs.job_review_prioritization.inputs import (
     accepted_handoff,
@@ -56,11 +56,12 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.source_resolution import generated_path, publish_source
-from appsec_review.runtime.datasets import validate_declarations
+from appsec_review.runtime.contracts import validate_job_artifacts
+from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP
-from tests.handoff_fixture import write_fixture_handoff
+from tests.handoff_fixture import _collect_run_artifacts, write_fixture_handoff
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -94,7 +95,7 @@ def _publish_handoff(
     job_id: str,
     outputs: dict[str, Any],
     *,
-    attempt_id: str = "att_0001",
+    attempt_id: str = "attempt_0001",
     completion_status: str = "SUCCEEDED",
 ) -> str:
     attempt = run_root / "data" / "jobs" / job_id / "attempts" / attempt_id
@@ -106,13 +107,9 @@ def _publish_handoff(
         "attempt_id": attempt_id,
         "completion_status": completion_status,
         "outputs": outputs,
+        "artifacts": _collect_run_artifacts(run_root, outputs),
     })
-    sha = file_sha256(handoff)
-    atomic_json(run_root / "data" / "jobs" / job_id / "latest.json", {
-        "handoff_path": handoff.relative_to(run_root).as_posix(),
-        "handoff_sha256": sha,
-    })
-    return sha
+    return accepted_handoff(run_root, job_id)[1]
 
 
 def _shard_rows_for_golden(paths: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -265,50 +262,51 @@ def _job_context(
     settings_override: dict[str, Any] | None = None,
     enable_swift: bool = True,
     attempt_id: str = "attempt_0001",
-) -> SimpleNamespace:
+) -> JobContext:
+    _ = upstream_handoffs
     job_cfg = BASE_CONFIG.job(JOB_ID)
     merged = dict(job_cfg.settings)
     if settings_override:
         merged.update(settings_override)
     cfg = replace(job_cfg, settings=merged)
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
     attempt_root.mkdir(parents=True, exist_ok=True)
     metadata_root = tmp_path / "metadata"
     metadata_root.mkdir(parents=True, exist_ok=True)
     cat_mf = run_root / "data" / "indices" / "manifests" / "catalog.json"
-    return SimpleNamespace(
-        job_id=JOB_ID,
+    return JobContext(
         run_id=run_root.name,
-        run_root=run_root,
-        runs_dir=run_root.parent,
-        repository_root=ROOT,
-        target_root=target,
-        source_fingerprint=snapshot,
         attempt_id=attempt_id,
+        trigger="unit",
+        repository_root=ROOT,
+        run_root=run_root,
         attempt_root=attempt_root,
         metadata_root=metadata_root,
+        orchestration={},
+        config=cfg,
+        events=_Events(),  # type: ignore[arg-type]
+        tools=replace(BASE_CONFIG.tools, enable_swift=enable_swift),
+        target_root=target,
+        source_fingerprint=snapshot,
         input_manifest_path=cat_mf if cat_mf.is_file() else None,
         input_manifest_sha256=file_sha256(cat_mf) if cat_mf.is_file() else None,
-        config=cfg,
-        tools=replace(BASE_CONFIG.tools, enable_swift=enable_swift),
         review_policy=BASE_CONFIG.review_policy,
-        upstream_handoffs=upstream_handoffs,
-        events=_Events(),
-        contract=CONTRACT,
+        produces=PRODUCES,
+        consumes=CONSUMES,
     )
 
 
-def test_contract_datasets_and_registry_parity() -> None:
+def test_contract_artifacts_and_registry_parity() -> None:
     built = build_job()
     registered = builtin_registry().build(JOB_ID)
     assert built.job_id == registered.job_id == JOB_ID
     assert built.name == registered.name == "review_prioritization"
     assert built.schema_identity == registered.schema_identity == SCHEMA
-    assert built.datasets == registered.datasets == DATASETS
-    assert built.contract == registered.contract == CONTRACT
+    assert built.produces == registered.produces == PRODUCES
     assert built.consumes == registered.consumes == CONSUMES
-    validate_declarations(JOB_ID, DATASETS)
-    assert {item.output_kind for item in DATASETS} == {
+    assert built.schedule_after == registered.schedule_after == SCHEDULE_AFTER
+    validate_job_artifacts(built)
+    assert {item.name for item in PRODUCES} == {
         "priority_items",
         "prioritization_documents",
         "prioritization_signals",
@@ -597,7 +595,8 @@ def test_load_inputs_validation_swift_filter_and_generated_sources(tmp_path: Pat
             "first_party": True, "vendored": False,
         }],
     )
-    assert load_accepted_prioritization(run_root) is None
+    with pytest.raises(FileNotFoundError, match="prioritization_documents"):
+        load_accepted_prioritization(run_root)
     assert has_handoff(run_root, "job_review_intake") is True
 
     # Valid generated source backed under run_root via publish_source
@@ -647,7 +646,7 @@ def test_load_inputs_validation_swift_filter_and_generated_sources(tmp_path: Pat
     }
     gen_ts_prev = read_json(
         gen_run_root,
-        json.loads((gen_run_root / "data" / "jobs" / "job_tree_sitter_ast" / "attempts" / "att_0001" / "handoff.json").read_text(encoding="utf-8"))["outputs"]["acceptance.publish_handoff"]["artifact"],
+        accepted_handoff(gen_run_root, "job_tree_sitter_ast")[0]["outputs"]["acceptance.publish_handoff"]["artifact"],
     )
     gen_ts_new = _artifact_ref(gen_run_root, gen_run_root / "fixture" / "ts-with-gen.json", {
         **gen_ts_prev,

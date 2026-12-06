@@ -21,7 +21,7 @@ BUILD_SYSTEMS = ("cmake", "autotools", "meson", "make")
 FLAG_VARIABLES = ("CFLAGS", "CXXFLAGS", "LDFLAGS")
 _KEYS = frozenset({
     "enabled", "workers", "sanitizers", "extra_flags", "required_evidence", "build_systems",
-    "build_environment", "command_timeout_seconds", "output_bytes", "artifact_count_limit", "max_units",
+    "build_environment", "command_timeout_seconds", "output_bytes",
 })
 _FLAG = re.compile(r"-[A-Za-z0-9][A-Za-z0-9_=,+.:/-]{0,127}")
 _ENV_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
@@ -55,8 +55,6 @@ class SanitizerBuildSettings:
     build_environment: Mapping[str, str]
     command_timeout_seconds: int
     output_bytes: int
-    artifact_count_limit: int
-    max_units: int
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "SanitizerBuildSettings":
@@ -67,7 +65,7 @@ class SanitizerBuildSettings:
                              f" (unknown: {unknown}, missing: {missing})")
         if not isinstance(value["enabled"], bool):
             raise ValueError("jobs.job_sanitizer_build.settings.enabled must be a boolean")
-        for key in ("workers", "command_timeout_seconds", "output_bytes", "artifact_count_limit", "max_units"):
+        for key in ("workers", "command_timeout_seconds", "output_bytes"):
             if type(value[key]) is not int or value[key] <= 0:
                 raise ValueError(f"jobs.job_sanitizer_build.settings.{key} must be a positive integer")
         sanitizers = _names(value["sanitizers"], "sanitizers", SANITIZERS)
@@ -87,8 +85,7 @@ class SanitizerBuildSettings:
                     key in FLAG_VARIABLES or not isinstance(text, str) or len(text.encode()) > 1024 or "\0" in text):
                 raise ValueError(f"build_environment entry is invalid: {key!r}")
         return cls(value["enabled"], value["workers"], sanitizers, tuple(flags), required, build_systems,
-                   dict(environment), value["command_timeout_seconds"], value["output_bytes"],
-                   value["artifact_count_limit"], value["max_units"])
+                   dict(environment), value["command_timeout_seconds"], value["output_bytes"])
 
     @property
     def flags(self) -> tuple[str, ...]:

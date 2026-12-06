@@ -62,13 +62,14 @@ def context(tmp_path: Path, unit_id: str, outputs=None):
     )
     run_root = tmp_path / "run"
     step_id, task_id = unit_id.split(".")
-    unit_root = run_root / f"data/jobs/{JOB_ID}/attempts/attempt_0001/steps/{step_id}/tasks/{task_id}"
+    attempt_root = run_root / f"jobs/{JOB_ID}/default/attempt_0001"
+    unit_root = attempt_root / task_id / step_id
     unit_root.mkdir(parents=True, exist_ok=True)
     target = tmp_path / "target"
     target.mkdir(exist_ok=True)
     events = []
     job = SimpleNamespace(
-        run_root=run_root, repository_root=tmp_path, target_root=target,
+        run_root=run_root, attempt_root=attempt_root, repository_root=tmp_path, target_root=target,
         source_fingerprint="planned", config=config,
         events=SimpleNamespace(write=lambda event, **fields: events.append((event, fields))),
     )

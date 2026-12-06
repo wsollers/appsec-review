@@ -115,7 +115,17 @@ def verify_publication(run_root: Path, projection: Projection, reference: Mappin
     manifest = read_artifact(run_root, reference)
     parts = Path(reference["path"]).parts
     receipts_root = run_root / "data" / "jobs" / JOB_ID / "cells"
-    if len(parts) > 5 and parts[:4] == ("data", "jobs", JOB_ID, "attempts"):
+    if len(parts) > 4 and parts[:2] == ("jobs", JOB_ID):
+        from appsec_review.runtime.release import read_document
+        from appsec_review.storage.shared import safe_path
+        attempt_path = Path(*parts[:4])
+        claim_file = safe_path(run_root, (attempt_path / "claim.json").as_posix())
+        if claim_file.is_file():
+            claim = read_document(claim_file)
+            if (claim.get("job_id"), claim.get("run_id"), claim.get("attempt_id")) != (JOB_ID, run_id, parts[3]):
+                raise IntegrityError("chain manifest belongs to another attempt")
+        receipts_root = run_root / attempt_path / "cells"
+    elif len(parts) > 5 and parts[:4] == ("data", "jobs", JOB_ID, "attempts"):
         from appsec_review.runtime.release import read_document
         from appsec_review.storage.shared import safe_path
         attempt_path = Path(*parts[:5])

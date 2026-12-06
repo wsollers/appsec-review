@@ -10,6 +10,11 @@ import json
 from appsec_review.applicability import ProcessingDisposition as Disposition
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import decode_handoff
+from appsec_review.jobs.accepted_review import (
+    accepted_handoff_binding,
+    accepted_handoff_digests,
+    read_job_outputs,
+)
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
 from appsec_review.jobs import completion_contracts as contracts
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
@@ -116,10 +121,13 @@ def _poc(run_root: Path, document: Mapping[str, Any], review: Mapping[str, Any],
             "PoC summary belongs to another accepted manifest")
     language_sha = document["upstream"]["language_build_handoff_sha256"]
     if language_sha is not None:
-        accepted = accepted_handoff(run_root, "job_language_build")
-        require(accepted is not None and accepted.sha256 == language_sha,
-                "PoC language-build handoff differs from its accepted input")
-        bindings.append({"path": accepted.path, "sha256": accepted.sha256})
+        lang_bound = accepted_handoff_binding(run_root, "job_language_build", lookup=accepted_handoff)
+        require(
+            lang_bound is not None
+            and language_sha in accepted_handoff_digests(run_root, "job_language_build", lookup=accepted_handoff),
+            "PoC language-build handoff differs from its accepted input",
+        )
+        bindings.append(lang_bound[1])
     source = read_bound_json(run_root, review["inputs"]["review_handoff"])
     candidates = read_candidates(source)
     require(candidates is not None, "accepted review has no supported PoC candidate contract")
@@ -269,12 +277,13 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
             capabilities[name] = capability(False)
             continue
         try:
-            accepted = accepted_handoff(run_root, job)
+            bound = accepted_handoff_binding(run_root, job, lookup=accepted_handoff)
         except ValueError as exc:
             raise IntegrityError(f"accepted {job} handoff cannot be verified: {exc}") from exc
-        if accepted is None:
+        if bound is None:
             capabilities[name] = capability(True)
             continue
+        accepted, handoff_ref = bound
         published = (accepted.handoff.get("outputs") or {}).get(unit)
         require(accepted.handoff.get("job_id") == job and isinstance(published, Mapping) and
                 published.get("schema") == handoff_schema, f"unsupported {job} handoff")
@@ -325,7 +334,6 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
             projected = _remediation(run_root, name, document, findings, bindings, remediation_schemas,
                                     attachments["remediation_planning"])
         attachments[name] = projected
-        handoff_ref = {"path": accepted.path, "sha256": accepted.sha256}
         bindings.extend((handoff_ref, summary_ref))
         handoffs[name] = handoff_ref
         gap_count = max(len(document["gaps"]), sum(
@@ -403,22 +411,24 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
 
 
 def _club_pointer_ref(run_root: Path) -> dict[str, str] | None:
-    pointer_path = Path(run_root).resolve() / "data" / "jobs" / CLUB_JOB_ID / "latest.json"
-    if not pointer_path.is_file():
-        return None
+    resolved_root = Path(run_root).resolve()
+    pointer_path = resolved_root / "data" / "jobs" / CLUB_JOB_ID / "latest.json"
     if pointer_path.is_symlink():
         raise IntegrityError(f"accepted {CLUB_JOB_ID} pointer is a symbolic link")
-    try:
-        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise IntegrityError(f"accepted {CLUB_JOB_ID} pointer is not JSON") from exc
-    require(
-        isinstance(pointer, Mapping)
-        and isinstance(pointer.get("handoff_path"), str)
-        and isinstance(pointer.get("handoff_sha256"), str),
-        f"accepted {CLUB_JOB_ID} pointer is malformed",
-    )
-    return {"path": str(pointer["handoff_path"]), "sha256": str(pointer["handoff_sha256"])}
+    if pointer_path.is_file():
+        try:
+            pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise IntegrityError(f"accepted {CLUB_JOB_ID} pointer is not JSON") from exc
+        require(
+            isinstance(pointer, Mapping)
+            and isinstance(pointer.get("handoff_path"), str)
+            and isinstance(pointer.get("handoff_sha256"), str),
+            f"accepted {CLUB_JOB_ID} pointer is malformed",
+        )
+        return {"path": str(pointer["handoff_path"]), "sha256": str(pointer["handoff_sha256"])}
+    bound = accepted_handoff_binding(resolved_root, CLUB_JOB_ID, lookup=accepted_handoff)
+    return None if bound is None else bound[1]
 
 
 def _is_club_enabled(run_root: Path, enabled: Mapping[str, bool], verif_ref: Any) -> bool:
@@ -451,11 +461,21 @@ def _verify_club_summary_bundle(
     bindings: list[dict[str, str]],
 ) -> tuple[dict[str, str], Mapping[str, Any], Mapping[str, Any]]:
     raw_envelope = read_bound_json(run_root, handoff_ref)
-    try:
-        envelope = decode_handoff(raw_envelope, run_id=str(review["run_id"]), job_id=CLUB_JOB_ID)
-    except ValueError as exc:
-        raise IntegrityError(f"accepted {CLUB_JOB_ID} handoff failed validation: {exc}") from exc
-    published = (envelope.get("outputs") or {}).get("publication.publish_handoff")
+    resolved_root = Path(run_root).resolve()
+    if (resolved_root / "data" / "jobs" / CLUB_JOB_ID / "latest.json").is_file() or handoff_ref["path"].startswith("data/jobs/"):
+        try:
+            envelope = decode_handoff(raw_envelope, run_id=str(review["run_id"]), job_id=CLUB_JOB_ID)
+        except ValueError as exc:
+            raise IntegrityError(f"accepted {CLUB_JOB_ID} handoff failed validation: {exc}") from exc
+        outputs = envelope.get("outputs") or {}
+    else:
+        require(
+            raw_envelope.get("run_id") in (None, str(review["run_id"]))
+            and raw_envelope.get("job_id") in (None, CLUB_JOB_ID),
+            f"accepted {CLUB_JOB_ID} handoff failed validation: mismatched run or job identity",
+        )
+        outputs = read_job_outputs(run_root, handoff_ref)
+    published = outputs.get("publication.publish_handoff")
     require(
         isinstance(published, Mapping) and published.get("schema") == CLUB_JOB_SCHEMA,
         f"unsupported {CLUB_JOB_ID} publication output",
@@ -577,10 +597,10 @@ def reverify_snapshot(run_root: Path, verified: Mapping[str, Any]) -> None:
                      if name in PRODUCERS and record["enabled"]})
     for job, ref in expected.items():
         try:
-            current = accepted_handoff(run_root, job)
+            current = accepted_handoff_binding(run_root, job, lookup=accepted_handoff)
         except ValueError as exc:
             raise IntegrityError(f"accepted {job} changed during gate publication") from exc
-        actual = None if current is None else {"path": current.path, "sha256": current.sha256}
+        actual = None if current is None else current[1]
         require(actual == ref, f"accepted {job} changed during gate publication")
     irc_record = verified.get("independent_review_club")
     if isinstance(irc_record, Mapping) and irc_record.get("enabled") and irc_record.get("handoff") is not None:

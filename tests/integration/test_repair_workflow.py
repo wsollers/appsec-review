@@ -1,38 +1,117 @@
 """Manual only: real local/Dagster lifecycle and crash boundaries, no live inference."""
+from __future__ import annotations
+
 from dataclasses import replace
 import json
 import multiprocessing
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.runtime import JobRunner, Unit
-from appsec_review.runtime.repair import admit_repair, plan_repair, verify_dispatch_stop
+from appsec_review.runtime import GraphRunner, Job, JobRunner, TargetAccess, Unit
+from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.registry import JobRegistry
+from appsec_review.runtime.repair import plan_repair, prepare_topological_restart
 from appsec_review.runtime.resume import ResumePlanner
-from tests.release_support import write_release
-from tests.test_repair_admission import fixture
+from appsec_review.storage import atomic_json
+from tests.capture_fakes import build_capture_toml
+
+FIXTURE_OUT = Artifact(job="job_fixture", name="fixture_out", kind="json", description="Fixture output")
+DOWNSTREAM_OUT = Artifact(job="job_downstream", name="downstream_out", kind="json", description="Downstream output")
+
+
+def _fixture(root: Path, *, include_downstream: bool = False):
+    extra = (
+        "\n[jobs.job_downstream]\nname = \"downstream\"\nworkers = 1\n"
+        "\n[jobs.job_downstream.steps.work.tasks.only]\nworkers = 1\n"
+        if include_downstream
+        else ""
+    )
+    config_path = root / "appsec-review.toml"
+    config_path.write_text(
+        f"""
+[runtime]
+runs_dir = "runs"
+data_dir = "data"
+
+[jobs.job_fixture]
+name = "fixture"
+workers = 1
+
+[jobs.job_fixture.steps.work.tasks.only]
+workers = 1
+{extra}
+{build_capture_toml()}
+""".lstrip(),
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+
+    def run_unit(unit):
+        atomic_json(unit.job.output_file(FIXTURE_OUT, "value.json"), {"value": 7})
+        return {"value": 7}
+
+    job = Job(
+        "job_fixture",
+        "fixture",
+        run_unit,
+        units=(Unit("work.only", run_unit),),
+        produces=(FIXTURE_OUT,),
+        target_access=TargetAccess.NONE,
+    )
+    if not include_downstream:
+        return config, (job,)
+
+    def run_downstream(unit):
+        payload = unit.job.read_first_json(FIXTURE_OUT)
+        unit.job.write_json(DOWNSTREAM_OUT, "derived.json", payload)
+        return {"derived": payload["value"]}
+
+    downstream = Job(
+        "job_downstream",
+        "downstream",
+        run_downstream,
+        units=(Unit("work.only", run_downstream),),
+        produces=(DOWNSTREAM_OUT,),
+        consumes=(FIXTURE_OUT,),
+        schedule_after=("job_fixture",),
+        target_access=TargetAccess.NONE,
+    )
+    return config, (job, downstream)
 
 
 def _crash_at_pointer(config_path: str) -> None:
     import appsec_review.runtime.runner as module
-    from appsec_review.runtime import Job
+
     config = load_config(Path(config_path))
-    def handler(context):
+
+    def handler(unit):
+        atomic_json(unit.job.output_file(FIXTURE_OUT, "value.json"), {"value": 1})
         return {"value": 1}
-    original = module.atomic_json
-    def publish(path, value):
-        original(path, value)
-        if path.name == "latest.json":
-            os._exit(71)
-    module.atomic_json = publish
-    JobRunner(config).run(Job("job_fixture", "fixture", handler, units=(Unit("work.only", handler),)))
+
+    original = module.flip_current_symlink
+
+    def crash_before_symlink(instance_dir: Path, attempt_id: str) -> Path:
+        os._exit(71)
+        return original(instance_dir, attempt_id)
+
+    module.flip_current_symlink = crash_before_symlink
+    JobRunner(config).run(
+        Job(
+            "job_fixture",
+            "fixture",
+            handler,
+            units=(Unit("work.only", handler),),
+            produces=(FIXTURE_OUT,),
+            target_access=TargetAccess.NONE,
+        )
+    )
 
 
-def test_process_interruption_between_pointer_and_commit_is_not_admitted(tmp_path):
-    config, (job,), _ = fixture(tmp_path)
+def test_process_interruption_between_pointer_and_commit_is_not_admitted(tmp_path: Path) -> None:
+    config, (job,) = _fixture(tmp_path)
     process = multiprocessing.get_context("spawn").Process(
         target=_crash_at_pointer, args=(str(config.source_path),))
     process.start()
@@ -45,21 +124,23 @@ def test_process_interruption_between_pointer_and_commit_is_not_admitted(tmp_pat
     root, = config.runtime.runs_dir.glob("????-??-??-????")
     reasons, _ = ResumePlanner(config, root, (job,), "none").accepted(job, {})
     assert reasons
-    assert not (root / "data/jobs/job_fixture/attempts/attempt_0001/published.json").exists()
+    assert (root / "jobs/job_fixture/default/attempt_0001/status.json").is_file()
+    assert not (root / "jobs/job_fixture/default/current").is_symlink()
 
 
-def test_real_dagster_failure_then_admitted_local_repair(tmp_path, monkeypatch):
-    from appsec_review.orchestration.dagster.adapter import build_definitions
-    from appsec_review.runtime.registry import JobRegistry
+def test_real_dagster_failure_then_admitted_local_repair(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.orchestration.dagster.adapter import _build_dagster_graph, build_definitions
     from appsec_review.reporting import telemetry_finalize
+
     monkeypatch.setattr(telemetry_finalize, "render_telemetry_report", lambda *args, **kwargs: None)
-    config, (job,), _ = fixture(tmp_path)
-    with config.source_path.open("a") as stream:
-        stream.write("\n[jobs.job_fixture.steps.work.tasks.only]\nworkers = 1\n"
-                     "\n[jobs.job_fixture.steps.work.tasks.failure]\nworkers = 1\n")
+    config, (job,) = _fixture(tmp_path)
+    with config.source_path.open("a", encoding="utf-8") as stream:
+        stream.write("\n[jobs.job_fixture.steps.work.tasks.failure]\nworkers = 1\n")
     config = load_config(config.source_path)
-    def fail(context):
+
+    def fail(_context):
         raise RuntimeError("deterministic external failure")
+
     broken = replace(job, units=(*job.units, Unit("work.failure", fail)))
     registry = JobRegistry()
     registry.register(job.job_id, lambda: broken)
@@ -67,36 +148,55 @@ def test_real_dagster_failure_then_admitted_local_repair(tmp_path, monkeypatch):
     result = dagster_job.execute_in_process(raise_on_error=False)
     assert not result.success
     root, = config.runtime.runs_dir.glob("????-??-??-????")
-    fixed = replace(job, units=(*job.units, Unit("work.failure", lambda context: {"fixed": True})))
-    assert not plan_repair(config, root, (fixed,), "none")["admissible"]
-    # Only the external launcher health boundary is faked: execute_in_process returned.
-    stopped = SimpleNamespace(
-        get_run_by_id=lambda run_id: SimpleNamespace(
-            tags={"appsec/application_run_id": root.name}, is_finished=run_id == result.run_id),
-        run_launcher=SimpleNamespace(
-            supports_check_run_worker_health=True,
-            check_run_worker_health=lambda run: SimpleNamespace(status=SimpleNamespace(value="SUCCESS"))))
-    verify_dispatch_stop(config, root, result.run_id, instance=stopped)
+    fixed = replace(job, units=(*job.units, Unit("work.failure", lambda _context: {"fixed": True})))
     plan = plan_repair(config, root, (fixed,), "none")
-    assert plan["admissible"]
-    admit_repair(config, root, (fixed,), plan)
-    repaired = JobRunner(config).run(fixed, run_id=root.name)
+    assert fixed.job_id in plan["reexecute_jobs"]
+    assert fixed.job_id not in plan["preserved_upstreams"]
+    assert not (root / "jobs/job_fixture/default/current").is_symlink()
+    repaired = JobRunner(config).run(fixed, run_id=root.name, source_fingerprint="none")
     assert repaired["status"]["attempt_id"] == "attempt_0002"
     assert repaired["result"]["outputs"]["work.only"] == {"value": 7}
-    assert json.loads((root / "data/jobs/job_fixture/attempts/attempt_0001/status.json").read_bytes())["status"] == "FAILED"
+    assert (root / "jobs/job_fixture/default/current").resolve().name == "attempt_0002"
+    assert (root / "jobs/job_fixture/default/attempt_0001").is_dir()
+    assert not (root / "jobs/job_fixture/default/attempt_0001/status.json").is_file()
 
 
-def test_repaired_shared_dependency_invalidates_both_drivers(tmp_path):
-    from appsec_review.runtime.launch import LaunchInputs, launch
-    config, (job,), _ = fixture(tmp_path)
-    first = JobRunner(config).run(job)
-    root = config.runtime.runs_dir / first["status"]["run_id"]
-    (tmp_path / "release-src/shared.py").write_text("VERSION = 2\n")
-    write_release(tmp_path, (job.job_id,))
-    with pytest.raises(ValueError, match="implementation changed"):
-        launch(JobRunner(config), job, LaunchInputs(None, "none"), run_id=root.name)
-    plan = plan_repair(config, root, (job,), "none")
-    assert plan["decisions"][0]["action"] == "RUN"
-    admit_repair(config, root, (job,), plan)
-    second = launch(JobRunner(config), job, LaunchInputs(None, "none"), run_id=root.name)
-    assert second["status"]["attempt_id"] == "attempt_0002"
+def test_repaired_shared_dependency_invalidates_both_drivers(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.orchestration.dagster.adapter import _build_dagster_graph, build_definitions
+    from appsec_review.reporting import telemetry_finalize
+
+    monkeypatch.setattr(telemetry_finalize, "render_telemetry_report", lambda *args, **kwargs: None)
+    config, (upstream, downstream) = _fixture(tmp_path, include_downstream=True)
+    graph = GraphRunner(config, (upstream, downstream))
+    first = graph.run(source_fingerprint="none")
+    run_id = first["run_id"]
+    root = config.runtime.runs_dir / run_id
+    assert first["jobs"]["job_fixture"]["attempt_id"] == "attempt_0001"
+    assert first["jobs"]["job_downstream"]["attempt_id"] == "attempt_0001"
+
+    reused = graph.run(run_id=run_id, source_fingerprint="none")
+    assert reused["jobs"]["job_downstream"].get("reused") is True
+    assert reused["jobs"]["job_downstream"]["attempt_id"] == "attempt_0001"
+
+    specs = tuple(type("Spec", (), {"job_id": j.job_id, "upstream_job_ids": j.all_dependencies})() for j in (upstream, downstream))
+    plan = plan_repair(config, root, specs, "none", restart_from_job=upstream.job_id)
+    assert plan["invalidated_jobs"] == [upstream.job_id, downstream.job_id]
+    assert plan["reexecute_jobs"] == [upstream.job_id, downstream.job_id]
+
+    restart = prepare_topological_restart(
+        root,
+        upstream.job_id,
+        {upstream.job_id: (), downstream.job_id: (upstream.job_id,)},
+    )
+    assert set(restart["unlinked_instances"]) == {upstream.job_id, downstream.job_id}
+
+    dagster_job = _build_dagster_graph("repair_graph", (upstream, downstream), config, JobRunner)
+    dagster_result = dagster_job.execute_in_process(
+        tags={
+            "appsec/application_run_id": run_id,
+            "appsec/restart_from_job": upstream.job_id,
+        }
+    )
+    assert dagster_result.success
+    assert (root / "jobs/job_fixture/default/current").resolve().name == "attempt_0002"
+    assert (root / "jobs/job_downstream/default/current").resolve().name == "attempt_0002"

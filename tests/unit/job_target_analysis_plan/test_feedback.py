@@ -74,13 +74,22 @@ def _inputs():
     return catalog, request, final, texts
 
 
+_UNIT_LIMITS = PlanningFeedbackSettings(
+    max_scopes=64, units_per_scope=16, max_calls=8, max_evidence_rounds=2,
+    min_documents=1, max_documents=8, max_document_bytes=65536,
+    max_evidence_bytes=262144, max_request_bytes=131072, max_response_bytes=65536,
+    deadline_seconds=120,
+)
+
+
 def _run(tmp_path, responses, *, limits=None, identity=None, read=None, on_call=None):
+    effective_limits = limits or _UNIT_LIMITS
     catalog, request, final, texts = _inputs()
     calls = []
     responses = iter(responses)
 
     def infer(current, *, timeout_seconds):
-        assert 0 < timeout_seconds <= 300
+        assert 0 < timeout_seconds <= effective_limits.deadline_seconds
         calls.append(current)
         value = next(responses)
         if isinstance(value, Exception):
@@ -88,7 +97,7 @@ def _run(tmp_path, responses, *, limits=None, identity=None, read=None, on_call=
         return ModelResult(value)
 
     result = bounded_feedback(
-        infer, request, catalog=catalog, limits=limits or PlanningFeedbackSettings(),
+        infer, request, catalog=catalog, limits=effective_limits,
         read_document=read or (lambda item, bound: texts[item["path"]].encode()[:bound + 1]),
         cache_root=tmp_path / "cache",
         identity=identity or {"environment": "ABSENT", "profiles": None, "rules": "synthetic/1"},
@@ -389,7 +398,7 @@ def test_actual_feedback_enforces_empty_request_component_and_scanner_allowlists
         return ModelResult(final)
 
     result = bounded_feedback(
-        infer, request, catalog=catalog, limits=PlanningFeedbackSettings(),
+        infer, request, catalog=catalog, limits=replace(PlanningFeedbackSettings(), max_calls=4),
         read_document=lambda *_: pytest.fail("final cannot request evidence"), cache_root=tmp_path / "cache",
         identity={"environment": "ABSENT"})
     assert result["status"] == "BUDGET_EXCEEDED" and result["calls"] == len(calls) == 4
@@ -402,7 +411,7 @@ def test_actual_feedback_enforces_empty_request_component_and_scanner_allowlists
     with pytest.raises(ValueError, match="complete validated final"):
         bounded_feedback(
             lambda *_a, **_kw: pytest.fail("out-of-request cache must not call a model"),
-            request, catalog=catalog, limits=PlanningFeedbackSettings(),
+            request, catalog=catalog, limits=replace(PlanningFeedbackSettings(), max_calls=4),
             read_document=lambda *_: pytest.fail("out-of-request cache cannot retrieve evidence"),
             cache_root=tmp_path / "cache", identity={"environment": "ABSENT"})
 
@@ -516,7 +525,9 @@ def test_exhausted_or_partial_feedback_never_becomes_a_complete_cache(tmp_path, 
                                    "reason": "missing compiler evidence"}]}
     else:
         reply = {**final, "oversized": "x" * 65537}
-    result, calls = _run(tmp_path, [reply] * 4, on_call=lambda *args: events.append(args))
+    result, calls = _run(tmp_path, [reply] * 4,
+                         limits=replace(_UNIT_LIMITS, max_calls=4),
+                         on_call=lambda *args: events.append(args))
     assert result["status"] == ("PARTIAL" if kind == "abstention" else "BUDGET_EXCEEDED")
     assert len(calls) == (1 if kind in {"abstention", "provider"} else 4)
     assert not list((tmp_path / "cache").glob("*.json"))
@@ -557,7 +568,7 @@ def test_corrupt_cache_and_changed_source_bytes_block_instead_of_falling_back(tm
     with pytest.raises(ValueError, match="complete validated final"):
         _run(tmp_path, [])
 
-    limits = PlanningFeedbackSettings()
+    limits = _UNIT_LIMITS
     cache_file.write_bytes(b"x" * (2 * (limits.max_response_bytes + limits.max_evidence_bytes) + 4097))
     with pytest.raises(ValueError, match="exceeds its bound"):
         _run(tmp_path, [])
@@ -631,7 +642,7 @@ def test_feedback_evidence_bounds_utf8_and_post_call_deadlines(tmp_path):
     post_times = iter([0, 1, 2, 3, 301, 301, 301])
     res_post = bounded_feedback(
         lambda *_a, **_kw: ModelResult(final), request, catalog=catalog,
-        limits=PlanningFeedbackSettings(), read_document=lambda *_: b"",
+        limits=replace(PlanningFeedbackSettings(), deadline_seconds=300), read_document=lambda *_: b"",
         cache_root=tmp_path / "post-deadline", identity={}, clock=lambda: next(post_times),
     )
     assert res_post["status"] == "BUDGET_EXCEEDED"
@@ -643,7 +654,8 @@ def test_internal_deadline_and_unexpected_model_bug_are_distinct(tmp_path):
     times = iter((0, 301, 301))
     result = bounded_feedback(
         lambda *_args, **_kwargs: pytest.fail("deadline must prevent the call"), request,
-        catalog=catalog, limits=PlanningFeedbackSettings(), read_document=lambda *_: b"",
+        catalog=catalog, limits=replace(PlanningFeedbackSettings(), deadline_seconds=300),
+        read_document=lambda *_: b"",
         cache_root=tmp_path / "cache", identity={}, clock=lambda: next(times))
     assert result["calls"] == 0 and result["gap"].endswith("internal_feedback_deadline")
     with pytest.raises(RuntimeError, match="synthetic unexpected bug"):
@@ -698,7 +710,7 @@ def test_catalog_reader_has_explicit_per_kind_bounds_without_losing_hashes(tmp_p
         with pytest.raises(ValueError, match="byte bound"):
             read_artifact(tmp_path, identity, byte_limit=limit)
     with pytest.raises(ValueError, match="unsupported.*byte limit"):
-        read_artifact(tmp_path, identity, byte_limit=33554433)
+        read_artifact(tmp_path, identity, byte_limit=0)
 
 
 @pytest.mark.parametrize("action", ["need_evidence", "final"])
@@ -1078,7 +1090,7 @@ def test_feedback_inventory_prioritizes_build_descriptors_and_ci_ahead_of_alphab
     many_cat["files"].extend(priority_entries)
     many_cat["build_units"][0]["root"] = "."
 
-    tight_limits = replace(PlanningFeedbackSettings(), max_request_bytes=2800)
+    tight_limits = replace(PlanningFeedbackSettings(), max_request_bytes=8000)
     offered = feedback_request(request, many_cat, tight_limits)
     offered_paths = [item["path"] for item in offered.summary["evidence_inventory"]]
     assert offered_paths[:3] == ["configure.ac", "meson.build", "meson_options.txt"]

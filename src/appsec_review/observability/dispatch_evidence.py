@@ -12,7 +12,8 @@ from typing import Any
 from uuid import UUID
 
 from appsec_review.interchange import ATTEMPT_STATUS_SCHEMA, OUTCOMES_SCHEMA, GapCode, decode_handoff
-from appsec_review.observability.monitor_inputs import MAX_JSON_BYTES, read_json
+from appsec_review.observability.monitor_inputs import MAX_JSON_BYTES, read_bytes, read_json
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, iter_instance_gaps
 from appsec_review.runtime.repair import PUBLICATION_PROTOCOL
 from appsec_review.storage.shared import safe_path
 
@@ -89,7 +90,46 @@ def _record(root: Path, relative: str, *, expected: str | None = None,
     return read_json(root, relative, expected=expected, limit=limit)
 
 
+def _find_immutable_attempt(root: Path, job: str, attempt: str) -> str | None:
+    jobs_dir = root / "jobs" / job
+    if not jobs_dir.is_dir() or jobs_dir.is_symlink():
+        return None
+    for inst_entry in sorted(jobs_dir.iterdir(), key=lambda item: item.name):
+        if not inst_entry.is_dir() or inst_entry.is_symlink():
+            continue
+        candidate = inst_entry / attempt / "status.json"
+        if candidate.is_file() and not candidate.is_symlink():
+            return f"jobs/{job}/{inst_entry.name}/{attempt}"
+    return None
+
+
 def _locate_pin(root: Path, job: str, pin: str) -> str:
+    jobs_dir = root / "jobs" / job
+    if jobs_dir.is_dir() and not jobs_dir.is_symlink():
+        matches: list[str] = []
+        seen = 0
+        for inst_entry in sorted(jobs_dir.iterdir(), key=lambda item: item.name):
+            if not inst_entry.is_dir() or inst_entry.is_symlink():
+                continue
+            with scandir(inst_entry) as scan:
+                entries = [entry.name for entry in islice(scan, _MAX_ATTEMPTS + 1)]
+            seen += len(entries)
+            if seen > _MAX_ATTEMPTS:
+                raise ValueError("pinned attempt lookup exceeded bound")
+            for name in entries:
+                if not _matches(_ATTEMPT, name):
+                    continue
+                try:
+                    status_doc, sha = _record(root, f"jobs/{job}/{inst_entry.name}/{name}/status.json")
+                except FileNotFoundError:
+                    continue
+                if status_doc.get("schema") == INSTANCE_STATUS_SCHEMA and sha == pin:
+                    matches.append(name)
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError("pinned publication does not identify a unique attempt")
+
     directory = f"data/jobs/{job}/attempts"
     with scandir(safe_path(root, directory)) as scan:
         entries = [entry.name for entry in islice(scan, _MAX_ATTEMPTS + 1)]
@@ -114,6 +154,52 @@ def _publication(root: Path, job: str, attempt: str, pin: str | None) -> dict[st
     """Read the exact committed metadata, not target files, scanner outputs or latest state."""
     if not _matches(_ATTEMPT, attempt):
         raise ValueError("invalid attempt locator")
+    immutable_base = _find_immutable_attempt(root, job, attempt)
+    if immutable_base is not None:
+        status, status_sha = _record(root, f"{immutable_base}/status.json", expected=pin)
+        if (
+            status.get("schema") != INSTANCE_STATUS_SCHEMA
+            or status.get("run_id") != root.name
+            or status.get("job_id") != job
+            or status.get("attempt_id") != attempt
+        ):
+            raise ValueError("committed attempt status mismatch")
+        term = str(status.get("terminal_status") or "")
+        if term in {"FAILED", "REJECTED", "CANCELED", "CANCELLED"}:
+            raise ValueError("attempt status is not an accepted publication")
+        owner = status.get("orchestration")
+        origin = _uuid(owner.get("run_id")) if isinstance(owner, Mapping) and owner.get("system") == "dagster" else None
+        result = {
+            "attempt_id": attempt,
+            "producer_dispatch_id": origin,
+            "handoff_sha256": status_sha,
+            "status_sha256": status_sha,
+        }
+        try:
+            gaps_rel = f"{immutable_base}/gaps.jsonl"
+            gaps_sha = status_sha
+            if safe_path(root, gaps_rel).is_file():
+                _, gaps_sha = read_bytes(root, gaps_rel, limit=_MAX_OUTCOMES_BYTES)
+            codes: Counter[str] = Counter()
+            retryable = 0
+            for gap in iter_instance_gaps(safe_path(root, immutable_base)):
+                codes[GapCode(gap.code).value] += 1
+                retryable += bool(gap.retryable)
+            declared_gaps = int(status.get("gap_count") or 0)
+            if safe_path(root, gaps_rel).is_file() and sum(codes.values()) != declared_gaps:
+                raise ValueError("committed gaps count mismatch")
+            gap_count = sum(codes.values()) if codes else declared_gaps
+            coverage = {
+                "disposition": "partial" if gap_count > 0 or term == "COMPLETED_WITH_GAPS" else "complete",
+                "gap_count": gap_count,
+                "retryable_gap_count": retryable,
+                "retry_required": bool(status.get("retry_required") or retryable > 0),
+                "gaps_by_code": dict(codes),
+            }
+        except (OSError, ValueError):
+            return {**result, "outcomes_sha256": None, "producer_coverage": None, "gap": "outcomes_unavailable_or_invalid"}
+        return {**result, "outcomes_sha256": gaps_sha, "producer_coverage": coverage}
+
     base = f"data/jobs/{job}/attempts/{attempt}"
     marker, _ = _record(root, f"{base}/published.json", limit=4096)
     digest, status_sha = marker.get("handoff_sha256"), marker.get("status_sha256")

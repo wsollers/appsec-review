@@ -16,7 +16,6 @@ from appsec_review.jobs.job_artifact_indexing.job import (
     load_accepted_artifact_index,
 )
 from appsec_review.retrieval import write_manifest
-from appsec_review.runtime import consume
 from appsec_review.storage import atomic_json, file_sha256
 from tests.unit.job_artifact_indexing.support import (
     RUN_ID, SETTINGS, SNAPSHOT, assert_published_gaps, identity, recorded_receipt, unit_context,
@@ -163,10 +162,10 @@ def test_load_propagates_receipt_rejections(upstream) -> None:
 def _fake_upstream(monkeypatch, run_root: Path, handoff: dict | None, *, digest: str = "e" * 64, raising: str | None = None):
     def accepted_upstream(root, job_id, **_):
         assert Path(root) == run_root
-        if raising:
-            raise ValueError(raising)
+        if raising or handoff is None:
+            return None
         return SimpleNamespace(handoff=handoff, sha256=digest, job_id=job_id)
-    monkeypatch.setattr(consume, "accepted_upstream", accepted_upstream)
+    monkeypatch.setattr(job_module, "accepted_handoff", accepted_upstream)
 
 
 def _manifest(run_root: Path, name: str = "language-build.json") -> tuple[Path, dict]:
@@ -182,7 +181,7 @@ def test_accepted_language_manifest_requires_a_bound_verified_index_manifest(tmp
     handoff = {"outputs": {"acceptance.publish_handoff": {"index_manifest": reference}}, "artifacts": [reference]}
     _fake_upstream(monkeypatch, run_root, handoff)
     assert _accepted_language_manifest(run_root) == {"path": reference["path"], "sha256": reference["sha256"]}
-    _fake_upstream(monkeypatch, run_root, {**handoff, "artifacts": []})
+    _fake_upstream(monkeypatch, run_root, {**handoff, "artifacts": [{"path": "other.json", "sha256": "0" * 64}]})
     with pytest.raises(ArtifactIndexIntegrityError, match="not bound to its accepted handoff"):
         _accepted_language_manifest(run_root)
     _fake_upstream(monkeypatch, run_root, {**handoff, "outputs": {"acceptance.publish_handoff": {}}})
@@ -193,7 +192,7 @@ def test_accepted_language_manifest_requires_a_bound_verified_index_manifest(tmp
     with pytest.raises(ArtifactIndexIntegrityError, match="index manifest hash mismatch"):
         _accepted_language_manifest(run_root)
     _fake_upstream(monkeypatch, run_root, None, raising="undeclared consumption")
-    with pytest.raises(ArtifactIndexIntegrityError, match="handoff is required: undeclared consumption"):
+    with pytest.raises(ArtifactIndexIntegrityError, match="accepted language-build handoff is required"):
         _accepted_language_manifest(run_root)
     path.write_text(json.dumps({"schema": "appsec-review/index-manifest/1", "indexes": []}), encoding="utf-8")
     _fake_upstream(monkeypatch, run_root, handoff)

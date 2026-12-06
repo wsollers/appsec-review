@@ -162,12 +162,22 @@ def test_settings_parse_with_defaults_and_reject_invalid():
 
 
 def test_repository_configuration_pins_the_dossier_image():
+    from dataclasses import replace
     from appsec_review.config.loader import load_config
     config = load_config(ROOT / "appsec-review.toml", overlay="", profile="dev")
-    assert config.telemetry_report == TelemetryReportSettings()
-    assert json.loads(config.resolved_json)["reporting"]["telemetry_report"] == SETTINGS.view()
+    assert config.host_pins is not None
+    pinned_id = config.host_pins.document["images"][SETTINGS.image_tag]
+    expected = replace(TelemetryReportSettings(), image_id=pinned_id)
+    assert config.telemetry_report == expected
+    assert json.loads(config.resolved_json)["reporting"]["telemetry_report"] == expected.view()
+    dossier_settings = config.job("job_dossier_publication").settings
+    assert (config.telemetry_report.image_tag, config.telemetry_report.image_id) == (
+        dossier_settings["image_tag"], dossier_settings["image_id"])
     document = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
-    telemetry = parse_telemetry_report(document["reporting"]["telemetry_report"])
-    dossier = document["jobs"]["job_dossier_publication"]["settings"]
-    assert (telemetry.image_tag, telemetry.image_id) == (dossier["image_tag"], dossier["image_id"])
-    assert telemetry == TelemetryReportSettings()
+    assert "image_id" not in document["reporting"]["telemetry_report"]
+    assert "image_id" not in document["jobs"]["job_dossier_publication"]["settings"]
+    assert (
+        document["reporting"]["telemetry_report"]["image_tag"]
+        == document["jobs"]["job_dossier_publication"]["settings"]["image_tag"]
+        == SETTINGS.image_tag
+    )

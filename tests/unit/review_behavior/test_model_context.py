@@ -125,7 +125,8 @@ def test_generated_unknowns_remain_explicit_coverage_limits():
 
 
 def reader_fixture(tmp_path, monkeypatch):
-    from appsec_review.runtime import consume, inputs
+    from appsec_review.indexing import store as index_store
+    from appsec_review.indexing.store import AcceptedHandoff
     scope = Scope(graph=[graph_row()])
     scope.run_root = tmp_path
     scope.shards = ({"name": "graph", "shard_id": "facts", "sha256": SHA},)
@@ -141,16 +142,15 @@ def reader_fixture(tmp_path, monkeypatch):
     result_ref = {"path": path.name, "sha256": file_sha256(path), "size_bytes": path.stat().st_size}
     handoff = {"outputs": {"publication.publish_handoff": {"artifact": result_ref}},
                "artifacts": [result_ref, *references.values()]}
-    accepted = SimpleNamespace(handoff=handoff, identity={"path": "handoff.json", "sha256": SHA})
+    accepted = AcceptedHandoff(job_id=MODEL_JOB, handoff=handoff, sha256=SHA, path="handoff.json")
     calls = []
 
-    def upstream(root, job_id, *, required):
-        assert root == tmp_path and job_id == MODEL_JOB and required is False
+    def upstream(root, job_id):
+        assert root == tmp_path and job_id == MODEL_JOB
+        calls.append((root, job_id))
         return accepted
 
-    monkeypatch.setattr(consume, "accepted_upstream", upstream)
-    monkeypatch.setattr(inputs, "observe_output",
-                        lambda root, job, kind, ref: calls.append((root, job, kind, ref)))
+    monkeypatch.setattr(index_store, "accepted_handoff", upstream)
     core = SimpleNamespace(find=lambda **_: {"truncated": False, "results": [graph_row()]})
     operations, _ = graph_operations(scope, limit=8)
     return scope, core, operations, calls, handoff
@@ -160,23 +160,23 @@ def test_reader_binds_hashes_and_records_each_declared_read(tmp_path, monkeypatc
     scope, core, operations, calls, _ = reader_fixture(tmp_path, monkeypatch)
     joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=100_000, limit=8)
     assert joined and not gaps and identity["handoff"]["sha256"] == SHA
-    assert [call[2] for call in calls] == [
-        "threat_model_documents", "generated_dfd", "generated_threat_model", "generated_model_evidence"]
+    assert calls == [(tmp_path, MODEL_JOB)]
+    assert set(identity["artifacts"]) == {"dfd.json", "threat-model.json", "evidence.json", "result.json"}
 
 
 def test_absent_optional_model_is_a_gap(tmp_path, monkeypatch):
-    from appsec_review.runtime import consume
+    from appsec_review.indexing import store as index_store
     scope = Scope()
     scope.run_root = tmp_path
-    monkeypatch.setattr(consume, "accepted_upstream", lambda *a, **k: None)
+    monkeypatch.setattr(index_store, "accepted_handoff", lambda *a, **k: None)
     joined, gaps, identity = load_model(scope, (), core=None, max_bytes=100, limit=1)
     assert joined == {} and identity is None and gaps[0].state == "missing"
 
 
 def test_read_budget_is_a_named_gap_not_partial_model_context(tmp_path, monkeypatch):
-    scope, core, operations, calls, _ = reader_fixture(tmp_path, monkeypatch)
+    scope, core, operations, _, _ = reader_fixture(tmp_path, monkeypatch)
     joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=1, limit=8)
-    assert not joined and identity is None and gaps[0].state == "truncated" and calls == []
+    assert not joined and identity is None and gaps[0].state == "truncated"
 
 
 @pytest.mark.parametrize("fault", ["changed", "unbound", "foreign-shard", "unresolved", "wrong-kind"])
@@ -194,3 +194,53 @@ def test_corrupt_supplied_model_cannot_degrade_to_a_clean_result(tmp_path, monke
         core.find = lambda **_: {"truncated": False, "results": [{**graph_row(), "kind": "source_file"}]}
     with pytest.raises((IntegrityError, ValueError)):
         load_model(scope, operations, core=core, max_bytes=100_000, limit=8)
+
+
+def test_reader_resolves_modern_immutable_artifact_directory(tmp_path):
+    from appsec_review.jobs.artifacts import (
+        GENERATED_DFD,
+        GENERATED_MODEL_EVIDENCE,
+        GENERATED_THREAT_MODEL,
+        THREAT_MODEL_DOCUMENTS,
+    )
+    scope = Scope(graph=[graph_row()])
+    scope.run_root = tmp_path
+    scope.shards = ({"name": "graph", "shard_id": "facts", "sha256": SHA},)
+    from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
+    inst_dir = tmp_path / "jobs" / MODEL_JOB / "default"
+    attempt_dir = inst_dir / "attempt_0001"
+    attempt_dir.mkdir(parents=True)
+    write_instance_status(
+        attempt_dir,
+        run_id="run",
+        job_id=MODEL_JOB,
+        instance="default",
+        attempt_id="attempt_0001",
+        terminal_status="SUCCEEDED",
+        started_at="2026-01-01T00:00:00Z",
+        completed_at="2026-01-01T00:00:01Z",
+        duration_ms=10,
+    )
+    flip_current_symlink(inst_dir, "attempt_0001")
+    dfd, threat_model, evidence, result = model_documents()
+    references = {}
+    for art, name, doc in (
+        (GENERATED_DFD, "dfd.json", dfd),
+        (GENERATED_THREAT_MODEL, "threat-model.json", threat_model),
+        (GENERATED_MODEL_EVIDENCE, "evidence.json", evidence),
+    ):
+        out_dir = attempt_dir / "out" / art.name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        fp = out_dir / name
+        fp.write_bytes(canonical(doc))
+        rel = f"jobs/{MODEL_JOB}/default/current/out/{art.name}/{name}"
+        references[name] = {"path": rel, "sha256": file_sha256(fp), "size_bytes": fp.stat().st_size}
+    res_dir = attempt_dir / "out" / THREAT_MODEL_DOCUMENTS.name
+    res_dir.mkdir(parents=True, exist_ok=True)
+    (res_dir / "result.json").write_bytes(canonical({**result, "artifacts": references}))
+    core = SimpleNamespace(find=lambda **_: {"truncated": False, "results": [graph_row()]})
+    operations, _ = graph_operations(scope, limit=8)
+    joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=100_000, limit=8)
+    assert joined and not gaps
+    assert identity["handoff"]["path"] == f"jobs/{MODEL_JOB}/default/attempt_0001/status.json" and len(identity["handoff"]["sha256"]) == 64
+    assert set(identity["artifacts"]) == {"dfd.json", "threat-model.json", "evidence.json", "result.json"}

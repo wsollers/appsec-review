@@ -29,9 +29,15 @@ def test_every_configured_task_and_dataset_is_projected(doc_inventory) -> None:
         assert set(row["steps"]) == set(configured.steps)
         for step_id, step in configured.steps.items():
             assert set(row["steps"][step_id]["tasks"]) == set(step.tasks)
+        built = registry.build(job_id)
         assert {item["output_kind"] for item in row["datasets"]} == {
-            item.output_kind for item in registry.build(job_id).datasets}
-        assert row["contract"] == registry.build(job_id).contract.document()
+            item.name for item in built.produces
+        }
+        assert [(item["producer"], item["output_kind"]) for item in row["contract"]["inputs"]] == [
+            (item.job, item.name) for item in built.consumes
+        ]
+        assert row["contract"]["dispatch"] == built.dispatch.value
+        assert row["contract"]["target_access"] == built.target_access.value
 
 
 def test_host_environment_does_not_change_the_inventory(monkeypatch, doc_inventory) -> None:

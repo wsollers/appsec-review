@@ -108,12 +108,41 @@ class CannedIndexes:
         return self.data
 
 
-def unit_context(root, unit_id, outputs=None):
-    run_root = root / "runs" / "2026-11-13-0001"
+def unit_context(root, unit_id, outputs=None, *, run_root=None, produces=None, job_id="job_security_tagging"):
+    from appsec_review.jobs.job_security_tagging.job import PRODUCES
+
+    run_root = Path(run_root) if run_root is not None else (root / "runs" / "2026-11-13-0001")
+    attempt_root = run_root / "jobs" / job_id / "default" / "attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    declared = produces if produces is not None else PRODUCES
+
+    def output_dir(artifact):
+        if artifact not in declared:
+            raise ValueError(f"undeclared output artifact: {artifact.name}")
+        out = attempt_root / "out" / artifact.name
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+
+    def output_file(artifact, relative):
+        out = output_dir(artifact) / relative
+        out.parent.mkdir(parents=True, exist_ok=True)
+        return out
+
     job = SimpleNamespace(
-        repository_root=ROOT, run_root=run_root, run_id=run_root.name, attempt_id="attempt:1",
-        attempt_root=run_root / "attempt",
-        config=SimpleNamespace(job_id="job_security_tagging", settings=settings()),
-        tools=SimpleNamespace(enable_swift=False), source_fingerprint=SNAPSHOT)
+        repository_root=ROOT,
+        run_root=run_root,
+        run_id=run_root.name,
+        attempt_id="attempt_0001",
+        attempt_root=attempt_root,
+        config=SimpleNamespace(job_id=job_id, settings=settings()),
+        tools=SimpleNamespace(enable_swift=False),
+        source_fingerprint=SNAPSHOT,
+        target_root=None,
+        produces=declared,
+        output_dir=output_dir,
+        output_file=output_file,
+        open_sqlite_output=output_file,
+        record_gap=lambda *args, **kwargs: None,
+    )
     step, task = unit_id.split(".")
     return UnitContext(job, unit_id, step, task, job.attempt_root / step / task, outputs or {})

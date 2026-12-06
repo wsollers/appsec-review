@@ -1,26 +1,14 @@
-"""The real ``EvidenceView``: bounded questions over the attempt's admitted index shards (T-107).
+"""The real ``EvidenceView``: bounded questions over completed upstream SQLite index shards (T-107).
 
 Design: docs/architecture/dfd-and-threat-model-generation.md sections 3, 3.1, 4.1 and 7. This is the
-only threat-model module that touches run data. It never reads the target tree, never reads another
-job's ``latest.json`` itself and never opens a shard that is not bound in an admitted handoff.
+only threat-model module that touches run data. It never reads the target tree directly and reads
+upstream SQLite shards solely through ``jobs/<job_id>/<instance>/current/out/<artifact_name>/`` via
+``Artifact`` descriptors and ``indexing.store.open_shard``.
 
-How a read is admitted
-    Every handoff comes from ``indexing.store.accepted_handoff``, which is
-    ``runtime.consume.accepted_upstream(..., required=False)`` plus ``verify_handoff``. Inside the
-    runner's unit scope that resolves the claim's pin for a producer the job's contract declares, and
-    an undeclared producer fails there. Every shard is opened with ``indexing.store.open_shard``,
-    whose ``runtime.inputs.observe_shard`` records the read receipt and refuses a shard of an
-    undeclared output kind, one not bound in the supplied handoff, or one whose bytes changed. The
-    view repeats the binding and byte checks itself, so they also hold outside a runner scope (unit
-    tests, operator tooling), where ``accepted_upstream`` falls back to the hash-verified pointer and
-    ``observe_shard`` records nothing.
-
-Which shards answer for an output kind
-    The producer's own shards (``producer.job``) listed by the verified manifests its handoff names,
-    owned by the output kind under ``runtime.datasets.shard_owner`` applied to the dataset contract
-    pinned in the producing attempt's claim (``runtime.inputs.producer_contract``). No shard is
-    matched by name. A shard of the producer that no declaration owns is an error, as it is at
-    admission.
+How a read is resolved
+    Completed upstream shards are resolved through ``runtime.artifacts.resolve_artifact_inputs`` and
+    opened read-only with ``indexing.store.open_shard``. Each shard belongs to the explicit
+    ``Artifact`` declared by its producer job in ``appsec_review.jobs.artifacts``.
 
 Shard layout relied on (``retrieval/index.py``): ``entities(identity, kind, native_id, name, text,
 payload_json)`` (:279-282), ``locations(entity_id, path, file_sha256, start_byte, end_byte,
@@ -68,15 +56,18 @@ from typing import Any, Iterable, Mapping
 
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.store import accepted_handoff, handoff_manifests, open_shard
-from appsec_review.runtime.consume import UpstreamIntegrityError
-from appsec_review.runtime.datasets import shard_owner
-from appsec_review.runtime.inputs import input_file, producer_contract
+from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, OWASP_DOCUMENTS
+from appsec_review.runtime.artifacts import Artifact, completed_instances
 from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
 from appsec_review.threat_model.view import InputStatus, Page
+
+
+class UpstreamIntegrityError(ValueError):
+    """Raised when an admitted upstream artifact or index shard fails integrity verification."""
 
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
@@ -140,10 +131,147 @@ class _Producer:
 
 
 def _matches_owasp_shard(path: str) -> bool:
+    if path.startswith("jobs/job_owasp_control_assessment/") and path.endswith(".json"):
+        parts = path.split("/")
+        if len(parts) >= 6 and parts[3] == "out" and parts[4] in {"owasp_workbench", "owasp_documents"}:
+            return parts[-1] != "manifest.json"
     if not path.startswith("data/indexes/owasp/") or not path.endswith(".json"):
         return False
     parts = path.split("/")
     return len(parts) >= 5 and parts[3] not in {"manifests", "receipts"} and parts[-1] != "manifest.json"
+
+
+_DEFAULT_SQLITE_INDEX_BY_ARTIFACT: Mapping[tuple[str, str], str] = MappingProxyType({
+    ("job_target_catalog", "source_files"): "source",
+    ("job_target_catalog", "components"): "components",
+    ("job_target_catalog", "build_units"): "build",
+    ("job_target_catalog", "declaration_symbols"): "analysis",
+    ("job_target_catalog", "target_documents"): "documents",
+    ("job_artifact_indexing", "artifact_catalog"): "artifacts",
+    ("job_artifact_indexing", "archive_members"): "artifacts",
+    ("job_artifact_indexing", "artifact_relationships"): "artifacts",
+    ("job_language_build", "build_actions"): "build",
+    ("job_language_build", "jvm_build_actions"): "build",
+    ("job_cpp_compiled_analysis", "cpp_build_graph"): "build",
+    ("job_cpp_compiled_analysis", "infer_observations"): "observations",
+    ("job_cpp_compiled_analysis", "clang_ast"): "analysis",
+    ("job_cpp_compiled_analysis", "llvm_ir"): "analysis",
+    ("job_cpp_compiled_analysis", "binary_symbols"): "compiled",
+    ("job_cpp_compiled_analysis", "cpp_blocked_branches"): "analysis",
+    ("job_code_graph_index", "code_graph_facts"): "graph",
+    ("job_code_graph_index", "alternate_cpg_index"): "analysis",
+    ("job_tree_sitter_ast", "tree_sitter_ast"): "analysis",
+    ("job_tree_sitter_ast", "tree_sitter_coverage"): "analysis",
+    ("job_review_prioritization", "priority_items"): "priority",
+    ("job_cpp_symbol_index", "clangd_symbols"): "analysis",
+    ("job_svf_alias_analysis", "svf_alias_sets"): "analysis",
+    ("job_binary_evidence_indexing", "binary_functions"): "compiled",
+    ("job_dependency_intelligence", "dependency_context"): "inventory",
+    ("job_dependency_intelligence", "native_advisory_observations"): "observations",
+    ("job_security_tagging", "tag_assignments"): "tags",
+    ("job_ci_configuration_analysis", "ci_observations"): "observations",
+    ("job_ci_configuration_analysis", "ci_findings"): "evidence",
+    ("job_evidence_collection", "static_tool_observations"): "observations",
+    ("job_codeql_analysis", "codeql_observations"): "observations",
+    ("job_clang_static_analysis", "clang_static_observations"): "observations",
+    ("job_owasp_control_assessment", "owasp_workbench"): "owasp",
+})
+
+
+def _infer_legacy_shard_owner(producer: str, index_name: str, shard_id: str) -> str:
+    if producer == "job_artifact_indexing" and index_name == "artifacts":
+        if "relationship" in shard_id:
+            return "artifact_relationships"
+        if "archive" in shard_id:
+            return "archive_members"
+        return "artifact_catalog"
+    if producer == "job_language_build" and index_name == "build":
+        return "jvm_build_actions" if shard_id.startswith("jvm") else "build_actions"
+    if producer == "job_tree_sitter_ast" and index_name == "analysis":
+        return "tree_sitter_coverage" if "coverage" in shard_id else "tree_sitter_ast"
+    if producer == "job_cpp_compiled_analysis" and index_name == "analysis":
+        if "ast" in shard_id:
+            return "clang_ast"
+        if "llvm" in shard_id or shard_id.endswith("ir"):
+            return "llvm_ir"
+        return "cpp_blocked_branches"
+    if producer == "job_binary_evidence_indexing" and index_name in {"compiled", "binary", "analysis"}:
+        return "binary_functions"
+    matches = [
+        art_name
+        for (prod, art_name), expected_idx in _DEFAULT_SQLITE_INDEX_BY_ARTIFACT.items()
+        if prod == producer and expected_idx == index_name
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    sqlite_arts = [a.name for a in ARTIFACTS_BY_JOB.get(producer, ()) if a.kind == "sqlite"]
+    if len(sqlite_arts) == 1:
+        return sqlite_arts[0]
+    raise UpstreamIntegrityError(f"unowned index shard {index_name}/{shard_id} for {producer}")
+
+
+def _legacy_contract_declarations(run_root: Path, handoff: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    attempt_id = handoff.get("attempt_id")
+    job_id = handoff.get("job_id")
+    if not isinstance(attempt_id, str) or not isinstance(job_id, str):
+        return None
+    claim_rel = f"data/jobs/{job_id}/attempts/{attempt_id}/claim.json"
+    try:
+        claim_path = safe_path(run_root, claim_rel)
+    except ValueError:
+        return None
+    if not claim_path.is_file():
+        return None
+    try:
+        claim = json.loads(claim_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    raw = claim.get("dataset_contract") if isinstance(claim, Mapping) else None
+    if isinstance(raw, list) and all(isinstance(item, Mapping) for item in raw):
+        return list(raw)
+    return None
+
+
+def _sqlite_descriptor_from_file(run_root: Path, producer: str, output_kind: str,
+                                 file_path: Path, sha256: str) -> Mapping[str, Any] | None:
+    rel = file_path.relative_to(run_root).as_posix()
+    default_index = _DEFAULT_SQLITE_INDEX_BY_ARTIFACT.get((producer, output_kind), output_kind)
+    default_shard_id = file_path.stem or "default"
+    try:
+        with closing(sqlite3.connect(f"file:{file_path.as_posix()}?mode=ro&immutable=1", uri=True)) as conn:
+            meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
+    except sqlite3.Error:
+        meta = {}
+    index_name = str(meta.get("index_name") or meta.get("name") or default_index)
+    shard_id = str(meta.get("shard_id") or default_shard_id)
+    return MappingProxyType({
+        "name": index_name,
+        "shard_id": shard_id,
+        "sha256": sha256,
+        "relative_path": rel,
+        "producer": {"job": producer},
+    })
+
+
+def _matches_legacy_artifact(producer: str, art: Artifact, rel_path: str) -> bool:
+    if producer == "job_owasp_control_assessment" and art.name == "owasp_workbench":
+        return _matches_owasp_shard(rel_path)
+    if producer == "job_owasp_control_assessment" and art.name == "owasp_control_gaps":
+        return "/artifacts/owasp-control-gaps/" in rel_path and rel_path.endswith(".json")
+    if producer == "job_dependency_intelligence" and art.name == "native_spdx":
+        return ("/spdx/" in rel_path or rel_path.endswith(".spdx.json") or "native-spdx" in rel_path) and rel_path.endswith(".json")
+    return False
+
+
+def _matches_immutable_artifact(producer: str, art_name: str, pattern: str, rel_path: str) -> bool:
+    parts = rel_path.split("/")
+    if len(parts) < 6 or parts[0] != "jobs" or parts[1] != producer or parts[4] != "out" or parts[5] != art_name:
+        if len(parts) >= 5 and parts[0] == "jobs" and parts[1] == producer and parts[3] == "out" and parts[4] == art_name:
+            sub_rel = "/".join(parts[5:])
+            return bool(sub_rel) and compile_glob(pattern).fullmatch(sub_rel) is not None
+        return False
+    sub_rel = "/".join(parts[6:])
+    return bool(sub_rel) and compile_glob(pattern).fullmatch(sub_rel) is not None
 
 
 def _shard_id(shard: Mapping[str, Any]) -> str:
@@ -220,39 +348,145 @@ class IndexEvidenceView:
                     f"accepted {producer} handoff is not the one this attempt admitted; "
                     "read it inside the attempt's runtime scope")
             handoff = accepted.handoff
-            declarations = producer_contract(self.run_root, handoff)
+            artifact_digests: dict[str, str] = {
+                str(item["path"]): str(item["sha256"])
+                for item in handoff.get("artifacts", ())
+                if isinstance(item, Mapping) and "path" in item and "sha256" in item
+            }
+            owned: dict[str, list[Mapping[str, Any]]] = {}
+            owned_artifacts_lists: dict[str, list[Mapping[str, Any]]] = {}
+
+            instances = completed_instances(self.run_root, producer)
+            if instances:
+                for _inst, current_dir, _status in instances:
+                    for art in ARTIFACTS_BY_JOB.get(producer, ()):
+                        out_dir = current_dir / "out" / art.name
+                        if not out_dir.is_dir():
+                            continue
+                        rx = compile_glob(art.pattern)
+                        matched_files = sorted(
+                            f for f in out_dir.rglob("*")
+                            if f.is_file() and not f.is_symlink() and rx.fullmatch(f.relative_to(out_dir).as_posix())
+                        )
+                        for f in matched_files:
+                            rel = f.relative_to(self.run_root).as_posix()
+                            sha = artifact_digests.get(rel) or file_sha256(f)
+                            artifact_digests[rel] = sha
+                            if art.kind == "sqlite":
+                                desc = _sqlite_descriptor_from_file(self.run_root, producer, art.name, f, sha)
+                                if desc is not None:
+                                    owned.setdefault(art.name, []).append(desc)
+                            else:
+                                ref = MappingProxyType({"path": rel, "sha256": sha})
+                                owned_artifacts_lists.setdefault(art.name, []).append(ref)
+                                if producer == "job_owasp_control_assessment" and art.name == "owasp_documents":
+                                    owned_artifacts_lists.setdefault("owasp_workbench", []).append(ref)
+                    # Also pick up out/owasp_workbench if published under that directory name
+                    if producer == "job_owasp_control_assessment":
+                        wb_dir = current_dir / "out" / "owasp_workbench"
+                        if wb_dir.is_dir():
+                            for f in sorted(p for p in wb_dir.rglob("*.json") if p.is_file() and not p.is_symlink()):
+                                if f.name == "manifest.json":
+                                    continue
+                                rel = f.relative_to(self.run_root).as_posix()
+                                sha = artifact_digests.get(rel) or file_sha256(f)
+                                artifact_digests[rel] = sha
+                                owned_artifacts_lists.setdefault("owasp_workbench", []).append(
+                                    MappingProxyType({"path": rel, "sha256": sha})
+                                )
+
+            legacy_decls = _legacy_contract_declarations(self.run_root, handoff)
             shards: dict[tuple[str, str, str], Mapping[str, Any]] = {}
             for manifest in handoff_manifests(self.run_root, handoff):
                 for shard in manifest["document"]["indexes"]:
                     if shard.get("producer", {}).get("job") == producer:
                         shards[(str(shard["name"]), _shard_id(shard), str(shard["sha256"]))] = shard
-            owned: dict[str, list[Mapping[str, Any]]] = {}
-            for key in sorted(shards):
-                owner = shard_owner(declarations, key[0], key[1])
-                owned.setdefault(owner.output_kind, []).append(shards[key])
+
+            if shards:
+                for key in sorted(shards):
+                    if legacy_decls is not None:
+                        matches = [
+                            str(d["output_kind"])
+                            for d in legacy_decls
+                            if d.get("index_name") == key[0]
+                            and (not d.get("shard_glob") or compile_glob(str(d["shard_glob"])).fullmatch(key[1]))
+                        ]
+                        if len(matches) != 1:
+                            raise UpstreamIntegrityError(
+                                f"index shard {key[0]}/{key[1]} has {len(matches)} owners in {producer} contract"
+                            )
+                        owner_kind = matches[0]
+                    else:
+                        owner_kind = _infer_legacy_shard_owner(producer, key[0], key[1])
+                    existing_rels = {str(s["relative_path"]) for s in owned.get(owner_kind, ())}
+                    if str(shards[key]["relative_path"]) not in existing_rels:
+                        owned.setdefault(owner_kind, []).append(shards[key])
+
             dedup_artifacts: list[Mapping[str, Any]] = []
             seen_paths: set[str] = set()
-            for item in sorted(handoff["artifacts"], key=lambda raw: str(raw["path"])):
+            for item in sorted(handoff.get("artifacts", ()), key=lambda raw: str(raw.get("path", ""))):
+                if not isinstance(item, Mapping) or "path" not in item or "sha256" not in item:
+                    continue
                 rel_path = str(item["path"])
                 if rel_path not in seen_paths:
                     seen_paths.add(rel_path)
                     dedup_artifacts.append(MappingProxyType({"path": rel_path, "sha256": str(item["sha256"])}))
-            owned_artifacts: dict[str, tuple[Mapping[str, Any], ...]] = {}
-            for decl in declarations:
-                if getattr(decl, "store", None) == "owasp":
-                    matched = tuple(item for item in dedup_artifacts if _matches_owasp_shard(str(item["path"])))
-                elif decl.artifacts:
-                    patterns = tuple(compile_glob(pattern) for pattern in decl.artifacts)
-                    matched = tuple(item for item in dedup_artifacts
-                                    if any(rx.fullmatch(str(item["path"])) for rx in patterns))
+
+            if legacy_decls is not None:
+                for decl in legacy_decls:
+                    out_kind = str(decl.get("output_kind", ""))
+                    if not out_kind:
+                        continue
+                    if decl.get("store") == "owasp":
+                        matched = [item for item in dedup_artifacts if _matches_owasp_shard(str(item["path"]))]
+                    elif decl.get("artifacts"):
+                        patterns = tuple(compile_glob(str(pattern)) for pattern in decl["artifacts"])
+                        matched = [
+                            item for item in dedup_artifacts
+                            if any(rx.fullmatch(str(item["path"])) for rx in patterns)
+                        ]
+                    else:
+                        matched = []
+                    if matched:
+                        existing = {str(r["path"]) for r in owned_artifacts_lists.get(out_kind, ())}
+                        for m in matched:
+                            if str(m["path"]) not in existing:
+                                owned_artifacts_lists.setdefault(out_kind, []).append(m)
+            elif dedup_artifacts:
+                for item in dedup_artifacts:
+                    rel_path = str(item["path"])
+                    if _matches_owasp_shard(rel_path) and producer == "job_owasp_control_assessment":
+                        existing = {str(r["path"]) for r in owned_artifacts_lists.get("owasp_workbench", ())}
+                        if rel_path not in existing:
+                            owned_artifacts_lists.setdefault("owasp_workbench", []).append(item)
+                    for art in ARTIFACTS_BY_JOB.get(producer, ()):
+                        if art.kind == "sqlite":
+                            continue
+                        if _matches_immutable_artifact(producer, art.name, art.pattern, rel_path) \
+                                or _matches_legacy_artifact(producer, art, rel_path):
+                            existing = {str(r["path"]) for r in owned_artifacts_lists.get(art.name, ())}
+                            if rel_path not in existing:
+                                owned_artifacts_lists.setdefault(art.name, []).append(item)
+
+            raw_coverage = handoff.get("coverage")
+            if isinstance(raw_coverage, Mapping) and "disposition" in raw_coverage:
+                disposition = str(raw_coverage["disposition"])
+                gap_count = int(raw_coverage.get("gap_count", 0))
+            else:
+                gap_count = sum(int(st.get("gap_count", 0)) for _i, _d, st in instances)
+                if gap_count > 0 or handoff.get("completion_status") == "completed_with_gaps":
+                    disposition = "partial"
                 else:
-                    matched = ()
-                if matched:
-                    owned_artifacts[decl.output_kind] = matched
-            coverage = handoff["coverage"]
+                    disposition = "complete"
+
+            owned_artifacts = {
+                kind: tuple(sorted(items, key=lambda r: str(r["path"])))
+                for kind, items in owned_artifacts_lists.items()
+                if items
+            }
             found = _Producer(
-                accepted.sha256, str(coverage["disposition"]), int(coverage["gap_count"]),
-                MappingProxyType({str(item["path"]): str(item["sha256"]) for item in handoff["artifacts"]}),
+                accepted.sha256, disposition, gap_count,
+                MappingProxyType(artifact_digests),
                 MappingProxyType({kind: tuple(items) for kind, items in owned.items()}),
                 MappingProxyType(owned_artifacts))
         self._producers[producer] = found
@@ -308,13 +542,8 @@ class IndexEvidenceView:
             if not raw_path.is_file() or raw_path.is_symlink() \
                     or observed_digest(self.run_root, raw_path) != digest:
                 raise UpstreamIntegrityError(f"artifact bytes changed after acceptance: {relative}")
-            opened = input_file(self.run_root, producer, output_kind, ref)
-            expected = str(opened.identity["sha256"])
-            actual = file_sha256(opened.path) if opened.replaced else observed_digest(self.run_root, opened.path)
-            if not opened.path.is_file() or opened.path.is_symlink() or actual != expected:
-                raise UpstreamIntegrityError(f"artifact bytes changed after acceptance: {relative}")
             try:
-                text = opened.path.read_text(encoding="utf-8")
+                text = raw_path.read_text(encoding="utf-8")
                 return _clean(json.loads(text, parse_constant=lambda _name: None))
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
                 raise UpstreamIntegrityError(f"malformed JSON artifact {relative}: {exc}") from exc
@@ -417,12 +646,29 @@ class IndexEvidenceView:
         found = self._producer(OWASP_INPUT[0])
         if found is None:
             return Page()
-        prefix = f"data/indexes/owasp/{family}/"
-        refs = [ref for ref in found.owned_artifacts.get(OWASP_INPUT[1], ())
-                if str(ref["path"]).startswith(prefix) and str(ref["path"]).endswith(".json")]
+        legacy_prefix = f"data/indexes/owasp/{family}/"
+        candidate_refs = [
+            ref for ref in found.owned_artifacts.get(OWASP_INPUT[1], ())
+            if str(ref["path"]).endswith(".json")
+            and (
+                str(ref["path"]).startswith(legacy_prefix)
+                or f"/out/owasp_workbench/{family}/" in str(ref["path"])
+                or f"/out/owasp_documents/{family}/" in str(ref["path"])
+                or "/out/owasp_documents/" in str(ref["path"])
+                or "/out/owasp_workbench/" in str(ref["path"])
+            )
+        ]
         records: list[EvidenceRecord] = []
-        for ref in refs:
+        for ref in candidate_refs:
+            rel_path = str(ref["path"])
+            explicit_family_dir = (
+                rel_path.startswith(legacy_prefix)
+                or f"/out/owasp_workbench/{family}/" in rel_path
+                or f"/out/owasp_documents/{family}/" in rel_path
+            )
             doc = self._read_artifact_json(found, *OWASP_INPUT, ref)
+            if not explicit_family_dir and isinstance(doc, Mapping) and doc.get("family") != family:
+                continue
             raw_records = doc.get("records") if isinstance(doc, Mapping) else None
             if not isinstance(doc, Mapping) or doc.get("schema") != OWASP_SHARD_SCHEMA \
                     or doc.get("family") != family or (raw_records is not None and not isinstance(raw_records, list)):

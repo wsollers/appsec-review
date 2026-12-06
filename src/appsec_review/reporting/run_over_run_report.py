@@ -90,7 +90,15 @@ def _read_bounded_json(path: Path) -> Any | None:
 
 def has_accepted_publication_gate(run_root: Path) -> bool:
     """Return True iff ``job_final_publication_gate`` has an accepted committed handoff."""
+    from appsec_review.runtime.artifacts import completed_instances
+
     run = Path(run_root)
+    completed = completed_instances(run, "job_final_publication_gate")
+    if completed:
+        return all(
+            str(st.get("terminal_status") or "").lower() in _ACCEPTED_TERMINAL_STATUSES
+            for _, _, st in completed
+        )
     latest = _read_bounded_json(run / "data" / "jobs" / "job_final_publication_gate" / "latest.json")
     if not isinstance(latest, Mapping):
         return False
@@ -106,10 +114,10 @@ def has_accepted_publication_gate(run_root: Path) -> bool:
     if not isinstance(handoff, Mapping):
         return False
     term = handoff.get("terminal_status")
-    if isinstance(term, str) and term in _ACCEPTED_TERMINAL_STATUSES:
+    if isinstance(term, str) and term.lower() in _ACCEPTED_TERMINAL_STATUSES:
         return True
     status_doc = _read_bounded_json(handoff_path.parent / "status.json")
-    if isinstance(status_doc, Mapping) and status_doc.get("terminal_status") in _ACCEPTED_TERMINAL_STATUSES:
+    if isinstance(status_doc, Mapping) and str(status_doc.get("terminal_status") or "").lower() in _ACCEPTED_TERMINAL_STATUSES:
         return True
     return term is None
 
@@ -411,7 +419,11 @@ def _extract_run_enrichment(
         saved_eff = _read_bounded_json(archived_run_root / "data" / "verification" / "smoke-effectiveness.json")
         if isinstance(saved_eff, Mapping):
             eff_doc = saved_eff
-        elif (archived_run_root / "data").is_dir():
+        elif (
+            (archived_run_root / "data").is_dir()
+            or (archived_run_root / "jobs").is_dir()
+            or (archived_run_root / "run.json").is_file()
+        ):
             try:
                 eff_doc = build_smoke_effectiveness(archived_run_root, key_path=None)
             except Exception:

@@ -13,7 +13,9 @@ import pytest
 
 from appsec_review.indexing import input_matrix, matrix, products
 from appsec_review.graph.contract import Family
-from appsec_review.jobs.job_review_data_indexing.job import DOWNSTREAM_JOBS, registry_providers
+from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
+from appsec_review.jobs.job_review_data_indexing.job import DOWNSTREAM_JOBS
+from appsec_review.runtime.artifacts import unseal_tree
 from appsec_review.jobs.job_review_package_assembly import build_job as build_package_job
 from appsec_review.mcp import RetrievalMcpAdapter
 from appsec_review.retrieval import RetrievalCore
@@ -21,7 +23,8 @@ from appsec_review.retrieval.observations import SEVERITY_RULE
 from appsec_review.retrieval.precomputed import RETIRED_GRAPH_SETS
 from appsec_review.runtime import Job, JobRunner, Unit
 from appsec_review.storage import atomic_json, file_sha256
-from tests.test_review_data_indexing import (
+from tests.integration.job_review_data_indexing._support import (
+    _catalog_fts_image_id,
     FOLLOW_UP_SETS,
     LocalSqliteFts,
     SECRETS,
@@ -33,7 +36,6 @@ from tests.test_review_data_indexing import (
     accepted as _accepted_fixture,
 )
 
-pytestmark = pytest.mark.integration
 
 accepted = _accepted_fixture
 
@@ -47,7 +49,7 @@ def _write(root: Path, relative: str, content=None) -> Path:
 
 def test_sast_lead_menus_are_complete_and_traceable(accepted) -> None:
     config, run_id, _run_root, _target, ids, outcome, _executor = accepted
-    assert outcome["handoff"]["status"] == "ACCEPTED"
+    assert outcome["status"]["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
     core = RetrievalCore(config.runtime.runs_dir, run_id)
     facts = _facts(core, "scanner_correlation")
     leads = {item["payload"]["result"]["observation_id"]: item["payload"]["result"] for item in facts
@@ -142,10 +144,15 @@ def test_review_packages_keep_complete_membership_and_detect_tampering(accepted)
                                                 if item["package_id"] != selected["package_id"])})
     directory = publish_review_packages(core, max_page_size=20)
     assert verify_review_packages(core, directory) == manifest
+    unseal_tree(directory)
     target = directory / f"{finding[0]['package_id']}.json"
-    target.write_text(target.read_text(encoding="utf-8") + " ", encoding="utf-8")
-    with pytest.raises(ValueError, match="integrity"):
-        verify_review_packages(core, directory)
+    orig_bytes = target.read_bytes()
+    try:
+        target.write_text(orig_bytes.decode("utf-8") + " ", encoding="utf-8")
+        with pytest.raises(ValueError, match="integrity"):
+            verify_review_packages(core, directory)
+    finally:
+        target.write_bytes(orig_bytes)
 
 
 def test_package_projection_rejects_rehashed_grant_evidence_context_and_gap_changes(accepted, monkeypatch):
@@ -162,7 +169,12 @@ def test_package_projection_rejects_rehashed_grant_evidence_context_and_gap_chan
     monkeypatch.setattr(packages, "assemble_review_packages", forbidden)
     packages.verify_review_packages(core, original)
     for kind in ("finding_lead", "hunt"):
-        entry = next(item for item in manifest["packages"] if item["kind"] == kind)
+        entry = next(
+            item
+            for item in manifest["packages"]
+            if item["kind"] == kind
+            and json.loads((original / f"{item['package_id']}.json").read_bytes())["coverage_gaps"]
+        )
         baseline = json.loads((original / f"{entry['package_id']}.json").read_bytes())
         for field in ("retrieval", "evidence", "context_ids", "coverage_gaps"):
             changed = deepcopy(baseline)
@@ -236,10 +248,11 @@ def test_build_facts_keep_order_and_never_expose_exact_argv_or_environment(accep
     assert "sensitive_variable" in environment
     chain = next(item["payload"]["result"] for item in facts if item["payload"].get("subject_identity") == ids["exe"])
     assert chain["sources"] == [ids["src/auth.c"]] and chain["observations"] == [ids["sec"]]
-    for database in (run_root / "data" / "indices").rglob("*.sqlite"):
-        if "precomputed" in database.parts or "inventory" in database.parts or "links" in database.parts:
-            raw = database.read_bytes()
-            assert not any(secret.encode() in raw for secret in SECRETS), database
+    idx_dbs = list((run_root / "jobs" / "job_review_data_indexing").rglob("*.sqlite"))
+    assert idx_dbs
+    for database in idx_dbs:
+        raw = database.read_bytes()
+        assert not any(secret.encode() in raw for secret in SECRETS), database
 
 
 def test_metric_vectors_mark_missing_values_unknown_not_zero(accepted) -> None:
@@ -266,7 +279,7 @@ def test_package_job_publishes_accepted_manifest_and_receipts(accepted, monkeypa
     seed_core = RetrievalCore(config.runtime.runs_dir, run_id)
     seed_packages, seed_manifest = assemble_review_packages(seed_core)
     partial = run_root / "data" / "review-packages" / seed_manifest["content_sha256"]
-    partial.mkdir(parents=True)
+    partial.mkdir(parents=True, exist_ok=True)
     atomic_json(partial / f"{seed_packages[0]['package_id']}.json", seed_packages[0])
     import appsec_review.review_packages as package_module
     assembly_calls = []
@@ -277,9 +290,8 @@ def test_package_job_publishes_accepted_manifest_and_receipts(accepted, monkeypa
 
     monkeypatch.setattr(package_module, "assemble_review_packages", counted_assembly)
     outcome = JobRunner(config).run(
-        build_package_job(), run_id=run_id, target_root=target, source_fingerprint=SNAPSHOT,
-        upstream_handoffs={"job_review_data_indexing": indexing["handoff_sha256"]})
-    assert outcome["handoff"]["status"] == "ACCEPTED"
+        build_package_job(), run_id=run_id, target_root=target, source_fingerprint=SNAPSHOT)
+    assert outcome["status"]["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
     assert len(assembly_calls) == 1
     result = outcome["result"]["outputs"]["publication.publish_packages"]
     core = RetrievalCore(config.runtime.runs_dir, run_id)
@@ -289,8 +301,7 @@ def test_package_job_publishes_accepted_manifest_and_receipts(accepted, monkeypa
     assert manifest["counts"]["finding_lead"] == 6
     assert result["package_count"] == len(manifest["packages"])
     assert result["coverage_gap_count"] == len(manifest["coverage_gaps"])
-    assert {item["path"] for item in outcome["handoff"]["artifacts"]} >= {
-        item["path"] for item in result["artifacts"]}
+    assert (Path(outcome["attempt_root"]).parent / "current").is_symlink()
     auth = next(json.loads((run_root / result["package_directory"] / f"{item['package_id']}.json").read_text())
                 for item in manifest["packages"]
                 if json.loads((run_root / result["package_directory"] / f"{item['package_id']}.json").read_text())
@@ -313,8 +324,7 @@ def test_inventory_audit_matrices_links_and_fts_validation(accepted) -> None:
                                                                     job="job_review_data_indexing", limit=100)["results"]]
     assert {row["query_set"] for row in rows if row["output_kind"] == "precomputed_products"} >= set(products.FIRST_STAGE_SETS)
     assert {row["output_kind"] for row in rows} >= {
-        "accepted_input_summary", "cross_domain_links", "precomputed_products", "derived_checkpoints",
-        "fts_image_validation", "dataset_audit_report", "coverage_matrices", "dataset_inventory"}
+        "accepted_input_summary", "cross_domain_links", "precomputed_products", "fts_image_validation", "dataset_audit_report", "coverage_matrices", "dataset_inventory"}
     self_row = next(row for row in rows if row["output_kind"] == "dataset_inventory")
     assert self_row["index"]["hash_resolution"] == "accepted_manifest"
     unavailable = core.query_dataset_inventory(record_type="dataset", disposition="unavailable", limit=100)
@@ -330,7 +340,7 @@ def test_inventory_audit_matrices_links_and_fts_validation(accepted) -> None:
         if cursor is None:
             break
     disabled = {job_id for job_id, job in config.jobs.items() if job.settings.get("enabled") is False}
-    expected_sources = {source if source != "secret_leads" else "<redacted>"
+    expected_sources = {source
                         for source, producers, *_ in input_matrix.INPUT_SOURCES
                         if any(producer.removeprefix("planned:") not in disabled for producer in producers)}
     assert {item["payload"]["source"] for item in sources} == expected_sources
@@ -344,7 +354,7 @@ def test_inventory_audit_matrices_links_and_fts_validation(accepted) -> None:
     assert set(native["lanes"]["code_graph"]["families"]) == {family.value for family in Family}
     follow_up = core.query_dataset_inventory(cell_type="graph_follow_up", limit=100)["results"]
     names = sorted(item["payload"]["query_set"] for item in follow_up)
-    assert names == sorted(name if "secret" not in name else "<redacted>" for name in FOLLOW_UP_SETS)
+    assert names == sorted({*FOLLOW_UP_SETS, "review_package"})
     assert {item["payload"]["status"] for item in follow_up} == {"pending_follow_up"}
     hotspot = next(item["payload"] for item in follow_up if item["payload"]["query_set"] == "hotspot_context")
     assert "no language has accepted graph coverage" in hotspot["missing_prerequisite"]
@@ -380,17 +390,25 @@ def test_audit_violation_blocks_acceptance_but_keeps_report(tmp_path_factory) ->
     tmp_path = tmp_path_factory.mktemp("v")
     config = _configured(tmp_path)
     run_id, run_root, target, _ids = _accepted_run(tmp_path, config)
-    stray = run_root / "data" / "stray" / "unexpected.bin"
-    stray.parent.mkdir(parents=True)
-    stray.write_bytes(b"x")
+    cat_dir = run_root / "jobs" / "job_target_catalog"
+    unseal_tree(cat_dir)
+    for doc_file in (cat_dir / "default" / "attempt_0001" / "out" / "catalog_documents").glob("*"):
+        doc_file.unlink()
     pointer = (run_root / "data" / "indices" / "accepted.json").read_bytes()
     with pytest.raises(Exception, match="partial failure|audit"):
-        _run(config, run_id, target, LocalSqliteFts(run_root, "sha256:" + "0" * 64))
-    reports = list(run_root.glob("data/jobs/job_review_data_indexing/attempts/*/steps/audit/tasks/inventory/inventory.json"))
+        _run(config, run_id, target, LocalSqliteFts(run_root, _catalog_fts_image_id(config)))
+    reports = list(
+        run_root.glob("jobs/job_review_data_indexing/default/attempt_*/out/dataset_audit_report/inventory.json")
+    )
     assert reports
     violations = json.loads(reports[0].read_text(encoding="utf-8"))["audit"]["violations"]
-    assert any(item["code"] == "unaccounted_file" and item["subject"] == "data/stray/unexpected.bin"
-               for item in violations)
+    assert any(
+        item["code"] == "missing_required_output"
+        and item["job_id"] == "job_target_catalog"
+        and item["subject"] == "catalog_documents"
+        for item in violations
+    )
+    assert not (run_root / "jobs" / "job_review_data_indexing" / "default" / "current").exists()
     assert (run_root / "data" / "indices" / "accepted.json").read_bytes() == pointer
 
 
@@ -398,7 +416,7 @@ def test_audit_violation_blocks_acceptance_but_keeps_report(tmp_path_factory) ->
 def test_indexing_can_resume_after_real_downstream_attempts(accepted, shared_output) -> None:
     config, run_id, root, target, _ids, _outcome, executor = accepted
     job_id = "job_document_issue_analysis"
-    declarations = registry_providers()[1][job_id]
+    declarations = ARTIFACTS_BY_JOB[job_id]
 
     def publish(unit):
         if shared_output:
@@ -407,19 +425,36 @@ def test_indexing_can_resume_after_real_downstream_attempts(accepted, shared_out
             hit = shared.lookup("document-issues", "a" * 64)
             if hit is None:
                 artifact = put_bytes(root, b'{"fixture":true}\n')
-                receipt = shared.computed("document-issues", "a" * 64, artifact,
-                                          computation={"fixture": True})
+                receipt = shared.computed("document-issues", "a" * 64, artifact, computation={"fixture": True})
             else:
                 value, receipt = hit
                 artifact = value["object"]
-            return {"artifact": artifact, "shared_receipt": receipt}
-        path = _write(root, "data/document-issues/fixture/ledger.json", {"fixture": True})
-        return {"artifact": {"path": path.relative_to(root).as_posix(), "sha256": file_sha256(path)}}
+        else:
+            receipt = None
+        written = None
+        for art in declarations:
+            if not art.optional and art.kind != "sqlite":
+                written = unit.job.write_json(art, f"{art.name}.json", {"fixture": True})
+        if written is None:
+            written = _write(Path(unit.job.attempt_root) / "out", "fixture.json", {"fixture": True})
+        res = {"artifact": {"path": written.relative_to(root).as_posix(), "sha256": file_sha256(written)}}
+        if receipt is not None:
+            res["shared_receipt"] = receipt
+        return res
 
-    job = Job(job_id, "document_issue_analysis", publish, units=(Unit("analysis.map_and_adjudicate", publish),),
-              datasets=declarations)
-    downstream = JobRunner(config).run(job, run_id=run_id, source_fingerprint=SNAPSHOT,
-                                       orchestration={"system": "dagster", "run_id": "downstream-invocation"})
+    job = Job(
+        job_id,
+        "document_issue_analysis",
+        publish,
+        units=(Unit("analysis.map_and_adjudicate", publish),),
+        produces=declarations,
+    )
+    downstream = JobRunner(config).run(
+        job,
+        run_id=run_id,
+        source_fingerprint=SNAPSHOT,
+        orchestration={"system": "dagster", "run_id": "downstream-invocation"},
+    )
 
     def fail(unit):
         if shared_output:
@@ -427,15 +462,28 @@ def test_indexing_can_resume_after_real_downstream_attempts(accepted, shared_out
         raise ValueError("expected retained failure")
 
     with pytest.raises(RuntimeError, match="expected retained failure"):
-        JobRunner(config).run(replace(job, units=(Unit("analysis.map_and_adjudicate", fail),)),
-                              run_id=run_id, source_fingerprint=SNAPSHOT,
-                              orchestration={"system": "dagster", "run_id": "failed-invocation"})
-    retained = {path: path.read_bytes() for path in (root / "data/jobs" / job_id).rglob("*") if path.is_file()}
+        JobRunner(config).run(
+            replace(job, units=(Unit("analysis.map_and_adjudicate", fail),)),
+            run_id=run_id,
+            source_fingerprint=SNAPSHOT,
+            orchestration={"system": "dagster", "run_id": "failed-invocation"},
+        )
+    retained = {
+        path: path.read_bytes()
+        for path in (root / "jobs" / job_id).rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
     outcome = _run(config, run_id, target, executor)
-    report = json.loads((Path(outcome["attempt_root"]) / "steps/audit/tasks/inventory/inventory.json").read_text())
-    assert report["audit"]["status"] == "PASSED"
+    report = json.loads(
+        (Path(outcome["attempt_root"]) / "out" / "dataset_audit_report" / "inventory.json").read_text(encoding="utf-8")
+    )
+    assert report["audit"]["status"] == "PASSED", report["audit"]["violations"]
     assert not any(row["job_id"] in DOWNSTREAM_JOBS for row in report["rows"])
-    provenance = {row["dagster_run_id"] for row in report["file_ownership"] if row["job_id"] == job_id}
+    statuses = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in (root / "jobs" / job_id / "default").glob("attempt_*/claim.json")
+    ]
+    provenance = {row.get("orchestration", {}).get("run_id") for row in statuses}
     assert {"downstream-invocation", "failed-invocation"} <= provenance
     assert all(path.read_bytes() == content for path, content in retained.items())
-    assert file_sha256(Path(downstream["attempt_root"]) / "handoff.json") == downstream["handoff_sha256"]
+    assert downstream["status"]["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}

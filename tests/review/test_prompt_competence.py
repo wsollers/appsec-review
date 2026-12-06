@@ -31,7 +31,14 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures" / "review_guidance"
 CASES = load_cases(FIXTURES / "competence_cases.json")
 SCRIPTS = json.loads((FIXTURES / "competence_scripts.json").read_text(encoding="utf-8"))
-SETTINGS = load_config(ROOT / "appsec-review.toml").job("job_inference_security_review").typed_settings
+_RAW_SETTINGS = load_config(ROOT / "appsec-review.toml").job("job_inference_security_review").typed_settings
+SETTINGS = replace(
+    _RAW_SETTINGS,
+    models={
+        name: replace(profile, max_turns=max(profile.max_turns, 12), max_queries=max(profile.max_queries, 12))
+        for name, profile in _RAW_SETTINGS.models.items()
+    },
+)
 RUN_ID = "2026-11-06-0001"
 OUTSIDE = "asr:evidence_artifact:" + "f" * 64
 PRIVATE = "privateoutside_only_not_cell_evidence"
@@ -397,7 +404,7 @@ def test_model_and_corpus_failures_do_not_bypass_opt_in_or_identity_binding(tmp_
     pointer = json.loads(accepted.read_text())
     pointer["manifest_sha256"] = "0" * 64
     atomic_json(accepted, pointer)
-    with pytest.raises(RetrievalIntegrityError, match="bound"):
+    with pytest.raises(RetrievalIntegrityError, match="bound|accepted manifest integrity mismatch"):
         RetrievalCore(tmp_path / "runs", RUN_ID)
 
 

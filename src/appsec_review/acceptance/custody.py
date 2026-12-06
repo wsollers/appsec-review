@@ -368,8 +368,20 @@ def _inputs_from_tree(context: StageContext, tree: dict, paths: tuple[str, ...])
 def _publication_groups(context: StageContext, tree: dict, identities: dict,
                         immutable: tuple[str, ...],
                         groups: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    from appsec_review.storage.shared import NAMED_LAYOUTS, OBJECTS, _binding_path, reference, verify_binding
+    from collections.abc import Mapping
+    from appsec_review.storage.shared import NAMED, NAMED_LAYOUTS, OBJECTS, reference, verify_reference
     from appsec_review.storage.validation import current_validation, validation_scope
+
+    def _binding_path(namespace: str, obj: Mapping[str, Any]) -> str:
+        digest = hashlib.sha256(str(obj["path"]).encode("utf-8")).hexdigest()
+        return f"{NAMED}/{namespace}/{digest}.json"
+
+    def _verify_binding(root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+        verified = verify_reference(root, ref)
+        doc = json.loads(verified.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not isinstance(doc.get("object"), Mapping):
+            raise CustodyError("custody_publication_binding_malformed")
+        return doc
 
     grouped = {}
     for relative, metadata in identities.items():
@@ -425,7 +437,7 @@ def _publication_groups(context: StageContext, tree: dict, identities: dict,
                     if not binding_path.exists():
                         continue
                     binding_ref = reference(run_root, binding_path)
-                    value = verify_binding(run_root, binding_ref)
+                    value = _verify_binding(run_root, binding_ref)
                     if value["namespace"] != namespace or value["object"] != obj:
                         raise CustodyError(f"custody_publication_binding_mismatch:{name}")
                     matches.append(binding_ref)

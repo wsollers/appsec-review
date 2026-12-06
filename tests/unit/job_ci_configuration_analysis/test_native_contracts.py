@@ -218,7 +218,8 @@ def test_source_location_hashes_the_same_bounded_bytes(tmp_path, monkeypatch) ->
 
 def test_report_file_read_honors_tool_bound_independently_of_receipt(tmp_path, monkeypatch) -> None:
     unit, _ = _unit(tmp_path)
-    stdout = unit.unit_root / "scratch/file_0001/raw/stdout.bin"
+    from appsec_review.jobs.artifacts import CI_TOOL_IO
+    stdout = unit.job.output_dir(CI_TOOL_IO) / "github_actionlint/file_0001/raw/stdout.bin"
     reads = _growing_stream(monkeypatch, stdout, limit=32, data=b"x" * 200)
     with attempt_scope(unit):
         result = _scan(unit, SPECS_BY_KEY["github_actionlint"], lambda u: ReportExecutor(

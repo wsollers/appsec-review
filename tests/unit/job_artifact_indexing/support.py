@@ -11,9 +11,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from appsec_review.jobs.job_artifact_indexing import build_job, canonical_artifact_identity
 from appsec_review.interchange import GapCode
-from appsec_review.runtime.handoff import build_outcomes
+from appsec_review.jobs.job_artifact_indexing import canonical_artifact_identity
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter,
+    iter_instance_gaps,
+    sanitize_instance_slug,
+    unit_step_dir,
+    write_instance_status,
+)
 from appsec_review.storage import atomic_json, file_sha256
 
 SNAPSHOT = "snapshot-unit"
@@ -96,12 +102,12 @@ NATIVE_SPEC = (("build/main.o", "object", b"object-one"), ("build/app", "executa
 def recorded_receipt(run_root: Path, *, unit_id: str = "build-unit-00000000000000000001", family: str = "native",
                      ordinal: int = 1, artifacts: tuple[tuple[str, str, bytes], ...] = NATIVE_SPEC,
                      snapshot: str = SNAPSHOT) -> dict[str, Any]:
-    """A successful language-build receipt whose workspace, files and manifest exist under ``run_root``.
-
-    This is the shape ``_validate_receipts`` reads: unvalidated, with ``artifacts`` referencing real
-    bytes in the workspace and a workspace manifest binding every produced path to its hash.
-    """
-    workspace = run_root / "data" / "build" / family / unit_id / "workspace"
+    """A successful language-build receipt whose workspace, files and manifest exist under ``run_root``."""
+    instance = sanitize_instance_slug(unit_id)
+    workspace = (
+        run_root / "jobs" / "job_language_build" / instance / "attempt_0001"
+        / "out" / "build_workspaces" / family / "workspace"
+    )
     workspace.mkdir(parents=True, exist_ok=True)
     produced = []
     files = {}
@@ -178,11 +184,14 @@ def unit_context(run_root: Path, unit_id: str, outputs: dict[str, Any] | None = 
                  attempt_id: str = "attempt_0001", target_root: Path | None = None) -> SimpleNamespace:
     """What a handler reads from ``UnitContext``: the job's roots, snapshot, settings and upstream outputs."""
     outputs = dict(outputs or {})
-    attempt_root = run_root / "data" / "jobs" / "job_artifact_indexing" / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / "job_artifact_indexing" / "default" / attempt_id
+    step_id, task_id = unit_id.split(".", 1)
+    unit_root = unit_step_dir(attempt_root, unit_id)
     job = SimpleNamespace(run_root=run_root, run_id=run_root.name, attempt_id=attempt_id, attempt_root=attempt_root,
-                          source_fingerprint=snapshot, config=SimpleNamespace(settings=dict(settings)),
+                          source_fingerprint=snapshot, config=SimpleNamespace(job_id="job_artifact_indexing", settings=dict(settings)),
                           target_root=target_root, repository_root=run_root)
-    return SimpleNamespace(unit_id=unit_id, job=job, outputs=outputs, output=lambda name: outputs[name])
+    return SimpleNamespace(unit_id=unit_id, step_id=step_id, task_id=task_id, unit_root=unit_root,
+                           job=job, outputs=outputs, output=lambda name: outputs[name])
 
 
 def loaded_output(receipts: list[dict[str, Any]], *, target_artifacts: list[dict[str, Any]] | None = None,
@@ -192,39 +201,53 @@ def loaded_output(receipts: list[dict[str, Any]], *, target_artifacts: list[dict
     return {"receipts": receipts, "receipt_count": len(receipts),
             "target_artifacts": list(target_artifacts or []), "target_catalog_handoff_sha256": catalog_handoff,
             "producer_gaps": list(producer_gaps or []), "language_build_handoff_sha256": "f" * 64,
-            "upstream_manifest": upstream_manifest or {"path": "data/indices/manifests/language-build.json",
-                                                        "sha256": "0" * 64},
+            "upstream_manifest": upstream_manifest or {
+                "path": "jobs/job_language_build/default/attempt_0001/out/language_build_receipts/index-manifest.json",
+                "sha256": "0" * 64,
+            },
             "terminal_status": "COMPLETED_WITH_GAPS" if producer_gaps else "SUCCEEDED" if receipts else "NOT_APPLICABLE"}
 
 
 def assert_published_gaps(root: Path, unit_id: str, gaps: list[str] | tuple[str, ...],
                           expected: list[str]) -> None:
-    """Exercise legacy normalization at the real, byte-verifying publication boundary.
-
-    The task receipt is the canned runner boundary, not a fabricated accepted handoff.
-    Legacy gaps have a unit scope, not an invented artifact/build-unit scope.
-    """
+    """Exercise gap normalization at the immutable instance gap-stream publication boundary."""
     assert list(gaps) == expected
     step, task = unit_id.split(".")
-    root = root / "gap-publication"
-    base = root / "data/jobs/job_artifact_indexing/attempts/attempt_0001/steps" / step / "tasks" / task
+    pub_root = root / "gap-publication"
+    attempt_dir = pub_root / "jobs" / "job_artifact_indexing" / "default" / "attempt_0001"
+    base = unit_step_dir(attempt_dir, unit_id)
     atomic_json(base / "result.json", {"gaps": list(gaps), "terminal_status": "COMPLETED_WITH_GAPS"})
     atomic_json(base / "status.json", {
         "status": "SUCCEEDED", "unit_id": unit_id, "step_id": step, "task_id": task,
         "result_sha256": file_sha256(base / "result.json"),
     })
-    outcomes = build_outcomes(
-        root, run_id=root.name, job_id="job_artifact_indexing", attempt_id="attempt_0001",
-        target_snapshot=SNAPSHOT, unit_ids=[unit_id], strict_gaps=build_job().strict_gaps,
+    gaps_path = attempt_dir / "gaps.jsonl"
+    if gaps_path.exists():
+        gaps_path.unlink()
+    writer = GapStreamWriter(gaps_path, job_id="job_artifact_indexing")
+    for item in dict.fromkeys(gaps):
+        writer.write(item, unit_id=unit_id)
+    writer.close()
+    status = write_instance_status(
+        attempt_dir,
+        run_id=pub_root.name,
+        job_id="job_artifact_indexing",
+        instance="default",
+        attempt_id="attempt_0001",
+        terminal_status="COMPLETED_WITH_GAPS" if writer.gap_count else "SUCCEEDED",
+        source_fingerprint=SNAPSHOT,
+        started_at="2026-11-12T00:00:00Z",
+        completed_at="2026-11-12T00:00:01Z",
+        duration_ms=0,
+        gap_count=writer.gap_count,
+        retryable_gap_count=writer.retryable_gap_count,
+        retry_required=False,
     )
-    assert outcomes["coverage"] == {
-        "disposition": "partial", "gap_count": len(set(expected)), "retry_required": False,
-    }
-    assert sorted(gap["reason"] for gap in outcomes["gaps"]) == sorted(set(expected))
-    for gap in outcomes["gaps"]:
-        assert (gap["schema"], gap["code"], gap["unit_id"], gap["scope_id"], gap["retryable"]) == (
-            "appsec-review/producer-gap/1", GapCode.PRODUCER_REPORTED_GAP, unit_id, None, False,
+    published = list(iter_instance_gaps(attempt_dir))
+    assert status["gap_count"] == len(set(expected))
+    assert status["retry_required"] is False
+    assert sorted(gap.reason for gap in published) == sorted(set(expected))
+    for gap in published:
+        assert (gap.schema, gap.code, gap.unit_id, gap.scope_id, gap.retryable) == (
+            "appsec-review/producer-gap/1", GapCode.PRODUCER_REPORTED_GAP.value, unit_id, None, False,
         )
-        assert {ref["path"] for ref in gap["evidence_refs"]} == {
-            (base / name).relative_to(root).as_posix() for name in ("result.json", "status.json")
-        }

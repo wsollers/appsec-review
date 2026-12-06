@@ -546,7 +546,8 @@ def _resolve_osv_source(
     external_input_selection: Mapping[str, Any] | None = None,
 ) -> tuple[Path | None, Mapping[str, str] | None, str | None]:
     """Consume the claim-selected public feed, never select from a mutable feed pointer."""
-    from appsec_review.runtime.inputs import observe_external
+    from appsec_review.jobs.artifacts import FEED_SYNC_WORK
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
     from appsec_review.storage.feed_provenance import consume_pin
 
     pin = osv_snapshot
@@ -554,6 +555,27 @@ def _resolve_osv_source(
         selections = [row for row in (external_input_selection or {}).get("inputs", ())
                       if row.get("producer") == "job_third_party_data_sync"
                       and row.get("output_kind") == "feed_snapshot" and row.get("selector") == "osv"]
+        if not selections:
+            for resolved_input in resolve_artifact_inputs(run_root, FEED_SYNC_WORK):
+                try:
+                    sync_doc = json.loads(resolved_input.path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                osv_pub = (
+                    sync_doc.get("outputs", {}).get("osv_sync.publish")
+                    if isinstance(sync_doc, Mapping) and isinstance(sync_doc.get("outputs"), Mapping)
+                    else None
+                )
+                pointer = osv_pub.get("pointer") if isinstance(osv_pub, Mapping) else None
+                if isinstance(pointer, Mapping) and pointer.get("feed_id") == "osv":
+                    selections.append({
+                        "status": "available",
+                        "identity": {
+                            "feed_id": "osv",
+                            "snapshot_id": str(pointer.get("snapshot_id", "")),
+                            "manifest_sha256": str(pointer.get("manifest_sha256", "")),
+                        },
+                    })
         if not selections:
             return None, None, "osv_snapshot_not_admitted"
         if len(selections) != 1:
@@ -579,9 +601,6 @@ def _resolve_osv_source(
             or not re.fullmatch(r"sha256-[0-9a-f]{24}", str(pin.get("snapshot_id", "")))
             or not isinstance(pin.get("directory"), str)):
         raise ValueError("OSV snapshot pin is missing its manifest identity")
-    identity = {key: pin[key] for key in ("feed_id", "snapshot_id", "manifest_sha256")}
-    observe_external(run_root, "job_third_party_data_sync", "feed_snapshot",
-                     "appsec-review/public-feed-use/1", identity)
     directory = Path(pin["directory"])
     if not directory.is_absolute():
         raise ValueError("OSV snapshot directory must be absolute")
@@ -596,6 +615,11 @@ def _resolve_osv_source(
     if manifest.get("feed_id") != "osv" or manifest.get("snapshot_id") != pin["snapshot_id"]:
         raise ValueError("OSV snapshot manifest identity mismatch")
     consume_pin(run_root, pin)
+    identity = {
+        "feed_id": "osv",
+        "snapshot_id": str(pin["snapshot_id"]),
+        "manifest_sha256": str(pin["manifest_sha256"]),
+    }
     record = manifest["files"].get("index/osv.sqlite")
     if record is None:
         return None, identity, "osv_snapshot_index_unavailable"

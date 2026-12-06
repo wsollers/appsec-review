@@ -85,11 +85,11 @@ class TargetDocumentSettings:
     max_parse_nodes: int = 200_000
 
     def __post_init__(self) -> None:
-        if not 1 <= self.max_files <= 100_000:
+        if not 1 <= self.max_files <= 1_000_000:
             raise ValueError("target document max_files is invalid")
-        if not 1 <= self.max_file_bytes <= 16 * 1024 * 1024:
+        if not 1 <= self.max_file_bytes <= 64 * 1024 * 1024:
             raise ValueError("target document max_file_bytes is invalid")
-        if not 1 <= self.max_records <= 1_000_000:
+        if not 1 <= self.max_records <= 5_000_000:
             raise ValueError("target document max_records is invalid")
         for name, upper in (("max_chunk_lines", 1000), ("max_chunk_bytes", 65536),
                             ("max_parse_depth", 128), ("max_parse_nodes", 5_000_000)):
@@ -109,16 +109,16 @@ class DocumentIssueSettings:
     max_issue_records: int = 40_000
 
     def __post_init__(self) -> None:
-        if not 1 <= self.max_source_files <= 100_000:
+        if not 1 <= self.max_source_files <= 1_000_000:
             raise ValueError("document issue max_source_files is invalid")
-        if not 1 <= self.max_source_file_bytes <= 16 * 1024 * 1024:
+        if not 1 <= self.max_source_file_bytes <= 64 * 1024 * 1024:
             raise ValueError("document issue max_source_file_bytes is invalid")
         for name, upper in (
             ("max_comments_per_file", 100_000),
             ("max_comment_bytes", 1_048_576),
-            ("max_prose_records", 500_000),
+            ("max_prose_records", 2_000_000),
             ("max_prose_bytes", 1_048_576),
-            ("max_issue_records", 500_000),
+            ("max_issue_records", 2_000_000),
         ):
             value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= upper:
@@ -469,7 +469,7 @@ class LanguageBuildSettings:
     compiler_artifact_collection_overrides: Mapping[str, ProcessingMode]
 
     def __post_init__(self) -> None:
-        if min(self.command_timeout_seconds, self.output_bytes, self.artifact_count_limit) < 1:
+        if min(self.command_timeout_seconds, self.output_bytes) < 1 or self.artifact_count_limit < 0:
             raise ValueError("language-build limits must be positive")
 
     def compiler_artifact_mode(self, language: str) -> ProcessingMode:
@@ -511,8 +511,8 @@ class WasmBuildSettings:
     producers: Mapping[str, WasmProducerSettings]
 
     def __post_init__(self) -> None:
-        if min(self.command_timeout_seconds, self.stream_limit_bytes,
-               self.artifact_count_limit, self.workspace_file_limit) < 1:
+        if (min(self.command_timeout_seconds, self.stream_limit_bytes) < 1
+                or self.artifact_count_limit < 0 or self.workspace_file_limit < 0):
             raise ValueError("WebAssembly build limits must be positive")
         if not self.producers:
             raise ValueError("WebAssembly producers are required")
@@ -520,21 +520,21 @@ class WasmBuildSettings:
 
 @dataclass(frozen=True, slots=True)
 class BuildEnvironmentSettings:
-    max_scripts: int = 2048
+    max_scripts: int = 100_000
     max_script_bytes: int = 16_777_216
-    max_assignments: int = 65_536
-    max_depth: int = 16
-    deadline_seconds: int = 300
+    max_assignments: int = 1_000_000
+    max_depth: int = 64
+    deadline_seconds: int = 600
 
 
 @dataclass(frozen=True, slots=True)
 class PlanningFeedbackSettings:
-    max_scopes: int = 2048
-    units_per_scope: int = 64
-    max_calls: int = 16
+    max_scopes: int = 20_000
+    units_per_scope: int = 2048
+    max_calls: int = 32
     max_evidence_rounds: int = 10
     min_documents: int = 1
-    max_documents: int = 64
+    max_documents: int = 512
     max_document_bytes: int = 16_777_216
     max_evidence_bytes: int = 67_108_864
     max_request_bytes: int = 8_388_608
@@ -543,17 +543,17 @@ class PlanningFeedbackSettings:
 
 
 _PLANNING_FEEDBACK_LIMITS: dict[str, tuple[int, int]] = {
-    "max_scopes": (1, 4096),
-    "units_per_scope": (1, 128),
-    "max_calls": (1, 32),
-    "max_evidence_rounds": (1, 16),
-    "min_documents": (1, 128),
-    "max_documents": (1, 128),
-    "max_document_bytes": (1, 16_777_216),
-    "max_evidence_bytes": (1, 67_108_864),
-    "max_request_bytes": (1, 16_777_216),
-    "max_response_bytes": (1, 8_388_608),
-    "deadline_seconds": (1, 3600),
+    "max_scopes": (1, 100_000),
+    "units_per_scope": (1, 10_000),
+    "max_calls": (1, 64),
+    "max_evidence_rounds": (1, 32),
+    "min_documents": (1, 4096),
+    "max_documents": (1, 4096),
+    "max_document_bytes": (1, 67_108_864),
+    "max_evidence_bytes": (1, 268_435_456),
+    "max_request_bytes": (1, 33_554_432),
+    "max_response_bytes": (1, 16_777_216),
+    "deadline_seconds": (1, 7200),
 }
 
 

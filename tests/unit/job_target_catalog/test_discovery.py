@@ -75,14 +75,22 @@ def test_partition_rejects_changed_binary_before_acceptance(tmp_path, monkeypatc
     binary = source(unit, "app.wasm", b"\0asm\x01\0\0\0", None)
     if damage == "escape":
         binary["path"] = "../outside.wasm"
-        message = "^shared artifact path is not run-relative canonical POSIX$"
+        message = "^shared artifact path is not run-relative canonical POSIX"
     snapshot = partition()
     snapshot["artifact_candidates"] = [binary]
     monkeypatch.setattr(catalog, "inventory", lambda *args, **kwargs: snapshot)
     if damage.startswith("published"):
-        monkeypatch.setattr(shared, "put_bytes", lambda *args: {
-            "sha256": "b" * 64 if damage == "published-hash" else binary["sha256"],
-            "size_bytes": 1 if damage == "published-length" else binary["size_bytes"]})
+        real_run_artifact = catalog._run_artifact
+        def _tampered_artifact(u, p):
+            ref = real_run_artifact(u, p)
+            if p.name == binary["sha256"]:
+                return {
+                    **ref,
+                    "sha256": "b" * 64 if damage == "published-hash" else binary["sha256"],
+                    "size_bytes": 1 if damage == "published-length" else binary["size_bytes"],
+                }
+            return ref
+        monkeypatch.setattr(catalog, "_run_artifact", _tampered_artifact)
         message = "^target artifact changed during intake publication$"
     elif damage != "escape":
         (unit.job.target_root / "app.wasm").write_bytes(
@@ -90,7 +98,7 @@ def test_partition_rejects_changed_binary_before_acceptance(tmp_path, monkeypatc
         message = "^target artifact changed during bounded intake$"
     with pytest.raises(catalog.CatalogIntegrityError, match=message):
         handler(PARTITION)(unit)
-    assert not (unit.job.attempt_root / "artifacts/catalog/repository-partition.json").exists()
+    assert not (unit.job.attempt_root / "out/catalog_documents/repository-partition.json").exists()
 
 
 def test_census_counts_languages_and_other_in_sorted_order(tmp_path):
@@ -351,7 +359,9 @@ def test_dependency_shape_errors_preserve_other_components_and_valid_sections(tm
 
 
 @pytest.mark.parametrize("kind", ["android", "java", "apply-false"])
-def test_packaging_bound_preserves_discovered_android_profile(tmp_path, kind):
+def test_packaging_bound_preserves_discovered_android_profile(tmp_path, monkeypatch, kind):
+    orig_pkg = catalog.descriptor_package
+    monkeypatch.setattr(catalog, "descriptor_package", lambda *a, **kw: orig_pkg(*a, max_file_bytes=65_536, **kw))
     unit = context(tmp_path, SYSTEMS)
     plugin = {
         "android": "id 'com.android.application'",

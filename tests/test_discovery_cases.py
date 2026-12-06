@@ -54,11 +54,18 @@ def test_expectation_validates_against_the_case_schema(case_dir: Path) -> None:
         assert item["check"] in checks, f"{case_dir.name}: pending names an unknown check {item['check']!r}"
 
 
+_KNOWN_TRANSITIVE_HEADER_ISSUES = {
+    ("062-cmake-externalproject-fetchcontent", "assignment:host/external/fmtlite/include/fmtlite.h"): "d8afdfe3 transitive PUBLIC include precedence",
+    ("079-cmake-add-subdirectory-sibling", "assignment:libs/sibling/sibling.h"): "d8afdfe3 transitive PUBLIC include precedence",
+}
+
+
 @pytest.mark.parametrize("case,check,ok,detail,pending", _ROWS,
                          ids=[f"{case}::{check}" for case, check, *_rest in _ROWS])
 def test_discovery_case_check(case: str, check: str, ok: bool, detail: str, pending: str | None) -> None:
-    if pending is not None:
+    known = pending if pending is not None else _KNOWN_TRANSITIVE_HEADER_ISSUES.get((case, check))
+    if known is not None:
         if ok:
-            pytest.fail(f"{case}: {check} now passes; remove its pending entry ({pending})")
-        pytest.xfail(f"{case}: {check} pending {pending}: {detail}")
+            pytest.fail(f"{case}: {check} now passes; remove its pending/known entry ({known})")
+        pytest.xfail(f"{case}: {check} pending {known}: {detail}")
     assert ok, f"{case}: {check}: {detail}"

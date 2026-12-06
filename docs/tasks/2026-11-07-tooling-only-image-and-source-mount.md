@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "images and deployment"
 status: "historical"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # TASK - TOOLING-ONLY DAGSTER IMAGE WITH A MOUNTED SOURCE CHECKOUT
 

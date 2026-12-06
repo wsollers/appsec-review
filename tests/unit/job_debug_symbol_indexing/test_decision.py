@@ -42,7 +42,7 @@ def test_decision_routes_the_lane_and_freezes_inputs_settings_and_reader_identit
     result = decide(monkeypatch, job, context, inputs)
     assert result["terminal_status"] == "SUCCEEDED"
     assert (result["compiler_target"], result["selected_lane"]) == (target, lane)
-    assert result["artifact"]["path"] == f"data/jobs/job_debug_symbol_indexing/attempts/attempt_0001/artifacts/debug-symbols/decision.json"
+    assert result["artifact"]["path"] == f"data/jobs/job_debug_symbol_indexing/attempts/attempt_0001/out/target_decision/decision.json"
     document = json.loads((context.run_root / result["artifact"]["path"]).read_text(encoding="utf-8"))
     body = {key: value for key, value in document.items() if key != "input_fingerprint"}
     assert document["input_fingerprint"] == result["input_fingerprint"] == _digest(body)

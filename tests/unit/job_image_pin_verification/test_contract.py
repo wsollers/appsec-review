@@ -1,48 +1,57 @@
-"""Pin input authority, dataset declarations and every handler's file/receipt boundary."""
+"""Pin input authority, Artifact declarations and every handler's file/receipt boundary."""
 
-from dataclasses import asdict
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
 
+from appsec_review.jobs.artifacts import IMAGE_PIN_VERIFICATION
+from appsec_review.jobs.job_image_pin_verification import CONSUMES, PRODUCES
 from appsec_review.jobs.job_image_pin_verification import job as gate
-from appsec_review.jobs.job_image_pin_verification.datasets import CONSUMES, CONTRACT, DATASETS
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from tests.unit.job_image_pin_verification.support import (
     ATTEMPT, PIN_A, UNITS, artifact, context, matching_runner, pin, write_inputs,
 )
 
 
 def test_inputs_are_empty_and_scheduling_is_not_read_authority():
-    assert asdict(CONTRACT) == {
-        "inputs": (), "schedule_after": ("job_model_connectivity",),
-        "dispatch": "review_graph", "target_access": "none",
-        "always_execute": True, "propagate_handoff": False,
-    }
+    assert PRODUCES == (IMAGE_PIN_VERIFICATION,)
+    assert CONSUMES == ()
     job = gate.build_job(runner=matching_runner)
-    assert job.contract is CONTRACT and job.datasets is DATASETS
-    assert job.consumes == CONSUMES == ()
+    validate_job_artifacts(job)
+    assert job.produces == (IMAGE_PIN_VERIFICATION,)
+    assert job.consumes == ()
+    assert job.upstream_jobs == ()
+    assert job.schedule_after == ("job_model_connectivity",)
+    assert job.all_dependencies == ("job_model_connectivity",)
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.NONE
+    assert job.always_execute is True
+    assert job.propagate_handoff is False
 
 
 def test_output_declaration_pins_all_metadata_and_artifact_globs():
-    prefix = "data/jobs/job_image_pin_verification/attempts/*/steps/"
-    assert [asdict(item) for item in DATASETS] == [{
-        "output_kind": "image_pin_verification", "step": "publication",
-        "family": "configuration", "schema": "appsec-review/image-pin-verification/1",
-        "sensitivity": "internal", "disposition": "artifact_only",
-        "description": "Local resolution of every enabled catalog image and configured image-ID pin for one dispatch.",
-        "indexes": (), "shard_prefixes": (), "shard_suffixes": (),
-        "artifacts": (
-            prefix + "selection/tasks/resolve_pins/image-pin-plan.json",
-            prefix + "verification/tasks/inspect_images/image-pin-verification.json",
-            prefix + "publication/tasks/publish_handoff/image-pin-verification-handoff.json",
-        ),
-        "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
-        "reason": "tool image pin provenance; no target security evidence",
-        "required": False, "store": "retrieval", "authority": "operational",
-    }]
-    assert not any(fnmatchcase("data/jobs/other/attempts/a/image-pin-verification.json", pattern)
-                   for pattern in DATASETS[0].artifacts)
+    assert IMAGE_PIN_VERIFICATION.job == "job_image_pin_verification"
+    assert IMAGE_PIN_VERIFICATION.name == "image_pin_verification"
+    assert IMAGE_PIN_VERIFICATION.pattern == "*.json"
+    assert IMAGE_PIN_VERIFICATION.kind == "json"
+    assert IMAGE_PIN_VERIFICATION.optional is False
+    assert IMAGE_PIN_VERIFICATION.step == "publication"
+    assert IMAGE_PIN_VERIFICATION.family == "configuration"
+    assert IMAGE_PIN_VERIFICATION.schema == "appsec-review/image-pin-verification/1"
+    assert IMAGE_PIN_VERIFICATION.sensitivity == "internal"
+    assert IMAGE_PIN_VERIFICATION.disposition == "artifact_only"
+    assert IMAGE_PIN_VERIFICATION.description == (
+        "Signed container image digest and pin verification summary."
+    )
+    assert IMAGE_PIN_VERIFICATION.indexes == ()
+    assert IMAGE_PIN_VERIFICATION.query_route == (
+        "query_dataset_inventory (sanitized identity, hash, status and coverage only)"
+    )
+    assert IMAGE_PIN_VERIFICATION.store == "retrieval"
+    assert IMAGE_PIN_VERIFICATION.authority == "operational"
+    for name in ("image-pin-plan.json", "image-pin-verification.json", "image-pin-verification-handoff.json"):
+        assert fnmatchcase(name, IMAGE_PIN_VERIFICATION.pattern)
 
 
 @pytest.mark.parametrize(
@@ -76,13 +85,14 @@ def test_handlers_read_only_declared_files_and_receipts_and_write_claimed_artifa
     result = handler(unit)
     assert reads == (list(inputs) if unit_id == UNITS[0] else [])
     assert unit.reads == ([] if receipt is None else [receipt])
-    assert sorted(path.relative_to(unit.unit_root).as_posix() for path in unit.unit_root.rglob("*")
+    out_dir = unit.job.attempt_root / "out" / "image_pin_verification"
+    assert sorted(path.relative_to(out_dir).as_posix() for path in out_dir.rglob("*")
                   if path.is_file()) == [name]
     identity, document = artifact(unit, name)
     assert result["artifact"] == identity
     assert result["schema"] == document["schema"] == schema
-    assert any(fnmatchcase(identity["path"], pattern) for pattern in DATASETS[0].artifacts)
-    assert identity["path"] == f"{ATTEMPT}/steps/{unit_id.replace('.', '/tasks/')}/{name}"
+    assert fnmatchcase(Path(identity["path"]).name, IMAGE_PIN_VERIFICATION.pattern)
+    assert identity["path"] == f"{ATTEMPT}/out/image_pin_verification/{name}"
     if unit_id == UNITS[2]:
-        assert document == {"schema": DATASETS[0].schema, "artifact": upstream_identity, "images": images}
+        assert document == {"schema": IMAGE_PIN_VERIFICATION.schema, "artifact": upstream_identity, "images": images}
         assert result["terminal_status"] == "SUCCEEDED" and result["gaps"] == []

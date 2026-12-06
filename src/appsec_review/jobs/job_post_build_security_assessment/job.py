@@ -15,6 +15,39 @@ import time
 from typing import Any
 import zipfile
 
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BUILD_ACTIONS,
+    BUILD_ENVIRONMENT,
+    BUILD_SECURITY,
+    BUILD_SECURITY_DOCUMENTS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    COMPONENTS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    IMAGE_BUILD_STREAMS,
+    INFER_OBSERVATIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    LLVM_IR,
+    PLANNING_FEEDBACK_CACHE,
+    PROBE_WORKSPACES,
+    PROJECT_BUILD_DISPATCH,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.cpp_index_scopes import load_accepted_cpp
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
@@ -27,7 +60,9 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 from .assessment import (
     GUIDANCE_IDENTITY, NORMALIZER_VERSION, PARSER_VERSION, PROVENANCE_SCHEMA, RULE_VERSION,
@@ -36,7 +71,44 @@ from .assessment import (
     has_unexpanded_response_file, inspect_binary, normalize_action, parse_post_build_bounds,
     shard_fingerprint, validate_inference,
 )
-from appsec_review.jobs.job_post_build_security_assessment.datasets import CONTRACT, DATASETS
+
+JOB_ID = "job_post_build_security_assessment"
+
+PRODUCES = (
+    BUILD_SECURITY,
+    BUILD_SECURITY_DOCUMENTS,
+)
+
+CONSUMES = (
+    BUILD_ENVIRONMENT,
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    PROJECT_BUILD_DISPATCH,
+    PROBE_WORKSPACES,
+    IMAGE_BUILD_STREAMS,
+    PLANNING_FEEDBACK_CACHE,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
 
 PROJECT_TASKS = ("native_units",)
 TOPOLOGY = {
@@ -57,6 +129,70 @@ def _artifact(run_root: Path, path: Path, value: Any | None = None) -> dict[str,
             "size_bytes": path.stat().st_size}
 
 
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_write_json(job_ctx: Any, artifact_spec: Any, filename: str, payload: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_json"):
+        return job_ctx.write_json(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_json
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_json(target, payload)
+    return target
+
+
+def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: bytes, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_bytes"):
+        return job_ctx.write_bytes(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_bytes
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_bytes(target, payload)
+    return target
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _case_doc_path(unit: UnitContext, case_id: str, filename: str) -> Path:
+    prefix = "p-" + hashlib.sha256(case_id.encode()).hexdigest()[:12]
+    return _job_output_file(unit.job, BUILD_SECURITY_DOCUMENTS, f"{prefix}-{filename}")
+
+
 def _read_json_artifact(run_root: Path, identity: Mapping[str, Any]) -> Any:
     path = (run_root / str(identity.get("path", ""))).resolve()
     if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
@@ -67,9 +203,6 @@ def _read_json_artifact(run_root: Path, identity: Mapping[str, Any]) -> Any:
 
 
 def _case_root(unit: UnitContext, case_id: str) -> Path:
-    default_root = (unit.job.run_root / "data" / "cpp" / "projects" / case_id).resolve()
-    if unit.job.run_root.resolve() not in default_root.parents:
-        raise ValueError("case root escapes the run")
     catalog = unit.outputs.get("load.accepted_cpp_build", {}).get("cases", {}).get(case_id)
     if not isinstance(catalog, Mapping):
         try:
@@ -83,6 +216,13 @@ def _case_root(unit: UnitContext, case_id: str) -> Path:
         if unit.job.run_root.resolve() not in root.parents:
             raise ValueError("case root escapes the run")
         return root
+    for item in resolve_artifact_inputs(unit.job.run_root, replace(CPP_CASE_MATERIAL, optional=True)):
+        candidate = (item.path / case_id).resolve()
+        if unit.job.run_root.resolve() in candidate.parents and candidate.is_dir() and not candidate.is_symlink():
+            return candidate
+    default_root = (unit.unit_root / "case-fallback" / case_id).resolve()
+    if unit.job.run_root.resolve() not in default_root.parents:
+        raise ValueError("case root escapes the run")
     return default_root
 
 
@@ -100,20 +240,20 @@ def _stage_case(unit: UnitContext, stage: str, case_id: str) -> Mapping[str, Any
 def _raw_rows(root: Path) -> list[Mapping[str, Any]]:
     candidates = (root / "build" / "compile_commands.json", root / "source" / "compile_commands.json")
     path = next((item for item in candidates if item.is_file() and not item.is_symlink()), None)
-    if path is None or path.stat().st_size > 16 * 1024 * 1024:
+    if path is None or path.stat().st_size > 512 * 1024 * 1024:
         raise ValueError("bounded raw compile database is unavailable")
     rows = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(rows, list) or len(rows) > 4096 or any(not isinstance(item, Mapping) for item in rows):
+    if not isinstance(rows, list) or len(rows) > 250_000 or any(not isinstance(item, Mapping) for item in rows):
         raise ValueError("raw compile database is invalid")
     return rows
 
 
 def _link_rows(root: Path) -> list[dict[str, Any]]:
     rows = []
-    for path in sorted((root / "build").rglob("link.txt"))[:4096]:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+    for path in sorted((root / "build").rglob("link.txt"))[:250_000]:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024:
             continue
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:100]:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:10_000]:
             if line.strip():
                 # A command file's location is not evidence of its invocation directory.
                 rows.append({"command": line, "origin": path.relative_to(root).as_posix()})
@@ -303,7 +443,7 @@ def _load_capture_telemetry(
     if not isinstance(commands, list):
         return commands_by_id, telemetry
     resolved_run_root = run_root.resolve()
-    for cmd in commands[:256]:
+    for cmd in commands:
         if not isinstance(cmd, Mapping):
             continue
         cmd_id = str(cmd.get("command_id") or cmd.get("id") or "")
@@ -379,7 +519,7 @@ def _load_capture_telemetry(
 _BINARY_MAGICS = (b"\x7fELF", b"MZ", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
                   b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe")
 _ARCHIVE_MEMBER_SUFFIXES = (".so", ".pyd", ".dylib", ".dll", ".node")
-_ARCHIVE_MEMBER_LIMIT = 256
+_ARCHIVE_MEMBER_LIMIT = 4096
 
 
 def _is_binary(path: Path) -> bool:
@@ -512,7 +652,7 @@ def _family_provenance(unit: UnitContext, case_id: str, catalog: Mapping[str, An
                 "relationship_count": 0,
                 "action_source": "no captured C/C++ compiles; family hardening expectations apply",
                 "gaps": list(dict.fromkeys(gaps))}
-    artifact = _artifact(unit.job.run_root, unit.unit_root / "build-command-provenance.json", document)
+    artifact = _artifact(unit.job.run_root, _case_doc_path(unit, case_id, "build-command-provenance.json"), document)
     unit.job.events.write("BUILD_COMMAND_PROVENANCE_CAPTURED", case_id=_display(case_id),
                           action_count=0, artifact_count=len(artifacts), gap_count=len(document["gaps"]))
     return {**document, "artifact": artifact,
@@ -874,8 +1014,8 @@ def build_job(*, infer: Infer | None = None) -> Job:
         # The C/C++ lane is downstream of job_language_build, so its accepted handoff exists in a
         # real run; read it through its own integrity-checked pointer.
         load_gaps: list[str] = []
-        from appsec_review.runtime.consume import has_accepted_upstream
-        if has_accepted_upstream(unit.job.run_root, "job_language_build"):
+        if (resolve_artifact_inputs(unit.job.run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True))
+                or accepted_handoff(unit.job.run_root, "job_language_build") is not None):
             language = load_accepted_language_build(unit.job.run_root)
             cases.update(family_build_cases(language, unit.job.run_root))
             load_gaps.extend(gap_text(gap) for gap in language.get("gaps", ()))
@@ -918,7 +1058,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 document = {"schema": PROVENANCE_SCHEMA, "case_id": _display(case_id),
                             "actions": [], "artifacts": [], "relationships_exact": False, "gaps": []}
                 return {**document, "artifact": _artifact(unit.job.run_root,
-                        unit.unit_root / "build-command-provenance.json", document),
+                        _case_doc_path(unit, case_id, "build-command-provenance.json"), document),
                         "terminal_status": "NOT_APPLICABLE"}
             if catalog.get("terminal_status") != "SUCCEEDED":
                 gaps = list(catalog.get("gaps", ())) or ["accepted build catalog is unavailable"]
@@ -927,7 +1067,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 document = {"schema": PROVENANCE_SCHEMA, "case_id": _display(case_id),
                             "actions": [], "artifacts": [], "relationships_exact": False, "gaps": gaps}
                 return {**document, "artifact": _artifact(unit.job.run_root,
-                        unit.unit_root / "build-command-provenance.json", document),
+                        _case_doc_path(unit, case_id, "build-command-provenance.json"), document),
                         "terminal_status": "COMPLETED_WITH_GAPS"}
             root = _case_root(unit, case_id)
             rows, gaps, generic_protected = [], [], None
@@ -953,7 +1093,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 rows.extend(links)
                 if not links:
                     gaps.append("exact linker/archiver provenance was not emitted by this build system")
-            protected = root / "build-security" / "protected-commands"
+            protected = unit.unit_root / "protected-commands"
             if generic_protected is None:
                 protected.mkdir(parents=True, exist_ok=True)
             action_entries: list[tuple[dict[str, Any], str, bool]] = []
@@ -1073,7 +1213,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                     "exit_status": row_exit if row_exit is not None else fallback_exit,
                     "arguments": argv,
                 }
-                normalized = normalize_action(timed_row, action_id=action_id, run_id=unit.job.run_id,
+                normalized = normalize_action(timed_row, action_id=action_id, run_id=_job_run_id(unit.job),
                     target_snapshot=unit.job.source_fingerprint,
                     project=str(mapping.get("root", case_id)),
                     build_root=f"data/cpp/projects/{case_id}/build", configuration="accepted-recipe",
@@ -1248,7 +1388,11 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         "artifacts": artifacts,
                         "relationships_exact": len(related_artifacts) == len(artifacts),
                         "relationship_count": len(related_artifacts), "gaps": list(dict.fromkeys(gaps))}
-            artifact = _artifact(unit.job.run_root, unit.unit_root / "build-command-provenance.json", document)
+            artifact = _artifact(
+                unit.job.run_root,
+                _case_doc_path(unit, case_id, "build-command-provenance.json"),
+                document,
+            )
             unit.job.events.write("BUILD_COMMAND_PROVENANCE_CAPTURED", case_id=_display(case_id),
                                   action_count=len(actions), artifact_count=len(artifacts), gap_count=len(document["gaps"]))
             return {**document, "artifact": artifact,
@@ -1262,16 +1406,16 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 document = {"schema": "appsec-review/binary-inspection-set/1",
                             "case_id": _display(case_id), "records": [], "gaps": []}
                 return {**document, "artifact": _artifact(unit.job.run_root,
-                        unit.unit_root / "binary-inspections.json", document),
+                        _case_doc_path(unit, case_id, "binary-inspections.json"), document),
                         "terminal_status": "NOT_APPLICABLE"}
             records, gaps = [], []
             pinned_records: dict[str, Mapping[str, Any]] = {}
             pinned_path = _case_root(unit, case_id) / "analysis" / "binary" / "records.json"
             try:
-                if pinned_path.is_file() and not pinned_path.is_symlink() and pinned_path.stat().st_size <= 64 * 1024 * 1024:
+                if pinned_path.is_file() and not pinned_path.is_symlink() and pinned_path.stat().st_size <= 512 * 1024 * 1024:
                     raw_records = json.loads(pinned_path.read_text(encoding="utf-8"))
                     if isinstance(raw_records, list):
-                        pinned_records = {str(item.get("sha256")): item for item in raw_records[:100000]
+                        pinned_records = {str(item.get("sha256")): item for item in raw_records
                                           if isinstance(item, Mapping) and item.get("sha256")}
             except (OSError, ValueError, json.JSONDecodeError):
                 gaps.append("pinned native binary-tool output was invalid")
@@ -1293,14 +1437,14 @@ def build_job(*, infer: Infer | None = None) -> Job:
                     }
                     record["symbols"] = {**dict(record.get("symbols", {})),
                                          "defined_names": [str(line).split(" ", 1)[0][:4096]
-                                                           for line in pinned_symbols[:10000]]}
+                                                           for line in pinned_symbols[:250_000]]}
                 elif record.get("format") == "ELF":
                     record.setdefault("gaps", []).append("pinned nm/readelf observation was unavailable for this ELF artifact")
                 records.append(record)
                 gaps.extend(f"{PurePosixPath(artifact['run_path']).name}: {gap}" for gap in record.get("gaps", ()))
             document = {"schema": "appsec-review/binary-inspection-set/1", "case_id": _display(case_id),
                         "records": records, "gaps": list(dict.fromkeys(gaps))}
-            artifact = _artifact(unit.job.run_root, unit.unit_root / "binary-inspections.json", document)
+            artifact = _artifact(unit.job.run_root, _case_doc_path(unit, case_id, "binary-inspections.json"), document)
             unit.job.events.write("BUILD_ARTIFACTS_INSPECTED", case_id=_display(case_id),
                                   inspected_count=len(records), unsupported_count=sum(
                                       item.get("format") in {"unsupported", "malformed"} for item in records),
@@ -1320,7 +1464,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                             "case_id": _display(case_id), "rule_version": RULE_VERSION, "checks": [],
                             "counts": {"pass": 0, "fail": 0, "unknown": 0, "not_applicable": 0}, "gaps": []}
                 return {**document, "artifact": _artifact(unit.job.run_root,
-                        unit.unit_root / "deterministic-results.json", document),
+                        _case_doc_path(unit, case_id, "deterministic-results.json"), document),
                         "terminal_status": "NOT_APPLICABLE"}
             catalog = _case_catalog(unit, case_id)
             family = str(catalog.get("family") or catalog.get("mapping", {}).get("family") or "native")
@@ -1334,7 +1478,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         "checks": checks, "counts": {status.lower(): sum(item["status"] == status for item in checks)
                                                      for status in ("PASS", "FAIL", "UNKNOWN", "NOT_APPLICABLE")},
                         "gaps": gaps}
-            artifact = _artifact(unit.job.run_root, unit.unit_root / "deterministic-results.json", document)
+            artifact = _artifact(unit.job.run_root, _case_doc_path(unit, case_id, "deterministic-results.json"), document)
             unit.job.events.write("BUILD_SECURITY_CHECKS_COMPLETED", case_id=_display(case_id),
                                   check_count=len(checks), failed_count=failed, unknown_count=unknown,
                                   gap_count=len(gaps))
@@ -1362,7 +1506,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                             "observations": [], "rejections": [], "confirmed_count": 0,
                             "refuted_count": 0, "unvalidated_count": 0, "gaps": []}
                 return {**document, "artifact": _artifact(unit.job.run_root,
-                        unit.unit_root / "inference-results.json", document),
+                        _case_doc_path(unit, case_id, "inference-results.json"), document),
                         "terminal_status": "NOT_APPLICABLE"}
             actions = [{key: value.get(key) for key in ("project", "build_root", "configuration", "build_action_id",
                         "compile_unit_id", "linked_artifact_ids", "classification", "toolchain", "argv", "declared_inputs",
@@ -1492,7 +1636,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         "model_calls": calls,
                         **({"compaction": compaction_details} if compaction_details is not None else {}),
                         **result, "gaps": gaps}
-            artifact = _artifact(unit.job.run_root, unit.unit_root / "inference-results.json", document)
+            artifact = _artifact(unit.job.run_root, _case_doc_path(unit, case_id, "inference-results.json"), document)
             unit.job.events.write("BUILD_SECURITY_INFERENCE_COMPLETED", case_id=_display(case_id), model_calls=calls,
                                   observation_count=len(result["observations"]), confirmed_count=result["confirmed_count"],
                                   refuted_count=result["refuted_count"], gap_count=len(gaps))
@@ -1535,8 +1679,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 })
             shard_id = f"build-security-{case_id}"
             shard_suffix = hashlib.sha256(shard_id.encode()).hexdigest()[:16]
-            path = (unit.job.run_root / "data" / "indices" / "build_security" / "attempts" / unit.job.config.job_id / unit.job.attempt_id /
-                    f"{fingerprint}-{shard_suffix}.sqlite")
+            path = _job_open_sqlite(unit.job, BUILD_SECURITY, f"{fingerprint}-{shard_suffix}.sqlite")
             reused = path.exists()
             if not reused:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1566,6 +1709,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                 binary_ids: dict[str, str] = {}
                 binary_paths: dict[str, str] = {}
                 dependency_ids: set[str] = set()
+                case_build_rel = (_case_root(unit, case_id) / "build").relative_to(unit.job.run_root).as_posix()
                 for record in inspection_value.get("records", ()):
                     kind = {"object": EntityKind.OBJECT_FILE, "archive": EntityKind.LIBRARY,
                             "shared_library": EntityKind.LIBRARY, "pie_executable": EntityKind.EXECUTABLE,
@@ -1581,7 +1725,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                     builder.add_entity(EntityRecord(identity, record["artifact_id"],
                         PurePosixPath(str(record["run_path"])).name, f"{record.get('format', 'unsupported')} {record.get('kind', 'unknown')}",
                         {**dict(record), "project": case_id,
-                         "build_root": f"data/cpp/projects/{case_id}/build",
+                         "build_root": case_build_rel,
                          "configuration": "RelWithDebInfo", "linked_artifact": record["artifact_id"],
                          "producer": "job_cpp_compiled_analysis", "shard": shard_id}))
                     for member in record.get("archive_members", ()):
@@ -1644,7 +1788,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
 
                 first_action = next(iter(provenance_value.get("actions", ())), {})
                 common_scope = {"project": first_action.get("project", case_id),
-                                "build_root": first_action.get("build_root", f"data/cpp/projects/{case_id}/build"),
+                                "build_root": first_action.get("build_root", case_build_rel),
                                 "configuration": first_action.get("configuration", "RelWithDebInfo"),
                                 "shard": shard_id}
                 for check in deterministic_value.get("checks", ()):
@@ -1711,19 +1855,25 @@ def build_job(*, infer: Infer | None = None) -> Job:
         current = [IndexIdentity(**{**value["index_identity"],
                                     "gaps": tuple(value["index_identity"].get("gaps", ()))})
                    for value in indexed.values()]
-        destination = unit.job.run_root / "data" / "indices" / "manifests" / f"build-security-{unit.job.attempt_id}.json"
-        write_manifest(destination, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-            target_root=unit.job.target_root or Path(), indexes=(*existing, *current),
+        destination = _job_output_file(unit.job, BUILD_SECURITY_DOCUMENTS, "index-manifest.json")
+        write_manifest(destination, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+            target_root=getattr(unit.job, "target_root", None) or Path(), indexes=(*existing, *current),
             upstream_manifests=({"path": manifest_path.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha},))
         load_verified_manifest(unit.job.run_root, destination, file_sha256(destination))
         summary_gaps = list(dict.fromkeys([
             *unit.output("load.accepted_cpp_build").get("gaps", ()),
             *(item for value in indexed.values() for item in value["index_identity"].get("gaps", ())),
         ]))
+        for gap in summary_gaps:
+            _job_record_gap(unit.job, {"code": "post_build_security_gap", "message": str(gap)}, unit_id=unit.unit_id)
         summary = {"schema": SCHEMA, "case_count": len(indexed), "shard_count": len(current),
                    "gaps": summary_gaps, "rule_version": RULE_VERSION, "parser_version": PARSER_VERSION,
                    "normalizer_version": NORMALIZER_VERSION}
-        summary_artifact = _artifact(unit.job.run_root, unit.unit_root / "post-build-security-summary.json", summary)
+        summary_artifact = _artifact(
+            unit.job.run_root,
+            _job_output_file(unit.job, BUILD_SECURITY_DOCUMENTS, "post-build-security-summary.json"),
+            summary,
+        )
         unit.job.events.write("POST_BUILD_SECURITY_ASSESSMENT_COMPLETED", case_count=len(indexed),
                               shard_count=len(current), gap_count=len(summary_gaps))
         return {"schema": SCHEMA, "artifact": summary_artifact,
@@ -1743,7 +1893,18 @@ def build_job(*, infer: Infer | None = None) -> Job:
     units.append(Unit("publication.publish_handoff", publish, ("index.native_units",)))
     values = tuple(units)
     implementation = None
-    return Job("job_post_build_security_assessment", "post_build_security_assessment",
-               UnitExecutor(values).execute, input_validators=(_validate_config,), schema_identity=SCHEMA,
-               implementation_identity=implementation, validation_identity=implementation, units=values,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "post_build_security_assessment",
+        UnitExecutor(values).execute,
+        input_validators=(_validate_config,),
+        schema_identity=SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=values,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.CHECKOUT,
+        schedule_after=("job_cpp_compiled_analysis",),
+    )

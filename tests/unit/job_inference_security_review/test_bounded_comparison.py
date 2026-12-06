@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,7 +47,7 @@ class Fixture:
         self.ctx = SimpleNamespace(run_id=run.name, run_root=run, attempt_id="attempt_0001",
             repository_root=ROOT, schemas=schema_set(ROOT), core=SimpleNamespace(manifest_sha256="f" * 64),
             profile=self.get_profile, infer=self.infer, allow_new_calls=True,
-            budget=JobBudget(run / "budget", BudgetSettings(1, 2, 16384, 1024, 2, 120), timing_mode="active_v2"))
+            budget=JobBudget(run / "budget", BudgetSettings(1, 2, 16384, 1024, 2, 120), clock=time.monotonic, timing_mode="active_v2"))
         assert self.ctx.budget.reserve(Lane.HUNT)
 
     def get_profile(self, role):

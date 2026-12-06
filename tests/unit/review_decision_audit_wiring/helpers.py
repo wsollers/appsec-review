@@ -22,7 +22,7 @@ from appsec_review.storage import canonical_json, file_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
 REVIEW_JOB = "job_inference_security_review"
-ATTEMPT = f"data/jobs/{REVIEW_JOB}/attempts/attempt_0001"
+ATTEMPT = f"jobs/{REVIEW_JOB}/default/attempt_0001"
 AUDIT_DIR = ATTEMPT + "/artifacts/decision-audit"
 HASH = sha256_hex("synthetic")
 
@@ -60,9 +60,9 @@ def context_fixture(tmp_path, *, enabled=True, absent=False):
     scope = AcceptedScope(root.name, root, root / manifest_ref["path"], manifest_ref["sha256"], HASH,
                           (), (), (), (), (), {}, ())
     claim = {
-        "schema": "appsec-review/attempt-claim/1", "run_id": root.name, "job_id": REVIEW_JOB,
-        "attempt_id": "attempt_0001", "attempt_path": ATTEMPT, "repository_root": str(ROOT),
-        "source_fingerprint": HASH, "evidence_target_snapshot": HASH, "upstream_handoffs": {},
+        "schema": "appsec-review/attempt-claim/2", "run_id": root.name, "job_id": REVIEW_JOB,
+        "instance": "default", "attempt_id": "attempt_0001", "attempt_path": ATTEMPT,
+        "repository_root": str(ROOT), "source_fingerprint": HASH, "evidence_target_snapshot": HASH,
         "input_manifest_path": manifest_ref["path"], "input_manifest_sha256": manifest_ref["sha256"],
         "resolved_config_sha256": config_ref["sha256"],
     }
@@ -80,20 +80,28 @@ def context_fixture(tmp_path, *, enabled=True, absent=False):
         "ledger_head_sha256": HASH, "projection_sha256": projection_ref["sha256"],
         "package_manifest_sha256": sha256_hex("hunt"), "lead_package_manifest_sha256": sha256_hex("lead"),
     }
-    handoff_ref = put(root, ATTEMPT + "/steps/publication/tasks/publish_handoff/inference-review-handoff.json", handoff)
+    handoff_ref = put(root, ATTEMPT + "/out/scores_and_findings/inference-review-handoff.json", handoff)
     outputs = {
         "scope.accept_manifest": {"artifact": scope_ref, "manifest_sha256": scope.manifest_sha256},
         "publication.publish_claim_ledger": {
             "ledger": ledger_ref, "projection": projection_ref, "ledger_head_sha256": HASH},
     }
     for lane in ("lead", "hunt"):
-        outputs[f"packages.assemble_{lane}_packages"] = {"artifact": put(
-            root, ATTEMPT + f"/steps/packages/tasks/assemble_{lane}_packages/manifest.json",
-            {"schema": "appsec-review/inference-review-lane-packages/1", "lane": lane,
-             "package_manifest_content_sha256": sha256_hex(lane), "packages": []})}
+        pkg_manifest_ref = put(
+            root, ATTEMPT + f"/steps/packages/tasks/assemble_{lane}_packages/package-manifest.json",
+            {"schema": "appsec-review/inference-review-package-manifest/1", "lane": lane,
+             "unit_contexts": [], "packages": []})
+        outputs[f"packages.assemble_{lane}_packages"] = {
+            "artifact": put(
+                root, ATTEMPT + f"/steps/packages/tasks/assemble_{lane}_packages/manifest.json",
+                {"schema": "appsec-review/inference-review-lane-packages/1", "lane": lane,
+                 "package_manifest_content_sha256": sha256_hex(lane), "packages": []}),
+            "package_manifest": pkg_manifest_ref,
+        }
     job = JobContext(root.name, "attempt_0001", "unit-fixture", ROOT, root, root / ATTEMPT, root / "metadata",
                      {}, config, events(), source_fingerprint=HASH, evidence_target_snapshot=HASH,
-                     input_manifest_path=scope.manifest_path, input_manifest_sha256=scope.manifest_sha256)
+                     input_manifest_path=scope.manifest_path, input_manifest_sha256=scope.manifest_sha256,
+                     resolved_config_sha256=config_ref["sha256"])
     unit = UnitContext(job, "publication.publish_handoff", "publication", "publish_handoff",
                        root / ATTEMPT / "steps/publication/tasks/publish_handoff", outputs)
     return SimpleNamespace(root=root, scope=scope, unit=unit, config_ref=config_ref, source_ref=source_ref, claim=claim,
@@ -204,9 +212,15 @@ def gate_fixture(tmp_path, *, reason=None):
                                       for ref in audit_reads))
     config = JobConfig("job_final_publication_gate", "final_publication_gate", 1, None,
                        {"enabled": True, "max_packages": 10}, {})
-    attempt = root / "data/jobs/job_final_publication_gate/attempts/attempt_0001"
-    job = JobContext(root.name, "attempt_0001", "unit-fixture", ROOT, root, attempt, root / "metadata",
-                     {}, config, events(), upstream_handoffs={REVIEW_JOB: audit.accepted_handoff_sha256})
+    class _GateJobContext(JobContext):
+        def __init__(self, *args, upstream_handoffs=None, **kwargs):
+            super().__init__(*args, **kwargs)
+            object.__setattr__(self, "upstream_handoffs", dict(upstream_handoffs or {}))
+
+    attempt = root / "jobs/job_final_publication_gate/default/attempt_0001"
+    job = _GateJobContext(root.name, "attempt_0001", "unit-fixture", ROOT, root, attempt, root / "metadata",
+                          {}, config, events(), resolved_config_sha256=config_ref["sha256"],
+                          upstream_handoffs={REVIEW_JOB: audit.accepted_handoff_sha256})
 
     def unit(name, outputs=None):
         step, task = name.split(".")

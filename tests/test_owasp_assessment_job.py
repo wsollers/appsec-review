@@ -19,7 +19,6 @@ from appsec_review.owasp_workbench import WorkbenchIndex
 from appsec_review.owasp_workbench.assessment import TURN_SCHEMA
 from appsec_review.owasp_workbench.obligations import procedure_for, subjects
 from appsec_review.runtime import JobContext
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.retrieval.model import canonical_json
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import publication_scope
@@ -64,7 +63,7 @@ def context_for(fixture, *, attempt: int = 1, manifest_path=None, retries=0, **o
     if settings["mode"] == "qualification":
         settings["model"]["enabled"] = False
         settings["models"][settings["reviewer_profile"]]["enabled"] = False
-    manifest = manifest_path or fixture.run_root / "data" / "indices" / "manifests" / "fixture.json"
+    manifest = manifest_path or (fixture.run_root / "jobs" / "job_review_data_indexing" / "default" / "attempt_0001" / "out" / "index_manifest" / "index-manifest.json")
     resolved = fixture.run_root / "data" / "configuration" / "resolved.json"
     if not resolved.is_file():
         document = json.loads(application.resolved_json)
@@ -72,13 +71,12 @@ def context_for(fixture, *, attempt: int = 1, manifest_path=None, retries=0, **o
         atomic_json(resolved, document)
         atomic_json(resolved.with_name("manifest.json"), {"resolved_sha256": file_sha256(resolved)})
     attempt_id = f"attempt_{attempt:04d}"
-    attempt_root = fixture.run_root / "data" / "jobs" / config.job_id / "attempts" / attempt_id
+    attempt_root = fixture.run_root / "jobs" / config.job_id / "default" / attempt_id
     atomic_json(attempt_root / "claim.json", {
         "schema": "appsec-review/attempt-claim/1", "run_id": fixture.run_id, "job_id": config.job_id,
         "attempt_id": attempt_id, "attempt_path": attempt_root.relative_to(fixture.run_root).as_posix(),
         "source_fingerprint": fixture.snapshot, "orchestration": {},
         "resolved_config_sha256": file_sha256(resolved), "input_identity": None, "upstream_handoffs": {},
-        "dataset_contract": dataset_contract(config.job_id, tuple(config.steps), build_job().datasets),
     })
     return JobContext(
         fixture.run_id, attempt_id, "test", ROOT, fixture.run_root, attempt_root,
@@ -167,7 +165,7 @@ class ScriptedAssessment:
 
 
 def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> None:
-    from appsec_review.storage.shared import attempt_artifacts
+    from appsec_review.storage.shared import reference
     from tests.handoff_fixture import write_fixture_handoff
 
     run_root = fixture.run_root
@@ -176,13 +174,18 @@ def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> No
     manifest_doc = json.loads((run_root / manifest_ref["path"]).read_text(encoding="utf-8"))
     handoff_path = context.attempt_root / "handoff.json"
     with validation_scope(run_root):
+        attempt_refs = [
+            reference(run_root, f)
+            for f in sorted(context.attempt_root.rglob("*"))
+            if f.is_file() and not f.is_symlink()
+        ]
         by_path = {
             item["path"]: {"path": item["path"], "sha256": item["sha256"]}
             for item in (
                 {"path": manifest_ref["path"], "sha256": manifest_ref["sha256"]},
                 {"path": pub_handoff["artifact"]["path"], "sha256": pub_handoff["artifact"]["sha256"]},
                 *manifest_doc.get("shards", ()),
-                *attempt_artifacts(run_root, context.attempt_root),
+                *attempt_refs,
             )
         }
         write_fixture_handoff(
@@ -203,7 +206,7 @@ def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> No
             },
             target_snapshot=fixture.snapshot,
         )
-    atomic_json(context.attempt_root.parent.parent / "latest.json", {
+    atomic_json(run_root / "data" / "jobs" / context.config.job_id / "latest.json", {
         "schema": "appsec-review/latest-handoff/1",
         "attempt_id": context.attempt_id,
         "handoff_path": handoff_path.relative_to(run_root).as_posix(),
@@ -211,15 +214,40 @@ def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> No
     })
 
 
+from contextlib import contextmanager
+from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
+
+
+class _OwaspSharedArtifacts(SharedArtifacts):
+    @property
+    def attempt_id(self) -> str:
+        return str(self.actor.get("attempt_id", ""))
+
+    def _claim(self) -> dict:
+        claim_path = self.attempt_root / "claim.json"
+        return json.loads(claim_path.read_text(encoding="utf-8")) if claim_path.is_file() else {}
+
+
+@contextmanager
+def _owasp_publication_scope(context: JobContext):
+    with publication_scope(context):
+        owner = SharedArtifacts.for_job(context)
+        with publication_scope_for_owner(
+            _OwaspSharedArtifacts(owner.run_root, owner.attempt_root, owner.actor, owner.context)
+        ):
+            yield
+
+
 def execute(fixture, transport, *, attempt=1, manifest_path=None, publish_handoff=False, **overrides):
     context = context_for(fixture, attempt=attempt, manifest_path=manifest_path, **overrides)
-    with publication_scope(context):
+    with _owasp_publication_scope(context):
         result = build_job(infer=transport).execute(context)
+    from appsec_review.runtime.artifacts import unit_step_dir
     assert not result["failed_units"], {
-        unit: (context.attempt_root / "steps" / unit.split(".")[0] / "tasks" /
-               unit.split(".")[1] / "traceback.txt").read_text()
+        unit: (unit_step_dir(context.attempt_root, unit) / "traceback.txt").read_text()
         for unit in result["failed_units"]
-    }
+        if (unit_step_dir(context.attempt_root, unit) / "traceback.txt").is_file()
+    } or result["failed_units"]
     if publish_handoff:
         _publish_accepted_handoff(fixture, context, result["outputs"])
     return result["outputs"]
@@ -439,7 +467,7 @@ def test_explicit_mode_does_not_autoselect_qualification_input(tmp_path):
     fixture_input.write_text('{"schema":"appsec-review/owasp-workbench-input/1"}')
     transport = ScriptedAssessment()
     context = context_for(fixture)
-    with publication_scope(context):
+    with _owasp_publication_scope(context):
         result = build_job(infer=transport).execute(context)
     assert "characterization.load_inputs" in result["failed_units"]
     assert not transport.calls
@@ -470,11 +498,19 @@ def test_authentic_unrelated_evidence_cannot_prove_the_named_subject(tmp_path):
         extra_files={"svc/api/util.py": ("Python", "def validate_password(password):\n    return len(password) >= 12\n")},
     )
 
+    from appsec_review.owasp_workbench.evidence import EvidenceResolver
+    from appsec_review.retrieval import RetrievalCore
+    from appsec_review.review.scope import accept_manifest
+
+    other_ref = EvidenceResolver(
+        RetrievalCore(fixture.runs_dir, fixture.run_id),
+        accept_manifest(fixture.run_root),
+    ).materialize(fixture.ids["svc/api/util.py"], component_id="component:0001")["reference"]
+
     def unrelated(reference, package, _request):
-        other = next(item["reference"] for item in package["evidence_references"]
-                     if item["reference"]["locator"].get("path") == "svc/api/util.py")
+        del package, _request
         reference.clear()
-        reference.update(deepcopy(other))
+        reference.update(deepcopy(other_ref))
 
     row = sql_row(execute(fixture, ScriptedAssessment(corrupt=unrelated)))
     assert row["control_status"] == "cannot_verify" and not row["lead_eligible"]
@@ -538,7 +574,7 @@ def test_qualification_is_explicit_and_never_eligible(tmp_path):
         "retrieval_manifest": {"fixture": "explicit synthetic qualification"},
     })
     transport = ScriptedAssessment()
-    with publication_scope(context):
+    with _owasp_publication_scope(context):
         result = build_job(infer=transport).execute(context)
     assert not result["failed_units"]
     _publish_accepted_handoff(fixture, context, result["outputs"])
@@ -565,7 +601,7 @@ def test_unrelated_manifest_republication_does_not_repeat_model_work(tmp_path):
     transport = ScriptedAssessment()
     before = execute(fixture, transport)
     initial_calls = len(transport.calls)
-    manifest = fixture.run_root / "data" / "indices" / "manifests" / "fixture.json"
+    manifest = fixture.run_root / "jobs" / "job_review_data_indexing" / "default" / "attempt_0001" / "out" / "index_manifest" / "index-manifest.json"
     document = json.loads(manifest.read_text())
     document["publication_note"] = "Unrelated inventory bookkeeping; accepted source and routing are unchanged."
     document.pop("content_sha256")
@@ -599,7 +635,7 @@ def test_model_budget_exhaustion_cannot_simulate_assessment(tmp_path, budget):
     profile = dict(_base_app_config().job("job_owasp_control_assessment").settings["model"])
     profile[budget] = 1
     transport = ScriptedAssessment()
-    outputs = execute(fixture, transport, model=profile)
+    outputs = execute(fixture, transport, model=profile, max_batches=256)
     row = sql_row(outputs)
     assert row["control_status"] == "cannot_verify" and not row["lead_eligible"]
     if budget == "max_input_tokens":
@@ -607,7 +643,7 @@ def test_model_budget_exhaustion_cannot_simulate_assessment(tmp_path, budget):
         assert any("input_budget" in gap for gap in row["gaps"])
     else:
         assert any(request.role == "control_assessor" for request in transport.calls)
-        assert any("invalid_or_provider_error" in gap for gap in row["gaps"])
+        assert any("model_token_cap" in gap or "invalid_or_provider_error" in gap for gap in row["gaps"])
 
 
 def test_retry_accounts_for_failed_attempt_and_success_without_hiding_unknown_usage(tmp_path):

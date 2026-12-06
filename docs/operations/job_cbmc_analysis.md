@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # CBMC bounded analysis
 
@@ -25,16 +25,17 @@ CBMC `enabled = false` does not bypass a missing binding. Provisioning, exact pi
 signature policy and native acceptance are per-host prerequisites; WSL readiness is not HAL
 readiness. [T-5263](../TODO.md) retains the rollout and real-engine acceptance boundary.
 
-The central `[jobs.job_cbmc_analysis.settings]` table selects:
+The central `[jobs.job_cbmc_analysis.settings]` table selects AAA-scale defaults ([T-5275](../TODO.md)):
 
 | Bound | Default |
 | --- | --- |
-| Native scopes / seeds per scope | 8 / 32 |
-| Total translation units / function entries | 8 / 16 |
+| Native scopes / seeds per scope | 512 / 512 |
+| Total translation units / function entries | 512 / 1,024 |
+| Maximum proof runs | 4,096 |
 | Command timeout / analysis launch deadline | 45 s / 300 s |
 | Increasing unwind limits | 8, 32 |
 | Native stdout/stderr / GOTO file | 4 MiB / 64 MiB |
-| Source staging | 10,000 files / 128 MiB per scope |
+| Source staging | 200,000 files / 128 MiB per scope |
 | GOTO instructions / properties | 100,000 / 2,000 |
 | Indexed property summaries / trace steps / value characters | 16 / 24 / 200 |
 
@@ -54,16 +55,18 @@ Disabling a producer or selecting no eligible seeds never establishes safety.
 
 ### `load`
 
-1. Read admitted C/C++ case material and eligible scanner datasets through the typed input
-   contract. Verify snapshot, source/compile identities and source-mapped seed locations.
-   Resolve each candidate shard's exact owner from the pinned producer dataset contract before
-   opening it for seeds. The shared `observations` index name is not permission to consume
-   coverage datasets: Clang's findings are admitted, but `clang_static_scope_coverage` is not.
-   Keep schema, authority and byte verification in the runtime read guard; filtering does not
-   replace those checks or widen CBMC's declared inputs.
-2. Select deterministic bounded scope/translation-unit/function work. Keep missing inputs,
-   unsupported selections and budget omissions explicit; no whole-program fallback is inferred.
-3. Publish `plan.json` with its verified nested references and canonical job-level gaps.
+1. Resolve `cpp_case_material` (`kind="dir"`), `cpp_plan_and_summary`, and eligible scanner
+   `sqlite` `Artifact`s declared in `Job.consumes` (`ctx.inputs(...)`, `ctx.dir_inputs(...)`,
+   `ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/`. Verify snapshot,
+   source/compile identities and source-mapped seed locations. Only declared finding-observation
+   `Artifact`s are consumed for seeds (`clang_static_observations` is consumed, whereas
+   `clang_static_scope_coverage` is not).
+2. Select deterministic bounded scope/translation-unit/function work across up to `max_scopes`
+   (`512`), `max_translation_units` (`512`), `max_functions` (`1,024`), and `max_proof_runs`
+   (`4,096`). Keep missing inputs, unsupported selections and budget omissions explicit; no
+   whole-program fallback is inferred.
+3. Write `plan.json` under `out/cbmc_plan/` with its verified nested references and stream
+   canonical job-level `appsec-review/producer-gap/1` records to `gaps.jsonl`.
 
 ### `analyze`
 
@@ -73,38 +76,41 @@ Disabling a producer or selecting no eligible seeds never establishes safety.
    from bounded discovery output. Reuse verified GOTO read-only within the attempt.
 3. Run increasing configured unwind bounds through the pinned executor. Classify consistent
    native results, retain each launched round's output/receipt pair and name unlaunched bounds.
-4. Publish `analysis.json`, source/GOTO/native artifacts, counts and preserved selection/
-   execution gaps. A later failed round cannot borrow the earlier output's receipt identity.
+4. Write `analysis.json`, source/GOTO/native artifacts and receipts under `out/cbmc_raw/`,
+   retaining counts and preserved selection/execution gaps. A later failed round cannot borrow
+   the earlier output's receipt identity.
 
 ### `acceptance`
 
-1. Reopen the plan/analysis and verify every nested artifact, including failed-discovery
-   diagnostics. Retain parsed native evidence through the active run-owned publication boundary.
-2. Publish indirect `review_signal` results and coverage shards with source/seed identities,
-   bounded property/trace previews and explicit omissions.
-3. Validate the manifest and summary against the exact image, counts and analysis gaps.
-   These immutable outputs are review context, not a final finding decision.
+1. Reopen the plan/analysis and verify every nested artifact under `out/cbmc_raw/`, including
+   failed-discovery diagnostics.
+2. Publish indirect `review_signal` SQLite shards under `out/cbmc_results/` and coverage SQLite
+   shards under `out/cbmc_coverage/` with source/seed identities, bounded property/trace previews
+   and explicit omissions.
+3. Write `summary.json` under `out/cbmc_summary/`, validate it against the exact image, counts and
+   analysis gaps, write `<16 KB` `status.json` (`appsec-review/instance-status/1`), seal
+   `jobs/job_cbmc_analysis/default/attempt_<NNNN>/` read-only (`chmod a-w`), and atomically flip
+   `current -> attempt_<NNNN>`. These immutable outputs are review context, not a final finding
+   decision.
 
 ## Read the result
 
-The load step retains `plan.json`, including exact selected source/compile identities and
-selection omissions. The analysis step retains its source-only input copies, GOTO binaries,
-function tables, native solver JSON and container receipts under the attempt's
-`artifacts/cbmc/` tree. Only files bound by the accepted source mapping reach the container:
-unlisted workspace files and symlink ancestors cannot supply headers.
+The load step writes `plan.json` under `out/cbmc_plan/`, including exact selected source/compile
+identities and selection omissions. The analysis step retains its source-only input copies, GOTO
+binaries, function tables, native solver JSON and container receipts under `out/cbmc_raw/`. Only
+files bound by the accepted source mapping reach the container: unlisted workspace files and
+symlink ancestors cannot supply headers.
 
-Load, analysis and acceptance expose nested raw artifact references. Acceptance and accepted
-reuse reverify staged source, GOTO, compilation/discovery/solver stdout and stderr, and their
-execution receipts. Deleted or changed raw bytes refuse reuse even when the summary JSON is
-unchanged. Shared selection/execution gaps remain job-level canonical records across the three
-unit outcomes, not gaps falsely attributed to a different unit.
-Native-result retention requires the active run-owned publication attempt. An absent or foreign
-owner refuses publication instead of producing a seemingly usable result without native evidence.
+Load, analysis and acceptance expose nested raw artifact references inside the sealed attempt
+directory. Acceptance and resume verification reverify staged source, GOTO,
+compilation/discovery/solver stdout and stderr, and their execution receipts. Deleted or changed
+raw bytes refuse reuse even when `summary.json` is unchanged.
 
-The acceptance step publishes result and coverage shards plus `summary.json`. Results use
-the existing **`review_signal`** entity kind, which is indirect for every security predicate.
-They do not become duplicate scanner leads. Source-mapped property and trace previews remain
-bounded; omitted preview data is counted and the complete bounded native artifact is retained.
+The acceptance step publishes `cbmc_results` and `cbmc_coverage` SQLite shards plus
+`out/cbmc_summary/summary.json`. Results use the existing **`review_signal`** entity kind, which is
+indirect for every security predicate. They do not become duplicate scanner leads. Source-mapped
+property and trace previews remain bounded; omitted preview data is counted and the complete
+bounded native artifact is retained.
 
 Inspect the judgment, function-entry assumptions, source hashes, unwind limits, property
 statuses, model warnings and coverage together:
@@ -123,59 +129,59 @@ bounds. After a failed retry the result is inconclusive with zero candidates; re
 retry's separate artifacts and earlier unwinding gap are not discarded.
 
 No eligible native work produces `NOT_APPLICABLE`; missing applicable build/scanner evidence
-or omitted supported work produces canonical producer gaps. Review packages join results by
-the originating observation IDs **and exact source hash/line range**, include their bounded
-previews and preserve missing/partial coverage. Existing review adjudication, dossiers and
-publication gates remain authoritative.
+or omitted supported work streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`.
+Review packages join results by the originating observation IDs **and exact source hash/line
+range**, include their bounded previews and preserve missing/partial coverage. Existing review
+adjudication, dossiers and publication gates remain authoritative.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  inputs["Admitted C/C++ source, compile records and scanner seeds"] --> job["job_cbmc_analysis"]
-  job --> plan["load: bounded plan and input identities"]
+  inputs["jobs/<upstream>/*/current/out/: C/C++ case material + scanner seeds"] --> job["job_cbmc_analysis"]
+  job --> plan["load -> out/cbmc_plan/"]
   plan --> analysis["analyze: source to GOTO to conditional unwind rounds"]
-  analysis --> raw["Protected source, GOTO, stdout/stderr and paired receipts"]
-  analysis --> acceptance["acceptance: reverified raw closure and summary"]
+  analysis --> raw["out/cbmc_raw/: staged source, GOTO, stdout/stderr + receipts"]
+  analysis --> acceptance["acceptance -> out/cbmc_summary/"]
   raw --> acceptance
-  acceptance --> index["Indirect results and coverage shards"]
-  index --> packages["Review-data indexing and exact-seed package context"]
+  acceptance --> index["out/cbmc_results/ + out/cbmc_coverage/ (sqlite)"]
+  index --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
+  current --> packages["Review-data indexing and exact-seed package context"]
 ```
 
 ## Gaps
 
 Missing applicable inputs, unsupported compilation/mapping, absent function bodies, warnings,
-partial unwinding and exhausted budgets remain explicit coverage limitations. No eligible work
-is not the same as a failed applicable scope. Shared canonical producer gaps have
-`unit_id = null` and are deliberately retained through load, analysis and acceptance; payload
-judgments never widen `ProducerStatus`. Integrity and publication-owner failures refuse
-acceptance/reuse rather than yielding a gap-bearing successful evidence record.
+partial unwinding and exhausted budgets remain explicit coverage limitations streamed to
+`gaps.jsonl` (`appsec-review/producer-gap/1`). No eligible work is not the same as a failed
+applicable scope; payload judgments never widen `ProducerStatus`. Integrity and publication-owner
+failures refuse publication/reuse rather than yielding a gap-bearing successful evidence record.
 
 ## Acceptance
 
 These are the charter checks for a separately authorized walk, not a claim they ran here:
 
-1. **A. Inputs:** Compare admitted upstream hashes, selected source/compile mappings, seed
-   identities, frozen budgets and the host's actual tooling pin with the accepted plan.
+1. **A. Inputs:** Compare consumed upstream `current` attempt bindings, selected source/compile
+   mappings, seed identities, frozen budgets and the host's actual tooling pin with `out/cbmc_plan/`.
 2. **B. Independent comparison:** Compare a bounded, version-attributed native sample with its
    raw properties, source locations, unwind status and matching execution receipt. Handwritten
    JSON fixtures cannot settle real warning/missing-body or function-table behavior.
 3. **C. Gaps:** Reconcile plan omissions, round outcomes, raw-retention failures, indexed coverage
-   and canonical job gaps against the walk's confirmed expected causes; absence is not safety.
+   and streamed `gaps.jsonl` records against the walk's confirmed expected causes; absence is not safety.
 4. **D. Baseline:** Record the exact source, target, configuration, image and accepted artifacts
    before any later comparison. Preserve old evidence and do not infer another host's readiness.
 
 ## Resume and invalidation
 
-Whole-job reuse requires matching admitted implementation/schema/validation, upstream handoffs, and
-configuration identities (up to compatible `[operational.*]` tuning) plus an intact accepted
-artifact closure; any failed, invalidated, or forced job re-executes all selected harnesses in a
-fresh `attempts/<attempt_id>/` workspace without salvaging partial solver or unit checkpoints from
-prior attempts. Missing or changed source copies, GOTO, discovery/solver output or receipts
-invalidate reuse even when summary bytes remain unchanged. Changed code requires normal repair
-admission; changed host settings require an appropriate newly resolved configuration, not edits to
-a frozen run. Application-code reload and tool-image provisioning remain separate, per-host
-operations; [T-5263](../TODO.md) tracks native rollout/acceptance. See
+`ResumePlanner` reuses `jobs/job_cbmc_analysis/default/current` when its `<16 KB` `status.json`
+(`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256`,
+`input_identity`, and upstream `current` attempt bindings match. Topological `--restart-from-job`
+unlinks `current` on `job_cbmc_analysis` and all transitive descendants while keeping valid
+upstream `*/current` symlinks and historical `attempt_<NNNN>` directories intact; a rerun executes
+all selected harnesses in a fresh `attempt_<NNNN>/` directory, seals `out/` read-only (`chmod a-w`),
+and atomically flips `current -> attempt_<NNNN>`. Missing or changed source copies, GOTO,
+discovery/solver output or receipts invalidate reuse even when summary bytes remain unchanged.
+[T-5263](../TODO.md) tracks native rollout/acceptance. See
 [job-local operational tuning](job-tuning.md) and [job_cbmc_analysis](#tuning-and-whole-job-recovery-job_cbmc_analysis).
 ## Manual validation boundary
 
@@ -189,7 +195,7 @@ Handwritten native JSON fixtures do not qualify an actual CBMC release's warning
 function-discovery or trace shapes; those remain named real-engine acceptance gaps.
 
 <!-- generated:begin job=job_cbmc_analysis -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 cbmc_analysis
@@ -201,25 +207,20 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L624) |
-| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L609) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L600) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L842) |
+| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L827) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L818) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | when_producer_enabled | reject |
-| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | handoff | optional | gap |
-| `job_evidence_collection` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_codeql_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | handoff | optional | gap |
-| `job_clang_static_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
+| `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | current_out | required | reject |
+| `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -258,60 +259,35 @@ Declared predecessors: `job_codeql_analysis`.
 flowchart LR
   job["job_cbmc_analysis"]
   producer0["job_target_catalog"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["source_files"]
+  input_schema0["appsec-review/retrieval-index/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_target_catalog"]
-  input1["source_files"]
-  input_schema1["appsec-review/retrieval-index/2"]
+  producer1["job_cpp_compiled_analysis"]
+  input1["cpp_plan_and_summary"]
+  input_schema1["appsec-review/cpp-compiled-analysis/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_cpp_compiled_analysis"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  input2["cpp_case_material"]
+  input_schema2["application/octet-stream"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
-  producer3["job_cpp_compiled_analysis"]
-  input3["cpp_plan_and_summary"]
-  input_schema3["appsec-review/cpp-compiled-analysis/2"]
+  producer3["job_evidence_collection"]
+  input3["static_tool_observations"]
+  input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_cpp_compiled_analysis"]
-  input4["cpp_case_material"]
-  input_schema4["application/octet-stream"]
+  producer4["job_codeql_analysis"]
+  input4["codeql_observations"]
+  input_schema4["appsec-review/codeql-sarif-normalizer/3"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_evidence_collection"]
-  input5["handoff"]
-  input_schema5["appsec-review/job-handoff/2"]
+  producer5["job_clang_static_analysis"]
+  input5["clang_static_observations"]
+  input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
-  producer6["job_evidence_collection"]
-  input6["static_tool_observations"]
-  input_schema6["appsec-review/retrieval-index/2"]
-  producer6 --> input6 --> job
-  input6 -. schema .-> input_schema6
-  producer7["job_codeql_analysis"]
-  input7["handoff"]
-  input_schema7["appsec-review/job-handoff/2"]
-  producer7 --> input7 --> job
-  input7 -. schema .-> input_schema7
-  producer8["job_codeql_analysis"]
-  input8["codeql_observations"]
-  input_schema8["appsec-review/codeql-sarif-normalizer/3"]
-  producer8 --> input8 --> job
-  input8 -. schema .-> input_schema8
-  producer9["job_clang_static_analysis"]
-  input9["handoff"]
-  input_schema9["appsec-review/job-handoff/2"]
-  producer9 --> input9 --> job
-  input9 -. schema .-> input_schema9
-  producer10["job_clang_static_analysis"]
-  input10["clang_static_observations"]
-  input_schema10["appsec-review/retrieval-index/2"]
-  producer10 --> input10 --> job
-  input10 -. schema .-> input_schema10
   output0["cbmc_coverage"]
   output_schema0["appsec-review/retrieval-index/2"]
   job --> output0
@@ -339,31 +315,32 @@ flowchart LR
 
 ## Tuning and whole-job recovery: `job_cbmc_analysis`
 
-Defaults below are the checked-in base recipe; the admitted profile/overlay may override them.
+Defaults below are the checked-in AAA-scale base recipe (`appsec-review.toml`); the admitted
+profile/overlay may override them within `CbmcSettings` bounds ([T-5275](../TODO.md)).
 Only the exact declared leaves are mutable; unknown and mixed material changes are refused.
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.command_timeout_seconds` | `45` | coverage | 4..600 seconds; <=total_timeout_seconds |
-| `settings.max_c_functions` | `512` | coverage | 1..10000; cross-field checks apply |
-| `settings.max_functions` | `16` | coverage | 1..256; cross-field checks apply |
-| `settings.max_goto_bytes` | `67108864` | coverage | 1..268435456; cross-field checks apply |
-| `settings.max_instructions` | `100000` | coverage | 1..1000000; cross-field checks apply |
-| `settings.max_output_bytes` | `4194304` | coverage | 1..16777216; cross-field checks apply |
-| `settings.max_properties` | `2000` | coverage | 1..10000; cross-field checks apply |
-| `settings.max_property_summaries` | `16` | coverage | 1..64; cross-field checks apply |
-| `settings.max_scopes` | `8` | coverage | 1..64; cross-field checks apply |
-| `settings.max_seeds_per_scope` | `32` | coverage | 1..256; cross-field checks apply |
-| `settings.max_source_bytes` | `134217728` | coverage | 1..1073741824; cross-field checks apply |
-| `settings.max_source_files` | `10000` | coverage | 1..100000; cross-field checks apply |
-| `settings.max_trace_steps` | `24` | coverage | 1..128; cross-field checks apply |
-| `settings.max_trace_value_chars` | `200` | coverage | 1..1024; cross-field checks apply |
-| `settings.max_translation_units` | `8` | coverage | 1..64; cross-field checks apply |
+| `settings.max_functions` | `1024` | coverage | 1..10000; cross-field checks apply |
+| `settings.max_goto_bytes` | `67108864` | coverage | 1..536870912; cross-field checks apply |
+| `settings.max_instructions` | `100000` | coverage | 1..10000000; cross-field checks apply |
+| `settings.max_output_bytes` | `4194304` | coverage | 1..67108864; cross-field checks apply |
+| `settings.max_proof_runs` | `4096` | coverage | 1..100000; cross-field checks apply |
+| `settings.max_properties` | `2000` | coverage | 1..100000; cross-field checks apply |
+| `settings.max_property_summaries` | `16` | coverage | 1..256; cross-field checks apply |
+| `settings.max_scopes` | `512` | coverage | 1..10000; cross-field checks apply |
+| `settings.max_seeds_per_scope` | `512` | coverage | 1..10000; cross-field checks apply |
+| `settings.max_source_bytes` | `134217728` | coverage | 1..2147483648; cross-field checks apply |
+| `settings.max_source_files` | `200000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.max_trace_steps` | `24` | coverage | 1..256; cross-field checks apply |
+| `settings.max_trace_value_chars` | `200` | coverage | 1..2048; cross-field checks apply |
+| `settings.max_translation_units` | `512` | coverage | 1..10000; cross-field checks apply |
 | `settings.total_timeout_seconds` | `300` | coverage | 1..3600; cross-field checks apply |
 
 † The [executing job/parser](../../src/appsec_review/config/cbmc.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
-Execution changes affect only new attempts. Coverage changes preserve accepted results with their original limits and gaps; expanded coverage requires an explicit whole-job rerun and reconsideration of affected downstream jobs. New/failed attempts execute every unit, without salvaging earlier cells. Retained accepted jobs are validated with their original configuration. Global scheduler/resource tuning does not alter tool/sandbox authority or resize active leases. See [general tuning](../architecture/runtime-interchange.md#operational-configuration-compatibility-and-attempt-ownership).
+Execution changes affect only new attempts. Coverage changes preserve published `current` results with their original limits and gaps; expanded coverage requires an explicit topological `--restart-from-job` rerun that unlinks `current` on `job_cbmc_analysis` and transitive descendants while preserving historical `attempt_<NNNN>` directories. New/failed attempts execute every unit in a fresh `attempt_<NNNN>/` directory without salvaging earlier cells. Retained `current` attempts are validated with their original configuration. Global scheduler/resource tuning does not alter tool/sandbox authority or resize active leases. See [runtime interchange](../architecture/runtime-interchange.md).
 
 ### Specifically excluded candidates
 

@@ -1,6 +1,6 @@
 """Remediation validation job package."""
 
-from appsec_review.jobs.job_remediation_validation.job import JOB_ID, build_job
+from appsec_review.jobs.job_remediation_validation.job import CONSUMES, JOB_ID, PRODUCES, build_job
 from appsec_review.jobs.job_remediation_validation.static_validator import (
     FilePatchValidation,
     STATIC_PATCH_VALIDATION_SCHEMA,
@@ -16,8 +16,10 @@ from appsec_review.jobs.job_remediation_validation.static_validator import (
 )
 
 __all__ = [
+    "CONSUMES",
     "FilePatchValidation",
     "JOB_ID",
+    "PRODUCES",
     "STATIC_PATCH_VALIDATION_SCHEMA",
     "SUPPORTED_REMEDIATION_LANGUAGES",
     "StaticPatchValidationResult",

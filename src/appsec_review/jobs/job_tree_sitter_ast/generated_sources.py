@@ -34,12 +34,13 @@ def load_generated_sources(
     max_files: int = MAX_GENERATED_FILES,
     max_file_bytes: int = 2 * 1024 * 1024,
     max_total_bytes: int = MAX_GENERATED_TOTAL_BYTES,
+    output_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], str | None]:
     if min(max_files, max_file_bytes, max_total_bytes) < 1:
         raise ValueError("generated source bounds must be positive")
     max_file_bytes = min(max_file_bytes, 16 * 1024 * 1024)
-    from appsec_review.runtime.consume import has_accepted_upstream
-    if not has_accepted_upstream(run_root, "job_language_build"):
+    from appsec_review.indexing.store import accepted_handoff
+    if accepted_handoff(run_root, "job_language_build") is None:
         return [], ([{"path": "@generated", "reason": "generated_source_producer_unavailable"}]
                     if relevant else []), None
     accepted = load_accepted_language_build(run_root)
@@ -136,9 +137,16 @@ def load_generated_sources(
                 gaps.append({"path": artifact["workspace_path"], "reason": "generated_source_not_utf8"})
                 continue
             logical = generated_path(artifact["canonical_identity"], artifact["workspace_path"])
-            backing = publish_source(run_root, target_snapshot=target_snapshot, logical_path=logical,
-                                     artifact=artifact, build_unit_id=str(receipt["build_unit_id"]),
-                                     handoff_sha256=accepted["language_build_handoff_sha256"], data=data)
+            backing = publish_source(
+                run_root,
+                target_snapshot=target_snapshot,
+                logical_path=logical,
+                artifact=artifact,
+                build_unit_id=str(receipt["build_unit_id"]),
+                handoff_sha256=str(accepted["language_build_handoff_sha256"]),
+                data=data,
+                output_dir=output_dir,
+            )
             row = {
                 "path": logical, "sha256": artifact["sha256"], "size_bytes": len(data),
                 "language": _LANGUAGES[PurePosixPath(artifact["workspace_path"]).suffix.lower()],

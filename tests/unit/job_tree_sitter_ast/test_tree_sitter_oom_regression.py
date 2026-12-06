@@ -17,14 +17,12 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.container_runtime import ExecutionResult, load_catalog
 from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope, build_job
-from appsec_review.jobs.job_tree_sitter_ast.datasets import DATASETS
 from appsec_review.jobs.job_tree_sitter_ast.job import _grammar_locks
 import appsec_review.jobs.job_tree_sitter_ast.normalize as normalize_mod
 import appsec_review.jobs.job_tree_sitter_ast.scope_execution as scope_execution_mod
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
 from appsec_review.observability import EventLog
 from appsec_review.review.dispositions import SourceDispositions
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, reference
 
@@ -342,9 +340,6 @@ def test_concurrent_parse_scopes_bounds_in_memory_normalization(
         {
             **actor,
             "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-            "dataset_contract": dataset_contract(
-                "job_tree_sitter_ast", ("load", "plan", "parse", "acceptance"), DATASETS
-            ),
         },
     )
     _ = SharedArtifacts(
@@ -449,6 +444,17 @@ def test_concurrent_parse_scopes_bounds_in_memory_normalization(
         "terminal_status": "SUCCEEDED",
     }
     outputs = MappingProxyType({"load.accepted_inputs": loaded, "plan.route_scopes": planned})
+    def _out_dir(art: Any) -> Path:
+        name = art.name if hasattr(art, "name") else str(art)
+        d = attempt_root / "out" / name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _out_file(art: Any, rel: str) -> Path:
+        f = _out_dir(art) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        return f
+
     job_ctx = SimpleNamespace(
         job_id="job_tree_sitter_ast",
         run_id="run-1",
@@ -460,6 +466,9 @@ def test_concurrent_parse_scopes_bounds_in_memory_normalization(
         source_fingerprint="snap-1",
         config=job_cfg,
         events=EventLog(attempt_root / "events.jsonl"),
+        output_dir=_out_dir,
+        output_file=_out_file,
+        open_sqlite_output=_out_file,
     )
     unit = SimpleNamespace(
         job=job_ctx,

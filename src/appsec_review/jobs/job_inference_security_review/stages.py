@@ -38,8 +38,44 @@ from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, fil
 
 from appsec_review.review.finding_severity import resolve_finding_chain_severity
 
-from .datasets import PLANNED_CONSUMERS
 from .schemas import SchemaSet
+
+PLANNED_CONSUMERS: tuple[dict[str, object], ...] = tuple(
+    {"job_id": job_id, "status": "planned", "reads": list(reads)}
+    for job_id, reads in (
+        ("job_remediation_planning", ("remediation_intake", "score_packages", "gap_ids")),
+        ("job_remediation_validation", ("remediation_intake",)),
+        (
+            "job_final_publication_gate",
+            (
+                "accounting",
+                "finding_packages",
+                "score_packages",
+                "ship_block",
+                "verification_backlog",
+                "coverage_matrix",
+                "gap_ids",
+            ),
+        ),
+        (
+            "job_openvex_export",
+            (
+                "accounting",
+                "finding_packages",
+                "score_packages",
+                "ship_block",
+                "verification_backlog",
+                "coverage_matrix",
+                "gap_ids",
+            ),
+        ),
+        (
+            "job_final_report_publication",
+            ("finding_packages", "verification_backlog", "ship_block", "score_packages"),
+        ),
+    )
+)
+PLANNED_CONSUMER_JOBS = tuple(str(item["job_id"]) for item in PLANNED_CONSUMERS)
 
 HANDOFF_SCHEMA = "appsec-review/inference-review-handoff/3"
 FINDING_SCHEMA = "appsec-review/finding-package/2"

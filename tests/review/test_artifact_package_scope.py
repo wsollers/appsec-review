@@ -23,7 +23,8 @@ from tests.fixtures.inference_review.builder import SNAPSHOT, build_accepted_ind
 @pytest.fixture(scope="module")
 def artifact_run(tmp_path_factory):
     fixture = build_accepted_index_set(tmp_path_factory.mktemp("artifact-packages"))
-    manifest = json.loads((fixture.run_root / "data/indices/manifests/fixture.json").read_text())
+    pointer = json.loads((fixture.run_root / "data/indices/accepted.json").read_text())
+    manifest = json.loads((fixture.run_root / pointer["manifest_path"]).read_text())
     identities = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}) for raw in manifest["indexes"]]
     ids = {}
 

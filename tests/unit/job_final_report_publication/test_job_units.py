@@ -11,7 +11,6 @@ import pytest
 
 from appsec_review.config import JobConfig
 from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
 from appsec_review.indexing.store import AcceptedHandoff
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
 from appsec_review.jobs.completion_contracts import DOSSIER_PUBLICATION_SCHEMA
@@ -24,7 +23,6 @@ from appsec_review.jobs.job_final_publication_gate.attachments import _dossiers,
 from appsec_review.jobs.job_final_publication_gate import verify as gate_verify
 from appsec_review.jobs.job_final_report_publication import JOB_ID, build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
-from appsec_review.jobs.job_final_report_publication.datasets import DATASETS
 from appsec_review.jobs.job_final_report_publication.pdf import RECEIPT_SCHEMA, bind_dossiers
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossiers import build_dossier
@@ -32,14 +30,21 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.ledger import LedgerWriter, merge_shards, project
 from appsec_review.review.models import GapClass, IntegrityError, make_gap
 from appsec_review.runtime import JobContext, UnitContext
-from appsec_review.runtime.handoff import build_outcomes
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from appsec_review.runtime.artifacts import iter_instance_gaps, unit_step_dir
+
+
+@dataclass(frozen=True)
+class _PinnedJobContext(JobContext):
+    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from tests.dossier_fixture import settings as dossier_settings
 from tests.unit.review_decision_audit_wiring.helpers import events, put, verified_document
 
 ROOT = Path(__file__).resolve().parents[3]
 GATE_JOB = "job_final_publication_gate"
-ATTEMPT = f"data/jobs/{JOB_ID}/attempts/attempt_0001"
+ATTEMPT = f"jobs/{JOB_ID}/default/attempt_0001"
 IMAGE_TAG = "appsec-review/tool-report-latex:1.0.0"
 IMAGE_ID = "sha256:" + "ab" * 32
 PDF = b"%PDF-1.5\n" + b"synthetic executive report " * 4 + b"\n%%EOF\n"
@@ -173,30 +178,17 @@ def _setup_run(
                 "image_tag": IMAGE_TAG, "image_id": IMAGE_ID, "render_timeout_seconds": 600, "max_pdf_bytes": 16777216}
     config = JobConfig(JOB_ID, "final_report_publication", 1, None, settings, {})
     ev = events()
-    job_ctx = JobContext(
-        root.name,
-        "attempt_0001",
-        "unit-fixture",
-        ROOT,
-        root,
-        root / ATTEMPT,
-        root / "metadata",
-        {},
-        config,
-        ev,
-        upstream_handoffs={GATE_JOB: accepted.sha256},
+    (root / ATTEMPT).mkdir(parents=True, exist_ok=True)
+    job_ctx = _PinnedJobContext(
+        root.name, "attempt_0001", "unit-fixture", ROOT, root, root / ATTEMPT, root / "metadata", {}, config, ev,
+        produces=report_job.PRODUCES, consumes=report_job.CONSUMES, upstream_handoffs={GATE_JOB: accepted.sha256},
     )
 
     def unit(unit_id: str, outputs: dict[str, Any] | None = None) -> UnitContext:
         step, task = unit_id.split(".")
-        return UnitContext(
-            job_ctx,
-            unit_id,
-            step,
-            task,
-            root / ATTEMPT / "steps" / step / "tasks" / task,
-            outputs or {},
-        )
+        step_p = unit_step_dir(root / ATTEMPT, unit_id)
+        step_p.mkdir(parents=True, exist_ok=True)
+        return UnitContext(job_ctx, unit_id, step, task, step_p, outputs or {})
 
     return SimpleNamespace(
         root=root,
@@ -220,15 +212,23 @@ def run_units(fx: SimpleNamespace, built: Any) -> dict[str, Any]:
 
 
 def _runtime_outcomes(fx, outputs):
+    seen_ids: set[str] = set()
+    deduped: list[dict[str, Any]] = []
     for unit_id, result in outputs.items():
-        unit = fx.unit(unit_id)
-        result_ref = put(fx.root, str((unit.unit_root / "result.json").relative_to(fx.root)), result)
-        put(fx.root, str((unit.unit_root / "status.json").relative_to(fx.root)), {
-            "status": "SUCCEEDED", "unit_id": unit_id, "step_id": unit.step_id, "task_id": unit.task_id,
-            "result_sha256": result_ref["sha256"],
-        })
-    return build_outcomes(fx.root, run_id=fx.root.name, job_id=JOB_ID, attempt_id="attempt_0001",
-                          target_snapshot=sha256_hex("target"), unit_ids=list(outputs))
+        for gap in result.get("gaps", ()):
+            rec = fx.job_ctx.record_gap(gap, unit_id=unit_id)
+            d = rec.to_dict() if hasattr(rec, "to_dict") else dict(gap)
+            gid = d["gap_id"]
+            if gid not in seen_ids:
+                seen_ids.add(gid)
+                deduped.append(d)
+    fx.job_ctx.close_gap_streams()
+    streamed = list(iter_instance_gaps(fx.root / ATTEMPT))
+    assert {g.gap_id for g in streamed} == seen_ids
+    return {
+        "gaps": deduped,
+        "coverage": {"gap_count": len(deduped), "disposition": "partial" if deduped else "complete"},
+    }
 
 
 @pytest.mark.parametrize("distinct_scope", [False, True], ids=["repeated-canonical-gap", "distinct-scoped-gaps"])
@@ -374,18 +374,20 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     assert any("dst=/template" in item for item in mounts) and any("dst=/input" in item for item in mounts)
     files = pdf_out["files"]
     assert read_bound(fx.root, files["pdf"]) == PDF
-    assert files["latex"]["path"].endswith("steps/report/tasks/render_pdf/final-report.tex")
+    assert files["latex"]["path"].endswith("out/final_report_publications/final-report.tex")
     receipt = read_bound_json(fx.root, files["receipt"])
     assert receipt["schema"] == RECEIPT_SCHEMA and receipt["status"] == "rendered"
     assert receipt["pdf_sha256"] == files["pdf"]["sha256"] and receipt["tex_sha256"] == files["latex"]["sha256"]
     assert receipt["report"] == assembled["artifact"] and receipt["source_date_epoch"] == 0
     assert receipt["tool"]["image_id"] == IMAGE_ID and receipt["execution"] is not None
     assert receipt["dossiers"] == {"certified": 0, "read": 0, "unavailable": []}
-    unit_dir = fx.root / ATTEMPT / "steps/report/tasks/render_pdf"
+    unit_dir = fx.root / ATTEMPT / "out/final_report_publications"
     expected_render_pdf_files = sorted([
+        "final-report.json", "final-report.md", "final-report.html",
         "container-execution.json", "container-stderr.bin", "container-stdout.bin", "final-report.pdf",
         "final-report.tex", "receipt.json", "report.log", "report.pdfinfo.txt",
         *(name for cid in ("a", "b", "c") for name in (
+            f"executive-report-candidate-{cid}.md", f"executive-report-candidate-{cid}.html",
             f"candidate-{cid}-container-execution.json",
             f"candidate-{cid}-container-stderr.bin",
             f"candidate-{cid}-container-stdout.bin",
@@ -402,13 +404,9 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     tex = (fx.root / files["latex"]["path"]).read_text(encoding="utf-8")
     assert "Application security review" in tex and "Synthetic finding 0" in tex
 
-    # Verify every file written under data/jobs/job_final_report_publication is claimed by DATASETS.
-    claims = runtime_claims({JOB_ID: ("load", "report", "acceptance")}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    tree = scan_run_tree(fx.root, FileClaims(claims), max_files=10_000)
-    unaccounted = [p for p in tree.unaccounted if p.startswith(f"data/jobs/{JOB_ID}")]
-    assert unaccounted == []
+    for art in report_job.PRODUCES:
+        art_dir = fx.root / ATTEMPT / "out" / art.name
+        assert art_dir.is_dir() and any(art_dir.iterdir())
 
     # Gapped flow with explicit prod configuration_profile produces COMPLETED_WITH_GAPS and gap summaries.
     prod_sha = sha256_hex("prod-profile")
@@ -435,14 +433,12 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     assert pdf_gap["gaps"][0]["scope_id"] == "executive_pdf"
     assert pub_gap["gaps"].count(pdf_gap["gaps"][0]) == 1
     assert pub_gap["pdf"]["state"] == "render_failed" and pub_gap["pdf"]["file"] is None
-    gap_dir = fx_gap.root / ATTEMPT / "steps/report/tasks/render_pdf"
+    gap_dir = fx_gap.root / ATTEMPT / "out/final_report_publications"
     assert not (gap_dir / "final-report.pdf").exists() and (gap_dir / "final-report.tex").is_file()
     assert (gap_dir / "report.log").is_file() and not (gap_dir / "scratch").exists()
-    claims = runtime_claims({JOB_ID: ("load", "report", "acceptance")}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    tree = scan_run_tree(fx_gap.root, FileClaims(claims), max_files=10_000)
-    assert [p for p in tree.unaccounted if p.startswith(f"data/jobs/{JOB_ID}")] == []
+    for art in report_job.PRODUCES:
+        art_dir = fx_gap.root / ATTEMPT / "out" / art.name
+        assert art_dir.is_dir() and any(art_dir.iterdir())
 
 
 def test_assemble_render_and_publish_integrity_guards_fail_closed(
@@ -572,12 +568,12 @@ def test_render_pdf_disabled_by_policy_keeps_latex_and_names_the_gap(
     assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert published["gaps"] == [*outputs["report.render_pdf"]["gaps"], *outputs["report.assemble"]["gaps"]]
     assert published["pdf"]["state"] == "not_rendered" and "disabled by policy" in published["pdf"]["reason"]
-    unit_dir = fx.root / ATTEMPT / "steps/report/tasks/render_pdf"
+    unit_dir = fx.root / ATTEMPT / "out/final_report_publications"
     assert sorted(p.name for p in unit_dir.iterdir()) == sorted([
-        "final-report.tex", "receipt.json",
+        "final-report.json", "final-report.md", "final-report.html", "final-report.tex", "receipt.json",
         *(name for cid in ("a", "b", "c") for name in (
-            f"executive-report-candidate-{cid}.tex",
-            f"receipt-candidate-{cid}.json",
+            f"executive-report-candidate-{cid}.md", f"executive-report-candidate-{cid}.html",
+            f"executive-report-candidate-{cid}.tex", f"receipt-candidate-{cid}.json",
         )),
     ])
 

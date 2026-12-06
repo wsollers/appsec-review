@@ -134,10 +134,11 @@ def test_inventory_counts_excluded_assets_by_class_and_keeps_source_and_descript
 
 
 def test_inventory_file_bound_is_one_central_setting(tmp_path: Path) -> None:
-    assert inventory_max_file_bytes({}) == INVENTORY_FILE_BYTES_DEFAULT == Bounds().max_file_bytes
-    assert inventory_max_file_bytes(SHIPPED) == 12 * 1024 * 1024
+    assert inventory_max_file_bytes({}) == INVENTORY_FILE_BYTES_DEFAULT == 2 * 1024 * 1024
+    assert Bounds().max_file_bytes == 16 * 1024 * 1024
+    assert inventory_max_file_bytes(SHIPPED) == 64 * 1024 * 1024
     config = load_config(ROOT / "appsec-review.toml")
-    assert {config.job(job_id).inventory_max_file_bytes for job_id in config.jobs} == {12 * 1024 * 1024}
+    assert {config.job(job_id).inventory_max_file_bytes for job_id in config.jobs} == {64 * 1024 * 1024}
     for bad in ({"inventory": {}}, {"inventory": {"max_file_bytes": 0}}, {"inventory": {"max_file_bytes": "1"}},
                 {"inventory": {"max_file_bytes": 64 * 1024 * 1024 + 1}},
                 {"inventory": {"max_file_bytes": 1, "max_files": 2}}):

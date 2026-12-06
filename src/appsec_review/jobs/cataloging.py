@@ -66,9 +66,9 @@ def source_ecosystem(path: str | None) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Bounds:
-    max_files: int = 10_000
-    max_file_bytes: int = 2 * 1024 * 1024
-    max_total_bytes: int = 8 * 1024 * 1024 * 1024
+    max_files: int | None = None
+    max_file_bytes: int = 16 * 1024 * 1024
+    max_total_bytes: int | None = None
     max_path_length: int = 4096
 
 
@@ -153,9 +153,9 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
                 size = path.stat().st_size
                 if size > bounds.max_file_bytes:
                     source_metric_gaps.append({"path": relative, "reason": "source_file_too_large"})
-                elif len(source_metrics) >= bounds.max_files:
+                elif bounds.max_files is not None and len(source_metrics) >= bounds.max_files:
                     source_metric_gaps.append({"path": relative, "reason": "source_file_count_bound_reached"})
-                elif source_metric_bytes + size > bounds.max_total_bytes:
+                elif bounds.max_total_bytes is not None and source_metric_bytes + size > bounds.max_total_bytes:
                     source_metric_gaps.append({"path": relative, "reason": "source_total_bytes_bound_reached"})
                 else:
                     text = path.read_text(encoding="utf-8")
@@ -197,7 +197,10 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
             gaps.append({"path": relative, "reason": "file_too_large"})
             discovery["descriptors_unavailable"] += int(descriptor)
             continue
-        if not descriptor and (content_files >= bounds.max_files or content_bytes + size > bounds.max_total_bytes):
+        if not descriptor and (
+            (bounds.max_files is not None and content_files >= bounds.max_files)
+            or (bounds.max_total_bytes is not None and content_bytes + size > bounds.max_total_bytes)
+        ):
             gaps.append({"path": relative, "reason": "inventory_bound_reached"})
             discovery["content_files_omitted"] += 1
             continue

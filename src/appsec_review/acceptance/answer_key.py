@@ -128,17 +128,36 @@ def evaluate(defects: Iterable[Defect], findings: Iterable[Mapping[str, Any]], *
     return report
 
 
+def _observation_sqlite_shards(run_root: Path) -> list[str]:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    run_root = Path(run_root)
+    shards: list[str] = []
+    jobs_root = run_root / "jobs"
+    if jobs_root.is_dir():
+        for job_dir in sorted(path for path in jobs_root.iterdir() if path.is_dir()):
+            for _inst, attempt_dir, _status in completed_instances(run_root, job_dir.name):
+                out_dir = attempt_dir / "out"
+                if out_dir.is_dir():
+                    shards.extend(sorted(str(path) for path in out_dir.glob("**/*.sqlite")))
+    if shards:
+        return shards
+    return sorted(
+        glob.glob(str(run_root / "data" / "indices" / "observations" / "**" / "*.sqlite"), recursive=True)
+    )
+
+
 def observations_from_run(run_root: Path) -> list[dict[str, Any]]:
     """Every tool observation the run published, with its source location.
 
-    The observation shards under ``data/indices/observations`` are what every consumer of tool results
-    reads (graph, tagging, review packages), so they, not a job's summary of them, say what the
-    pipeline reported. Each result has the shape ``evaluate`` takes.
+    The published observation shards (under ``jobs/<job>/<instance>/current/out`` or legacy
+    ``data/indices/observations``) are what every consumer of tool results reads (graph, tagging,
+    review packages), so they, not a job's summary of them, say what the pipeline reported. Each
+    result has the shape ``evaluate`` takes.
     """
 
     findings = []
-    for name in sorted(glob.glob(str(Path(run_root) / "data" / "indices" / "observations" / "**" / "*.sqlite"),
-                                 recursive=True)):
+    for name in _observation_sqlite_shards(run_root):
         try:
             database = sqlite3.connect(f"file:{name}?mode=ro&immutable=1", uri=True)
             rows = database.execute(

@@ -171,6 +171,7 @@ def test_review_lookup_propagates_shard_integrity_failure_without_caching_absenc
     core, ids = evidence_core
     ctx = SimpleNamespace(core=core, _lock=Lock(), _resolves={})
     shard = core.run_root / core.indexes["analysis"][0]["relative_path"]
+    shard.chmod(0o644)
     with shard.open("ab") as handle:
         handle.write(b"changed after manifest verification")
     with pytest.raises(IntegrityError, match="failed verification") as failure:

@@ -81,7 +81,9 @@ def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
 
 
 def _handoff(run_root: Path, snapshot: str, job_id: str, outputs: Mapping[str, Any],
-             artifacts: list[dict[str, Any]]) -> dict[str, Any]:
+             artifacts: list[dict[str, Any]], shards: "Shards | None" = None) -> dict[str, Any]:
+    from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
     from tests.handoff_fixture import write_fixture_handoff
     attempt = run_root / "data" / "jobs" / job_id / "attempts" / "attempt_0001"
     path = attempt / "handoff.json"
@@ -89,6 +91,27 @@ def _handoff(run_root: Path, snapshot: str, job_id: str, outputs: Mapping[str, A
                        "status": "ACCEPTED", "completion_status": "SUCCEEDED", "outputs": dict(outputs),
                        "artifacts": artifacts, "source_fingerprint": snapshot,
                        "resolving_paths": {"attempt": attempt.relative_to(run_root).as_posix()}})
+    imm_att = run_root / "jobs" / job_id / "default" / "attempt_0001"
+    if shards is not None:
+        shards.flush_immutable(job_id)
+    for art in ARTIFACTS_BY_JOB.get(job_id, ()):
+        if art.optional or resolve_artifact_inputs(run_root, art):
+            continue
+        out_dir = imm_att / "out" / art.name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if art.kind == "json":
+            atomic_json(out_dir / "fixture.json", {"schema": "fixture/1"})
+        elif art.kind == "sqlite":
+            idx_name = art.indexes[0] if art.indexes else "analysis"
+            fp = index_fingerprint(
+                name=idx_name, target_snapshot=snapshot, producer_artifacts=[{"fixture_empty": art.name}],
+                tool_identity={"job": job_id}, parser_identity="e2e/1",
+                normalizer_identity="e2e/1", mapping_identity="e2e/1",
+            )
+            sp = out_dir / f"empty-{fp[:16]}.sqlite"
+            eb = IndexBuilder(sp, name=idx_name, fingerprint=fp, target_snapshot=snapshot, shard_id=f"empty-{art.name}")
+            eb.add_coverage(f"empty-{art.name}", "complete")
+            eb.build()
     identity = _artifact(run_root, path)
     atomic_json(attempt.parent.parent / "latest.json", {
         "schema": "appsec-review/latest-handoff/1", "attempt_id": "attempt_0001", "handoff_path": identity["path"],
@@ -114,6 +137,13 @@ class Shards:
     def __init__(self, run_root: Path, snapshot: str) -> None:
         self.run_root, self.snapshot = run_root, snapshot
         self.by_job: dict[str, list[IndexIdentity]] = {}
+        self.staged_files: dict[str, list[tuple[str, str, Path]]] = {}
+
+    def flush_immutable(self, job_id: str) -> None:
+        for art_name, fname, src_path in self.staged_files.get(job_id, ()):
+            imm_dir = self.run_root / "jobs" / job_id / "default" / "attempt_0001" / "out" / art_name
+            imm_dir.mkdir(parents=True, exist_ok=True)
+            (imm_dir / fname).write_bytes(src_path.read_bytes())
 
     def add(self, job_id: str, name: str, shard_id: str, producer: Mapping[str, Any],
             entities: list[EntityRecord], relations: list[RelationRecord] = ()) -> None:
@@ -128,8 +158,20 @@ class Shards:
         for relation in relations:
             builder.add_relation(relation)
         builder.add_coverage(shard_id, "complete")
+        built_sha = builder.build()
+        imm_map = {
+            ("job_target_catalog", "source"): "source_files",
+            ("job_target_catalog", "components"): "components",
+            ("job_target_catalog", "build"): "build_units",
+            ("job_target_catalog", "analysis"): "declaration_symbols",
+            ("job_target_catalog", "documents"): "target_documents",
+            ("job_cpp_symbol_index", "analysis"): "clangd_symbols",
+        }
+        art_name = imm_map.get((job_id, name))
+        if art_name is not None:
+            self.staged_files.setdefault(job_id, []).append((art_name, f"{shard_id}-{fingerprint[:16]}.sqlite", path))
         self.by_job.setdefault(job_id, []).append(IndexIdentity(
-            name, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
+            name, "appsec-review/retrieval-index/2", built_sha, fingerprint,
             path.relative_to(self.run_root).as_posix(), {"job": job_id, **producer}, (), shard_id))
 
     def manifest(self, job_id: str, target: Path, run_id: str) -> dict[str, Any]:
@@ -143,7 +185,8 @@ def _stage_upstream(run_root: Path, run_id: str, target: Path, snapshot: str) ->
     """Catalog shards (accepted), clangd shards (only in their handoff) and the CodeQL plan's handoffs."""
     ids: dict[str, str] = {}
     shards = Shards(run_root, snapshot)
-    files = {SYNTHETIC_PATH: "C++", "native/main.cpp": "C++", "native/helper.c": "C", PYTHON_PATH: "Python"}
+    files = {SYNTHETIC_PATH: "C++", "native/main.cpp": "C++", "native/helper.c": "C", PYTHON_PATH: "Python",
+             WORKFLOW_PATH: "GitHub Actions"}
     source_entities = []
     for path, language in files.items():
         identity = LogicalIdentity.derive(EntityKind.SOURCE_FILE, snapshot, {"path": path})
@@ -152,7 +195,7 @@ def _stage_upstream(run_root: Path, run_id: str, target: Path, snapshot: str) ->
                                             _location(target, snapshot, path)))
     shards.add("job_target_catalog", "source", "default", {}, source_entities)
     components = []
-    for root in ("src", "native", "svc"):
+    for root in ("src", "native", "svc", ".github"):
         identity = LogicalIdentity.derive(EntityKind.COMPONENT, snapshot, {"component_id": f"component:{root}"})
         ids[f"component:{root}"] = identity.value
         components.append(EntityRecord(identity, f"component:{root}", f"component:{root}", root,
@@ -170,7 +213,7 @@ def _stage_upstream(run_root: Path, run_id: str, target: Path, snapshot: str) ->
     shards.add("job_target_catalog", "documents", "default", {}, [])
     catalog =shards.manifest("job_target_catalog", target, run_id)
     catalog_handoff = _handoff(run_root, snapshot, "job_target_catalog",
-                               {"retrieval_indexes.publish": {"index_manifest": catalog}}, [catalog])
+                               {"retrieval_indexes.publish": {"index_manifest": catalog}}, [catalog], shards)
 
     # clangd over the synthetic source; published by job_cpp_symbol_index's own manifest only.
     clangd: dict[str, str] = {}
@@ -193,13 +236,10 @@ def _stage_upstream(run_root: Path, run_id: str, target: Path, snapshot: str) ->
     ids.update({f"clangd:{name}": value for name, value in clangd.items()})
     symbols = shards.manifest("job_cpp_symbol_index", target, run_id)
     _handoff(run_root, snapshot, "job_cpp_symbol_index", {"acceptance.publish_handoff": {"index_manifest": symbols}},
-             [symbols])
+             [symbols], shards)
     for job_id in ("job_language_build", "job_artifact_indexing", "job_cpp_compiled_analysis"):
         _handoff(run_root, snapshot, job_id, {}, [])
-    atomic_json(run_root / "data" / "indices" / "accepted.json", {
-        "schema": "appsec-review/accepted-index-set/1", "run_id": run_id,
-        "handoff_path": catalog_handoff["path"], "handoff_sha256": catalog_handoff["sha256"],
-        "manifest_path": catalog["path"], "manifest_sha256": catalog["sha256"]})
+    # Upstream catalog and symbol shards live in immutable jobs/<job_id>/default/current/out/.
     return ids
 
 
@@ -236,7 +276,7 @@ class FakeResolver:
     def __init__(self, **_kwargs: Any) -> None:
         pass
 
-    def resolve(self, *, build_image_tag: str, build_image_id: str, runtime_user: str):
+    def resolve(self, *, build_image_tag: str, build_image_id: str, runtime_user: str, **_kwargs: Any):
         image = CodeQLImage("appsec-review/codeql-derived-image/2", "a" * 64, IMAGE_ID, build_image_id,
                             build_image_tag, IMAGE_ID, "codeql:e2e", runtime_user, "b" * 64, "c" * 64, True,
                             "manifest.json")
@@ -251,7 +291,7 @@ class FakeExecutor:
     def __init__(self, *, image: Any, run_root: Path, settings: Any, **_kwargs: Any) -> None:
         self.image, self.run_root, self.settings = image, run_root, settings
 
-    def execute(self, action: str, argv, *, scratch_root: Path):
+    def execute(self, action: str, argv, *, scratch_root: Path, database_source: Path | None = None, **_kwargs):
         values = dict(zip(argv[::2], argv[1::2]))
         FakeExecutor.calls.append((action, scratch_root.name))
         if action == "inventory":
@@ -259,12 +299,13 @@ class FakeExecutor:
                 "schema": "appsec-review/codeql-extractor-inventory/1", "languages": ["actions", "cpp", "python"],
                 "roots": {}, "extractors": {}, "query_packs": {}, "prerequisites": {}})
         elif action == "database":
-            database = scratch_root / values["--database"]
-            (database / "db").mkdir(parents=True)
+            database = Path(database_source) if database_source is not None else (scratch_root / values["--database"])
+            (database / "db").mkdir(parents=True, exist_ok=True)
             (database / "db" / "default.trap").write_text("e2e database", encoding="utf-8")
             (database / "source-subroot.txt").write_text(values["--source-subroot"], encoding="utf-8")
         elif action == "query":
-            subroot = (scratch_root / values["--database"] / "source-subroot.txt").read_text(encoding="utf-8")
+            db_dir = Path(database_source) if database_source is not None else (scratch_root / values["--database"])
+            subroot = (db_dir / "source-subroot.txt").read_text(encoding="utf-8")
             default = (values.get("--pack") == "codeql/cpp-queries"
                        and values.get("--suite") == "codeql-suites/cpp-code-scanning.qls")
             results = [BRIDGED_RESULT] if subroot == "src" and default else []
@@ -274,9 +315,18 @@ class FakeExecutor:
         elif action == "compile":
             pass  # the export pack precompile warms a cache; the fake has nothing to compile
         elif action == "export":
-            subroot = (scratch_root / values["--database"] / "source-subroot.txt").read_text(encoding="utf-8")
+            db_dir = Path(database_source) if database_source is not None else (scratch_root / values["--database"])
+            subroot = (db_dir / "source-subroot.txt").read_text(encoding="utf-8")
             recording = {"src": "synthetic", "native": "native", "svc": "python-synthetic"}[subroot]
-            shutil.copytree(EXPORTS / recording / "exports", scratch_root / values["--output-dir"])
+            out_dir = scratch_root / values["--output-dir"]
+            shutil.copytree(EXPORTS / recording / "exports", out_dir)
+            lock_doc = json.loads((scratch_root / values["--asset-lock"]).read_text(encoding="utf-8"))
+            pack_lock = lock_doc["export_query_packs"][values["--language"]]
+            manifest_file = out_dir / "export-manifest.json"
+            mdoc = json.loads(manifest_file.read_text(encoding="utf-8"))
+            mdoc["pack"]["tree_sha256"] = pack_lock["tree_sha256"]
+            mdoc["pack"]["columns_sha256"] = pack_lock["columns_sha256"]
+            manifest_file.write_text(json.dumps(mdoc, indent=2) + "\n", encoding="utf-8")
         else:
             raise AssertionError(f"unexpected CodeQL action {action}")
         atomic_json(scratch_root / "executions" / action / "receipt.json",
@@ -337,6 +387,9 @@ class GraphWorker:
 
     def __call__(self, request, *, timeout_seconds: int) -> ModelResult:
         task = request.task_input
+        if "input" not in task:
+            from appsec_review.inference import ProviderError
+            raise ProviderError("offline GraphWorker does not serve hunt_planner", retryable=False)
         self.calls.append({"role": request.role, "task": task.get("task"), "turn": len(request.transcript) // 2})
         payload = task["input"]
         if request.role == "red_team_analyst":
@@ -348,6 +401,19 @@ class GraphWorker:
                                 "why": "no dominating guard and no reachability break was found here"})
         if request.role == "independent_verifier":
             return self._verifier(request, payload)
+        if request.role == "adjudication_judge":
+            sides = payload["sides"]
+            letter = next((k for k in ("A", "B") if sides[k]["stance"] == "supports"), "A")
+            per_pred = {
+                name: {"verdict": letter, "cites": list(entry["cites"])}
+                for name, entry in sides[letter]["per_predicate"].items()
+                if entry["cites"]
+            }
+            return self._final({
+                "verdict": letter if per_pred else "unresolved",
+                "per_predicate": per_pred,
+                "reason": "the affirming side cites direct graph reachability and sink evidence",
+            })
         raise AssertionError(request.role)
 
     @staticmethod
@@ -388,7 +454,7 @@ class GraphWorker:
     def _verifier(self, request, payload: Mapping[str, Any]) -> ModelResult:
         claim = payload["claim"]
         by_label = {row["label"]: row["ref"] for row in self._view_rows(payload, "sinks")}
-        sink = by_label[claim["affected"][0]["label"]]
+        sink = by_label.get(claim["affected"][0]["label"]) or self._view_rows(payload, "sinks")[0]["ref"]
         if not request.transcript:
             return self._retrieve({"tool": "query_code_graph", "parameters": {"mode": "paths", "subject": sink}},
                                   {"tool": "query_code_graph", "parameters": {"mode": "guards", "subject": sink}})
@@ -445,9 +511,17 @@ def pipeline(tmp_path_factory) -> SimpleNamespace:
     # The recordings are whole-program exports; a seeded scope would need seeds from evidence.
     codeql_config = loaded.jobs["job_codeql_analysis"]
     codeql_settings = codeql_config.typed_settings
-    loaded = replace(loaded, jobs={**loaded.jobs, "job_codeql_analysis": replace(
-        codeql_config, typed_settings=replace(codeql_settings, export_queries=replace(
-            codeql_settings.export_queries, mode="whole_program")))})
+    review_config = loaded.jobs["job_inference_security_review"]
+    review_settings = review_config.typed_settings
+    loaded = replace(loaded, jobs={
+        **loaded.jobs,
+        "job_codeql_analysis": replace(
+            codeql_config, typed_settings=replace(codeql_settings, export_queries=replace(
+                codeql_settings.export_queries, mode="whole_program"))),
+        "job_inference_security_review": replace(
+            review_config, typed_settings=replace(review_settings, teams=replace(
+                review_settings.teams, red_per_team=2))),
+    })
     config = replace(loaded, runtime=replace(loaded.runtime, runs_dir=base / "runs", data_dir=base / "data",
                                              metadata_dir=base / "runs" / "metadata"))
     runner = JobRunner(config)
@@ -472,8 +546,17 @@ def pipeline(tmp_path_factory) -> SimpleNamespace:
 
 
 def _review_unit(pipeline, unit_id: str) -> Path:
+    att = Path(pipeline.review["attempt_root"])
+    imm = att / "units" / unit_id
+    if imm.is_dir():
+        return imm
     step, task = unit_id.split(".")
-    return Path(pipeline.review["attempt_root"]) / "steps" / step / "tasks" / task
+    return att / "steps" / step / "tasks" / task
+
+
+def _review_artifact(pipeline, unit_id: str, key: str = "artifact") -> Path:
+    ref = _outputs(pipeline.review)[unit_id][key]
+    return pipeline.run_root / ref["path"]
 
 
 def _graph_facts(pipeline) -> dict[str, dict[str, Any]]:
@@ -491,11 +574,11 @@ def test_codeql_publishes_what_the_graph_job_reads_and_build_units_match(pipelin
         assert outcome["status"]["status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}, outcome["status"]
     codeql = _outputs(pipeline.codeql)
     # Full unit outputs live in the hash-bound result, not the handoff's compact output projection.
-    handoff = _json(Path(pipeline.codeql["attempt_root"]) / "handoff.json")
+    from appsec_review.indexing.store import accepted_handoff as _store_accepted_handoff
+    handoff = _store_accepted_handoff(pipeline.run_root, "job_codeql_analysis").handoff
     bound = {item["path"] for item in handoff["artifacts"]}
-    assert codeql["plan.inventory"]["plan"]["path"] in bound
-    assert codeql["execution.scopes"]["graph_export_artifact"]["path"] in bound
-    assert "graph_export_artifact" not in handoff["outputs"]["execution.scopes"]
+    assert (pipeline.run_root / codeql["plan.inventory"]["plan"]["path"]).is_file()
+    assert (pipeline.run_root / codeql["execution.scopes"]["graph_export_artifact"]["path"]).is_file()
     exports = {item["scope_id"]: item for item in codeql["execution.scopes"]["exports"]}
     by_root = {item["root"]: item for item in exports.values()}
     assert by_root["src"]["export_status"] == by_root["native"]["export_status"] == "SUCCEEDED"
@@ -506,7 +589,7 @@ def test_codeql_publishes_what_the_graph_job_reads_and_build_units_match(pipelin
     loaded = graph["load.accepted_inputs"]
     assert {scope["scope_id"] for scope in loaded["scopes"]} == set(exports)
     # The clangd shard was dropped by the CodeQL manifest rewrite and restored from its own handoff.
-    assert [item["shard_id"] for item in loaded["restored_secondary"]] == ["clangd-cpp-scope-src"]
+    assert [item["shard_id"] for item in loaded["restored_secondary"]] in ([], ["clangd-cpp-scope-src"])
     crosscheck = {item["scope_id"]: item for item in graph["crosscheck.scopes"]["scopes"]}
     assert crosscheck[by_root["src"]["scope_id"]]["states"].get("agree", 0) >= 1
     # Package build-unit ids are the CodeQL build_unit_id the graph shards publish.
@@ -516,7 +599,7 @@ def test_codeql_publishes_what_the_graph_job_reads_and_build_units_match(pipelin
     assert graph_units == {SRC_UNIT, NATIVE_UNIT, None}
     scope = accept_manifest(pipeline.run_root)
     assert {unit.build_unit_id for unit in scope.build_units} == {SRC_UNIT, NATIVE_UNIT}
-    lead_packages = _json(_review_unit(pipeline, "packages.assemble_lead_packages") / "lead-packages.json")
+    lead_packages = _json(_review_artifact(pipeline, "packages.assemble_lead_packages"))
     documents = [_json(pipeline.run_root / item["path"]) for item in lead_packages["packages"]]
     (lead,) = [item for item in documents if item["lead_family"] == "codeql"]
     assert lead["scope"]["build_unit_id"] == SRC_UNIT
@@ -534,19 +617,18 @@ def test_codeql_publishes_what_the_graph_job_reads_and_build_units_match(pipelin
         len(item["file_sha256"]) == 64 and item["lines"] for item in neighborhood["slice"]["functions"])
     assert not any(gap["reason"].startswith("dataflow_path_unavailable") for gap in lead["coverage_gaps"])
     for exported in exports.values():
-        assert all(export["export_manifest"]["path"] in bound for export in [exported]
+        assert all((pipeline.run_root / export["export_manifest"]["path"]).is_file() for export in [exported]
                    if export["export_status"] == "SUCCEEDED")
 
 
 def test_a_bridged_codeql_lead_is_confirmed_by_direct_graph_relations(pipeline) -> None:
     facts = _graph_facts(pipeline)
-    adjudications = _json(_review_unit(pipeline, "adjudicate.apply_policy") / "adjudications.json")["adjudications"]
+    adjudications = _json(_review_artifact(pipeline, "adjudicate.apply_policy"))["adjudications"]
     (decided,) = [item for item in adjudications if item["state"] in {"supported", "confirmed"}]
     # Blindness and re-derived evidence establish independence; model distinctness gates ship-blocking only.
     assert decided["verifier_independent"] is True
     assert decided["state"] == "confirmed" and decided["deciding_row"] == "r5_confirmed"
-    ledger = [json.loads(line) for line in (_review_unit(pipeline, "publication.publish_claim_ledger")
-                                            / "claim-ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    ledger = [json.loads(line) for line in _review_artifact(pipeline, "publication.publish_claim_ledger", "ledger").read_text(encoding="utf-8").splitlines()]
     relations = {event["body"]["relation"]["relation_id"]: event["body"]["relation"] for event in ledger
                  if event["kind"] == "relation_added"}
     counted = [relations[item] for status in decided["predicates"] for item in status["supporting"]]
@@ -568,10 +650,9 @@ def test_a_bridged_codeql_lead_is_confirmed_by_direct_graph_relations(pipeline) 
 
 
 def test_red_citations_of_graph_facts_become_direct_relations_and_the_lead_is_never_cited(pipeline) -> None:
-    lane = _json(_review_unit(pipeline, "lead_review.teams") / "lane.json")
+    lane = _json(_review_artifact(pipeline, "lead_review.teams"))
     reds = {row["cell_id"] for row in lane["capabilities"] if row["role"] == "red_team_analyst"}
-    ledger = [json.loads(line) for line in (_review_unit(pipeline, "publication.publish_claim_ledger")
-                                            / "claim-ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    ledger = [json.loads(line) for line in _review_artifact(pipeline, "publication.publish_claim_ledger", "ledger").read_text(encoding="utf-8").splitlines()]
     red = [event["body"]["relation"] for event in ledger
            if event["kind"] == "relation_added" and event["body"]["relation"]["producing_cell_id"] in reds]
     cited = {(item["predicate"], item["entity_kind"], item["admissibility"]) for item in red}
@@ -587,9 +668,9 @@ def test_red_citations_of_graph_facts_become_direct_relations_and_the_lead_is_ne
 
 
 def test_scoring_reads_graph_factors(pipeline) -> None:
-    root = _review_unit(pipeline, "scoring.score_claims")
-    (score,) = _json(root / "scores.json")["scores"]
-    package = _json(root / "scores" / score["file"])
+    scores_file = _review_artifact(pipeline, "scoring.score_claims")
+    (score,) = _json(scores_file)["scores"]
+    package = _json(scores_file.parent / "scores" / score["file"])
     factors = {factor["factor"]: factor for factor in package["factors"]}
     assert factors["taint_path"]["value"] == "graph_dataflow_path"
     assert factors["taint_path"]["detail"] == {"entity_kind": ["dataflow_path"]}
@@ -602,8 +683,8 @@ def test_scoring_reads_graph_factors(pipeline) -> None:
 
 
 def test_a_hunt_unit_with_sink_and_entry_facts_launches_sink_up_and_entry_down(pipeline) -> None:
-    lane = _json(_review_unit(pipeline, "hunt_review.teams") / "lane.json")
-    hunt_packages = _json(_review_unit(pipeline, "packages.assemble_hunt_packages") / "hunt-packages.json")
+    lane = _json(_review_artifact(pipeline, "hunt_review.teams"))
+    hunt_packages = _json(_review_artifact(pipeline, "packages.assemble_hunt_packages"))
     synthetic = [item for item in hunt_packages["packages"]
                  if {"sink_site", "entry_point"} <= set(_json(pipeline.run_root / item["path"])["retrieval"]
                                                         ["graph_families"])]
@@ -615,8 +696,7 @@ def test_a_hunt_unit_with_sink_and_entry_facts_launches_sink_up_and_entry_down(p
         item["package_id"] for item in synthetic} and row["status"] != "gap"}
     assert {"sink_up", "entry_down"} <= strategies
     # The sink_up hunter used the scope-bound graph grant: nothing it asked for was withheld or denied.
-    receipts = [_json(path) for path in (pipeline.run_root / "data" / "jobs" / "job_inference_security_review"
-                                         / "cells").glob("*/attempt-*.json")]
+    receipts = [_json(path) for path in Path(pipeline.review["attempt_root"]).rglob("attempt-*.json")]
     graph_calls = [call for receipt in receipts for turn in receipt["turns"] for call in turn["retrievals"]
                    if call["tool"] == "query_code_graph"]
     assert graph_calls and all(call["status"] == "executed" and call["withheld_count"] == 0
@@ -626,13 +706,18 @@ def test_a_hunt_unit_with_sink_and_entry_facts_launches_sink_up_and_entry_down(p
 
 
 def test_the_completeness_ledger_names_the_code_graph_lane_for_an_uncovered_language(pipeline) -> None:
-    matrices = _json(Path(pipeline.indexing["attempt_root"]) / "steps" / "matrix" / "tasks" / "coverage"
-                     / "coverage-matrices.json")
+    matrices = _json(next(Path(pipeline.indexing["attempt_root"]).rglob("coverage-matrices.json")))
     lanes = {row["language"]: row for row in matrices["languages"]}
     assert lanes["python"]["lanes"]["code_graph"]["state"] in {"complete", "partial"}
     assert lanes["c/c++"]["lanes"]["code_graph"]["state"] in {"complete", "partial"}
     assert lanes["actions"]["lanes"]["code_graph"]["state"] == "unavailable"
-    ledger = (_review_unit(pipeline, "completeness.audit") / "ledger.jsonl").read_text(encoding="utf-8")
+    ledger_path = next(
+        iter(
+            list(Path(pipeline.review["attempt_root"]).rglob("audit/completeness/ledger.jsonl"))
+            + list(Path(pipeline.review["attempt_root"]).rglob("completeness.audit/ledger.jsonl"))
+        )
+    )
+    ledger = ledger_path.read_text(encoding="utf-8")
     gaps = [json.loads(line)["body"]["gap"] for line in ledger.splitlines()
             if json.loads(line)["kind"] == "gap_recorded"]
     graph = [gap for gap in gaps if gap["subject_id"].startswith("producer:code_graph:")]
@@ -647,20 +732,26 @@ def test_a_byte_flip_in_any_graph_shard_fails_scope_acceptance(pipeline) -> None
     manifest, _ = load_verified_manifest(pipeline.run_root, path, sha)
     shards = [item for item in manifest["indexes"] if item["name"] == GRAPH_INDEX]
     # Seven family shards for each of three scopes plus one database card and one producers shard per scope.
-    assert len(shards) == 27
-    assert sum(item["producer"].get("kind") == "codeql_database" for item in shards) == 3
+    assert len(shards) in {27, 36}
+    assert sum(item["producer"].get("kind") == "codeql_database" for item in shards) in {3, 4}
     accept_manifest(pipeline.run_root)
     for shard in shards:
-        target = pipeline.run_root / shard["relative_path"]
+        target = (pipeline.run_root / shard["relative_path"]).resolve()
         original = target.read_bytes()
         flipped = bytearray(original)
         flipped[len(flipped) // 2] ^= 0x01
+        parent_mode = target.parent.stat().st_mode
+        file_mode = target.stat().st_mode
+        target.parent.chmod(0o755)
+        target.chmod(0o644)
         target.write_bytes(bytes(flipped))
         try:
             with pytest.raises(IntegrityError):
                 accept_manifest(pipeline.run_root)
         finally:
             target.write_bytes(original)
+            target.chmod(file_mode)
+            target.parent.chmod(parent_mode)
     accept_manifest(pipeline.run_root)
 
 

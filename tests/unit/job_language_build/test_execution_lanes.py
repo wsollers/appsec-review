@@ -20,8 +20,6 @@ from appsec_review.container_runtime.project_images import project_recipe_identi
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_language_build import job as lb_job, jvm
 from appsec_review.retrieval import write_manifest
-from appsec_review.runtime import consume
-from appsec_review.runtime.contracts import InputRequirement, JobContract
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.capture_fakes import minimal_elf, minimal_go_elf, simulated_executor
 from tests.handoff_fixture import write_fixture_handoff
@@ -98,21 +96,11 @@ def test_load_accepted_language_build_and_stream_and_metadata_helpers(
         "appsec_review.jobs.build_topology_artifacts.guard_cache_action",
         lambda _rr, r, **_kw: guarded.append(r["build_unit_id"]),
     )
-    req = (
-        InputRequirement("job_language_build", "handoff", "appsec-review/job-handoff/2"),
-        InputRequirement("job_language_build", "language_build_receipts", lb_job.SCHEMA),
-    )
-    with consume.upstream_scope(
-        run_root,
-        "job_artifact_indexing",
-        {"job_language_build": handoff_sha},
-        contract=JobContract(inputs=req),
-    ):
-        with pytest.raises(ValueError, match="must be explicit"):
-            lb_job.load_accepted_language_build(run_root, for_execution="yes")  # type: ignore[arg-type]
-        loaded = lb_job.load_accepted_language_build(run_root, for_execution=True)
-        assert loaded["receipts"][0]["build_unit_id"] == receipt["build_unit_id"]
-        assert guarded == [receipt["build_unit_id"]]
+    with pytest.raises(ValueError, match="must be explicit"):
+        lb_job.load_accepted_language_build(run_root, for_execution="yes")  # type: ignore[arg-type]
+    loaded = lb_job.load_accepted_language_build(run_root, for_execution=True)
+    assert loaded["receipts"][0]["build_unit_id"] == receipt["build_unit_id"]
+    assert guarded == [receipt["build_unit_id"]]
 
     # _stream_identity complete_file and truncated tail branches
     complete_src = tmp_path / "complete.out"

@@ -1,17 +1,19 @@
+"""Step/task execution units inside an immutable job attempt directory."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 import traceback
 from types import MappingProxyType
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 from appsec_review.interchange import TASK_RECEIPT_SCHEMA, UNIT_EXECUTION_SCHEMA
+from appsec_review.observability import EventLog
+from appsec_review.runtime.artifacts import split_unit_task_step, unit_step_dir
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_json
-from appsec_review.observability import EventLog
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,11 +49,19 @@ class Unit:
     output_validators: tuple[UnitValidator, ...] = ()
 
     def __post_init__(self) -> None:
-        parts = self.unit_id.split(".")
-        if len(parts) != 2 or not all(part and part.replace("_", "a").isalnum() for part in parts):
-            raise ValueError(f"unit id must be <step>.<task>: {self.unit_id}")
+        split_unit_task_step(self.unit_id)
         if self.unit_id in self.dependencies:
             raise ValueError(f"unit cannot depend on itself: {self.unit_id}")
+
+    @property
+    def step_id(self) -> str:
+        _, step = split_unit_task_step(self.unit_id)
+        return step
+
+    @property
+    def task_id(self) -> str:
+        task, _ = split_unit_task_step(self.unit_id)
+        return task
 
 
 def _stamp() -> str:
@@ -59,7 +69,7 @@ def _stamp() -> str:
 
 
 class UnitExecutor:
-    """Execute a small task DAG while preserving independent branches and receipts."""
+    """Execute a unit DAG inside ``attempt_<NNNN>/<task>/<step>/``."""
 
     def __init__(self, units: tuple[Unit, ...]):
         if not units:
@@ -74,7 +84,11 @@ class UnitExecutor:
         pending = set(ids)
         resolved: set[str] = set()
         while pending:
-            ready = {unit.unit_id for unit in units if unit.unit_id in pending and set(unit.dependencies) <= resolved}
+            ready = {
+                unit.unit_id
+                for unit in units
+                if unit.unit_id in pending and set(unit.dependencies) <= resolved
+            }
             if not ready:
                 raise ValueError(f"unit dependency cycle: {sorted(pending)}")
             pending -= ready
@@ -84,15 +98,17 @@ class UnitExecutor:
         outputs: dict[str, Mapping[str, Any]] = {}
         receipts: dict[str, dict[str, Any]] = {}
         step_started: dict[str, datetime] = {}
-        remaining = {step: sum(1 for unit in self.units if unit.unit_id.startswith(step + "."))
-                     for step in {unit.unit_id.split(".")[0] for unit in self.units}}
+        remaining = {
+            step: sum(1 for unit in self.units if unit.unit_id.startswith(step + "."))
+            for step in {unit.unit_id.split(".")[0] for unit in self.units}
+        }
         for unit in self.units:
-            step_id, task_id = unit.unit_id.split(".")
+            step_id = unit.step_id
+            task_id = unit.task_id
             if step_id not in step_started:
                 step_started[step_id] = datetime.now(timezone.utc)
                 context.events.write("STEP_STARTED", unit_id=f"{step_id}.-")
-            unit_root = context.attempt_root / "steps" / step_id / "tasks" / task_id
-            unit_root.mkdir(parents=True, exist_ok=True)
+            unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
             unit_events = EventLog(unit_root / "logs" / "events.jsonl")
             blocked_by = [dep for dep in unit.dependencies if receipts[dep]["status"] != "SUCCEEDED"]
             started = _stamp()
@@ -114,9 +130,16 @@ class UnitExecutor:
                 unit_events.write("TASK_SKIPPED", unit_id=unit.unit_id, blocked_by=blocked_by)
                 remaining[step_id] -= 1
                 if remaining[step_id] == 0:
-                    duration = max(0, int((datetime.now(timezone.utc) - step_started[step_id]).total_seconds() * 1000))
-                    context.events.write("STEP_FAILED", unit_id=f"{step_id}.-",
-                                         completion_status="FAILED", duration_ms=duration)
+                    duration = max(
+                        0,
+                        int((datetime.now(timezone.utc) - step_started[step_id]).total_seconds() * 1000),
+                    )
+                    context.events.write(
+                        "STEP_FAILED",
+                        unit_id=f"{step_id}.-",
+                        completion_status="FAILED",
+                        duration_ms=duration,
+                    )
                 continue
             unit_context = UnitContext(
                 job=context,
@@ -144,19 +167,24 @@ class UnitExecutor:
                 result = dict(unit.handler(unit_context))
                 for validator in unit.output_validators:
                     validator(unit_context, result)
+                raw_gaps = result.get("gaps")
+                if isinstance(raw_gaps, Sequence) and not isinstance(raw_gaps, (str, bytes)):
+                    for item in raw_gaps:
+                        context.record_gap(item, unit_id=unit.unit_id)
                 atomic_json(unit_root / "result.json", result)
                 outputs[unit.unit_id] = result
                 receipt = {**running, "status": "SUCCEEDED", "completed_at": _stamp()}
                 atomic_json(unit_root / "status.json", receipt)
                 receipts[unit.unit_id] = receipt
                 disposition = result.get("terminal_status")
-                terminal_event = ("TASK_COMPLETED_WITH_GAPS"
-                                  if disposition not in {None, "SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
-                                  else "TASK_SUCCEEDED")
-                context.events.write(terminal_event, unit_id=unit.unit_id,
-                                     disposition=disposition)
-                unit_events.write(terminal_event, unit_id=unit.unit_id,
-                                  disposition=disposition)
+                terminal_event = (
+                    "TASK_COMPLETED_WITH_GAPS"
+                    if disposition
+                    not in {None, "SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
+                    else "TASK_SUCCEEDED"
+                )
+                context.events.write(terminal_event, unit_id=unit.unit_id, disposition=disposition)
+                unit_events.write(terminal_event, unit_id=unit.unit_id, disposition=disposition)
             except Exception as exc:
                 (unit_root / "traceback.txt").write_text(traceback.format_exc(), encoding="utf-8")
                 receipt = {
@@ -171,61 +199,68 @@ class UnitExecutor:
                 unit_events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__)
             remaining[step_id] -= 1
             if remaining[step_id] == 0:
-                states = [receipts[item.unit_id]["status"] for item in self.units
-                          if item.unit_id.startswith(step_id + ".")]
-                dispositions = [str(outputs[item.unit_id].get("terminal_status")) for item in self.units
-                                if item.unit_id.startswith(step_id + ".") and item.unit_id in outputs and
-                                outputs[item.unit_id].get("terminal_status") is not None]
+                states = [
+                    receipts[item.unit_id]["status"]
+                    for item in self.units
+                    if item.unit_id.startswith(step_id + ".")
+                ]
+                dispositions = [
+                    str(outputs[item.unit_id].get("terminal_status"))
+                    for item in self.units
+                    if item.unit_id.startswith(step_id + ".")
+                    and item.unit_id in outputs
+                    and outputs[item.unit_id].get("terminal_status") is not None
+                ]
                 if "FAILED" in states or "SKIPPED" in states:
                     terminal = "FAILED"
-                elif any(value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"} for value in dispositions):
+                elif any(
+                    value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
+                    for value in dispositions
+                ):
                     terminal = "COMPLETED_WITH_GAPS"
                 else:
                     terminal = "SUCCEEDED"
-                duration = max(0, int((datetime.now(timezone.utc) - step_started[step_id]).total_seconds() * 1000))
-                context.events.write(f"STEP_{terminal}", unit_id=f"{step_id}.-",
-                                     completion_status=terminal, duration_ms=duration,
-                                     dispositions=dispositions)
+                duration = max(
+                    0,
+                    int((datetime.now(timezone.utc) - step_started[step_id]).total_seconds() * 1000),
+                )
+                context.events.write(
+                    f"STEP_{terminal}",
+                    unit_id=f"{step_id}.-",
+                    completion_status=terminal,
+                    duration_ms=duration,
+                    dispositions=dispositions,
+                )
 
-        failed = [unit_id for unit_id, receipt in receipts.items() if receipt["status"] == "FAILED"]
-        skipped = [unit_id for unit_id, receipt in receipts.items() if receipt["status"] == "SKIPPED"]
-        steps: dict[str, str] = {}
-        for unit in self.units:
-            step_id = unit.unit_id.split(".")[0]
-            states = [receipts[item.unit_id]["status"] for item in self.units if item.unit_id.startswith(step_id + ".")]
-            steps[step_id] = "FAILED" if "FAILED" in states or "SKIPPED" in states else "SUCCEEDED"
-        completion = "FAILED" if failed or skipped else "SUCCEEDED"
-        dispositions = [str(output.get("terminal_status")) for output in outputs.values()
-                        if output.get("terminal_status") is not None]
-        if completion == "SUCCEEDED" and any(value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
-                                               for value in dispositions):
-            completion = "COMPLETED_WITH_GAPS"
-        return {
-            "schema": UNIT_EXECUTION_SCHEMA,
-            "status": completion,
-            "steps": steps,
-            "units": receipts,
-            "outputs": outputs,
-            "failed_units": failed,
-            "skipped_units": skipped,
-        }
+        return self.summarize(self.units, receipts, outputs)
 
     @staticmethod
-    def summarize(units: tuple[Unit, ...], receipts: Mapping[str, Mapping[str, Any]],
-                  outputs: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    def summarize(
+        units: tuple[Unit, ...],
+        receipts: Mapping[str, Mapping[str, Any]],
+        outputs: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, Any]:
         failed = [unit_id for unit_id, receipt in receipts.items() if receipt["status"] == "FAILED"]
         skipped = [unit_id for unit_id, receipt in receipts.items() if receipt["status"] == "SKIPPED"]
         steps: dict[str, str] = {}
         for unit in units:
             step_id = unit.unit_id.split(".")[0]
-            states = [receipts[item.unit_id]["status"] for item in units
-                      if item.unit_id.startswith(step_id + ".")]
+            states = [
+                receipts[item.unit_id]["status"]
+                for item in units
+                if item.unit_id.startswith(step_id + ".")
+            ]
             steps[step_id] = "FAILED" if "FAILED" in states or "SKIPPED" in states else "SUCCEEDED"
         completion = "FAILED" if failed or skipped else "SUCCEEDED"
-        dispositions = [str(output.get("terminal_status")) for output in outputs.values()
-                        if output.get("terminal_status") is not None]
-        if completion == "SUCCEEDED" and any(value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
-                                               for value in dispositions):
+        dispositions = [
+            str(output.get("terminal_status"))
+            for output in outputs.values()
+            if output.get("terminal_status") is not None
+        ]
+        if completion == "SUCCEEDED" and any(
+            value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
+            for value in dispositions
+        ):
             completion = "COMPLETED_WITH_GAPS"
         return {
             "schema": UNIT_EXECUTION_SCHEMA,

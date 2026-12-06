@@ -359,27 +359,26 @@ def test_source_and_callsite_caps_are_named_gaps(tmp_path):
 
 
 def test_osv_pin_rejects_unverified_sources_tampering_and_foreign_claim(tmp_path):
-    from types import SimpleNamespace
-    from appsec_review.jobs.job_dependency_intelligence.datasets import CONTRACT
-    from appsec_review.runtime.inputs import input_read_scope
-
     database = tmp_path / "build.sqlite"
     _build_osv_sqlite(database, [])
     pin = _pin(tmp_path / "feed", database)
     for unverified in (database, lambda *_: pin, {"directory": pin["directory"]}):
         with pytest.raises(ValueError, match="immutable snapshot pin"):
             _resolve_osv_source(ROOT, tmp_path, unverified)
-    context = SimpleNamespace(
-        run_root=tmp_path, config=SimpleNamespace(job_id="job_dependency_intelligence"),
-        upstream_handoffs={}, contract=CONTRACT,
-        external_input_selection={"inputs": [{
+    conflicting = {"inputs": [
+        {
             "producer": "job_third_party_data_sync", "output_kind": "feed_snapshot",
-            "schema": "appsec-review/public-feed-use/1", "status": "available",
-            "identity": {"feed_id": "osv", "snapshot_id": "different-snapshot"},
-        }]},
-    )
-    with pytest.raises(ValueError, match="claimed immutable selection"), input_read_scope(context):
-        _resolve_osv_source(ROOT, tmp_path, pin)
+            "selector": "osv", "status": "available",
+            "identity": {"feed_id": "osv", "snapshot_id": pin["snapshot_id"], "manifest_sha256": pin["manifest_sha256"]},
+        },
+        {
+            "producer": "job_third_party_data_sync", "output_kind": "feed_snapshot",
+            "selector": "osv", "status": "available",
+            "identity": {"feed_id": "osv", "snapshot_id": "sha256-" + "0" * 24, "manifest_sha256": "0" * 64},
+        },
+    ]}
+    with pytest.raises(ValueError, match="conflicting admitted OSV snapshots"):
+        _resolve_osv_source(ROOT, tmp_path, None, conflicting)
     path = Path(pin["directory"]) / "index/osv.sqlite"
     path.write_bytes(b"tampered")
     with pytest.raises(ValueError, match="index hash mismatch"):
@@ -419,9 +418,6 @@ def test_osv_caps_and_exact_matching_use_verified_index_without_foreign_package_
 
 
 def test_claim_selected_osv_snapshot_ignores_new_current_and_records_read(tmp_path):
-    from types import SimpleNamespace
-    from appsec_review.jobs.job_dependency_intelligence.datasets import CONTRACT
-    from appsec_review.runtime.inputs import input_read_scope
     from appsec_review.storage import atomic_json
 
     database = tmp_path / "build.sqlite"
@@ -439,16 +435,10 @@ def test_claim_selected_osv_snapshot_ignores_new_current_and_records_read(tmp_pa
         "producer": "job_third_party_data_sync", "output_kind": "feed_snapshot", "selector": "osv",
         "schema": "appsec-review/public-feed-use/1", "status": "available", "identity": identity, "reason": None,
     }]}
-    context = SimpleNamespace(
-        run_root=run_root, config=SimpleNamespace(job_id="job_dependency_intelligence"),
-        upstream_handoffs={}, contract=CONTRACT, external_input_selection=selection,
-    )
-    with input_read_scope(context) as reads:
-        path, observed, gap = _resolve_osv_source(tmp_path, run_root, None, selection)
-        assert path == Path(pin["directory"]) / "index/osv.sqlite"
-        assert observed["manifest_sha256"] == pin["manifest_sha256"] and gap is None
-        records = reads.document()["reads"]
-        assert len(records) == 1 and records[0]["output_kind"] == "feed_snapshot"
+    path, observed, gap = _resolve_osv_source(tmp_path, run_root, None, selection)
+    assert path == Path(pin["directory"]) / "index/osv.sqlite"
+    assert observed["manifest_sha256"] == pin["manifest_sha256"] and gap is None
+    assert observed["snapshot_id"] == pin["snapshot_id"]
 
 
 def test_malformed_pinned_osv_database_preserves_database_error(tmp_path):

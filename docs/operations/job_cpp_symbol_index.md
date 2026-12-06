@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_symbol_index"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # cpp_symbol_index
@@ -17,7 +17,7 @@ vulnerabilities or proof that every dynamic call is known. Symbols outside accep
 counted but not indexed as source evidence.
 
 <!-- generated:begin job=job_cpp_symbol_index -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 cpp_symbol_index
@@ -29,35 +29,32 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L780) |
-| `index` | `index.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L764) |
-| `load` | `load.accepted_cpp` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L755) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L965) |
+| `index` | `index.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L949) |
+| `load` | `load.accepted_cpp` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py#L940) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_cpp_compiled_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `clang_ast` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `llvm_ir` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `binary_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_blocked_branches` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | handoff | optional | gap |
-| `job_evidence_collection` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_evidence` | `appsec-review/static-tool-evidence/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_io` | `appsec-review/container-execution/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `clang_ast` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `llvm_ir` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `binary_symbols` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_blocked_branches` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
+| `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_evidence_collection` | `static_tool_evidence` | `appsec-review/static-tool-evidence/2` | current_out | required | reject |
+| `job_evidence_collection` | `static_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -95,110 +92,95 @@ Declared predecessors: `job_cpp_compiled_analysis`.
 flowchart LR
   job["job_cpp_symbol_index"]
   producer0["job_cpp_compiled_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["cpp_build_graph"]
+  input_schema0["appsec-review/retrieval-index/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
   producer1["job_cpp_compiled_analysis"]
-  input1["cpp_build_graph"]
+  input1["clang_ast"]
   input_schema1["appsec-review/retrieval-index/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_cpp_compiled_analysis"]
-  input2["clang_ast"]
+  input2["llvm_ir"]
   input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_cpp_compiled_analysis"]
-  input3["llvm_ir"]
+  input3["infer_observations"]
   input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_cpp_compiled_analysis"]
-  input4["infer_observations"]
+  input4["binary_symbols"]
   input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_cpp_compiled_analysis"]
-  input5["binary_symbols"]
+  input5["cpp_blocked_branches"]
   input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_cpp_compiled_analysis"]
-  input6["cpp_blocked_branches"]
-  input_schema6["appsec-review/retrieval-index/2"]
+  input6["cpp_plan_and_summary"]
+  input_schema6["appsec-review/cpp-compiled-analysis/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
   producer7["job_cpp_compiled_analysis"]
-  input7["cpp_plan_and_summary"]
-  input_schema7["appsec-review/cpp-compiled-analysis/2"]
+  input7["cpp_case_material"]
+  input_schema7["application/octet-stream"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_cpp_compiled_analysis"]
-  input8["cpp_case_material"]
-  input_schema8["application/octet-stream"]
+  producer8["job_evidence_collection"]
+  input8["static_tool_observations"]
+  input_schema8["appsec-review/retrieval-index/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_evidence_collection"]
-  input9["handoff"]
-  input_schema9["appsec-review/job-handoff/2"]
+  input9["static_tool_evidence"]
+  input_schema9["appsec-review/static-tool-evidence/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_evidence_collection"]
-  input10["static_tool_observations"]
-  input_schema10["appsec-review/retrieval-index/2"]
+  input10["static_tool_io"]
+  input_schema10["appsec-review/container-execution/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_evidence_collection"]
-  input11["static_tool_evidence"]
-  input_schema11["appsec-review/static-tool-evidence/2"]
+  producer11["job_target_catalog"]
+  input11["target_artifact_inputs"]
+  input_schema11["appsec-review/target-artifact-intake/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_evidence_collection"]
-  input12["static_tool_io"]
-  input_schema12["appsec-review/container-execution/1"]
+  producer12["job_target_catalog"]
+  input12["source_files"]
+  input_schema12["appsec-review/retrieval-index/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_target_catalog"]
-  input13["handoff"]
-  input_schema13["appsec-review/job-handoff/2"]
+  input13["declaration_symbols"]
+  input_schema13["appsec-review/retrieval-index/2"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
   producer14["job_target_catalog"]
-  input14["target_artifact_inputs"]
-  input_schema14["appsec-review/target-artifact-intake/1"]
+  input14["components"]
+  input_schema14["appsec-review/retrieval-index/2"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
   producer15["job_target_catalog"]
-  input15["source_files"]
+  input15["target_documents"]
   input_schema15["appsec-review/retrieval-index/2"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
   producer16["job_target_catalog"]
-  input16["declaration_symbols"]
+  input16["build_units"]
   input_schema16["appsec-review/retrieval-index/2"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
   producer17["job_target_catalog"]
-  input17["components"]
-  input_schema17["appsec-review/retrieval-index/2"]
+  input17["catalog_documents"]
+  input_schema17["appsec-review/target-catalog/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_target_catalog"]
-  input18["target_documents"]
-  input_schema18["appsec-review/retrieval-index/2"]
-  producer18 --> input18 --> job
-  input18 -. schema .-> input_schema18
-  producer19["job_target_catalog"]
-  input19["build_units"]
-  input_schema19["appsec-review/retrieval-index/2"]
-  producer19 --> input19 --> job
-  input19 -. schema .-> input_schema19
-  producer20["job_target_catalog"]
-  input20["catalog_documents"]
-  input_schema20["appsec-review/target-catalog/1"]
-  producer20 --> input20 --> job
-  input20 -. schema .-> input_schema20
   output0["clangd_coverage"]
   output_schema0["appsec-review/cpp-index-coverage/1"]
   job --> output0
@@ -284,58 +266,67 @@ the executed tool is resolved in the handler, not inferred from that table.
 6. Publish one analysis shard per scope and save its checkpoint. Coverage is unavailable for a
    failed exit with no symbols, partial with reasons, complete otherwise.
 
-Configuration loading and the job boundary validate `workers`, `max_documents_per_scope`,
-`max_symbols_per_scope`, `max_relations_per_scope` and `locations_per_relation` as positive integers.
-Booleans, strings, floats, missing values and nonpositive values are rejected, not coerced or
-clamped. There is no additional upper cap. The separate centrally resolved `source_dispositions`
-table and generic `enabled` setting retain their existing validation. Disposition resolution
-preserves the typed symbol-index bounds.
+Configuration loading and the job boundary validate `workers`, `max_documents_per_scope`
+(`2,000,000` AAA-scale default under [T-5275](../TODO.md)), `max_symbols_per_scope` (`500,000`
+default), `max_relations_per_scope` (`2,000,000` default) and `locations_per_relation` as positive
+integers. Booleans, strings, floats, missing values and nonpositive values are rejected, not
+coerced or clamped. There is no additional upper cap. The separate centrally resolved
+`source_dispositions` table and generic `enabled` setting retain their existing validation.
+Disposition resolution preserves the typed symbol-index bounds.
 
 ### `acceptance`
 
-1. Compose scope shards plus unavailable-scope coverage with the upstream manifest. Known
-   unsupported-only scopes receive empty shards with `SKIPPED_NA` producer metadata, not a
-   fabricated SQLite coverage status. Only absent accepted scopes receive the generic
+1. Verify per-scope SQLite shards under `out/clangd_symbols/` and unavailable-scope coverage under
+   `out/clangd_coverage/` alongside tool receipts in `out/clangd_tool_io/`. Known unsupported-only
+   scopes receive empty shards with `SKIPPED_NA` producer metadata, not a fabricated SQLite
+   coverage status. Only absent accepted scopes receive the generic
    `unavailable: no accepted C/C++ project scopes` row.
-2. Write `cpp-symbol-index-summary.json`, retaining upstream identity, per-scope results, counts
-   and reasons, including `not_applicable_scopes` and separate `scopes`, `indexed_scopes` and
-   `not_applicable_scopes` counts. Item count is accepted symbols; external symbols are not included.
+2. Write `cpp-symbol-index-summary.json` under `out/clangd_summary/` retaining upstream attempt
+   bindings, per-scope results, counts and reasons (including `not_applicable_scopes` and separate
+   `scopes`, `indexed_scopes` and `not_applicable_scopes` counts), stream canonical
+   `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
+   (`appsec-review/instance-status/1`), seal
+   `jobs/job_cpp_symbol_index/default/attempt_<NNNN>/` read-only (`chmod a-w`), and atomically flip
+   `current -> attempt_<NNNN>`. Item count is accepted symbols; external symbols are not included.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  cpp["accepted compiled catalogs + source maps"] --> job["job_cpp_symbol_index"]
+  cpp["jobs/job_cpp_compiled_analysis/*/current/out/cpp_case_material/"] --> job["job_cpp_symbol_index"]
   job --> scopes["load.accepted_cpp"]
-  scopes --> run["index.scopes: clangd-indexer"]
-  run --> yaml["strict YAML normalization"]
+  scopes --> run["index.scopes: clangd-indexer -> out/clangd_tool_io/"]
+  run --> yaml["strict YAML normalization (2M docs / 500K syms / 2M rels)"]
   yaml --> positions["hash-verified bytes + UTF-16 span validation"]
-  positions --> facts["analysis: symbols + recursive CALLS / REFERENCES"]
-  facts --> publish["acceptance.publish_handoff"]
-  run -. "failed / stdout or stderr truncated / missing units" .-> gaps["scope coverage reasons"]
+  positions --> facts["out/clangd_symbols/ (sqlite): symbols + CALLS / REFERENCES"]
+  facts --> publish["acceptance -> out/clangd_summary/"]
+  publish --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
+  run -. "failed / stdout or stderr truncated / missing units" .-> gaps["out/clangd_coverage/ + gaps.jsonl"]
   run -. "ambiguous compile contexts" .-> gaps
   yaml -. "malformed / capped / unsupported or unmerged records" .-> gaps
   positions -. "unresolvable coordinates" .-> gaps
   facts -. "new-edge cap; retain later occurrences" .-> gaps
-  gaps --> publish
+  gaps --> current
   scopes -. "unsupported-only: identity + SKIPPED_NA metadata" .-> publish
   scopes -. "changed accepted bytes" .-> stop["integrity exception"]
 ```
 
 ## Gaps
 
-The source emits text reasons. [Interchange](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope)
-wraps them as `producer_reported_gap`, normally non-retryable; this does not make them advisory.
+The source streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`;
+[interchange](../architecture/job-interchange.md) wraps legacy text reasons as
+`producer_reported_gap` (`retryable: false`), which does not make them advisory.
 
-- Input absent or upstream failed: unavailable accepted catalog and no compile commands. Unsupported
-  compile units are explicit `SKIPPED_NA` decisions, not missing supported-unit failures.
+- Input absent or upstream failed: unavailable compiled catalog and no compile commands.
+  Unsupported compile units are explicit `SKIPPED_NA` decisions, not missing supported-unit
+  failures.
 - Tooling failure: clangd timeout, OOM or nonzero exit; malformed YAML and an incomplete final
   document also prevent trustworthy full coverage.
 - Coverage missing: processed/expected translation-unit mismatch, truncated stdout or stderr,
   ambiguous compile contexts, unsupported/unmerged documents, unresolved accepted-source positions,
-  document, symbol and relation limits.
-  External symbols and unresolved references are separate counters,
-  not automatically gap records or evidence of complete resolution.
+  and document/symbol/relation limits (`2,000,000` / `500,000` / `2,000,000` defaults). External
+  symbols and unresolved references are separate counters, not automatically gap records or
+  evidence of complete resolution.
 - Changed source/database/manifest or a matching checkpoint with missing/changed evidence is an
   integrity exception, not a successfully published gap.
 
@@ -343,15 +334,16 @@ Check each cause and its affected scope against the walk's user-approved expecte
 
 ## Acceptance
 
-1. **A. Inputs:** Match compiled handoff/result/manifest identities, source-map hashes and normalized
-   compile database to admitted inputs; account for supported versus skipped commands.
+1. **A. Inputs:** Match consumed `job_cpp_compiled_analysis` and `job_target_catalog` `current`
+   attempt bindings, source-map hashes and normalized compile database; account for supported
+   versus skipped commands.
 2. **B. Independent comparison:** Compare clangd stderr's processed-file set with exact supported
    compile contexts, retaining the ambiguity gap for a multiply configured filename. Count accepted
-   versus external YAML symbols independently; resolve sampled declaration
-   spans against source bytes and compare call-bit references to stored edges and occurrence counts.
-3. **C. Gaps:** Group verified outcome records and compare each missing unit, parse failure or
-   truncation to raw stdout/stderr and configured bounds; record unsupported inputs separately and
-   stop for any unapproved cause.
+   versus external YAML symbols independently; resolve sampled declaration spans against source
+   bytes and compare call-bit references to stored edges and occurrence counts.
+3. **C. Gaps:** Group streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) outcomes and compare
+   each missing unit, parse failure or truncation to raw stdout/stderr and configured bounds;
+   record unsupported inputs separately and stop for any unapproved cause.
 4. **D. Baseline:** On authorized acceptance, save the corpus namespace and `stepwise.py accept`
    baseline with symbol/edge counts and translation-unit sets. This documentation is not live
    clangd acceptance.
@@ -367,15 +359,16 @@ asset lock or launch grant; build, smoke, integration and live acceptance were n
 
 ## Resume and invalidation
 
-Job is the atomic recovery boundary: accepted upstream handoffs allow reusing the entire accepted
-job when inputs, configuration (up to compatible `[operational.*]` tuning), dataset contract, and
-implementation/schema/validation identities match, whereas any failed, invalidated, or forced job
-re-executes all scopes inside attempt-local directories
-(`data/code-index/clangd/<scope-id>/attempts/<attempt-id>/`) without consulting another attempt's
-or a run-wide scope checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)).
-Within-attempt verification checks the shard, rewritten database and execution receipt plus pinned
-stdout/stderr streams through the public run-artifact verifier; missing, changed or symlinked
-streams fail closed without overwriting prior streams, receipts, databases or shards. Clangd's
-native YAML is this pinned stdout stream, not a detached `NativeResultReference` product.
-Composition follows [accepted index sets](../architecture/python-and-retrieval.md#accepted-index-sets);
-see [job-local operational tuning](job-tuning.md) and [cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpp_symbol_index).
+`ResumePlanner` reuses `jobs/job_cpp_symbol_index/default/current` when its `<16 KB` `status.json`
+(`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256` (up to
+compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt bindings
+match. Topological `--restart-from-job` unlinks `current` on `job_cpp_symbol_index` and all
+transitive descendants while keeping valid upstream `*/current` symlinks and historical
+`attempt_<NNNN>` directories intact; any rerun executes all scopes inside a fresh
+`jobs/job_cpp_symbol_index/default/attempt_<NNNN>/` directory without consulting another attempt's
+scope checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)), seals `out/` read-only
+(`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`. Clangd's native YAML is the pinned
+stdout stream in `out/clangd_tool_io/`, not a detached `NativeResultReference` product. Composition
+follows [python and retrieval](../architecture/python-and-retrieval.md); see
+[job-local operational tuning](job-tuning.md) and
+[cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpp_symbol_index).

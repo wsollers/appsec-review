@@ -497,7 +497,7 @@ def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(
         patched_settings = deepcopy(dict(cfg.settings))
         patched_settings["bounds"]["max_text_chars"] = active_max_text
         cfg = replace(cfg, settings=patched_settings)
-    ctx = _job_context(tmp_path / "job_run", config=cfg)
+    ctx = _job_context(tmp_path / "job_run", config=cfg, upstream={})
     candidate = _candidate_dict(1)
     pkg = {
         "package_id": candidate["package_id"],
@@ -529,7 +529,7 @@ def test_job_write_to_validate_repairs_overlong_prose_instead_of_policy_denying(
         view_factory=lambda *_a, **_kw: _view_with_resolved_labels(),
         repository_root=ROOT,
     )
-    accepted_ptr = SimpleNamespace(path="jobs/rev/latest.json", sha256="a" * 64)
+    accepted_ptr = SimpleNamespace(path="data/jobs/rev/latest.json", sha256="a" * 64)
     with (
         patch("appsec_review.jobs.job_poc_generation.inputs.verify_inputs", return_value=verified),
         patch("appsec_review.jobs.job_poc_generation.job.accepted_handoff", return_value=accepted_ptr),

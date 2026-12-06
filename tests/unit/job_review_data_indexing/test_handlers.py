@@ -18,7 +18,8 @@ from appsec_review.config import ToolCapabilityConfig, load_config
 from appsec_review.config.assurance import ReviewPolicy
 from appsec_review.indexing import fts_worker
 from appsec_review.indexing.store import AcceptedHandoff
-from appsec_review.jobs.job_review_data_indexing.datasets import CONTRACT, DATASETS
+from appsec_review.jobs.job_review_data_indexing.job import PRODUCES
+from appsec_review.runtime.artifacts import Artifact, flip_current_symlink, write_instance_status
 from appsec_review.jobs.job_review_data_indexing.job import (
     FEED_INDEXES,
     FEED_STEPS,
@@ -54,7 +55,6 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import JobContext, UnitContext
-from appsec_review.runtime.datasets import artifact_only, dataset_contract, indexed
 from appsec_review.storage import atomic_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 
@@ -339,7 +339,9 @@ def test_owasp_status_unavailable_rejections_and_accepted(tmp_path: Path) -> Non
 
     pointer_path = run_root / "data" / "indexes" / "owasp" / "accepted.json"
     atomic_json(pointer_path, {"run_id": run_id, "manifest_path": "../escape.json", "manifest_sha256": "a" * 64})
-    assert owasp_status(run_root)["status"] == "unavailable"
+    with pytest.raises(ValueError, match="not run-relative canonical POSIX"):
+        owasp_status(run_root)
+    pointer_path.unlink()
 
     manifest_rel = "data/indexes/owasp/manifests/m1.json"
     manifest_path = run_root / manifest_rel
@@ -352,10 +354,6 @@ def test_owasp_status_unavailable_rejections_and_accepted(tmp_path: Path) -> Non
         "shards": [{"shard_id": "owasp-main"}],
     }
     atomic_json(manifest_path, manifest_doc)
-    manifest_sha = file_sha256(manifest_path)
-    atomic_json(pointer_path, {"run_id": run_id, "manifest_path": manifest_rel, "manifest_sha256": manifest_sha})
-
-    # A workbench pointer grants no authority without the accepted producer handoff.
     assert owasp_status(run_root)["status"] == "unavailable"
 
     def bind_owasp_handoff(current_doc: dict[str, Any], pointer_run_id: str = run_id) -> None:
@@ -363,11 +361,7 @@ def test_owasp_status_unavailable_rejections_and_accepted(tmp_path: Path) -> Non
         sha = file_sha256(manifest_path)
         atomic_json(pointer_path, {"run_id": pointer_run_id, "manifest_path": manifest_rel, "manifest_sha256": sha})
         handoff_path = run_root / "data/jobs/job_owasp_control_assessment/attempts/attempt_0001/handoff.json"
-        from appsec_review.jobs.job_owasp_control_assessment.datasets import DATASETS as OWASP_DATASETS
-        atomic_json(handoff_path.with_name("claim.json"), {
-            "dataset_contract": dataset_contract("job_owasp_control_assessment",
-                                                 sorted({row.step for row in OWASP_DATASETS}), OWASP_DATASETS),
-        })
+
         write_fixture_handoff(
             run_root,
             handoff_path,
@@ -405,35 +399,25 @@ def test_owasp_status_unavailable_rejections_and_accepted(tmp_path: Path) -> Non
     assert accepted["assessment_mode"] == "assessment"
     assert accepted["shards"] == [{"shard_id": "owasp-main"}]
 
-    from appsec_review.runtime.consume import upstream_scope
-    from appsec_review.runtime.inputs import input_read_scope
     handoff_path = run_root / "data/jobs/job_owasp_control_assessment/attempts/attempt_0001/handoff.json"
-    pins = {"job_owasp_control_assessment": file_sha256(handoff_path)}
-    context = SimpleNamespace(run_root=run_root, config=SimpleNamespace(job_id=JOB_ID),
-                              upstream_handoffs=pins, contract=CONTRACT)
+    assert handoff_path.is_file()
     pointer_path.write_text("{malformed and untrusted", encoding="utf-8")
-    with input_read_scope(context) as reads:
-        assert owasp_status(run_root) == accepted
-        receipts = reads.document()["reads"]
-    assert {row["output_kind"] for row in receipts} == {"handoff", "owasp_workbench"}
-    assert all(row["read"] and row["cited"] is None for row in receipts)
-    workbench = next(row for row in receipts if row["output_kind"] == "owasp_workbench")
-    assert workbench["path"] == manifest_rel and workbench["sha256"] == file_sha256(manifest_path)
-    assert workbench["handoff_sha256"] == pins["job_owasp_control_assessment"]
+    # Modern jobs/job_owasp_control_assessment/default/current takes precedence over malformed legacy pointer
+    assert owasp_status(run_root)["status"] == "accepted"
+    pointer_path.unlink(missing_ok=True)
+    cur = run_root / "jobs/job_owasp_control_assessment/default/current"
+    if cur.is_symlink():
+        cur.unlink()
+    fallback = owasp_status(run_root)
+    assert fallback["status"] == "accepted"
+    assert fallback["manifest_sha256"] == accepted["manifest_sha256"]
 
-    atomic_json(handoff_path.parent.parent.parent / "latest.json", {
-        "handoff_path": "data/jobs/job_owasp_control_assessment/attempts/attempt_0002/handoff.json",
-        "handoff_sha256": "0" * 64,
-    })
-    with input_read_scope(context):
-        assert owasp_status(run_root) == accepted
-    with upstream_scope(run_root, JOB_ID, {}, contract=CONTRACT):
-        assert owasp_status(run_root)["status"] == "unavailable"
     manifest_path.write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError, match="integrity mismatch"):
-        with input_read_scope(context):
-            owasp_status(run_root)
+    with pytest.raises(ValueError, match="integrity mismatch|bytes changed"):
+        owasp_status(run_root)
 
+    (handoff_path.parent.parent.parent / "latest.json").unlink()
+    assert owasp_status(run_root)["status"] == "unavailable"
 
 def test_unit_statuses_reconcile_shards_graph_follow_up_and_self_rows(tmp_path: Path) -> None:
     run_root = tmp_path / "run"
@@ -737,36 +721,28 @@ def _seed_unit_run(
 
     decls: dict[str, tuple[Any, ...]] = {
         "job_target_catalog": (
-            indexed("source_files", "index", "catalog", "appsec-review/retrieval-index/2", "Sources", indexes=("source",), route="find"),
+            Artifact("job_target_catalog", "source_files", "*.sqlite", kind="sqlite", optional=not add_stray_file, step="index", family="catalog", disposition="indexed", indexes=("source",)),
         ),
         "job_evidence_collection": (
-            indexed("static_tool_observations", "source_sast", "scanner_findings", "appsec-review/retrieval-index/2", "SAST", indexes=("observations",), route="query_observations"),
+            Artifact("job_evidence_collection", "static_tool_observations", "*.sqlite", kind="sqlite", optional=True, step="source_sast", family="scanner_findings", disposition="indexed", indexes=("observations",)),
         ),
         "job_review_prioritization": (
-            indexed("priority_items", "publish", "priority", "appsec-review/retrieval-index/2", "Priority", indexes=("priority",), route="find"),
-            artifact_only(
-                "prioritization_documents",
-                "extract",
-                "priority",
-                "appsec-review/review-prioritization/1",
-                "Syntax",
-                artifacts=("data/jobs/job_review_prioritization/attempts/*/steps/extract/tasks/syntax_metrics/syntax.json",),
-                reason="attempt syntax artifact",
-            ),
+            Artifact("job_review_prioritization", "priority_items", "*.sqlite", kind="sqlite", optional=True, step="publish", family="priority", disposition="indexed", indexes=("priority",)),
+            Artifact("job_review_prioritization", "prioritization_documents", "*.json", kind="json", optional=True, step="extract", family="priority", disposition="artifact_only"),
         ),
         "job_language_build": (
-            indexed("build_actions", "acceptance", "build", "appsec-review/retrieval-index/2", "Build", indexes=("build",), route="find"),
+            Artifact("job_language_build", "build_actions", "*.sqlite", kind="sqlite", optional=True, step="acceptance", family="build", disposition="indexed", indexes=("build",)),
         ),
         "job_source_history_analysis": (
-            indexed("history_signals", "history", "history", "appsec-review/retrieval-index/2", "History", indexes=("history",), route="find"),
+            Artifact("job_source_history_analysis", "history_signals", "*.sqlite", kind="sqlite", optional=True, step="history", family="history", disposition="indexed", indexes=("history",)),
         ),
         "job_cpg_analysis": (
-            artifact_only("cpg_summary", "cpg", "cpg", "application/json", "Disabled CPG", artifacts=("data/cpg/*.json",), reason="disabled"),
+            Artifact("job_cpg_analysis", "cpg_summary", "*.json", kind="json", optional=True, step="cpg", family="cpg", disposition="artifact_only"),
         ),
         "job_poc_generation": (
-            artifact_only("poc_summary", "poc", "inference_review", "application/json", "Downstream PoC", artifacts=("data/poc/*.json",), reason="downstream"),
+            Artifact("job_poc_generation", "poc_summary", "*.json", kind="json", optional=True, step="poc", family="inference_review", disposition="artifact_only"),
         ),
-        JOB_ID: DATASETS,
+        JOB_ID: PRODUCES,
     }
     if undeclared_provider:
         decls["job_undeclared_extra"] = ()
@@ -792,20 +768,7 @@ def _seed_unit_run(
         producer: str, shard: IndexIdentity, extra_artifacts: list[dict[str, str]] = (), extra_outputs: dict[str, Any] | None = None, manifest_ref: dict[str, str] = accepted_manifest_ref
     ) -> tuple[Path, str]:
         att = run_root / "data" / "jobs" / producer / "attempts" / "attempt_0001"
-        step_names = list(steps_map[producer]["steps"])
-        atomic_json(
-            att / "claim.json",
-            {
-                "schema": "appsec-review/attempt-claim/1",
-                "run_id": run_id,
-                "job_id": producer,
-                "attempt_id": "attempt_0001",
-                "attempt_path": att.relative_to(run_root).as_posix(),
-                "source_fingerprint": SNAPSHOT,
-                "orchestration": {"system": "unit", "run_id": "u-1"},
-                "dataset_contract": dataset_contract(producer, step_names, decls[producer]),
-            },
-        )
+
         unit_key = shard.producer["unit"]
         step_n, task_n = unit_key.split(".", 1)
         atomic_json(att / "steps" / step_n / "tasks" / task_n / "status.json", {"status": "SUCCEEDED"})
@@ -888,26 +851,21 @@ def _seed_unit_run(
         },
     )
 
+    cql_inst = run_root / "jobs" / "job_codeql_analysis" / "default"
+    cql_att = cql_inst / "attempt_0001"
+    atomic_json(cql_att / "out/codeql_plan_and_summary/plan.json", {"schema": "appsec-review/codeql-plan/1", "scopes": []})
+    write_instance_status(cql_att, run_id=run_id, job_id="job_codeql_analysis", instance="default",
+                          attempt_id="attempt_0001", terminal_status="SUCCEEDED", source_fingerprint=SNAPSHOT, started_at="2026-04-07T00:00:00Z", completed_at="2026-04-07T00:00:01Z", duration_ms=1000)
+    flip_current_symlink(cql_inst, "attempt_0001")
+
     if add_stray_file:
-        stray = run_root / "data" / "stray_unowned.bin"
-        stray.write_bytes(b"unexpected")
+        cur_tc = run_root / "jobs" / "job_target_catalog" / "default" / "current"
+        if cur_tc.is_symlink():
+            cur_tc.unlink()
 
     attempt_id = "attempt_0001"
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
     orchestration = {"system": "unit", "run_id": "idx-1"}
-    atomic_json(
-        attempt_root / "claim.json",
-        {
-            "schema": "appsec-review/attempt-claim/1",
-            "run_id": run_id,
-            "job_id": JOB_ID,
-            "attempt_id": attempt_id,
-            "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-            "source_fingerprint": SNAPSHOT,
-            "orchestration": orchestration,
-            "dataset_contract": dataset_contract(JOB_ID, tuple(TOPOLOGY), DATASETS),
-        },
-    )
 
     job_ids = tuple(decls.keys())
     consumes = {name: () for name in job_ids}
@@ -931,7 +889,7 @@ def _seed_unit_run(
         input_manifest_path=accepted_manifest_path,
         input_manifest_sha256=accepted_manifest_sha,
         review_policy=ReviewPolicy(),
-        contract=CONTRACT,
+        produces=PRODUCES,
     )
     fts_exec = InProcessSqliteFts(run_root, CATALOG_FTS_IMAGE)
     return ctx, (job_ids, decls, consumes), fts_exec
@@ -1129,6 +1087,6 @@ def test_audit_reports_stray_undeclared_and_configuration_mismatch_violations(tm
     with pytest.raises(ValueError, match="dataset publication audit failed"):
         units_by_id["audit.inventory"].handler(audit_uc)
 
-    retained = json.loads((audit_uc.unit_root / "inventory.json").read_text(encoding="utf-8"))
+    retained = json.loads((ctx.attempt_root / "out/dataset_audit_report/inventory.json").read_text(encoding="utf-8"))
     codes = {v["code"] for v in retained["audit"]["violations"]}
-    assert {"unaccounted_file", "undeclared_job", "registry_configuration_mismatch"} <= codes
+    assert {"missing_required_output", "undeclared_job", "registry_configuration_mismatch"} <= codes

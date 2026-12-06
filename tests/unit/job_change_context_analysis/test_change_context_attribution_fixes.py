@@ -62,10 +62,10 @@ def test_toml_history_and_change_context_bounds_and_cpp_test_patterns() -> None:
     history_cfg = cfg.job("job_source_history_analysis").settings
     change_cfg = cfg.job("job_change_context_analysis").settings
 
-    assert history_cfg["blame_max_files"] == 200
+    assert history_cfg["blame_max_files"] == 50_000
     assert history_cfg["ranking_top_n"] == 200
-    assert history_cfg["line_history"]["max_files"] == 200
-    assert change_cfg["ownership"]["line_attribution_max_files"] == 200
+    assert history_cfg["line_history"]["max_files"] == 50_000
+    assert change_cfg["ownership"]["line_attribution_max_files"] == 20_000
 
     settings = default_settings()
     roles = metrics.PathRoles(settings)
@@ -327,7 +327,6 @@ def test_attribute_lines_handles_non_callable_files_rank_exclusions_and_unsuppor
     monkeypatch.setattr(job, "_accepted_handoff", lambda *_a, **_kw: (
         {"outputs": {"acceptance.publish_handoff": {"artifact": ts_ref}}}, "ts-sha",
     ))
-    monkeypatch.setattr("appsec_review.runtime.inputs.observe_output", lambda *_a, **_kw: None)
 
     def _entry(raw: bytes, path: str, language: str | None) -> dict[str, object]:
         item = eligible_entry(raw, path)

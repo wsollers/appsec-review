@@ -340,10 +340,10 @@ class CodeQLAnalysisSettings:
         if self.retention != "run-owned":
             raise ValueError("CodeQL database retention must remain run-owned")
         limits = (self.concurrency, self.inventory_timeout_seconds, self.database_timeout_seconds,
-                  self.query_timeout_seconds, self.output_bytes, self.database_file_limit,
-                  self.database_bytes_limit, self.sarif_bytes_limit, self.result_limit,
-                  self.threads, self.ram_mb, self.max_paths)
-        if min(limits) < 1 or self.concurrency > 16 or self.threads > 32 or self.ram_mb < 2048:
+                  self.query_timeout_seconds, self.output_bytes, self.sarif_bytes_limit,
+                  self.result_limit, self.threads, self.ram_mb, self.max_paths)
+        if (min(limits) < 1 or self.database_file_limit < 0 or self.database_bytes_limit < 0
+                or self.concurrency > 16 or self.threads > 32 or self.ram_mb < 2048):
             raise ValueError("CodeQL resource and output limits are invalid")
         if set(self.languages) != _LANGUAGES:
             raise ValueError("CodeQL configured language set is incomplete")

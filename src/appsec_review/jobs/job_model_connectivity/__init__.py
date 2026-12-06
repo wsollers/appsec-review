@@ -1,3 +1,3 @@
-from .job import build_job
+from .job import CONSUMES, PRODUCES, build_job
 
-__all__ = ("build_job",)
+__all__ = ("CONSUMES", "PRODUCES", "build_job")

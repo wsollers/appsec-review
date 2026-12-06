@@ -6,7 +6,13 @@ from typing import Any, Mapping
 
 from appsec_review.indexing.store import AcceptedHandoff, accepted_handoff
 from appsec_review.jobs.accepted_review import (
-    REVIEW_JOB, VerifiedReview, load_accepted_review, project_finding, project_score,
+    REVIEW_JOB,
+    VerifiedReview,
+    accepted_handoff_binding,
+    accepted_handoff_digests,
+    load_accepted_review,
+    project_finding,
+    project_score,
 )
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
 from appsec_review.jobs.engineering_contracts import (
@@ -68,12 +74,17 @@ def load_accepted_gate(run_root: Path, schemas: SchemaSet, *,
     """Verify the accepted gate and its complete certified snapshot, never live optional heads."""
     job_id = "job_final_publication_gate"
     try:
-        accepted = accepted_handoff(run_root, job_id)
+        bound = accepted_handoff_binding(run_root, job_id, lookup=accepted_handoff)
     except ValueError as exc:
         raise IntegrityError(f"accepted {job_id} handoff cannot be verified: {exc}") from exc
-    if accepted is None or accepted.handoff.get("job_id") != job_id:
+    if bound is None:
         raise IntegrityError(f"an accepted {job_id} handoff is required")
-    if expected_handoff_sha256 is not None and expected_handoff_sha256 != accepted.sha256:
+    accepted, _handoff_ref = bound
+    if not isinstance(accepted.handoff, Mapping) or accepted.handoff.get("job_id") != job_id:
+        raise IntegrityError(f"an accepted {job_id} handoff is required")
+    if expected_handoff_sha256 is not None and expected_handoff_sha256 not in accepted_handoff_digests(
+        run_root, job_id, lookup=accepted_handoff
+    ):
         raise IntegrityError("accepted gate differs from the projection attempt's upstream identity")
     published = (accepted.handoff.get("outputs") or {}).get("acceptance.publish_handoff")
     if not isinstance(published, Mapping) or published.get("schema") != FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA:

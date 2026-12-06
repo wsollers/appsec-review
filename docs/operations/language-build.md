@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_environment_analysis", "job_build_iteration", "job_language_build", "job_project_build", "job_sanitizer_build"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Generic language-build operations
 
@@ -33,11 +33,11 @@ Retained native bytes are checked for machine/class and bounded archive-member c
 addition to the seven-axis product contract. A runtime DLL cannot satisfy an import-library
 requirement. Unsupported native containers/closure and Go PE build settings remain named gaps.
 
-`job_language_build` takes its build dispatches from the accepted, hash-verified
-`job_project_build` handoff. Revalidating their immutable plan also reads the plan-bound
-`job_build_environment_analysis` handoff and artifact, declared as operational inputs in the
-language-build contract (and inherited by internal build iterations). These declarations admit
-the pinned read; they do not turn advisory environment facts into compiler proof.
+`job_language_build` takes its build dispatches from the completed `job_project_build` `Artifact`
+outputs (`src/appsec_review/jobs/artifacts.py`). Revalidating their immutable plan also reads the
+plan-bound `job_build_environment_analysis` outputs declared in `Job.consumes` (and inherited by
+internal build iterations). These declarations admit the pinned read; they do not turn advisory
+environment facts into compiler proof.
 The optional [native MSVC lane](windows-msvc-build.md) consumes a Windows-specific project
 dispatch. A Windows compile and protected MSBuild log do not imply Linux compiler capture,
 CodeQL readiness, or that a PDB matches a particular PE.
@@ -109,13 +109,17 @@ checkpoint reuse) keep reading `terminal_status`. Rejected artifacts stay reject
 unproven target is a provenance consequence, never a build failure, and never a reason to widen
 enforcement.
 
-Successful iteration artifacts retain their bytes in canonical run-local
-`data/shared/objects/<sha256>` objects so later workspace rollback cannot destroy their evidence.
-Artifact indexing accepts the original workspace location or that exact verified immutable-object
-location, while requiring the same receipt-bound workspace manifest to map the logical
-`workspace_path` to the artifact digest. Missing schema, mismatched source or manifest identities,
-changed hashes/sizes, noncanonical retained locations and symlinked shared objects fail closed;
-an existing same-bytes file at an arbitrary run-relative path is not a valid retained artifact.
+Successful build workspaces and iteration outputs are published as immutable `BUILD_WORKSPACES`
+(`build_workspaces`, `kind="dir"`, `disposition="protected"`) directory clumps under
+`jobs/job_language_build/<instance>/current/out/build_workspaces/` (sealed read-only under
+`appsec-review/immutable-directory/1`, alongside `LANGUAGE_BUILD_RECEIPTS` and `BUILD_ACTIONS`
+carrying `appsec-review/language-build-handoff/2`), rather than duplicating files into a shared
+object store. Artifact indexing and downstream consumers (`job_codeql_analysis`,
+`job_sanitizer_build`, `job_cpp_compiled_analysis`, `job_artifact_indexing`) resolve
+`BUILD_WORKSPACES` through `Job.consumes`, requiring the receipt-bound workspace manifest to map
+each logical `workspace_path` to its artifact digest. Missing schema, mismatched source or manifest
+identities, changed hashes/sizes, noncanonical locations and symlinks fail closed; an existing
+same-bytes file at an arbitrary run-relative path is not a valid retained artifact.
 
 Native, Rust, and .NET commands share one captured-build driver and the generic
 `reconcile_captured_build` successful-exec reconciliation through `CapturedBuildDescriptor`
@@ -633,9 +637,9 @@ same row of a dev-only (`build_dependency`) package does not (see
 [produced-artifact security analysis](artifact-security-analysis.md)). Members of an accepted `npm pack`
 archive (at most 256 pack facts and 4,096 members per archive) are never summarized and keep their
 `shipped_dependency` or `deliverable` upgrade. Every other file under a verified install path gets
-no row, so summarized files do not use up the `artifact_count_limit` row bound. They still count
-toward the workspace discovery walk, which stops at ten times that limit with
-`Node workspace discovery bound reached; delivery coverage incomplete`. The catalog reports:
+no row, keeping per-file target catalogs focused on target outputs while workspace discovery and
+artifact cataloging remain unbounded for AAA scale without per-unit artifact-count or workspace
+file-count truncation caps. The catalog reports:
 
 - one gap per available record with at least one verified package:
   `dependency-content-summarized: <N> packages (<F> files, <B> bytes) recorded by <prefix>/node_modules/.package-lock.json routed to supply_chain review; per-file target review not performed`.
@@ -1093,22 +1097,21 @@ See the installed-dependency sections above; these are implemented catalogs, not
 
 ### Immutable retry publication
 
-Generic, JVM, and WASM evidence uses the attempt-scoped execution root
-`data/build/<family>/units/<build-unit-id>/attempts/<attempt-id>/` within the run, with
-protected commands, manifests and specialized instrumentation/evidence. Production source/install
-state is shared under `workspace/build/`, not a private `workspace/` beneath every node attempt.
-Execution capture keeps its existing
-`data/build/<family>/units/<build-unit-id>/attempts/<attempt-id>/execution-capture/` path; the
-attempt segment must not be added twice.
+Per-unit build workspaces publish into the immutable `BUILD_WORKSPACES` (`build_workspaces`,
+`kind="dir"`) directory clump under
+`jobs/job_language_build/<instance>/<attempt_id>/out/build_workspaces/` (promoted atomically via
+`current/out/build_workspaces/` once sealed read-only under `appsec-review/immutable-directory/1`),
+while generic, JVM, and WASM execution capture and specialized instrumentation retain their
+attempt-scoped paths (`data/build/<family>/units/<build-unit-id>/attempts/<attempt-id>/execution-capture/`).
+Downstream `job_sanitizer_build` consumes `BUILD_WORKSPACES` read-only and publishes its own
+isolated `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`) and `SANITIZER_BUILD_INDEX`
+(`appsec-review/retrieval-index/2`) artifacts.
 
 Immutable iteration documents live under `artifacts/build/iterations/`; ledger, pending/prepared
 records, failures, selections, leases and recomposition pointers live under
-`data/build/iterations/`. Committed generations and product records resolve through durable
-content-addressed storage. Adapter artifact references are pinned to durable copies before
-publication, so later shared-tree writes or retention cannot change accepted evidence.
-Read verified receipt/product references instead of constructing mutable paths from a latest
-attempt ID. Reuse verifies products and restores committed state; it does not recreate a private
-per-unit source copy.
+`data/build/iterations/`. Read verified receipt/product references from `current/out/` instead of
+constructing mutable paths from a latest attempt ID. Reuse verifies products and restores committed
+state; it does not recreate a private per-unit source copy.
 
 JVM still uses its specialized instrumentation trace and WebAssembly without native components
 still uses plain execution. Shared `/install` and cleanup propagation do not establish standardized
@@ -1151,7 +1154,6 @@ loading. Values below are the shipped `appsec-review.toml` defaults. Global capt
 | --- | --- | --- |
 | `command_timeout_seconds` | 1800 | per-command timeout; positive |
 | `output_bytes` | 8388608 | in-memory stream preview only; complete files are retained |
-| `artifact_count_limit` | 10000 | cataloged artifacts per unit; positive |
 | `compiler_artifact_collection_mode` | `required` | `required`, `auto`, or `disabled` |
 | `compiler_artifact_collection_overrides` | native/go/dotnet/rust `required` | per-family mode for `native`, `go`, `dotnet`, `node`, `python`, `rust`, `php`, `java`, `wasm` |
 
@@ -1175,9 +1177,10 @@ option do not silently select that default. The original complete stream remains
 | `php` | `composer_plugins` (`disabled`), `composer_scripts` (`sandboxed`), `require_lockfile` (false) | policies are `disabled` or `sandboxed` |
 | `node` | `package_managers`, `require_lockfile` (false), `network` (`allowed`), `lifecycle_scripts` (`sandboxed`), `capture_source_maps` (true) | validator accepts only the shipped values |
 | `jvm` | `trace_bytes` (8388608), `provenance_count_limit` (20000), `diagnostic_tail_bytes`, `system_paths` table keyed by `java` and `android`, `tool_paths` table | limits positive; every path segment absolute; `tool_paths` names exactly `javac`, `kotlinc`, `kapt`, `ksp`, `java`, `jar`, `javadoc`, `protoc` |
-| `wasm` | `workspace_file_limit` (100000), `producers.<name>` with `families`, `tools`, `indicators` arrays | at least one producer; limit positive |
+| `wasm` | `producers.<name>` with `families`, `tools`, `indicators` arrays | at least one producer |
 
-The WebAssembly adapter reuses the job-level timeout, `output_bytes`, and `artifact_count_limit`.
+The WebAssembly adapter reuses the job-level timeout and `output_bytes`, with workspace discovery
+and artifact cataloging unbounded for AAA scale.
 Project-image preparations, iterative dispatches and recipes come from `job_project_build`; see
 [`project-build.md`](project-build.md).
 
@@ -1285,7 +1288,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.artifact_count_limit` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.command_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.go.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.jvm.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -1296,7 +1298,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.php.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.python.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.rust.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.wasm.workspace_file_limit` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_language_build/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

@@ -267,21 +267,13 @@ def test_tree_sitter_conflicting_identity_is_not_summed_as_another_execution(tmp
 
 
 def _scanner_metrics_receipts(root: Path, *, complete=True, truncated=False, attempt="attempt_0001", count=3):
-    from appsec_review.runtime.datasets import dataset_contract, protected
-    from appsec_review.storage.shared import SharedArtifacts, put_bytes, reference
+    from appsec_review.storage.shared import SharedArtifacts, put_bytes
     import hashlib
 
     job = "job_evidence_collection"
     attempt_root = root / "data" / "jobs" / job / "attempts" / attempt
     actor = {"run_id": root.name, "job_id": job, "attempt_id": attempt, "orchestration": {"system": "fixture"}}
-    declaration = protected(
-        "native", "scan", "execution_receipts", "native/1", "fixture native receipts",
-        artifacts=(f"data/jobs/{job}/attempts/*/shared/native-output/*.json",), reason="protected native data")
-    atomic_json(attempt_root / "claim.json", {
-        **actor, "attempt_path": attempt_root.relative_to(root).as_posix(),
-        "dataset_contract": dataset_contract(job, ("scan",), (declaration,)),
-    })
-    shared = SharedArtifacts(root, attempt_root, {**actor, "claim": reference(root, attempt_root / "claim.json")})
+    shared = SharedArtifacts(root, attempt_root, actor)
     artifact = put_bytes(root, b"private-native-report-and-source")
     retention = {
         "schema": "appsec-review/native-output-retention/1", "artifact": artifact,
@@ -289,8 +281,28 @@ def _scanner_metrics_receipts(root: Path, *, complete=True, truncated=False, att
         "complete": complete, "truncated": truncated, "retained_bytes": artifact["size_bytes"],
         "native_result_count": count,
     }
+    from appsec_review.storage.shared import RECEIPT_SCHEMA, immutable_bytes
+
     fingerprint = hashlib.sha256(canonical_json(retention)).hexdigest()
     retention_receipt = shared.computed("native-output", fingerprint, artifact, computation=retention)
+    if json.loads((root / retention_receipt["path"]).read_text(encoding="utf-8"))["actor"].get("attempt_id") != attempt:
+        retention_receipt = immutable_bytes(
+            root,
+            f"jobs/{job}/default/{attempt}/shared/native-output/{fingerprint}.json",
+            canonical_json(
+                {
+                    "schema": RECEIPT_SCHEMA,
+                    "namespace": "native-output",
+                    "fingerprint": fingerprint,
+                    "actor": dict(shared.actor),
+                    "mode": "computed",
+                    "object": dict(artifact),
+                    "dependencies": [],
+                    "computation": dict(retention),
+                    "layout": None,
+                }
+            ),
+        )
     provenance = {
         "schema": "appsec-review/observation-provenance-validation/1",
         "actor": {key: actor[key] for key in ("run_id", "job_id", "attempt_id")},
@@ -430,7 +442,7 @@ def test_interchange_hash_bound_but_invalid_counts_are_rejected(tmp_path, count)
 
 
 def _handoff_metrics_receipt(root: Path, *, rejected=False, attempt_id="attempt_0001"):
-    from appsec_review.runtime.handoff import build_outcomes, execution_status
+    from appsec_review.interchange import GapCode
     from appsec_review.storage.shared import reference
     from tests.handoff_fixture import write_fixture_handoff
 
@@ -438,10 +450,15 @@ def _handoff_metrics_receipt(root: Path, *, rejected=False, attempt_id="attempt_
     base = root / "data" / "jobs" / job / "attempts" / attempt
     path = base / "handoff.json"
     write_fixture_handoff(root, path, {
-        "job_id": job, "outputs": {"scan.publish": {"terminal_status": "FAILED"}},
+        "job_id": job, "attempt_id": attempt,
+        "target_snapshot": "snapshot-0001",
+        "outputs": {"scan.publish": {"terminal_status": "FAILED"}},
         "source_fingerprint": "snapshot",
     })
     handoff = json.loads(path.read_bytes())
+    outcomes_path = root / handoff["outcomes"]["path"]
+    document = json.loads(outcomes_path.read_bytes())
+    unit_exec = "FAILED" if rejected else "SUCCEEDED"
     if rejected:
         status = base / "steps" / "scan" / "tasks" / "publish" / "status.json"
         atomic_json(status, {"unit_id": "scan.publish", "step_id": "scan", "task_id": "publish", "status": "FAILED"})
@@ -449,12 +466,24 @@ def _handoff_metrics_receipt(root: Path, *, rejected=False, attempt_id="attempt_
             reference(root, status) if ref["path"] == status.relative_to(root).as_posix() else ref
             for ref in handoff["artifacts"]]
         handoff["status"] = "REJECTED"
-    document = build_outcomes(root, run_id=root.name, job_id=job, attempt_id=attempt,
-                              target_snapshot="snapshot", unit_ids=["scan.publish"], diagnostic=rejected)
-    outcomes_path = root / handoff["outcomes"]["path"]
+    gap = {
+        "gap_id": f"{attempt}:scan.publish:0",
+        "code": next(iter(GapCode)).value,
+        "retryable": True,
+        "unit_id": "scan.publish",
+        "message": "producer unit reported FAILED",
+    }
+    coverage = {"disposition": "unavailable", "gap_count": 1, "retry_required": True}
+    for unit_row in document.get("units", ()):
+        unit_row["execution_status"] = unit_exec
+        unit_row["coverage_disposition"] = "unavailable"
+        unit_row["gap_ids"] = [gap["gap_id"]]
+    document["schema"] = "appsec-review/producer-outcomes/1"
+    document["coverage"] = coverage
+    document["gaps"] = [gap]
     atomic_json(outcomes_path, document)
     outcome_ref = reference(root, outcomes_path)
-    handoff.update(outcomes=outcome_ref, coverage=document["coverage"], execution_status=execution_status(document))
+    handoff.update(outcomes=outcome_ref, coverage=coverage, execution_status=unit_exec)
     handoff["artifacts"] = [outcome_ref if ref["path"] == outcome_ref["path"] else ref
                             for ref in handoff["artifacts"]]
     atomic_json(path, handoff)
@@ -495,7 +524,6 @@ def test_interchange_releases_verified_payloads_between_publication_events(tmp_p
     import weakref
 
     import appsec_review.observability.telemetry as telemetry
-    import appsec_review.runtime.handoff as accounting
 
     root = tmp_path / "2026-10-28-0001"
     for index in range(publication_count):
@@ -507,25 +535,28 @@ def test_interchange_releases_verified_payloads_between_publication_events(tmp_p
         pass
 
     handoffs, outcomes = [], []
-    real_decode, real_verify = telemetry.decode_handoff, accounting.verify_outcomes
+    real_decode, real_interchange_doc = telemetry.decode_handoff, telemetry._interchange_document
 
     def decode(*args, **kwargs):
-        gc.collect()
+        gc.collect(0)
         assert all(ref() is None for ref in handoffs)
         document = TrackedPayload(real_decode(*args, **kwargs))
         handoffs.append(weakref.ref(document))
         return document
 
-    def verify(*args, **kwargs):
-        gc.collect()
-        assert all(ref() is None for ref in outcomes)
-        document = TrackedPayload(real_verify(*args, **kwargs))
-        document["gaps"] = [TrackedPayload(gap) for gap in document["gaps"]]
-        outcomes.extend(weakref.ref(value) for value in (document, *document["gaps"]))
-        return document
+    def read_doc(*args, **kwargs):
+        raw_doc = real_interchange_doc(*args, **kwargs)
+        if isinstance(raw_doc, dict) and raw_doc.get("schema") == "appsec-review/producer-outcomes/1":
+            gc.collect(0)
+            assert all(ref() is None for ref in outcomes)
+            document = TrackedPayload(raw_doc)
+            document["gaps"] = [TrackedPayload(gap) for gap in document["gaps"]]
+            outcomes.extend(weakref.ref(value) for value in (document, *document["gaps"]))
+            return document
+        return raw_doc
 
     monkeypatch.setattr(telemetry, "decode_handoff", decode)
-    monkeypatch.setattr(accounting, "verify_outcomes", verify)
+    monkeypatch.setattr(telemetry, "_interchange_document", read_doc)
     summary = aggregate_run_metrics(root)["interchange"]
     gc.collect()
     assert all(ref() is None for ref in (*handoffs, *outcomes))
@@ -542,30 +573,31 @@ def test_interchange_releases_verified_payloads_between_publication_events(tmp_p
 
 
 def test_interchange_rechecks_outcomes_for_each_distinct_publication_event(tmp_path, monkeypatch):
-    import appsec_review.runtime.handoff as accounting
+    import appsec_review.observability.telemetry as telemetry
 
     root = tmp_path / "2026-10-28-0001"
     path, handoff = _handoff_metrics_receipt(root)
     _handoff_event(root, path)
     _handoff_event(root, path, kind="HANDOFF_ACCEPTED")
-    real_verify = accounting.verify_outcomes
+    real_interchange_doc = telemetry._interchange_document
     calls = []
 
-    def verify(*args, **kwargs):
-        calls.append(True)
-        if len(calls) == 2:
-            outcomes = root / handoff["outcomes"]["path"]
-            payload = bytearray(outcomes.read_bytes())
-            payload[0] = ord("[")
-            outcomes.write_bytes(payload)
-        return real_verify(*args, **kwargs)
+    def read_doc(run_root, ref, *args, **kwargs):
+        if isinstance(ref, dict) and ref.get("path") == handoff["outcomes"]["path"]:
+            calls.append(True)
+            if len(calls) == 2:
+                outcomes = root / handoff["outcomes"]["path"]
+                payload = bytearray(outcomes.read_bytes())
+                payload[0] = ord("[")
+                outcomes.write_bytes(payload)
+        return real_interchange_doc(run_root, ref, *args, **kwargs)
 
-    monkeypatch.setattr(accounting, "verify_outcomes", verify)
+    monkeypatch.setattr(telemetry, "_interchange_document", read_doc)
     summary = aggregate_run_metrics(root)["interchange"]
     assert len(calls) == 2
     assert summary["handoffs"]["accepted"] is None
     assert not summary["handoffs"]["accounting_complete"]
-    assert summary["integrity_gap_codes"]["malformed_or_unverifiable_receipt"] == 1
+    assert summary["integrity_gap_codes"]["tampered_reference"] == 1
 
 
 def test_interchange_compact_publication_facts_still_reject_conflicting_handoffs(tmp_path):

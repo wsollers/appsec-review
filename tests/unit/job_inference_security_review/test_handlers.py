@@ -13,13 +13,11 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_inference_security_review import audit as job_audit
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
-from appsec_review.jobs.job_inference_security_review.datasets import DATASETS
-from appsec_review.jobs.job_inference_security_review.job import JOB_ID, TOPOLOGY, _read, build_job
+from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, TOPOLOGY, _read, build_job
 from appsec_review.observability import EventLog
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
@@ -107,7 +105,11 @@ def _fast_settings(base_settings, *, triage_enabled: bool = False, budget_packag
 
 
 def _make_job_ctx(run_root: Path, config_path: Path, run_id: str, job, *, typed_settings=None, attempt_id: str = "attempt-u1") -> JobContext:
-    manifest_doc = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text(encoding="utf-8"))
+    cfg_manifest_path = run_root / "data" / "configuration" / "manifest.json"
+    manifest_doc = json.loads(cfg_manifest_path.read_text(encoding="utf-8"))
+    if manifest_doc.get("schema") == "appsec-review/run-configuration/3":
+        manifest_doc["schema"] = "appsec-review/run-configuration/2"
+        atomic_json(cfg_manifest_path, manifest_doc)
     resolved_doc = json.loads((run_root / "data" / "configuration" / "resolved.json").read_text(encoding="utf-8"))
     with validation_scope(run_root):
         in_manifest_path, in_manifest_sha = resolve_accepted_manifest(run_root)
@@ -119,20 +121,16 @@ def _make_job_ctx(run_root: Path, config_path: Path, run_id: str, job, *, typed_
         settings=resolved_doc["jobs"][JOB_ID]["settings"],
         typed_settings=typed_settings if typed_settings is not None else cfg.typed_settings,
     )
-    upstream = {
-        p.parent.name: json.loads(p.read_bytes())["handoff_sha256"]
-        for p in sorted((run_root / "data" / "jobs").glob("*/latest.json"))
-        if p.parent.name != JOB_ID
-    }
-    attempt_rel = f"data/jobs/{JOB_ID}/attempts/{attempt_id}"
+    attempt_rel = f"jobs/{JOB_ID}/default/{attempt_id}"
     attempt_root = run_root / attempt_rel
     attempt_root.mkdir(parents=True, exist_ok=True)
     (attempt_root / "claim.json").write_text(
         json.dumps(
             {
-                "schema": "appsec-review/attempt-claim/1",
+                "schema": "appsec-review/attempt-claim/2",
                 "run_id": run_id,
                 "job_id": JOB_ID,
+                "instance": "default",
                 "attempt_id": attempt_id,
                 "attempt_path": attempt_rel,
                 "orchestration": {},
@@ -142,8 +140,7 @@ def _make_job_ctx(run_root: Path, config_path: Path, run_id: str, job, *, typed_
                 "input_manifest_path": in_manifest_path.relative_to(run_root).as_posix(),
                 "input_manifest_sha256": in_manifest_sha,
                 "resolved_config_sha256": manifest_doc["resolved_sha256"],
-                "upstream_handoffs": upstream,
-                "dataset_contract": dataset_contract(JOB_ID, tuple(TOPOLOGY), DATASETS),
+                "upstream_attempts": {},
             }
         ),
         encoding="utf-8",
@@ -159,10 +156,10 @@ def _make_job_ctx(run_root: Path, config_path: Path, run_id: str, job, *, typed_
         orchestration={},
         config=cfg,
         events=EventLog(attempt_root / "events.jsonl"),
+        produces=PRODUCES,
         evidence_target_snapshot=target_snapshot,
-        upstream_handoffs=MappingProxyType(upstream),
-        contract=job.contract,
         source_fingerprint="none",
+        resolved_config_sha256=manifest_doc["resolved_sha256"],
         input_manifest_path=in_manifest_path,
         input_manifest_sha256=in_manifest_sha,
     )

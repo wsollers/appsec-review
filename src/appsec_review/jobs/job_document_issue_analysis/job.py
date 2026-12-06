@@ -26,18 +26,29 @@ from appsec_review.document_issues import (
 )
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.indexing.derive import Derived, fact, publish_derived
+from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
+from appsec_review.jobs.artifacts import (
+    ASSEMBLED_REVIEW_PACKAGES,
+    DOCUMENT_DRIFT_ISSUES,
+    DOCUMENT_ISSUE_LEDGER,
+    DOCUMENT_NAVIGATION,
+)
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import EntityKind, LogicalIdentity, RetrievalCore
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import IndexIdentity, load_verified_manifest, write_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import canonical_json, file_sha256
-from appsec_review.storage.shared import SharedArtifacts, immutable_bytes, put_bytes, reference, verify_reference
-
-from .datasets import CONTRACT, DATASETS
+from appsec_review.storage.shared import SharedArtifacts, immutable_bytes, reference, verify_reference
 
 
 JOB_ID = "job_document_issue_analysis"
+PRODUCES = (DOCUMENT_NAVIGATION, DOCUMENT_ISSUE_LEDGER, DOCUMENT_DRIFT_ISSUES)
+CONSUMES = dedup_artifacts(
+    *SOURCE_CONTEXT_ARTIFACTS,
+    ASSEMBLED_REVIEW_PACKAGES,
+)
 UNADJUDICATED_GAP = ("document issue candidates are not adjudicated: finding publication is not "
                      "implemented, so an empty ledger says nothing about target security")
 PROJECTION_RULE = "appsec-review/document-navigation/1"
@@ -217,6 +228,7 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
             status="partial", gaps=_summarize_inline_gaps(gaps), fact_type=f"document_{kind}"))
     derived.gaps = _summarize_inline_gaps(derived.gaps)
     derived.coverage.append(("document_navigation", "partial", "; ".join(derived.gaps[:20])[:1000]))
+    nav_dir = unit.job.output_dir(DOCUMENT_NAVIGATION)
     published = publish_derived(
         unit.job.run_root, index="precomputed", shard_id="document-issues", job_id=JOB_ID,
         unit_id=unit.unit_id, rule="document_navigation", rule_version=PROJECTION_RULE,
@@ -224,9 +236,10 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
         inputs={"ledger": dict(artifact), "drift": dict(drift_artifact),
                 "manifest_sha256": core.manifest_sha256, "max_records": bound},
         build=lambda: derived, producer={"query_set": "document_context", "authority": "provisional"},
-        shared=shared)
+        shared=shared,
+        output_dir=nav_dir)
     manifest_path, manifest_sha = resolve_context_manifest(unit.job)
-    path = unit.job.run_root / "data/document-issues" / unit.job.attempt_id / "retrieval-manifest.json"
+    path = unit.job.output_file(DOCUMENT_NAVIGATION, "retrieval-manifest.json")
     identities = [IndexIdentity(**item) for item in core.manifest["indexes"]
                   if item.get("producer", {}).get("job") != JOB_ID]
     identities.append(IndexIdentity(**published["index_identity"]))
@@ -234,12 +247,12 @@ def _publish_projection(unit: UnitContext, core: RetrievalCore, ledger: Mapping[
                    target_root=core.target_root, indexes=identities,
                    upstream_manifests=({"path": manifest_path.relative_to(core.run_root).as_posix(),
                                         "sha256": manifest_sha},))
+    checkpoint_file = nav_dir / "checkpoints/precomputed/document-issues" / f"{published['fingerprint']}.json"
     return {"index_identity": published["index_identity"],
             "index_manifest": {"path": path.relative_to(core.run_root).as_posix(), "sha256": file_sha256(path)},
             "shard_artifact": reference(core.run_root, core.run_root / published["index_identity"]["relative_path"]),
             "checkpoint": (published["shared_receipt"] if published.get("shared_receipt") is not None else
-                           reference(core.run_root, core.run_root / "data/indexing/checkpoints/precomputed/document-issues"
-                                     / f"{published['fingerprint']}.json")),
+                           reference(core.run_root, checkpoint_file)),
             "gaps": published["gaps"]}
 
 
@@ -293,20 +306,30 @@ def build_job() -> Job:
         if handoff is None:
             raise ValueError("accepted review package handoff is unavailable")
         result_path = (run_root / handoff.handoff["resolving_paths"]["result"]).resolve()
-        if run_root.resolve() not in result_path.parents or not any(
-            item["path"] == result_path.relative_to(run_root).as_posix()
-            and item["sha256"] == file_sha256(result_path) for item in handoff.handoff["artifacts"]
+        if run_root.resolve() not in result_path.parents or not result_path.is_file():
+            raise ValueError("accepted review package result failed verification")
+        if handoff.path.startswith("data/") and not any(
+            (run_root / str(item["path"])).resolve() == result_path
+            and item["sha256"] == file_sha256(result_path)
+            for item in handoff.handoff.get("artifacts", ())
+            if item.get("path")
         ):
             raise ValueError("accepted review package result failed verification")
-        output = json.loads(result_path.read_text(encoding="utf-8"))["outputs"]["publication.publish_packages"]
-        directory = (run_root / output["package_directory"]).resolve()
-        if run_root.resolve() not in directory.parents:
+        result_doc = json.loads(result_path.read_text(encoding="utf-8"))
+        output = result_doc["outputs"]["publication.publish_packages"]
+        directory = run_root / output["package_directory"]
+        if run_root.resolve() not in directory.resolve().parents:
             raise ValueError("review package path escapes run")
         if output["accepted_manifest_sha256"] != core.manifest_sha256:
             raise ValueError("review package manifest is not the accepted index set")
-        if not any(item["path"] == (directory / "manifest.json").relative_to(run_root).as_posix()
-                   and item["sha256"] == file_sha256(directory / "manifest.json")
-                   for item in handoff.handoff["artifacts"]):
+        pkg_manifest_file = (directory / "manifest.json").resolve()
+        pkg_manifest_sha = file_sha256(pkg_manifest_file)
+        if not any(
+            (run_root / str(item["path"])).resolve() == pkg_manifest_file
+            and item["sha256"] == pkg_manifest_sha
+            for item in handoff.handoff.get("artifacts", ())
+            if item.get("path")
+        ):
             raise ValueError("review package manifest is not bound to its accepted handoff")
         typed = _resolve_settings(unit.job.config)
         default_typed = DocumentIssueSettings(
@@ -321,7 +344,7 @@ def build_job() -> Job:
         implementation_key = JOB_ID if JOB_ID in releases.values else "platform"
         reusable, miss_reason = releases.require(implementation_key, "validation")
         computation = {"accepted_manifest_sha256": core.manifest_sha256,
-                       "package_manifest_sha256": file_sha256(directory / "manifest.json"),
+                       "package_manifest_sha256": pkg_manifest_sha,
                        "settings": effective_settings,
                        "schema": SCHEMA, "target_snapshot": unit.job.source_fingerprint,
                        "component_releases": {
@@ -349,20 +372,16 @@ def build_job() -> Job:
             ledger = verify_document_issue_ledger(core, verify_reference(run_root, value["object"]))
         schema = json.loads(_schema_path().read_text(encoding="utf-8"))
         Draft202012Validator(schema).validate(ledger)
+        ledger_rel = unit.job.output_file(DOCUMENT_ISSUE_LEDGER, "ledger.json").relative_to(run_root).as_posix()
+        artifact = immutable_bytes(run_root, ledger_rel, canonical_json(ledger))
         if hit is None:
-            artifact = put_bytes(run_root, canonical_json(ledger))
             receipt = shared.computed("document-issues", fingerprint, artifact, computation=computation)
-        else:
-            artifact = value["object"]
 
         drift_report = _call_with_supported_bounds(analyze_api_spec_drift, core, **bound_kwargs)
         drift_schema = json.loads(_drift_schema_path().read_text(encoding="utf-8"))
         Draft202012Validator(drift_schema).validate(drift_report)
-        drift_artifact = immutable_bytes(
-            run_root,
-            f"data/document-issues/{unit.job.attempt_id}/drift-issues.json",
-            canonical_json(drift_report),
-        )
+        drift_rel = unit.job.output_file(DOCUMENT_DRIFT_ISSUES, "drift-issues.json").relative_to(run_root).as_posix()
+        drift_artifact = immutable_bytes(run_root, drift_rel, canonical_json(drift_report))
         projection = _publish_projection(
             unit,
             core,
@@ -417,4 +436,9 @@ def build_job() -> Job:
     return Job(JOB_ID, "document_issue_analysis", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                units=units,
-               datasets=DATASETS, contract=CONTRACT)
+               produces=PRODUCES, consumes=CONSUMES,
+               schedule_after=("job_review_package_assembly",),
+               dispatch=DispatchClass.REVIEW_GRAPH,
+               target_access=TargetAccess.CHECKOUT,
+               always_execute=False,
+               propagate_handoff=True)

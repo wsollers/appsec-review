@@ -17,7 +17,7 @@ from appsec_review.codeql import runtime
 from appsec_review.config import load_config
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_codeql_analysis import job as codeql
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS
+from appsec_review.jobs.job_codeql_analysis.job import PRODUCES
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLScope, SCOPE_SCHEMA
 from appsec_review.observability import PipelineLog
 from appsec_review.runtime import Job, JobRunner, Unit
@@ -188,16 +188,17 @@ def test_jobrunner_derives_runtime_for_undeclared_receipt_image(tmp_path, monkey
         assert [item["terminal_status"] for item in databases] == ["SUCCEEDED", "SUCCEEDED"]
         reused = codeql._database_one(unit, native, receipts)
         assert reused["database_reused"]
-        image = json.loads((unit.job.run_root / "data/codeql/scopes" / native.scope_id
+        image = json.loads((codeql._scope_scratch_root(unit, native.scope_id)
                             / "image.json").read_text())
         assert image["schema"] == runtime.IMAGE_SCHEMA and image["preinstalled"] is False
         assert image["image_id"] == DERIVED and image["build_image_id"] == OTHER
         assert image["runtime_user"] == NOMINAL_USER and image["runner_source"] == "image"
         return {"databases": [databases[0], reused], "queries": []}
 
-    definition = Job("job_codeql_analysis", "fixture", produce, units=(Unit("execution.scopes", produce),))
+    definition = Job("job_codeql_analysis", "fixture", produce,
+                     units=(Unit("execution.scopes", produce),), produces=PRODUCES)
     outcome = JobRunner(config).run(definition, target_root=target, source_fingerprint=snapshot)
-    assert outcome["handoff"]["status"] == "ACCEPTED"
+    assert outcome["status"]["status"] == "SUCCEEDED"
     run_root = config.runtime.runs_dir / outcome["status"]["run_id"]
     events, _ = PipelineLog(run_root).read()
     resolved = [row["details"] for row in events if row["event_type"] == "CODEQL_RUNTIME_RESOLVED"]
@@ -305,9 +306,9 @@ def test_jobrunner_inventory_database_and_query_use_real_executor_with_fake_engi
         return {"databases": [database], "queries": [query]}
 
     definition = Job("job_codeql_analysis", "fixture", produce,
-                     units=(Unit("execution.scopes", produce),), datasets=DATASETS)
+                     units=(Unit("execution.scopes", produce),), produces=PRODUCES)
     outcome = JobRunner(config).run(definition, target_root=target, source_fingerprint=snapshot)
-    assert outcome["handoff"]["status"] == "ACCEPTED"
+    assert outcome["status"]["status"] == "SUCCEEDED"
     run_root = config.runtime.runs_dir / outcome["status"]["run_id"]
     assert (run_root / "data/configuration/resolved.json").read_bytes() == config.resolved_json
     assert json.loads(config.resolved_json)["jobs"]["job_codeql_analysis"]["settings"][

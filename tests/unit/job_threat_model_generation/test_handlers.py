@@ -7,36 +7,65 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 import pytest
 
 from appsec_review.config import JobConfig, load_config
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import GAP_SCHEMA, GapCode
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.job_threat_model_generation import JOB_ID, build_job
-from appsec_review.jobs.job_threat_model_generation.datasets import ARTIFACT_DIRECTORY, CONTRACT, PRODUCER_DATASETS
 from appsec_review.jobs.job_threat_model_generation import job as tm_job
 from appsec_review.jobs.job_threat_model_generation.job import (
-    ASSEMBLY, DECLARATIONS, DEPLOYMENT_GAP, EXPORT_DIRECTORY, INTERACTIONS, LOAD, PIECES, PUBLISH, RENDER, RESOLVE,
-    STRUCTURE, THREATS, ThreatModelGenerationFailed,
+    ASSEMBLY,
+    CONSUMES,
+    DECLARATIONS,
+    DEPLOYMENT_GAP,
+    EXPORT_DIRECTORY,
+    INTERACTIONS,
+    LOAD,
+    PIECES,
+    PRODUCES,
+    PUBLISH,
+    RENDER,
+    RESOLVE,
+    STRUCTURE,
+    THREATS,
+    ThreatModelGenerationFailed,
 )
 from appsec_review.observability import EventLog
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    SourceLocation,
+    write_manifest,
 )
-from appsec_review.runtime import JobContext
-from appsec_review.runtime.consume import UpstreamIntegrityError
-from appsec_review.runtime.datasets import dataset_contract, shard_owner
-from appsec_review.runtime.repair import WORKER_PROTOCOL
+from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.runtime import JobContext, job_is_enabled
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.threat_model.codec import evidence_ref_from_plain
 from appsec_review.threat_model.contract import (
-    AUTHORITY, DFD_SCHEMA, EVIDENCE_SCHEMA, RESULT_SCHEMA, THREAT_MODEL_SCHEMA, Limits, canonical,
+    AUTHORITY,
+    DFD_SCHEMA,
+    EVIDENCE_SCHEMA,
+    RESULT_SCHEMA,
+    THREAT_MODEL_SCHEMA,
+    Limits,
 )
 from appsec_review.threat_model.documents import Documents
-from appsec_review.threat_model.index_view import DECLARED_INPUTS, IndexEvidenceView
+from appsec_review.threat_model.index_view import (
+    DECLARED_INPUTS,
+    IndexEvidenceView,
+    UpstreamIntegrityError,
+)
 from appsec_review.threat_model.reference import load_reference
 from appsec_review.threat_model.render import render_markdown, render_mermaid
 from appsec_review.threat_model.validate import validate_documents
@@ -49,7 +78,6 @@ SNAPSHOT = "target-sha256:" + "7" * 64
 CATALOG = "job_target_catalog"
 SYNTAX = "job_tree_sitter_ast"
 BUILD_UNIT = "native-cmake-0001"
-SETTINGS = "[jobs.job_threat_model_generation.settings]\nenabled = false\n"
 
 SERVER_C = b"int main(void) { int s = listen(0, 1); int c = accept(s, 0, 0); recv(c, 0, 0, 0); fopen(\"cfg\", \"r\"); }\n"
 CLIENT_C = b"int main(void) { connect(0, 0, 0); recv(0, 0, 0, 0); }\n"
@@ -80,61 +108,108 @@ def _job_config(*, max_render_nodes: int | None = None, overrides: Mapping[str, 
     return replace(base, settings=settings, typed_settings=typed)
 
 
-def _entity(kind: EntityKind, key: str, payload: Mapping[str, Any] | None = None, *, name: str | None = None,
-            text: str = "", location: SourceLocation | None = None) -> EntityRecord:
-    return EntityRecord(LogicalIdentity.derive(kind, SNAPSHOT, {"unit": key}), key, name or key, text,
-                        payload or {}, location)
+def _entity(
+    kind: EntityKind,
+    key: str,
+    payload: Mapping[str, Any] | None = None,
+    *,
+    name: str | None = None,
+    text: str = "",
+    location: SourceLocation | None = None,
+) -> EntityRecord:
+    return EntityRecord(
+        LogicalIdentity.derive(kind, SNAPSHOT, {"unit": key}),
+        key,
+        name or key,
+        text,
+        payload or {},
+        location,
+    )
 
 
 def _build_unit(points: Sequence[Mapping[str, Any]] = POINTS) -> EntityRecord:
-    return _entity(EntityKind.BUILD_ACTION, BUILD_UNIT, {
-        "build_unit_id": BUILD_UNIT, "root": ".", "family": "native", "build_system": "cmake",
-        "build_points": list(points),
-    }, name="cmake")
+    return _entity(
+        EntityKind.BUILD_ACTION,
+        BUILD_UNIT,
+        {
+            "build_unit_id": BUILD_UNIT,
+            "root": ".",
+            "family": "native",
+            "build_system": "cmake",
+            "build_points": list(points),
+        },
+        name="cmake",
+    )
 
 
 def _syntax_calls() -> list[EntityRecord]:
-    sources = (("server.c", SERVER_C, ("listen", "accept", "recv", "fopen")),
-               ("client.c", CLIENT_C, ("connect", "recv")))
+    sources = (
+        ("server.c", SERVER_C, ("listen", "accept", "recv", "fopen")),
+        ("client.c", CLIENT_C, ("connect", "recv")),
+    )
     nodes: list[EntityRecord] = []
     for filename, data, callees in sources:
         digest = hashlib.sha256(data).hexdigest()
         for index, callee in enumerate(callees, start=1):
             start = data.index(callee.encode("ascii"))
-            location = SourceLocation(SNAPSHOT, filename, digest, start, start + len(callee), 1, 1, start + 1,
-                                      start + len(callee) + 1, {}, "unit", 1.0)
-            nodes.append(_entity(EntityKind.AST_NODE, f"{filename}:{index}:{callee}", {
-                "schema": "appsec-review/tree-sitter-normalizer/1",
-                "grammar_native_type": "call_expression",
-                "language": "c",
-                "syntax_only": True,
-                "build_unit_id": BUILD_UNIT,
-                "syntax": {
-                    "category": "call_expression",
-                    "written_name": callee,
-                    "enclosing_definition": None,
-                    "syntactic_qualifiers": [],
-                    "resolution": "unresolved",
-                },
-            }, name="call_expression", text=f"call_expression {callee}", location=location))
+            location = SourceLocation(
+                SNAPSHOT, filename, digest, start, start + len(callee), 1, 1,
+                start + 1, start + len(callee) + 1, {}, "unit", 1.0,
+            )
+            nodes.append(
+                _entity(
+                    EntityKind.AST_NODE,
+                    f"{filename}:{index}:{callee}",
+                    {
+                        "schema": "appsec-review/tree-sitter-normalizer/1",
+                        "grammar_native_type": "call_expression",
+                        "language": "c",
+                        "syntax_only": True,
+                        "build_unit_id": BUILD_UNIT,
+                        "syntax": {
+                            "category": "call_expression",
+                            "written_name": callee,
+                            "enclosing_definition": None,
+                            "syntactic_qualifiers": [],
+                            "resolution": "unresolved",
+                        },
+                    },
+                    name="call_expression",
+                    text=f"call_expression {callee}",
+                    location=location,
+                )
+            )
     return nodes
 
 
 class SyntheticAttempt:
     """Minimal synthetic run directory + JobContext with zero JobRunner involvement."""
 
-    def __init__(self, tmp_path: Path, *, repo_root: Path = ROOT, snapshot: str | None = SNAPSHOT,
-                 max_render_nodes: int | None = None, overrides: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        repo_root: Path = ROOT,
+        snapshot: str | None = SNAPSHOT,
+        max_render_nodes: int | None = None,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> None:
         self.repo_root = repo_root
         self.run_root = tmp_path / "runs" / RUN_ID
-        self.attempt_root = self.run_root / "data" / "jobs" / JOB_ID / "attempts" / ATTEMPT_ID
+        self.attempt_root = self.run_root / "jobs" / JOB_ID / "default" / ATTEMPT_ID
         self.attempt_root.mkdir(parents=True, exist_ok=True)
         self.pins: dict[str, str] = {}
         self._shard_seq = 0
         self._snapshot = snapshot
         self._job_config = _job_config(max_render_nodes=max_render_nodes, overrides=overrides)
 
-    def shard(self, producer: str, index: str, shard_id: str, entities: Sequence[EntityRecord] = ()) -> IndexIdentity:
+    def shard(
+        self,
+        producer: str,
+        index: str,
+        shard_id: str,
+        entities: Sequence[EntityRecord] = (),
+    ) -> IndexIdentity:
         self._shard_seq += 1
         fingerprint = hashlib.sha256(f"{producer}/{index}/{shard_id}/{self._shard_seq}".encode()).hexdigest()
         path = self.run_root / "data" / "indices" / index / f"{producer}-{shard_id}-{fingerprint[:8]}.sqlite"
@@ -142,70 +217,87 @@ class SyntheticAttempt:
         for item in entities:
             builder.add_entity(item)
         builder.add_coverage("unit", "complete")
-        unit = f"{shard_owner(PRODUCER_DATASETS[producer], index, shard_id).step}.shard{self._shard_seq}"
-        return IndexIdentity(index, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
-                             path.relative_to(self.run_root).as_posix(), {"job": producer, "unit": unit}, (), shard_id)
+        unit = f"indexing.shard{self._shard_seq}"
+        return IndexIdentity(
+            index,
+            "appsec-review/retrieval-index/2",
+            builder.build(),
+            fingerprint,
+            path.relative_to(self.run_root).as_posix(),
+            {"job": producer, "unit": unit},
+            (),
+            shard_id,
+        )
 
     def accept(self, producer: str, shards: Sequence[IndexIdentity], attempt_id: str = "attempt_0001") -> str:
-        datasets = PRODUCER_DATASETS[producer]
-        manifest = self.run_root / "data" / "indices" / "manifests" / f"{producer}-{attempt_id}.json"
-        write_manifest(manifest, run_id=RUN_ID, target_snapshot=SNAPSHOT,
-                       target_root=self.run_root.parent / "target", indexes=shards)
-        attempt = self.run_root / "data" / "jobs" / producer / "attempts" / attempt_id
-        atomic_json(attempt / "claim.json", {
-            "worker_protocol": WORKER_PROTOCOL,
-            "dataset_contract": dataset_contract(producer, sorted({item.step for item in datasets}), datasets),
-        })
-        outputs = {item.producer["unit"]: {
-            "index_identity": asdict(item),
-            "index_manifest": artifact_ref(self.run_root, manifest),
-        } for item in shards}
-        handoff = attempt / "handoff.json"
-        write_fixture_handoff(self.run_root, handoff, {
-            "job_id": producer,
-            "source_fingerprint": SNAPSHOT,
-            "outputs": outputs,
-            "artifacts": [artifact_ref(self.run_root, self.run_root / item.relative_path) for item in shards],
-        })
-        digest = file_sha256(handoff)
-        atomic_json(self.run_root / "data" / "jobs" / producer / "latest.json", {
-            "handoff_path": handoff.relative_to(self.run_root).as_posix(),
-            "handoff_sha256": digest,
-        })
-        self.pins[producer] = digest
-        return digest
+        outputs = {
+            item.producer["unit"]: {
+                "index_identity": asdict(item),
+            }
+            for item in shards
+        }
+        handoff_stub = self.run_root / "fixture_handoffs" / f"{producer}.json"
+        write_fixture_handoff(
+            self.run_root,
+            handoff_stub,
+            {
+                "job_id": producer,
+                "source_fingerprint": SNAPSHOT,
+                "outputs": outputs,
+                "artifacts": [
+                    artifact_ref(self.run_root, self.run_root / item.relative_path)
+                    for item in shards
+                ],
+            },
+            target_snapshot=SNAPSHOT,
+        )
+        accepted = accepted_handoff(self.run_root, producer)
+        assert accepted is not None
+        self.pins[producer] = accepted.sha256
+        return accepted.sha256
 
-    def accept_artifacts(self, producer: str, paths: Sequence[Path], *, unit: str = "publication.publish",
-                         attempt_id: str = "attempt_0001") -> str:
-        from appsec_review.runtime.registry import builtin_registry
-        datasets = builtin_registry().build(producer).datasets
-        attempt = self.run_root / "data" / "jobs" / producer / "attempts" / attempt_id
-        atomic_json(attempt / "claim.json", {
-            "worker_protocol": WORKER_PROTOCOL,
-            "dataset_contract": dataset_contract(
-                producer, sorted({*(item.step for item in datasets), unit.split(".")[0]}), datasets,
-            ),
-        })
-        handoff = attempt / "handoff.json"
-        write_fixture_handoff(self.run_root, handoff, {
-            "job_id": producer,
-            "source_fingerprint": SNAPSHOT,
-            "outputs": {unit: {"terminal_status": "SUCCEEDED"}},
-            "artifacts": [artifact_ref(self.run_root, item) for item in paths],
-        })
-        digest = file_sha256(handoff)
-        atomic_json(self.run_root / "data" / "jobs" / producer / "latest.json", {
-            "handoff_path": handoff.relative_to(self.run_root).as_posix(),
-            "handoff_sha256": digest,
-        })
-        self.pins[producer] = digest
-        return digest
+    def accept_artifacts(
+        self,
+        producer: str,
+        paths: Sequence[Path],
+        *,
+        unit: str = "publication.publish",
+    ) -> str:
+        handoff_stub = self.run_root / "fixture_handoffs" / f"{producer}.json"
+        write_fixture_handoff(
+            self.run_root,
+            handoff_stub,
+            {
+                "job_id": producer,
+                "source_fingerprint": SNAPSHOT,
+                "outputs": {unit: {"terminal_status": "SUCCEEDED"}},
+                "artifacts": [artifact_ref(self.run_root, item) for item in paths],
+            },
+            target_snapshot=SNAPSHOT,
+        )
+        if producer == "job_owasp_control_assessment":
+            current_dir = (self.run_root / "jobs" / producer / "default" / "current").resolve()
+            current_dir.chmod(0o755)
+            out_dir = current_dir / "out"
+            out_dir.mkdir(exist_ok=True)
+            out_dir.chmod(0o755)
+            wb_dir = out_dir / "owasp_workbench" / "control-result"
+            wb_dir.mkdir(parents=True, exist_ok=True)
+            for src in paths:
+                shutil.copy2(src, wb_dir / src.name)
+        accepted = accepted_handoff(self.run_root, producer)
+        assert accepted is not None
+        self.pins[producer] = accepted.sha256
+        return accepted.sha256
 
     def accept_catalog(self, points: Sequence[Mapping[str, Any]] = POINTS) -> str:
-        return self.accept(CATALOG, [
-            self.shard(CATALOG, index, "default", [_build_unit(points)] if index == "build" else ())
-            for index in ("analysis", "build", "components", "documents", "source")
-        ])
+        return self.accept(
+            CATALOG,
+            [
+                self.shard(CATALOG, index, "default", [_build_unit(points)] if index == "build" else ())
+                for index in ("analysis", "build", "components", "documents", "source")
+            ],
+        )
 
     def accept_syntax(self, nodes: Sequence[EntityRecord] | None = None) -> IndexIdentity:
         shard = self.shard(SYNTAX, "analysis", "ts-c", _syntax_calls() if nodes is None else nodes)
@@ -225,13 +317,13 @@ class SyntheticAttempt:
             config=self._job_config,
             events=EventLog(self.attempt_root / "logs" / "events.jsonl"),
             evidence_target_snapshot=self._snapshot,
-            upstream_handoffs=MappingProxyType(dict(self.pins)),
-            contract=CONTRACT,
+            produces=PRODUCES,
+            consumes=CONSUMES,
         )
 
     def unit_context(self, unit_id: str, outputs: Mapping[str, Mapping[str, Any]] | None = None) -> UnitContext:
         step_id, task_id = unit_id.split(".")
-        unit_root = self.attempt_root / "steps" / step_id / "tasks" / task_id
+        unit_root = unit_step_dir(self.attempt_root, unit_id)
         unit_root.mkdir(parents=True, exist_ok=True)
         return UnitContext(
             job=self.job_context(),
@@ -252,9 +344,11 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     attempt = SyntheticAttempt(tmp_path)
     attempt.accept_catalog()
     attempt.accept_syntax()
-    before_indices = {
+    before_upstream = {
         p.relative_to(attempt.run_root).as_posix(): file_sha256(p)
-        for p in sorted((attempt.run_root / "data" / "indices").rglob("*")) if p.is_file()
+        for producer in (CATALOG, SYNTAX)
+        for p in sorted((attempt.run_root / "jobs" / producer).rglob("*"))
+        if p.is_file() and not p.is_symlink()
     }
 
     job = build_job()
@@ -268,15 +362,15 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     assert outputs[RENDER]["terminal_status"] == "SUCCEEDED" and outputs[RENDER]["gaps"] == []
     assert outputs[LOAD]["terminal_status"] == "SUCCEEDED" and outputs[LOAD]["gaps"] == []
 
-    all_unit_gaps = [gap for uid, out in outputs.items() for gap in out["gaps"]]
+    all_unit_gaps = [gap for _uid, out in outputs.items() for gap in out["gaps"]]
     assert all(gap["schema"] == GAP_SCHEMA for gap in all_unit_gaps)
     assert len({gap["gap_id"] for gap in all_unit_gaps}) == len(all_unit_gaps) == outputs[PUBLISH]["joined_gap_count"]
 
-    base = attempt.attempt_root / ARTIFACT_DIRECTORY
-    dfd = json.loads((base / "dfd.json").read_bytes())
-    model = json.loads((base / "threat-model.json").read_bytes())
-    evidence = json.loads((base / "evidence.json").read_bytes())
-    result = json.loads((base / "result.json").read_bytes())
+    out = attempt.attempt_root / "out"
+    dfd = json.loads((out / "generated_dfd" / "dfd.json").read_bytes())
+    model = json.loads((out / "generated_threat_model" / "threat-model.json").read_bytes())
+    evidence = json.loads((out / "generated_model_evidence" / "evidence.json").read_bytes())
+    result = json.loads((out / "threat_model_documents" / "result.json").read_bytes())
     assert [doc["schema"] for doc in (dfd, model, evidence, result)] == [
         DFD_SCHEMA, THREAT_MODEL_SCHEMA, EVIDENCE_SCHEMA, RESULT_SCHEMA,
     ]
@@ -289,11 +383,11 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     assert len(model["roles"]) >= 2 and len(model["assumptions"]) >= 3
     assert any(not t["flow_ids"] for t in model["threats"])
 
-    tm7_path = base / EXPORT_DIRECTORY / "threat-model.tm7"
-    otm_path = base / EXPORT_DIRECTORY / "threat-model.otm.json"
-    sarif_path = base / EXPORT_DIRECTORY / "threat-model.sarif.json"
-    svg_path = base / "views" / "dfd.svg"
-    dot_path = base / "views" / "dfd.dot"
+    tm7_path = out / "generated_tm7" / "threat-model.tm7"
+    otm_path = out / "generated_otm" / "threat-model.otm.json"
+    sarif_path = out / "generated_sarif" / "threat-model.sarif.json"
+    svg_path = out / "generated_model_views" / "dfd.svg"
+    dot_path = out / "generated_model_views" / "dfd.dot"
     assert tm7_path.is_file() and "<ThreatModel" in tm7_path.read_text(encoding="utf-8")
     otm_doc = json.loads(otm_path.read_bytes())
     assert otm_doc["otmVersion"] == "0.2.0" and otm_doc["threats"]
@@ -308,20 +402,18 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     assert model["pieces"] and result["counts"]["pieces"] == len(model["pieces"])
     for piece_summary in model["pieces"]:
         slug = piece_summary["slug"]
-        p_dir = base / "pieces" / slug
-        p_dfd = json.loads((p_dir / "dfd.json").read_bytes())
-        p_model = json.loads((p_dir / "threat-model.json").read_bytes())
-        p_ev = json.loads((p_dir / "evidence.json").read_bytes())
-        p_res = json.loads((p_dir / "result.json").read_bytes())
+        p_dfd = json.loads((out / "generated_dfd" / "pieces" / slug / "dfd.json").read_bytes())
+        p_model = json.loads((out / "generated_threat_model" / "pieces" / slug / "threat-model.json").read_bytes())
+        p_ev = json.loads((out / "generated_model_evidence" / "pieces" / slug / "evidence.json").read_bytes())
+        p_res = json.loads((out / "threat_model_documents" / "pieces" / slug / "result.json").read_bytes())
         validate_documents(p_dfd, p_model, p_ev, p_res)
-        assert (base / "views" / "pieces" / f"{slug}.svg").is_file()
-        assert (base / "views" / "pieces" / f"{slug}.md").is_file()
+        assert (out / "generated_model_views" / "pieces" / f"{slug}.svg").is_file()
+        assert (out / "generated_model_views" / "pieces" / f"{slug}.md").is_file()
 
     ledger = {(row["producer"], row["output_kind"]): row["state"] for row in result["input_ledger"]}
     assert set(ledger) == set(DECLARED_INPUTS) | {("job_deployment_inventory", "deployment_inventory")}
     assert ledger[(CATALOG, "build_units")] == "read"
     assert ledger[(SYNTAX, "tree_sitter_ast")] == "read"
-    from appsec_review.runtime import job_is_enabled
     cfg = load_config(ROOT / "appsec-review.toml")
     expected_cpp = "absent" if job_is_enabled(cfg, "job_cpp_compiled_analysis") else "disabled"
     assert ledger[("job_cpp_compiled_analysis", "cpp_build_graph")] == expected_cpp
@@ -329,30 +421,30 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     assert ledger[("job_deployment_inventory", "deployment_inventory")] == "not_registered"
 
     view = IndexEvidenceView(attempt.run_root, attempt.pins)
-    from appsec_review.threat_model.codec import evidence_ref_from_plain
     refs = [evidence_ref_from_plain(item) for item in evidence["references"]]
     assert refs and all(view.resolves(item) for item in refs)
 
-    mmd_text = (base / "views" / "dfd.mmd").read_text(encoding="utf-8")
-    md_text = (base / "views" / "threat-model.md").read_text(encoding="utf-8")
+    mmd_text = (out / "generated_model_views" / "dfd.mmd").read_text(encoding="utf-8")
+    md_text = (out / "generated_model_views" / "threat-model.md").read_text(encoding="utf-8")
     assert mmd_text == render_mermaid(dfd, Limits())[0]["dfd.mmd"]
     assert md_text == render_markdown(dfd, model, result)
 
-    after_indices = {
+    after_upstream = {
         p.relative_to(attempt.run_root).as_posix(): file_sha256(p)
-        for p in sorted((attempt.run_root / "data" / "indices").rglob("*")) if p.is_file()
+        for producer in (CATALOG, SYNTAX)
+        for p in sorted((attempt.run_root / "jobs" / producer).rglob("*"))
+        if p.is_file() and not p.is_symlink()
     }
-    added_indices = sorted(set(after_indices) - set(before_indices))
-    assert all(after_indices[k] == v for k, v in before_indices.items())
+    assert after_upstream == before_upstream
+
     manifest_ref = outputs[PUBLISH]["index_manifest"]
     shard_identity = outputs[PUBLISH]["index_identity"]
-    assert added_indices == sorted([manifest_ref["path"], shard_identity["relative_path"]])
     assert shard_identity["shard_id"] == "threat-model-stride"
     assert shard_identity["name"] == "observations"
-    assert shard_owner(job.datasets, "observations", shard_identity["shard_id"]).output_kind == "threat_model_observations"
+    assert shard_identity["relative_path"].startswith(
+        f"jobs/{JOB_ID}/default/{ATTEMPT_ID}/out/threat_model_observations/"
+    )
 
-    import sqlite3
-    from appsec_review.retrieval.index import load_verified_manifest
     verified_doc, _ = load_verified_manifest(
         attempt.run_root,
         attempt.run_root / manifest_ref["path"],
@@ -391,10 +483,10 @@ def test_render_truncation_and_redacted_build_points_report_structured_gaps(tmp_
     [redacted_gap] = [gap for gap in outputs[STRUCTURE]["gaps"] if gap["scope_id"] == "structure.redacted"]
     assert redacted_gap["code"] == GapCode.PROVENANCE_UNAVAILABLE.value
 
-    base = attempt.attempt_root / ARTIFACT_DIRECTORY
-    dfd = json.loads((base / "dfd.json").read_bytes())
-    result = json.loads((base / "result.json").read_bytes())
-    md_text = (base / "views" / "threat-model.md").read_text(encoding="utf-8")
+    out = attempt.attempt_root / "out"
+    dfd = json.loads((out / "generated_dfd" / "dfd.json").read_bytes())
+    result = json.loads((out / "threat_model_documents" / "result.json").read_bytes())
+    md_text = (out / "generated_model_views" / "threat-model.md").read_text(encoding="utf-8")
     assert "<redacted>" not in json.dumps(dfd)
     assert "publication.max_render_nodes" in md_text
     assert render_gap["gap_id"] in {item["gap_id"] for item in result["gaps"]}
@@ -415,8 +507,10 @@ def test_load_and_reference_guards_fail_closed(tmp_path: Path) -> None:
         handlers[LOAD](invalid_ref.unit_context(LOAD))
 
     mutable_repo = tmp_path / "mutable_repo"
-    shutil.copytree(ROOT / "data" / "reference" / "threat-model",
-                    mutable_repo / "data" / "reference" / "threat-model")
+    shutil.copytree(
+        ROOT / "data" / "reference" / "threat-model",
+        mutable_repo / "data" / "reference" / "threat-model",
+    )
     release = Path("data/reference/owasp/crosswalk/asvs-5.0.0-r2")
     shutil.copytree(ROOT / release, mutable_repo / release)
     catalog = Path("data/reference/owasp/catalogs/asvs-5.0.0.json")
@@ -444,11 +538,14 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
 
     outside = attempt.run_root / "outside.json"
     outside.write_bytes(b"{}")
-    foreign_out = {**structure_out, "artifact": {
-        "path": outside.relative_to(attempt.run_root).as_posix(),
-        "sha256": file_sha256(outside),
-        "size_bytes": 2,
-    }}
+    foreign_out = {
+        **structure_out,
+        "artifact": {
+            "path": outside.relative_to(attempt.run_root).as_posix(),
+            "sha256": file_sha256(outside),
+            "size_bytes": 2,
+        },
+    }
     with pytest.raises(ThreatModelGenerationFailed, match="not owned by this attempt"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
             LOAD: load_out, STRUCTURE: foreign_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
@@ -464,11 +561,14 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
 
     bad_json_bytes = b"{not-json"
     work_path.write_bytes(bad_json_bytes)
-    bad_json_out = {**structure_out, "artifact": {
-        "path": structure_out["artifact"]["path"],
-        "sha256": hashlib.sha256(bad_json_bytes).hexdigest(),
-        "size_bytes": len(bad_json_bytes),
-    }}
+    bad_json_out = {
+        **structure_out,
+        "artifact": {
+            "path": structure_out["artifact"]["path"],
+            "sha256": hashlib.sha256(bad_json_bytes).hexdigest(),
+            "size_bytes": len(bad_json_bytes),
+        },
+    }
     with pytest.raises(ThreatModelGenerationFailed, match="not valid JSON"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
             LOAD: load_out, STRUCTURE: bad_json_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
@@ -476,11 +576,14 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
 
     bad_schema_bytes = b'{"unexpected": 1}'
     work_path.write_bytes(bad_schema_bytes)
-    bad_schema_out = {**structure_out, "artifact": {
-        "path": structure_out["artifact"]["path"],
-        "sha256": hashlib.sha256(bad_schema_bytes).hexdigest(),
-        "size_bytes": len(bad_schema_bytes),
-    }}
+    bad_schema_out = {
+        **structure_out,
+        "artifact": {
+            "path": structure_out["artifact"]["path"],
+            "sha256": hashlib.sha256(bad_schema_bytes).hexdigest(),
+            "size_bytes": len(bad_schema_bytes),
+        },
+    }
     with pytest.raises(ThreatModelGenerationFailed, match="working record of facts.structure is invalid"):
         handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {
             LOAD: load_out, STRUCTURE: bad_schema_out, INTERACTIONS: interactions_out, DECLARATIONS: declarations_out,
@@ -489,7 +592,9 @@ def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path
     work_path.write_bytes(original_bytes)
 
 
-def test_publish_and_upstream_integrity_guards_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_publish_and_upstream_integrity_guards_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _, handlers = _handlers()
     attempt = SyntheticAttempt(tmp_path / "publish_guards")
     attempt.accept_catalog()
@@ -542,8 +647,11 @@ def test_publish_and_upstream_integrity_guards_fail_closed(tmp_path: Path, monke
     real_documents = tm_job._documents
     calls = 0
 
-    def impure_documents(unit: UnitContext, gaps: Sequence[Mapping[str, Any]],
-                         artifacts: Mapping[str, Mapping[str, Any]] | None = None) -> Documents:
+    def impure_documents(
+        unit: UnitContext,
+        gaps: Sequence[Mapping[str, Any]],
+        artifacts: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> Documents:
         nonlocal calls
         calls += 1
         built = real_documents(unit, gaps, artifacts)
@@ -565,14 +673,22 @@ def test_publish_and_upstream_integrity_guards_fail_closed(tmp_path: Path, monke
     mismatched_pin = SyntheticAttempt(tmp_path / "mismatched_pin")
     mismatched_pin.accept_catalog()
     mismatched_pin.accept_syntax()
-    mismatched_pin.pins[SYNTAX] = "0" * 64
+    mismatched_view = IndexEvidenceView(mismatched_pin.run_root, {SYNTAX: "0" * 64})
     with pytest.raises(UpstreamIntegrityError, match="not the one this attempt admitted"):
-        handlers[INTERACTIONS](mismatched_pin.unit_context(INTERACTIONS, {LOAD: outputs[LOAD]}))
+        mismatched_view.entities(SYNTAX, "tree_sitter_ast", EntityKind.AST_NODE.value, limit=1)
 
-    shard_path = attempt.run_root / shard.relative_path
-    shard_path.write_bytes(shard_path.read_bytes() + b"\0")
-    with pytest.raises(ValueError, match="integrity"):
-        handlers[INTERACTIONS](attempt.unit_context(INTERACTIONS, {LOAD: outputs[LOAD]}))
+    pinned_view = IndexEvidenceView(attempt.run_root, dict(attempt.pins))
+    assert pinned_view.entities(SYNTAX, "tree_sitter_ast", EntityKind.AST_NODE.value, limit=1)
+    for sqlite_file in [
+        attempt.run_root / shard.relative_path,
+        *sorted((attempt.run_root / "jobs" / SYNTAX).rglob("*.sqlite")),
+    ]:
+        if sqlite_file.is_file():
+            sqlite_file.parent.chmod(0o755)
+            sqlite_file.chmod(0o644)
+            sqlite_file.write_bytes(sqlite_file.read_bytes() + b"\0")
+    with pytest.raises(UpstreamIntegrityError, match="changed after acceptance|not the one this attempt admitted"):
+        pinned_view.entities(SYNTAX, "tree_sitter_ast", EntityKind.AST_NODE.value, limit=1)
 
 
 def test_tunable_switches_deployment_requirement_and_declarations_end_to_end(
@@ -627,10 +743,9 @@ def test_tunable_switches_deployment_requirement_and_declarations_end_to_end(
     assert [gap["reason"] for gap in outputs[LOAD]["gaps"] if gap["scope_id"] == "job_deployment_inventory"] == [
         DEPLOYMENT_GAP,
     ]
-    base = req_attempt.attempt_root / ARTIFACT_DIRECTORY
-    dfd = json.loads((base / "dfd.json").read_bytes())
-    model = json.loads((base / "threat-model.json").read_bytes())
-    result = json.loads((base / "result.json").read_bytes())
+    out = req_attempt.attempt_root / "out"
+    model = json.loads((out / "generated_threat_model" / "threat-model.json").read_bytes())
+    result = json.loads((out / "threat_model_documents" / "result.json").read_bytes())
     assert model["pieces"] == [] and result["counts"]["pieces"] == 0
     assert not any(key.startswith(f"{EXPORT_DIRECTORY}/") for key in result["artifacts"])
     assert "views/dfd.svg" not in result["artifacts"]

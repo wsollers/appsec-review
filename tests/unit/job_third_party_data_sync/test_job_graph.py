@@ -50,8 +50,10 @@ def _units(**kwargs):
 
 
 def _job_context(tmp_path: Path, **overrides) -> SimpleNamespace:
+    run_root = tmp_path / "runs" / "2026-11-12-0001"
     fields = {"run_id": "2026-11-12-0001", "attempt_id": "attempt_0001", "trigger": "schedule",
-              "metadata_root": tmp_path / "runs" / "metadata", "run_root": tmp_path / "runs" / "2026-11-12-0001",
+              "metadata_root": tmp_path / "runs" / "metadata", "run_root": run_root,
+              "attempt_root": run_root / "jobs" / "job_third_party_data_sync" / "default" / "attempt_0001",
               "repository_root": tmp_path, "orchestration": {"dispatch": "fixture"}}
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -81,11 +83,15 @@ def test_graph_is_the_declared_topology_with_in_step_ordering_and_one_cross_step
 
 
 def test_job_identity_contract_and_datasets() -> None:
+    from appsec_review.jobs.artifacts import FEED_SYNC_WORK
+    from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+
     job = build_job()
     assert (job.job_id, job.name) == ("job_third_party_data_sync", "third_party_data_sync")
     assert job.strict_gaps is True and job.always_execute is True and job.propagate_handoff is True
-    assert job.consumes == () and job.contract is not None and job.contract.inputs == ()
-    assert [dataset.output_kind for dataset in job.datasets] == ["feed_sync_work"]
+    assert job.consumes == () and job.upstream_jobs == ()
+    assert job.produces == (FEED_SYNC_WORK,)
+    assert job.dispatch is DispatchClass.MAINTENANCE and job.target_access is TargetAccess.NONE
     assert len(job.input_validators) == 1 and len(job.output_validators) == 1
 
 

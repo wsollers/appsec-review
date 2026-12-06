@@ -10,23 +10,19 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.config.operational import OPERATIONAL_SETTINGS
 from appsec_review.indexing import input_matrix
-from appsec_review.indexing.input_matrix import job_contract_matrix
-from appsec_review.jobs.engineering_contracts import (
-    DETAILED_FINDING_REPORT_HANDOFF_SCHEMA,
-    DETAILED_FINDING_REPORT_SCHEMA,
-    FINAL_PUBLICATION_GATE_SCHEMA,
+from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG,
+    CODE_GRAPH_SUMMARY,
+    DETAILED_FINDING_REPORTS,
+    PUBLICATION_GATE_DECISIONS,
 )
-from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
+from appsec_review.jobs.engineering_contracts import DETAILED_FINDING_REPORT_HANDOFF_SCHEMA
+from appsec_review.jobs.job_detailed_finding_report import JOB_ID
 from appsec_review.jobs.job_detailed_finding_report.contracts import (
     DETAILED_FINDING_REPORT_SCHEMA_SHA256,
     GATE_SCHEMA_SHA256,
 )
-from appsec_review.jobs.job_detailed_finding_report.datasets import (
-    CONSUMES,
-    CONTRACT,
-    DATASETS,
-)
-from appsec_review.jobs.job_detailed_finding_report.job import TOPOLOGY, _validate
+from appsec_review.jobs.job_detailed_finding_report.job import CONSUMES, PRODUCES, TOPOLOGY, _validate
 from appsec_review.jobs.job_detailed_finding_report.settings import (
     DEFAULT_IMAGE_ID,
     DEFAULT_IMAGE_TAG,
@@ -34,14 +30,7 @@ from appsec_review.jobs.job_detailed_finding_report.settings import (
 )
 from appsec_review.observability.completion import LANES
 from appsec_review.orchestration.topology import describe_wave1, wave1_dependencies
-from appsec_review.runtime.contracts import (
-    Availability,
-    DispatchClass,
-    EvidenceAuthority,
-    InputChannel,
-    MissingPolicy,
-    TargetAccess,
-)
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -155,46 +144,20 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     assert job.job_id == JOB_ID == "job_detailed_finding_report"
     assert job.name == job_cfg.name == "detailed_finding_report"
     assert job.schema_identity == DETAILED_FINDING_REPORT_HANDOFF_SCHEMA
+    validate_job_artifacts(job)
     assert job.strict_gaps is True
-    assert job.contract == CONTRACT
-    assert job.datasets == DATASETS
-    assert job.consumes == CONSUMES == ("job_code_graph_index", "job_final_publication_gate")
-    assert CONTRACT.schedule_after == ("job_final_publication_gate",)
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.ACCEPTED_EVIDENCE
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
+    assert job.produces == PRODUCES == (DETAILED_FINDING_REPORTS,)
+    assert job.consumes == CONSUMES
+    assert set(job.consumes) == {PUBLICATION_GATE_DECISIONS, CODE_GRAPH_SUMMARY, ALTERNATE_CPG}
+    assert job.upstream_jobs == ("job_final_publication_gate", "job_code_graph_index")
+    assert job.schedule_after == ("job_final_publication_gate",)
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.ACCEPTED_EVIDENCE
+    assert job.always_execute is False
+    assert job.propagate_handoff is True
+    assert PUBLICATION_GATE_DECISIONS.optional is False
+    assert ALTERNATE_CPG.optional is True
 
-    assert len(DATASETS) == 1
-    ds = DATASETS[0]
-    assert ds.output_kind == "detailed_finding_reports"
-    assert ds.schema == DETAILED_FINDING_REPORT_SCHEMA
-    assert ds.disposition == "artifact_only"
-
-    by_key = {(req.producer, req.output_kind): req for req in CONTRACT.inputs}
-    assert set(by_key) == {
-        ("job_final_publication_gate", "handoff"),
-        ("job_final_publication_gate", "publication_gate_decisions"),
-        ("job_code_graph_index", "handoff"),
-        ("job_code_graph_index", "alternate_cpg"),
-    }
-    gate_h = by_key[("job_final_publication_gate", "handoff")]
-    assert (gate_h.availability, gate_h.missing, gate_h.channel) == (
-        Availability.REQUIRED,
-        MissingPolicy.REJECT,
-        InputChannel.HANDOFF,
-    )
-    gate_d = by_key[("job_final_publication_gate", "publication_gate_decisions")]
-    assert gate_d.schema == FINAL_PUBLICATION_GATE_SCHEMA
-    assert gate_d.authority == EvidenceAuthority.PRODUCER_EVIDENCE
-
-    cg_h = by_key[("job_code_graph_index", "handoff")]
-    assert (cg_h.availability, cg_h.missing) == (Availability.OPTIONAL, MissingPolicy.GAP)
-    cg_d = by_key[("job_code_graph_index", "alternate_cpg")]
-    assert cg_d.schema == "appsec-review/alternate-cpg/1"
-    assert cg_d.authority == EvidenceAuthority.PRODUCER_EVIDENCE
-
-    # Verify input_matrix and job_contract_matrix accept our contract and output declarations.
     matrix_sources = {row[0]: row for row in input_matrix.INPUT_SOURCES}
     assert matrix_sources["detailed_finding_reports"] == (
         "detailed_finding_reports",
@@ -203,16 +166,9 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         (),
         ("coverage",),
     )
-    contract_rows = {row["job_id"]: row for row in job_contract_matrix(config, registry)}
-    assert JOB_ID in contract_rows
     assert LANES[JOB_ID] == "detailed_finding_report"
 
-    # Verify operational settings registration.
-    op_paths = {
-        item.path
-        for item in OPERATIONAL_SETTINGS
-        if item.job_id == JOB_ID
-    }
+    op_paths = {item.path for item in OPERATIONAL_SETTINGS if item.job_id == JOB_ID}
     assert op_paths == {
         ("settings", "max_cfg_nodes"),
         ("settings", "max_fanout_nodes"),
@@ -220,7 +176,6 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         ("settings", "render_timeout_seconds"),
     }
 
-    # Verify topology places job_detailed_finding_report after job_final_report_publication.
     deps = wave1_dependencies(frozenset(registry.job_ids()))
     assert deps is not None
     order = list(deps)
@@ -229,8 +184,10 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     by_id = {item["job_id"]: item for item in described["jobs"]}
     assert by_id[JOB_ID]["dependencies"] == ["job_final_publication_gate"]
     assert JOB_ID not in {dep for item in by_id.values() for dep in item["dependencies"]}
-    assert "job_final_publication_gate" in by_id[JOB_ID]["upstream_handoffs"]
-
+    assert {row["job"] for row in by_id[JOB_ID]["consumes"]} == {
+        "job_final_publication_gate",
+        "job_code_graph_index",
+    }
 
 def test_input_validator_enforces_step_topology_and_enabled_flag() -> None:
     config = load_config(ROOT / "appsec-review.toml")

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections.abc import Iterator, Mapping
 import json
 from pathlib import Path
 import sqlite3
 from typing import Any
 
+from appsec_review.indexing.store import accepted_handoff as _store_accepted_handoff
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.storage import file_sha256
 
@@ -36,13 +35,14 @@ def read_lines(run_root: Path, identity: Mapping[str, Any]) -> Iterator[Mapping[
 
 
 def has_handoff(run_root: Path, job_id: str) -> bool:
-    from appsec_review.runtime.consume import has_accepted_upstream
-    return has_accepted_upstream(run_root, job_id)
+    return _store_accepted_handoff(run_root, job_id) is not None
 
 
 def accepted_handoff(run_root: Path, job_id: str) -> tuple[Mapping[str, Any], str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    return accepted_upstream(run_root, job_id).as_tuple()
+    found = _store_accepted_handoff(run_root, job_id)
+    if found is None:
+        raise ValueError(f"no accepted output for upstream job {job_id!r}")
+    return found.handoff, found.sha256
 
 
 def producer_entities(run_root: Path, manifest: Mapping[str, Any], *, job: str, kind: str,

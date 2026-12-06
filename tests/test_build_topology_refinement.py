@@ -71,12 +71,30 @@ name = "synthetic native cache producer"
     return runner, root, graph, action
 
 
-def native_cache_job(action, calls):
+def native_cache_job(action, calls, *, releases=None):
+    from appsec_review.storage import file_sha256
+
     def output(_):
         calls.append("executed")
         return {"dispatches": [copy.deepcopy(action)], "terminal_status": "SUCCEEDED"}
+
+    def refinement_identity(_target, run_root):
+        if run_root is None:
+            return None
+        index = Path(run_root) / "data/build/topology/accepted-refinements.json"
+        return file_sha256(index) if index.is_file() else "missing"
+
+    def check_output(context, result):
+        guard_build_cache(
+            context.run_root, "job_project_build", result,
+            releases=releases or context.review_policy.releases.view(),
+            source_fingerprint=context.source_fingerprint,
+        )
+
     return Job("job_project_build", "synthetic native cache producer", lambda _: {},
-               units=(Unit("build.native", output),))
+               units=(Unit("build.native", output),),
+               run_input_identity=refinement_identity,
+               output_validators=(check_output,))
 
 
 def test_late_recipe_gets_new_accepted_sidecar_without_mutating_source_plan(tmp_path):
@@ -126,11 +144,11 @@ def test_direct_resume_planner_reuses_valid_releases_and_rejects_stale_recipe(tm
     atomic_json(index, {**pointer, "entries": []})
     decision = planner.plan(emit_event=False)[0]
     assert decision.action == "RUN"
-    assert any("build topology cache admission failed" in reason for reason in decision.reasons)
+    assert any("input identity" in reason for reason in decision.reasons)
     assert not any("missing_release_identity" in reason for reason in decision.reasons)
     atomic_json(index, pointer)
     assert planner.plan(emit_event=False)[0].action == "REUSE"
-    assert accepted["handoff"]["status"] == "ACCEPTED"
+    assert accepted["status"]["status"] == "SUCCEEDED"
 
 
 def test_task_checkpoint_requires_the_same_recipe_refinement_before_reuse(tmp_path):
@@ -139,11 +157,16 @@ def test_task_checkpoint_requires_the_same_recipe_refinement_before_reuse(tmp_pa
     job = native_cache_job(action, calls)
     claim = runner.begin_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
     first = runner.execute_or_reuse_unit(job, claim, "build.native")
-    assert runner.execute_or_reuse_unit(job, claim, "build.native") == first
+    runner.finalize_attempt(job, claim)
+    reused_claim = runner.begin_or_reuse_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
+    assert reused_claim["reused"] is True
+    assert runner.execute_or_reuse_unit(job, reused_claim, "build.native") == first
     assert calls == ["executed"]
-    task_path = root / claim["attempt_path"] / "steps/build/tasks/native/result.json"
-    checkpoint_path = task_path.with_name("checkpoint.json")
-    original_checkpoint = checkpoint_path.read_bytes()
+
+    bad_claim = runner.begin_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
+    runner.execute_unit(job, bad_claim, "build.native")
+    from appsec_review.runtime.artifacts import unit_step_dir
+    task_path = unit_step_dir(root / bad_claim["attempt_path"], "build.native") / "result.json"
     result = json.loads(task_path.read_bytes())
     result["dispatches"][0]["recipe"]["build_commands"][0].append("-m32")
     atomic_json(task_path, result)
@@ -151,10 +174,9 @@ def test_task_checkpoint_requires_the_same_recipe_refinement_before_reuse(tmp_pa
     status = json.loads(status_path.read_bytes())
     status["result_sha256"] = reference(root, task_path)["sha256"]
     atomic_json(status_path, status)
-    with pytest.raises(ValueError, match="immutable shared artifact conflicts"):
-        runner.execute_or_reuse_unit(job, claim, "build.native")
+    with pytest.raises(ValueError, match="matching immutable refinement"):
+        runner.finalize_attempt(job, bad_claim)
     assert calls == ["executed", "executed"]
-    assert checkpoint_path.read_bytes() == original_checkpoint
 
 
 def test_whole_attempt_publication_retry_refuses_lost_native_acceptance(tmp_path):
@@ -163,16 +185,19 @@ def test_whole_attempt_publication_retry_refuses_lost_native_acceptance(tmp_path
     job = native_cache_job(action, calls)
     claim = runner.begin_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
     runner.execute_or_reuse_unit(job, claim, "build.native")
-    accepted = runner.finalize_attempt(job, claim)
-    assert runner.finalize_attempt(job, claim)["reused"] is True
     index = root / "data/build/topology/accepted-refinements.json"
     before = index.read_bytes()
     atomic_json(index, {"schema": "appsec-review/accepted-topology-refinements/1", "entries": []})
     with pytest.raises(ValueError, match="accepted index entry"):
         runner.finalize_attempt(job, claim)
     index.write_bytes(before)
-    assert runner.finalize_attempt(job, claim)["handoff_sha256"] == accepted["handoff_sha256"]
-    assert calls == ["executed"]
+    retry = runner.begin_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
+    runner.execute_or_reuse_unit(job, retry, "build.native")
+    accepted = runner.finalize_attempt(job, retry)
+    reused = runner.begin_or_reuse_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
+    assert runner.finalize_attempt(job, reused)["reused"] is True
+    assert reused["attempt_id"] == accepted["attempt_id"]
+    assert calls == ["executed", "executed"]
 
 
 def test_native_image_and_descriptor_identity_are_checked_before_cache_admission(tmp_path):

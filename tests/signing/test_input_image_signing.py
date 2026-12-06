@@ -22,10 +22,49 @@ from appsec_review.runtime import resources
 from appsec_review.signing import (
     EnvelopeImageVerifier, OpenSSL, SignatureVerificationError, image_envelope_path, key_id, sign_image,
 )
-from tests.test_codeql_preinstalled import (
-    BASE, INSTALLED_BUILD, INSTALLED_SOURCE, RELEASES, SOURCE, USER, settings_value,
-)
+import copy
+import tomllib
+
+from appsec_review.container_runtime.identity import application_runtime_user
 from tests.signing._host import OPENSSL_BINARY
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = "sha256:" + "1" * 64
+BASE = "sha256:" + "2" * 64
+INSTALLED_SOURCE = "sha256:" + "3" * 64
+INSTALLED_BUILD = "sha256:" + "4" * 64
+USER = "10001:10001"
+RELEASES = {"platform": "fixture/1", "codeql": "fixture/1", "codeql_runner": "fixture/1"}
+_BASE_CODEQL_SETTINGS = tomllib.loads(
+    (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
+)["jobs"]["job_codeql_analysis"]["settings"]
+
+
+def settings_value() -> dict[str, object]:
+    value = copy.deepcopy(_BASE_CODEQL_SETTINGS)
+    value["source_image_tag"] = "source:fixture"
+    value["source_image_id"] = SOURCE
+    value["runtime_user"] = USER
+    value["preinstalled_undeclared"] = "fail"
+    value["preinstalled_runtimes"] = [
+        {
+            "source_image_id": SOURCE,
+            "build_image_id": SOURCE,
+            "runtime_image_id": INSTALLED_SOURCE,
+            "runtime_user": application_runtime_user(USER),
+            "codeql_release_id": RELEASES["codeql"],
+            "runner_release_id": RELEASES["codeql_runner"],
+        },
+        {
+            "source_image_id": SOURCE,
+            "build_image_id": BASE,
+            "runtime_image_id": INSTALLED_BUILD,
+            "runtime_user": application_runtime_user(USER),
+            "codeql_release_id": RELEASES["codeql"],
+            "runner_release_id": RELEASES["codeql_runner"],
+        },
+    ]
+    return value
 
 PINNED = "sha256:" + "a" * 64
 DERIVED = "sha256:" + "b" * 64

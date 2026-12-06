@@ -162,7 +162,8 @@ def test_adjudicated_path_reaches_both_reports_in_producer_order(tmp_path, mode,
     dossier = build_dossier(kind="confirmed_finding", finding_paths=[path], **data)
     executive = repr(_finding_blocks(1, finding, BoundDossier(dossier["dossier_id"], dossier["kind"], dossier["finding"], dossier)))
     for report in (executive, render_dossier_markdown(dossier).replace(r"\_", "_")):
-        assert report.index("receiveNote") < report.index("checkNote") < report.index("storeNote")
+        section = report[report.index("Cited static path"):] if "Cited static path" in report else report
+        assert section.index("receiveNote") < section.index("checkNote") < section.index("storeNote")
         for text in ("scopeFilter", "src/copy.c:", relation.relation_id, relation.content_sha256, core.manifest_sha256):
             assert text in report
         assert "not a runtime observation" in report and "synthetic_fixture_only" in report

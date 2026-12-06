@@ -16,7 +16,7 @@ def _manifests(monkeypatch: pytest.MonkeyPatch, lead: str, hunt: str) -> dict:
         "package_manifest": {"path": ref["path"], "sha256": "x"},
         "package_manifest_content_sha256": contents[ref["path"]], "packages": []})
     monkeypatch.setattr(accepted_review, "resolve_bound", lambda root, ref: ref["path"])
-    monkeypatch.setattr(accepted_review, "verify_package_manifest", lambda lane: {"content_sha256": contents[lane]})
+    monkeypatch.setattr(accepted_review, "verify_package_manifest", lambda lane, *, run_root=None: {"content_sha256": contents[lane], "unit_contexts": []})
     return {f"packages.assemble_{lane}_packages": {"artifact": {"path": lane, "sha256": "x"}}
             for lane in contents}
 
@@ -37,9 +37,9 @@ def test_gate_binds_both_lead_and_hunt_package_manifests_to_the_handoff(monkeypa
 
 def test_cli_graph_runs_every_registered_wave1_job() -> None:
     from appsec_review.runtime.contracts import DispatchClass
-    registry = builtin_registry()
-    registered = {name for name, contract in registry.contracts().items()
-                  if contract.dispatch is DispatchClass.REVIEW_GRAPH}
+    from appsec_review.runtime.registry import builtin_jobs
+    registered = {name for name, job in builtin_jobs().items()
+                  if job.dispatch is DispatchClass.REVIEW_GRAPH}
     graph = cli.GRAPH_JOB_IDS + cli.POST_INDEX_JOB_IDS
     assert set(graph) == registered and len(graph) == len(registered)
     for job in ("job_ci_configuration_analysis", "job_post_build_security_assessment",
@@ -47,7 +47,7 @@ def test_cli_graph_runs_every_registered_wave1_job() -> None:
         assert job in cli.GRAPH_JOB_IDS
     assert cli.GRAPH_JOB_IDS[-1] == "job_review_data_indexing"
     assert "job_final_report_publication" in cli.POST_INDEX_JOB_IDS
-    assert {"job_build_iteration", "job_third_party_data_sync"}.isdisjoint(graph)
+    assert {'job_third_party_data_sync'}.isdisjoint(graph)
 
 
 def test_registry_refuses_configured_and_registered_job_drift() -> None:

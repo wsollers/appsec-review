@@ -229,7 +229,7 @@ def parse_settings(raw: Mapping[str, Any]) -> ChangeContextSettings:
         repeated_repairs=RepairSettings(
             _int(repairs, "window_days", 1, 3650, "repeated_repairs"),
             _int(repairs, "min_fix_changes", 2, 1000, "repeated_repairs"),
-            _int(repairs, "fix_on_fix_max_checks", 0, 10_000, "repeated_repairs")),
+            _int(repairs, "fix_on_fix_max_checks", 0, 500_000, "repeated_repairs")),
         test_association=TestAssociationSettings(
             tests["enabled"], tuple(item.lower() for item in extensions),
             _strings(tests, "test_patterns", "test_association", _PATTERN),
@@ -238,7 +238,7 @@ def parse_settings(raw: Mapping[str, Any]) -> ChangeContextSettings:
         ownership=OwnershipSettings(
             _share(ownership, "dominant_owner_share", "ownership"),
             _share(ownership, "bus_factor_share", "ownership"),
-            _int(ownership, "line_attribution_max_files", 0, 10_000, "ownership"),
+            _int(ownership, "line_attribution_max_files", 0, 1_000_000, "ownership"),
             _int(ownership, "line_attribution_max_file_bytes", 1, 16 * 1024 * 1024, "ownership")),
         organization=_export(organization, "organization", enabled=organization["enabled"]),
         priority_weights={key: float(weights[key]) for key in sorted(weights)},

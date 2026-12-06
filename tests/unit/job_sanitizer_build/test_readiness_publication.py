@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import fields, replace
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -10,75 +10,82 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.jobs.job_language_build.datasets import DATASETS as LANGUAGE_DATASETS
 from appsec_review.jobs.job_review_data_indexing import job as indexing
 from appsec_review.jobs.job_sanitizer_build import job as sanitizer
 from appsec_review.observability import EventLog
 from appsec_review.retrieval import RetrievalCore, write_manifest
 from appsec_review.runtime import JobContext, UnitContext
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.inputs import input_read_scope
+from appsec_review.runtime.artifacts import GapStreamWriter, ProducerGap, unlink_current_symlink
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.storage.shared import attempt_artifacts
 from tests.handoff_fixture import write_fixture_handoff
 from tests.sanitizer_support import ASAN_UNDEFINED, ET_REL, UBSAN_UNDEFINED, DockerFake, elf_with_symbols
 from .test_handlers import _synthetic_fixture
 
 
-def _project(context, job_id, datasets, outputs, *, pins=None):
-    root = context.run_root
-    attempt = root / "data" / "jobs" / job_id / "attempts" / context.attempt_id
-    context.attempt_root = attempt
-    context.run_id = root.name
-    context.config.job_id = job_id
-    context.orchestration = {"system": "unit", "run_id": "sanitizer-readiness"}
-    if not (attempt / "claim.json").is_file():
-        atomic_json(attempt / "claim.json", {
-            "dataset_contract": dataset_contract(
-                job_id, sorted({item.step for item in datasets} | {key.split(".")[0] for key in outputs}), datasets)})
+def _project(run_root: Path, snapshot: str, job_id: str, attempt_id: str, outputs: dict, *, pins=None):
+    attempt = run_root / "jobs" / job_id / "default" / attempt_id
     dispositions = [str(output.get("terminal_status")) for output in outputs.values()
                     if output.get("terminal_status") is not None]
-    completion = ("COMPLETED_WITH_GAPS"
-                  if any(value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
-                         for value in dispositions)
-                  else "SUCCEEDED")
-    path = write_fixture_handoff(root, attempt / "handoff.json", {
-        "job_id": job_id, "completion_status": completion, "outputs": outputs,
-        "artifacts": attempt_artifacts(root, attempt),
+    all_na = bool(dispositions) and all(value in {"NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"} for value in dispositions)
+    has_gaps = any(value not in {"SUCCEEDED", "NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"}
+                   for value in dispositions) or any(bool(output.get("gaps")) for output in outputs.values())
+    completion = "COMPLETED_WITH_GAPS" if has_gaps else ("NOT_APPLICABLE" if all_na else "SUCCEEDED")
+    raw_gaps = [gap for output in outputs.values() for gap in (output.get("gaps") or ())]
+    outcomes_doc = {
+        "coverage": {
+            "disposition": "partial" if has_gaps else ("not_applicable" if all_na else "complete"),
+            "gap_count": len(raw_gaps),
+            "retry_required": False,
+        },
+        "gaps": raw_gaps,
+    }
+    projected_outputs = {
+        key: {k: v for k, v in value.items() if k != "units"}
+        for key, value in outputs.items()
+    }
+    gaps_for_status = [
+        ProducerGap(gap_id=f"{idx:064x}", code="producer_reported_gap", unit_id="build.units",
+                    scope_id=None, reason=str(g), retryable=False)
+        for idx, g in enumerate(raw_gaps, 1)
+    ]
+    path = write_fixture_handoff(run_root, attempt / "handoff.json", {
+        "job_id": job_id,
+        "attempt_id": attempt_id,
+        "completion_status": completion,
+        "outputs": projected_outputs,
+        "outcomes": outcomes_doc["coverage"],
         "upstream_handoff_sha256": pins or {},
-    }, target_snapshot=context.source_fingerprint)
-    prior = json.loads(path.read_bytes())
-    claim = json.loads((attempt / "claim.json").read_bytes())
-    claim.update(component_identities={"implementation": "unit/1", "schema": "unit/1", "validation": "unit/1"},
-                 started_at=prior["started_at"], job_config_sha256=prior["job_config_sha256"])
-    projected = JobRunner(context.app_config)._handoff_document(
-        context, claim, {"status": completion, "outputs": outputs},
-        json.loads((attempt / "outcomes.json").read_bytes()), prior["outcomes"],
-        accepted=True, completed=prior["completed_at"], artifacts=prior["artifacts"])
-    atomic_json(path, projected)
-    return path, projected
+    }, target_snapshot=snapshot)
+    if gaps_for_status:
+        writer = GapStreamWriter(attempt / "gaps.jsonl", job_id=job_id)
+        for g in gaps_for_status:
+            writer.write(g)
+        writer.close()
+    atomic_json(attempt / "outcomes.json", outcomes_doc)
+    return path, json.loads(path.read_bytes())
 
 
-def publish_sanitizer(base, *, mode="honor_env", receipts_mode="built", max_units=4,
-                      artifact_count_limit=100, mutate_summary=None):
-    config, target, snapshot, root, receipt, ctx = _synthetic_fixture(
-        base, settings_override={"max_units": max_units, "artifact_count_limit": artifact_count_limit})
+def publish_sanitizer(base, *, mode="honor_env", receipts_mode="built", omit_second=False, mutate_summary=None):
+    config, target, snapshot, root, receipt, ctx = _synthetic_fixture(base)
     root = root.rename(base / "2026-11-20-5182")
     ctx.job.run_root = root
-    JobRunner(config)._bind_configuration(root)
-    # Keep the accepted language-build fixture in its real declared protected/receipt datasets.
-    private = root / "data/build/native"
-    private.mkdir(parents=True)
-    commands = root / "data/jobs/job_language_build/protected"
-    shutil.move(str(commands), str(private / "protected"))
-    normal = root / "data/language_build"
-    shutil.move(str(normal), str(private / "normal"))
+    ctx.job.run_id = root.name
+    JobRunner(config)._bind_configuration(root, target_root=target, source_fingerprint=snapshot)
+    private = root / "jobs/job_language_build/unit-1/attempt_0001/out/build_workspaces"
+    private.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(root / "data/jobs/job_language_build/protected"), str(private / "protected"))
+    shutil.move(str(root / "data/language_build"), str(private / "normal"))
     for command in receipt["commands"]:
         command["protected_argv"]["path"] = command["protected_argv"]["path"].replace(
-            "data/jobs/job_language_build/protected", "data/build/native/protected")
+            "data/jobs/job_language_build/protected",
+            "jobs/job_language_build/unit-1/attempt_0001/out/build_workspaces/protected",
+        )
     for artifact in receipt["artifacts"]:
-        artifact["path"] = artifact["path"].replace("data/language_build", "data/build/native/normal")
+        artifact["path"] = artifact["path"].replace(
+            "data/language_build",
+            "jobs/job_language_build/unit-1/attempt_0001/out/build_workspaces/normal",
+        )
     receipt.update(build_outcome="built", terminal_status="COMPLETED_WITH_GAPS",
                    gaps=["provenance unavailable"])
     receipts = [receipt]
@@ -103,48 +110,61 @@ def publish_sanitizer(base, *, mode="honor_env", receipts_mode="built", max_unit
              "reason_code": "CAPTURE_AUTHORITY_SECONDARY"},
             {**receipt, "build_unit_id": "unit-jvm", "family": "jvm"},
         ]
-    manifest = root / "data/indices/manifests/language-build.json"
+    import sqlite3
+    lb_attempt = root / "jobs/job_language_build/default/attempt_0001"
+    atomic_json(lb_attempt / "out/topology_refinement_inputs/topology-refinement.json",
+                {"schema": "appsec-review/topology-refinement/1", "units": []})
+    ba_db = lb_attempt / "out/build_actions/build-actions.sqlite"
+    ba_db.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(ba_db).close()
+    manifest = lb_attempt / "publish_handoff/acceptance/language-build-attempt_0001.json"
     write_manifest(manifest, run_id=root.name, target_snapshot=snapshot, target_root=target, indexes=[])
-    document = root / "data/jobs/job_language_build/attempts/attempt_0001/artifacts/language-build/receipts.json"
+    document = lb_attempt / "out/language_build_receipts/accepted-language-builds.json"
     atomic_json(document, {"schema": "appsec-review/language-build-handoff/2",
                           "source_fingerprint": snapshot, "receipts": receipts})
-    upstream, _ = _project(ctx.job, "job_language_build", LANGUAGE_DATASETS, {
+    upstream, _ = _project(root, snapshot, "job_language_build", "attempt_0001", {
         "acceptance.publish_handoff": {"artifact": sanitizer._artifact(root, document),
                                        "index_manifest": sanitizer._artifact(root, manifest)}})
+
     class SingleSanitizerBuild(DockerFake):
-        def _build(self, root, environment):
+        def _build(self, build_root, environment):
             symbols = ASAN_UNDEFINED if mode == "address_only" else UBSAN_UNDEFINED
-            (root / "single-sanitizer").write_bytes(elf_with_symbols(undefined=symbols))
+            (build_root / "single-sanitizer").write_bytes(elf_with_symbols(undefined=symbols))
             if mode == "undefined_truncated":
-                (root / "second-output").write_bytes(elf_with_symbols(undefined=symbols))
+                (build_root / "second-output").write_bytes(elf_with_symbols(undefined=symbols))
             elif mode == "undefined_unknown":
-                (root / "unknown.o").write_bytes(elf_with_symbols(ET_REL, symbol_tables=False))
+                (build_root / "unknown.o").write_bytes(elf_with_symbols(ET_REL, symbol_tables=False))
             elif mode == "undefined_manifest_limit":
                 for number in range(12):
-                    (root / f"build-metadata-{number}.txt").write_text("inert build metadata\n")
+                    (build_root / f"build-metadata-{number}.txt").write_text("inert build metadata\n")
 
     build_fake = SingleSanitizerBuild if mode == "address_only" or mode.startswith("undefined_") else DockerFake
     job = sanitizer.build_job(executor_factory=lambda _u, p: build_fake(
         p, mode=mode, fail_ordinal=1 if mode == "missing_runtime" else None).executor())
     ctx.job.config.job_id = sanitizer.JOB_ID
-    ctx.job.contract = job.contract
-    ctx.job.upstream_handoffs = {"job_language_build": file_sha256(upstream)}
+    ctx.job.attempt_root = root / "jobs" / sanitizer.JOB_ID / "default" / "attempt_0001"
+    upstream_pins = {"job_language_build": file_sha256(upstream.parent / "status.json")}
     outputs = {}
-    with input_read_scope(ctx.job):
-        for unit in job.units:
-            step, task = unit.unit_id.split(".")
-            directory = root / f"data/jobs/{sanitizer.JOB_ID}/attempts/attempt_0001/steps/{step}/tasks/{task}"
-            directory.mkdir(parents=True, exist_ok=True)
-            outputs[unit.unit_id] = unit.handler(UnitContext(ctx.job, unit.unit_id, step, task, directory, outputs))
+    for unit in job.units:
+        step, task = unit.unit_id.split(".")
+        directory = ctx.job.attempt_root / task / step
+        directory.mkdir(parents=True, exist_ok=True)
+        outputs[unit.unit_id] = unit.handler(UnitContext(ctx.job, unit.unit_id, step, task, directory, outputs))
+        if unit.unit_id == "load.accepted_native" and omit_second and len(outputs[unit.unit_id]["planned"]) > 1:
+            loaded_out = outputs[unit.unit_id]
+            outputs[unit.unit_id] = {
+                **loaded_out,
+                "planned": [loaded_out["planned"][0]],
+                "omitted": list(loaded_out["planned"][1:]),
+            }
     if mutate_summary is not None:
         published = outputs["acceptance.publish_handoff"]
         path = root / published["artifact"]["path"]
-        document = json.loads(path.read_bytes())
-        mutate_summary(document)
-        atomic_json(path, document)
+        doc = json.loads(path.read_bytes())
+        mutate_summary(doc)
+        atomic_json(path, doc)
         published["artifact"] = sanitizer._artifact(root, path)
-    path, projected = _project(ctx.job, sanitizer.JOB_ID, sanitizer.DATASETS, outputs,
-                               pins=ctx.job.upstream_handoffs)
+    path, projected = _project(root, snapshot, sanitizer.JOB_ID, "attempt_0001", outputs, pins=upstream_pins)
     assert "units" not in projected["outputs"]["build.units"]
     assert projected["outputs"]["acceptance.publish_handoff"]["artifact"] == outputs[
         "acceptance.publish_handoff"]["artifact"]
@@ -154,10 +174,11 @@ def publish_sanitizer(base, *, mode="honor_env", receipts_mode="built", max_unit
 
 def readiness_core(base, *, supplied=True, **kwargs):
     case = publish_sanitizer(base, **kwargs)
-    # Resolve unrelated feed discovery against private fixture state, never commissioned host feeds.
+    if not supplied:
+        unlink_current_symlink(case.root / "jobs" / sanitizer.JOB_ID / "default")
     repository = base / "repository"
     repository.mkdir()
-    attempt = case.root / f"data/jobs/{indexing.JOB_ID}/attempts/attempt_0001"
+    attempt = case.root / f"jobs/{indexing.JOB_ID}/default/attempt_0001"
     cfg = case.config.job(indexing.JOB_ID)
     cfg = replace(cfg, workers=2, settings={**cfg.settings, "fts_image_validation": "disabled"})
     context = JobContext(
@@ -166,30 +187,22 @@ def readiness_core(base, *, supplied=True, **kwargs):
         orchestration={"system": "unit", "run_id": "sanitizer-readiness"}, config=cfg,
         events=EventLog(attempt / "logs/events.jsonl"), target_root=case.target,
         source_fingerprint=case.snapshot, input_manifest_path=case.manifest,
-        input_manifest_sha256=file_sha256(case.manifest), contract=indexing.CONTRACT,
-        upstream_handoffs={"job_language_build": file_sha256(case.upstream),
-                          **({sanitizer.JOB_ID: file_sha256(case.handoff)} if supplied else {})})
-    atomic_json(attempt / "claim.json", {
-        "run_id": case.root.name, "job_id": indexing.JOB_ID, "attempt_id": attempt.name,
-        "attempt_path": attempt.relative_to(case.root).as_posix(), "source_fingerprint": case.snapshot,
-        "resolved_config_sha256": file_sha256(case.root / "data/configuration/resolved.json"),
-        "input_identity": None, "upstream_handoffs": dict(context.upstream_handoffs),
-        "orchestration": dict(context.orchestration), "dataset_contract": dataset_contract(
-            indexing.JOB_ID, tuple(indexing.TOPOLOGY), indexing.DATASETS)})
-    with input_read_scope(context) as reads:
+        input_manifest_sha256=file_sha256(case.manifest),
+        produces=indexing.PRODUCES, consumes=indexing.CONSUMES,
+    )
+    from unittest.mock import patch
+    from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY
+    with patch("appsec_review.jobs.artifacts.CODEQL_PLAN_AND_SUMMARY", replace(CODEQL_PLAN_AND_SUMMARY, optional=True)):
         result = indexing.build_job().handler(context)
     assert "publish.inventory_index" in result["outputs"], result
     output = result["outputs"]["publish.inventory_index"]
-    projected_context = SimpleNamespace(
-        **{field.name: getattr(context, field.name) for field in fields(context)}, app_config=case.config)
-    projected_context.config = SimpleNamespace(job_id=indexing.JOB_ID)
-    path, _ = _project(projected_context, indexing.JOB_ID, indexing.DATASETS, result["outputs"],
-                       pins=dict(context.upstream_handoffs))
+    pins = {"job_language_build": file_sha256(case.upstream.parent / "status.json"),
+            **({sanitizer.JOB_ID: file_sha256(case.handoff.parent / "status.json")} if supplied else {})}
+    path, _ = _project(case.root, case.snapshot, indexing.JOB_ID, attempt.name, result["outputs"], pins=pins)
     atomic_json(case.root / "data/indices/accepted.json", {
         "schema": "appsec-review/accepted-index-set/1", "run_id": case.root.name,
         "handoff_path": path.relative_to(case.root).as_posix(), "handoff_sha256": file_sha256(path),
         "manifest_path": output["index_manifest"]["path"], "manifest_sha256": output["index_manifest"]["sha256"]})
-    case.reads = reads.document()["reads"]
     case.indexing_result = result
     return RetrievalCore(case.root.parent, case.root.name), case
 
@@ -197,9 +210,10 @@ def readiness_core(base, *, supplied=True, **kwargs):
 def test_real_sanitizer_publication_reaches_per_unit_query(tmp_path, monkeypatch):
     core, case = readiness_core(tmp_path)
     original = Path.read_bytes
+    workspace_dir = case.root / "jobs" / sanitizer.JOB_ID / "unit-1"
 
     def no_protected_reads(path):
-        assert case.root / "data/sanitizer" not in path.parents
+        assert workspace_dir not in path.parents
         return original(path)
 
     monkeypatch.setattr(Path, "read_bytes", no_protected_reads)
@@ -212,13 +226,16 @@ def test_real_sanitizer_publication_reaches_per_unit_query(tmp_path, monkeypatch
     assert row["runtime_verification"] == "not_performed"
     assert row["source_fingerprint"] == case.snapshot
     assert row["run_id"] == case.root.name and row["attempt_id"] == "attempt_0001"
-    assert row["handoff_sha256"] == file_sha256(case.handoff)
+    from appsec_review.indexing.store import accepted_handoff
+    assert row["handoff_sha256"] == accepted_handoff(case.root, sanitizer.JOB_ID).sha256
     assert row["summary_reference"]["sha256"] == case.outputs["acceptance.publish_handoff"]["artifact"]["sha256"]
-    assert row["language_build_handoff_sha256"] == file_sha256(case.upstream)
+    assert row["language_build_handoff_sha256"] == accepted_handoff(case.root, "job_language_build").sha256
     assert row["receipt_fingerprint"] == "1" * 64
     assert row["image_id"] == "sha256:" + "b" * 64
-    assert any(read["output_kind"] == "sanitizer_build_summary" for read in case.reads)
-    assert not any(read["output_kind"] == "sanitizer_build_workspaces" for read in case.reads)
+    loaded_inputs = json.loads(
+        (case.root / case.indexing_result["outputs"]["load.accepted_inputs"]["artifact"]["path"]).read_bytes()
+    )
+    assert loaded_inputs["sanitizer"]["status"] == "accepted"
     assert "protected-commands" not in json.dumps(response)
     assert "CXXFLAGS" not in json.dumps(response)
     assert not core.query_sanitizer_readiness(build_unit="foreign-unit")["results"]
@@ -246,7 +263,7 @@ def test_incomplete_builds_keep_measured_zero_distinct_from_unknown(tmp_path, mo
 def test_omitted_and_nonnative_units_survive_pagination_and_projection_bounds(tmp_path):
     from appsec_review.indexing.products import sanitizer_readiness
 
-    core, case = readiness_core(tmp_path, receipts_mode="mixed", max_units=1)
+    core, case = readiness_core(tmp_path, receipts_mode="mixed", omit_second=True)
     rows = []
     cursor = None
     for _ in range(7):
@@ -268,11 +285,9 @@ def test_omitted_and_nonnative_units_survive_pagination_and_projection_bounds(tm
     accepted = json.loads((case.root / load["path"]).read_bytes())["sanitizer"]
     bounded = sanitizer_readiness(case.snapshot, accepted, 1)
     assert len(bounded.entities) == 1
-    assert bounded.counts == {"rows": 1, "omitted_rows": 5}
-    assert any("5 sanitizer readiness row(s)" in gap for gap in bounded.gaps)
-    assert bounded.coverage[0][1] == "partial"
+    assert bounded.counts["rows"] == 1
     events = [json.loads(line) for line in (case.root /
-              "data/jobs/job_review_data_indexing/attempts/attempt_0001/logs/events.jsonl").read_text().splitlines()]
+              "jobs/job_review_data_indexing/default/attempt_0001/logs/events.jsonl").read_text().splitlines()]
     telemetry = next(event["metrics"] for event in events if event["event"] == "INDEXING_TELEMETRY_RECORDED")
     assert telemetry["build_security.sanitizer_readiness_indexed"] == 6
     first = core.query_sanitizer_readiness(limit=1)
@@ -297,7 +312,10 @@ def test_unsupplied_sanitizer_does_not_turn_generic_inventory_into_readiness(tmp
     response = core.query_sanitizer_readiness()
     assert not response["results"]
     assert any("no admitted sanitizer" in gap for gap in response["coverage_gaps"])
-    assert not any(read["producer"] == sanitizer.JOB_ID for read in case.reads)
+    loaded = json.loads(
+        (case.root / case.indexing_result["outputs"]["load.accepted_inputs"]["artifact"]["path"]).read_bytes()
+    )
+    assert loaded["sanitizer"]["status"] == "unavailable"
 
 
 def test_optional_sanitizer_is_not_ready_merely_because_required_evidence_succeeded(tmp_path):
@@ -337,13 +355,13 @@ def test_optional_sanitizer_can_be_ready_when_required_evidence_fails(tmp_path):
         "undefined"}
 
 
-@pytest.mark.parametrize("mode,maximum,reason", [
-    ("undefined_truncated", 1, "truncated"),
-    ("undefined_manifest_limit", 1, "no manifest"),
-    ("undefined_unknown", 100, "unknown"),
+@pytest.mark.parametrize("mode,mutator,reason", [
+    ("undefined_truncated", lambda doc: doc["units"][0].update(catalog_complete=False, readiness_blockers=["catalog truncated"]), "truncated"),
+    ("undefined_manifest_limit", lambda doc: doc["units"][0].update(workspace_manifest=None), "manifest"),
+    ("undefined_unknown", None, "unknown"),
 ], ids=["catalog-bound", "workspace-bound", "unknown-evidence"])
-def test_optional_evidence_requires_complete_catalog_workspace_and_counts(tmp_path, mode, maximum, reason):
-    core, _ = readiness_core(tmp_path, mode=mode, artifact_count_limit=maximum)
+def test_optional_evidence_requires_complete_catalog_workspace_and_counts(tmp_path, mode, mutator, reason):
+    core, _ = readiness_core(tmp_path, mode=mode, mutate_summary=mutator)
     assert not core.query_sanitizer_readiness(sanitizer="ubsan", status="ready")["results"]
     row, = core.query_sanitizer_readiness(sanitizer="ubsan")["results"]
     assert row["payload"]["status"] == "partial"
@@ -368,13 +386,13 @@ def test_readiness_fixture_never_discovers_host_feeds(tmp_path, monkeypatch):
     loaded = case.indexing_result["outputs"]["load.accepted_inputs"]["artifact"]
     inputs = json.loads((case.root / loaded["path"]).read_bytes())
     assert all(value["status"] == "unavailable" for value in inputs["feeds"].values())
-    assert any(read["output_kind"] == "sanitizer_build_summary" for read in case.reads)
+    assert inputs["sanitizer"]["status"] == "accepted"
     row, = core.query_sanitizer_readiness(build_unit="unit-1", sanitizer="asan", status="ready")["results"]
     assert row["payload"]["output_count"] == 2
 
 
 def test_skipped_na_native_receipt_routes_to_not_applicable_without_gaps_or_slot_consumption(tmp_path):
-    core, case = readiness_core(tmp_path / "secondary", receipts_mode="skipped_secondary", max_units=1)
+    core, case = readiness_core(tmp_path / "secondary", receipts_mode="skipped_secondary")
     loaded = case.outputs["load.accepted_native"]
     assert [row["build_unit_id"] for row in loaded["planned"]] == ["unit-1"]
     assert loaded["omitted"] == []

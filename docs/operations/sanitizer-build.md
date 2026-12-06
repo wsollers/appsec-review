@@ -4,24 +4,27 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_codeql_analysis", "job_cpp_compiled_analysis", "job_language_build", "job_review_data_indexing", "job_sanitizer_build"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Operating the sanitizer build
 
 `job_sanitizer_build` rebuilds each accepted **native C/C++** build unit with AddressSanitizer and
-UndefinedBehaviorSanitizer instrumentation, in its own workspace, and publishes a hash-bound handoff
-that catalogues the instrumented outputs and states, per output, whether the instrumentation took
-effect. It exists because static tools do not see every memory error: an unbounded `memcpy` into a
-fixed field or a 32-bit size wrap feeding `malloc` is reported precisely only by an instrumented
-build that is later run on a crafted input. This job produces that build as a pipeline artifact. It
-does not run it.
+UndefinedBehaviorSanitizer instrumentation, in its own workspace, and publishes immutable `Artifact`
+outputs (`SANITIZER_BUILD_WORKSPACES`, `SANITIZER_BUILD_INDEX`, and `SANITIZER_BUILD_SUMMARY` in
+`src/appsec_review/jobs/artifacts.py`) that catalogue the instrumented outputs and state, per
+output, whether the instrumentation took effect. It exists because static tools do not see every
+memory error: an unbounded `memcpy` into a fixed field or a 32-bit size wrap feeding `malloc` is
+reported precisely only by an instrumented build that is later run on a crafted input. This job
+produces that build as a pipeline artifact. It does not run it.
 
 ```text
 job_language_build -> job_sanitizer_build -> job_review_data_indexing
 ```
 
-It depends on the accepted `job_language_build` handoff. Review-data indexing reads its accepted
-handoff and unit accounting for the dataset audit; that is not consumption or execution of the
+It consumes the completed `job_language_build` `Artifact` outputs (`LANGUAGE_BUILD_RECEIPTS`,
+`BUILD_ACTIONS`, `JVM_BUILD_ACTIONS`, and `BUILD_WORKSPACES` with `kind="dir"`). Review-data
+indexing reads its `SANITIZER_BUILD_SUMMARY` and `SANITIZER_BUILD_INDEX` (`appsec-review/retrieval-index/2`)
+outputs for the dataset audit and readiness projection; that is not consumption or execution of the
 instrumented binaries. Existing compiled-analysis lanes still use the ordinary build.
 Current scheduling and dataset declarations are on the
 [canonical job page](job_sanitizer_build.md#declared-job-contract). Its internal topology is:
@@ -42,12 +45,14 @@ For every receipt of the accepted language build whose family is `native`, the j
 2. reads the exact configure and build commands the accepted build ran from their hash-verified
    protected argv documents (the same replay set `job_codeql_analysis` uses). A command the secret
    scan redacted, or a missing or incomplete command set, cannot be replayed and is a gap;
-3. copies the accepted source and declared dependency files into a fresh workspace,
-   `data/sanitizer/attempts/<attempt-id>/<build-unit-id>/workspace`.
-   The normal workspace identified by the accepted receipt is neither reused nor altered;
-   it may be a project-owned attempt or the shared iteration workspace. Previous sanitizer
-   attempts also retain their bytes. An existing directory in the current attempt is a gap,
-   not permission to erase evidence or resume a half-built tree.
+3. copies the accepted source and declared dependency files into a fresh attempt-local workspace,
+   `jobs/job_sanitizer_build/<instance>/<attempt_id>/out/sanitizer_build_workspaces/rebuild/workspace`
+   (promoted atomically to `current/out/sanitizer_build_workspaces/rebuild/workspace` on instance
+   completion).
+   The normal `BUILD_WORKSPACES` (`kind="dir"`) tree identified by the accepted receipt is neither
+   reused nor altered; previous sanitizer attempts also retain their read-only sealed bytes. An
+   existing directory in the current attempt is a gap, not permission to erase evidence or resume a
+   half-built tree.
    For CMake, preparation clears `CMakeCache.txt`, `CMakeFiles/`, `.ninja_deps` and `.ninja_log`
    only inside the accepted recipe's `build_dir`, recording the removed paths in
    `reset_cache_paths`. This includes in-source builds without removing the source directory.
@@ -119,40 +124,40 @@ code has no fallback.
 | `build_environment` | `{ASAN_OPTIONS = "detect_leaks=0"}` | extra environment for every replayed command; may not set the three flag variables or secret-like names |
 | `command_timeout_seconds` | 1800 | per replayed command |
 | `output_bytes` | 8388608 | retained bytes of each command's stdout and stderr log; longer output is truncated and marked `truncated` (the total is recorded) |
-| `artifact_count_limit` | 10000 | retained catalog outputs per unit; pre/post workspace snapshots have a file bound of ten times this value |
-| `max_units` | 32 | native units rebuilt per run; the rest are a named gap |
 
 `UBSan` is recorded per output but is not in `required_evidence`: a translation unit with nothing
 for UBSan to check references no `__ubsan_*` handler, and treating that as a failed build would be a
 false gap.
 
-Exactly reaching the artifact count limit is not truncation. Discovery stops with a truncation
-gap only after finding an additional eligible changed output; unchanged inputs, bookkeeping and
-excluded/dependency content do not provide that evidence. The summary counts retained outputs,
-not an invented total of undiscovered outputs.
+Native build units and cataloged outputs per unit are unbounded for AAA scale; artificial unit-count
+and artifact-count truncation caps are absent from new-run configuration so
+large multi-hundred-unit native repositories rebuild without artificial unit or catalog cutoffs.
 
 ## Output layout
 
-Everything the job writes under `data/` is claimed by its dataset declarations
-(`jobs/job_sanitizer_build/datasets.py`); the dataset publication audit would otherwise fail the run
-with `unaccounted_file`.
+Outputs are declared as typed Python `Artifact` descriptors on `Job.produces` in
+[`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py), published inside
+immutable attempt directories (`appsec-review/immutable-directory/1`) and promoted via `current`
+beside `current/status.json` (`appsec-review/instance-status/1`) and `current/gaps.jsonl`:
 
-| Path | Dataset | Disposition |
+| Path under `runs/<run_id>/` | `Artifact` (`name`) | Disposition |
 | --- | --- | --- |
-| `data/sanitizer/attempts/<attempt-id>/<build-unit-id>/workspace/` | `sanitizer_build_workspaces` | protected: the instrumented source copy and build tree, including the binaries |
-| `data/sanitizer/attempts/<attempt-id>/<build-unit-id>/protected-commands/replay.json` | `sanitizer_build_workspaces` | protected: the exact argv and environment replayed |
-| `data/sanitizer/attempts/<attempt-id>/<build-unit-id>/logs/NNN.stdout`, `NNN.stderr` | `sanitizer_build_workspaces` | protected: bounded command streams |
-| `data/sanitizer/attempts/<attempt-id>/<build-unit-id>/workspace-manifest.json` | `sanitizer_build_workspaces` | protected: SHA-256 of every file after the build |
-| `data/jobs/job_sanitizer_build/attempts/*/steps/acceptance/tasks/publish_handoff/sanitizer-build-summary.json` | `sanitizer_build_summary` | artifact only: the sanitized handoff |
+| `jobs/job_sanitizer_build/<instance>/current/out/sanitizer_build_workspaces/rebuild/workspace/` | `SANITIZER_BUILD_WORKSPACES` (`sanitizer_build_workspaces`, `kind="dir"`) | protected: the instrumented source copy and build tree, including the binaries |
+| `jobs/job_sanitizer_build/<instance>/current/out/sanitizer_build_workspaces/rebuild/protected-commands/replay.json` | `SANITIZER_BUILD_WORKSPACES` (`sanitizer_build_workspaces`, `kind="dir"`) | protected: the exact argv and environment replayed |
+| `jobs/job_sanitizer_build/<instance>/current/out/sanitizer_build_workspaces/rebuild/logs/NNN.stdout`, `NNN.stderr` | `SANITIZER_BUILD_WORKSPACES` (`sanitizer_build_workspaces`, `kind="dir"`) | protected: bounded command streams |
+| `jobs/job_sanitizer_build/<instance>/current/out/sanitizer_build_workspaces/rebuild/workspace-manifest.json` | `SANITIZER_BUILD_WORKSPACES` (`sanitizer_build_workspaces`, `kind="dir"`) | protected: SHA-256 of every file after the build |
+| `jobs/job_sanitizer_build/default/current/out/sanitizer_build_index/*.sqlite` | `SANITIZER_BUILD_INDEX` (`sanitizer_build_index`, `kind="sqlite"`) | indexed (`build` index, `appsec-review/retrieval-index/2`): sanitized build-unit and readiness entities |
+| `jobs/job_sanitizer_build/default/current/out/sanitizer_build_summary/sanitizer-build-summary.json` | `SANITIZER_BUILD_SUMMARY` (`sanitizer_build_summary`, `kind="json"`) | artifact only (`appsec-review/sanitizer-build-handoff/1`): the sanitized summary |
 
-Instrumented binaries are protected artifact-only evidence, never indexed text, and no existing job
-reads them: the C/C++ analysis, CodeQL and the Clang jobs keep seeing exactly the normal build.
+Instrumented binaries remain inside the protected `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`)
+clump, never indexed text, and no existing static-analysis job reads them: the C/C++ analysis,
+CodeQL and Clang jobs consume `BUILD_WORKSPACES` from the normal build.
 
 ## Reading the result
 
-The handoff schema is `appsec-review/sanitizer-build-handoff/1`. Its top level carries `counts`
+The summary schema is `appsec-review/sanitizer-build-handoff/1`. Its top level carries `counts`
 (`planned_units`, `instrumented_units`, `instrumented_outputs`, `not_applicable_units`,
-`omitted_units`, `gap_count`), `flags`, `build_outputs_policy` (the `[build_outputs]` policy
+`gap_count`), `flags`, `build_outputs_policy` (the `[build_outputs]` policy
 identity), `gaps`, and:
 
 - `units[]`: one per planned native unit, with `terminal_status` (`SUCCEEDED`,
@@ -164,8 +169,7 @@ identity), `gaps`, and:
   (`executable`, `shared-library`, `object`), the boolean `instrumented`, `evidence`
   (`sanitizers.address|undefined.runtime_referenced`, up to eight symbol names, runtime libraries,
   symbol tables read) and `baseline`;
-- `not_applicable_units[]`: accepted units of other families (`SKIPPED_NA`, not gaps);
-- `omitted_units[]`: native units beyond `max_units`.
+- `not_applicable_units[]`: accepted units of other families (`SKIPPED_NA`, not gaps).
 
 Unit summaries separately record `build_completed`, `catalog_complete` and `readiness_blockers`.
 These facts describe replay/catalog completeness independently of the required-evidence verdict;
@@ -173,12 +177,13 @@ the complete workspace is bound by `workspace_manifest`. Missing required runtim
 not become a shared readiness blocker for a different sanitizer.
 
 The summary also records the application `run_id`, `attempt_id` and `source_fingerprint`.
-`job_review_data_indexing` reads this artifact through its admitted handoff and records the
-`sanitizer_build_summary` input receipt. It projects bounded per-unit, per-sanitizer readiness into
-the existing `inventory` shard; it does not read the protected workspaces. Query it with
+`job_review_data_indexing` resolves `SANITIZER_BUILD_SUMMARY` and `SANITIZER_BUILD_INDEX`
+(`appsec-review/retrieval-index/2`) through `Job.consumes` (`resolve_artifact_inputs`). It projects
+bounded per-unit, per-sanitizer readiness into the `inventory` shard without reading the protected
+`SANITIZER_BUILD_WORKSPACES` directories. Query it with
 `query_sanitizer_readiness(build_unit="<accepted unit>", sanitizer="address")`; `asan` and `ubsan`
-are aliases for `address` and `undefined`. Rows retain the accepted handoff, summary and
-language-build hashes, recipe/receipt identity, output digest, counts and gaps.
+are aliases for `address` and `undefined`. Rows retain the summary and language-build hashes,
+recipe/receipt identity, output digest, counts and gaps.
 
 Readiness `ready` means the build's runtime-reference evidence meets that sanitizer's criteria,
 not that the binary ran or passed a sanitizer test. Rows explicitly say
@@ -188,16 +193,15 @@ optional sanitizer can remain partial even when the unit qualifies, or be ready 
 required sanitizer fails. `unit_gaps` retains the aggregate reasons; `gaps` names this sanitizer's
 readiness limitations. The aggregate verdict and its coverage gaps are never erased.
 Readiness still requires a completed build replay, a complete output catalog and workspace
-manifest, and known reference counts. Failed builds, truncation, unavailable manifests and
+manifest, and known reference counts. Failed builds, unavailable manifests and
 unknown evidence cannot become ready. Older summaries lacking completeness facts remain
-conservatively incomplete. `partial` and `unavailable` retain their reasons; omitted
-native units and nonnative `not_applicable` units remain visible. Unknown counts are `null`;
+conservatively incomplete. `partial` and `unavailable` retain their reasons; nonnative
+`not_applicable` units remain visible. Unknown counts are `null`;
 a catalogued empty output set or measured absence of references is `0`. Disabled or unadmitted
 builds produce no per-unit rows and a named coverage gap, not a clean result. The indexing fact
 bound and query pagination apply, with counted truncation.
 
-The job status is `SUCCEEDED` only when every planned unit is instrumented and no native unit was
-omitted by the bound. Otherwise it is
+The job status is `SUCCEEDED` only when every planned native unit is instrumented. Otherwise it is
 `COMPLETED_WITH_GAPS`; with no native unit it is `NOT_APPLICABLE`. A unit is `instrumented` when it
 has no gap and at least one output, and an output is `instrumented` when its runtime evidence was
 read and every `required_evidence` sanitizer is referenced.
@@ -220,7 +224,6 @@ the reason:
 | `<path>: no address sanitizer runtime reference ...; the build did not take the flags` | the build succeeded but an output does not reference the runtime, for example because the build system ignored the environment |
 | `<path>: no symbol tables (stripped) ...` / `ELF was not parseable ...` | instrumentation could not be proven |
 | `the instrumented build produced no native objects, executables or shared libraries` | nothing to catalogue |
-| `unit bound of N reached; this native build unit was not rebuilt` | more native units than `max_units` |
 
 A target changing during the build is a framework integrity failure, not a gap: the unit fails.
 The job still publishes legacy reason strings, canonicalized as `producer_reported_gap` with
@@ -231,14 +234,15 @@ an accepted aggregate `COMPLETED_WITH_GAPS` result; see
 ## Plugging in a later execution stage
 
 Running the instrumented binaries is a separate, separately authorized stage; this job is only its
-input. Such a stage would take the accepted `job_sanitizer_build` handoff, require its
-`upstream.language_build_handoff_sha256` and each output's `sha256` and workspace manifest to match
-the files under `data/sanitizer/`, and run only outputs with `instrumented: true`. It must carry its
-own execution sandbox, input and time bounds and crash-report handling (`ASAN_OPTIONS`,
-`UBSAN_OPTIONS`), declare the exact accepted sanitizer inputs in its typed `Job.contract`
-(`CONSUMES` is derived), and publish its own datasets. The
-no-execution rule above applies to this job and to the existing build and assessment jobs; it does
-not extend to a stage that is authorized to run code.
+input. Such a stage declares `SANITIZER_BUILD_SUMMARY` and `SANITIZER_BUILD_WORKSPACES` in its
+typed `Job.consumes` (`src/appsec_review/jobs/artifacts.py`), resolves completed `current/out/`
+instances, verifies `upstream.language_build_handoff_sha256` and each output's `sha256` and
+`workspace-manifest.json` against the files under
+`jobs/job_sanitizer_build/<instance>/current/out/sanitizer_build_workspaces/rebuild/`, and runs
+only outputs with `instrumented: true`. It must carry its own execution sandbox, input and time
+bounds and crash-report handling (`ASAN_OPTIONS`, `UBSAN_OPTIONS`), and publish its own `Artifact`
+outputs on `Job.produces`. The no-execution rule above applies to this job and to the existing
+build and assessment jobs; it does not extend to a stage that is authorized to run code.
 
 ## Not covered by this job
 
@@ -285,9 +289,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.artifact_count_limit` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.command_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
-| `settings.max_units` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.workers` | `2` | execution | positive integer; exact parser/cross-field bounds† |
 

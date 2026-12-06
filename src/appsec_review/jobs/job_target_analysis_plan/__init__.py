@@ -1,5 +1,5 @@
 """Validated target analysis planning job."""
 
-from .job import build_job, load_accepted_plan
+from .job import CONSUMES, PRODUCES, build_job, load_accepted_plan
 
-__all__ = ["build_job", "load_accepted_plan"]
+__all__ = ["CONSUMES", "PRODUCES", "build_job", "load_accepted_plan"]

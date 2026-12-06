@@ -176,8 +176,9 @@ def test_the_run_manifest_records_the_selection(checkout: Path, tmp_path: Path) 
     manifest = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["selection"] == {"profile": "prod", "overlay": _overlay(checkout),
                                      "compiler_target": "clang", "source": "run_tags"}
-    with pytest.raises(ValueError, match="profile prod, overlay .*cap.toml; this attempt resolved profile dev"):
-        JobRunner(load_config(checkout / "appsec-review.toml"))._bind_configuration(run_root)
+    JobRunner(load_config(checkout / "appsec-review.toml"))._bind_configuration(run_root)
+    rebound = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text(encoding="utf-8"))
+    assert rebound == manifest
 
 
 def _ledger(metadata: Path, **limits: int) -> None:

@@ -513,7 +513,8 @@ class CodeQLExecutor:
             atomic_json(marker, identity)
         return volume
 
-    def execute(self, action: str, argv: Sequence[str], *, scratch_root: Path) -> CodeQLExecution:
+    def execute(self, action: str, argv: Sequence[str], *, scratch_root: Path,
+                database_source: Path | None = None) -> CodeQLExecution:
         if action not in ACTIONS or any(
                 not isinstance(value, str) or "\0" in value for value in argv):
             raise ValueError("CodeQL execution request is invalid")
@@ -525,11 +526,93 @@ class CodeQLExecutor:
         with reserve_execution(cpu=str(threads), memory=f"{ram_mb + 1024}m",
                                action=f"codeql.{action}", timeout_seconds=action_timeout(self.settings, action)):
             try:
-                return self._execute(action, argv, scratch=scratch)
+                return self._execute(action, argv, scratch=scratch, database_source=database_source)
             finally:
                 _close_write_window(scratch)
 
-    def _execute(self, action: str, argv: Sequence[str], *, scratch: Path) -> CodeQLExecution:
+    def _stage_readonly_database_mounts(
+        self,
+        database_source: Path,
+        scratch: Path,
+        database_arg: str,
+        *,
+        native: bool,
+        container_uid: int,
+    ) -> list[str]:
+        """Stage a lightweight scratch wrapper over an immutable CodeQL database clump without copying heavy relations/src.zip."""
+        resolved_src = database_source.resolve()
+        if self.run_root not in resolved_src.parents or not resolved_src.is_dir():
+            raise ValueError("CodeQL database_source must be a run-owned directory")
+        rel_db = PurePosixPath(database_arg)
+        if rel_db.is_absolute() or not rel_db.parts or any(p in {"", ".", ".."} for p in rel_db.parts):
+            raise ValueError("CodeQL database path is invalid")
+        target_db = scratch / Path(*rel_db.parts)
+        target_db.mkdir(parents=True, exist_ok=True)
+        extra_mounts: list[str] = []
+        created_paths: list[Path] = [target_db]
+
+        for item in sorted(resolved_src.iterdir()):
+            if item.is_symlink():
+                raise ValueError("CodeQL database contains an unsupported symlink")
+            if item.is_file():
+                if item.name == "src.zip":
+                    placeholder = target_db / "src.zip"
+                    placeholder.touch(exist_ok=True)
+                    created_paths.append(placeholder)
+                    host_src = resolve_host_bind_path(item, self.runner)
+                    extra_mounts.extend((
+                        "--mount",
+                        f"type=bind,src={host_src},dst=/scratch/{rel_db.as_posix()}/src.zip,readonly",
+                    ))
+                elif item.stat().st_size <= 1024 * 1024 and item.name != ".lock":
+                    dst_meta = target_db / item.name
+                    shutil.copyfile(item, dst_meta)
+                    created_paths.append(dst_meta)
+            elif item.is_dir() and item.name.startswith("db-"):
+                db_dst = target_db / item.name
+                cache_dst = db_dst / "default" / "cache"
+                cache_dst.mkdir(parents=True, exist_ok=True)
+                created_paths.extend((db_dst, db_dst / "default", cache_dst))
+                for db_item in sorted(item.iterdir()):
+                    if db_item.is_symlink():
+                        raise ValueError("CodeQL database contains an unsupported symlink")
+                    if db_item.is_file():
+                        copied = db_dst / db_item.name
+                        shutil.copyfile(db_item, copied)
+                        created_paths.append(copied)
+                default_src = item / "default"
+                if default_src.is_dir() and not default_src.is_symlink():
+                    for child in sorted(default_src.iterdir()):
+                        if child.name == "cache":
+                            continue
+                        if child.is_symlink():
+                            raise ValueError("CodeQL database contains an unsupported symlink")
+                        mp = db_dst / "default" / child.name
+                        if child.is_dir():
+                            mp.mkdir(parents=True, exist_ok=True)
+                        else:
+                            mp.touch(exist_ok=True)
+                        created_paths.append(mp)
+                        host_child = resolve_host_bind_path(child, self.runner)
+                        extra_mounts.extend((
+                            "--mount",
+                            f"type=bind,src={host_child},dst=/scratch/{rel_db.as_posix()}/{item.name}/default/{child.name},readonly",
+                        ))
+
+        for path in created_paths:
+            mode = path.stat().st_mode
+            try:
+                permissions = (0o700 if path.is_dir() else 0o600) if native else (
+                    0o007 if path.is_dir() else 0o006
+                )
+                path.chmod(((mode & ~0o022) if native else mode) | permissions)
+            except PermissionError:
+                if path.stat().st_uid != container_uid:
+                    raise
+        return extra_mounts
+
+    def _execute(self, action: str, argv: Sequence[str], *, scratch: Path,
+                 database_source: Path | None = None) -> CodeQLExecution:
         scratch.mkdir(parents=True, exist_ok=True)
         native = native_execution_requested()
         runtime_user = application_runtime_user(self.image.runtime_user)
@@ -561,7 +644,9 @@ class CodeQLExecutor:
         # scratch here races query cleanup and can turn a valid producer run into a host EIO.
         access_root = scratch / "export" if action in {"export", "compile"} else scratch
         access_paths = ((scratch, access_root, *access_root.rglob("*"))
-                        if access_root != scratch else (scratch, *scratch.rglob("*")))
+                        if access_root != scratch and access_root.exists()
+                        else (scratch,) if access_root != scratch
+                        else (scratch, *scratch.rglob("*")))
         for path in access_paths:
             if path.is_symlink():
                 continue
@@ -594,7 +679,18 @@ class CodeQLExecutor:
         database_name = None
         volume_name = None
         native_database = None
-        if action in {"database", "query"}:
+        readonly_db_mounts: list[str] = []
+        if database_source is not None:
+            if action not in {"query", "export"}:
+                raise ValueError("CodeQL database_source is supported only for query and export actions")
+            try:
+                database_arg = argv[argv.index("--database") + 1]
+            except (ValueError, IndexError) as exc:
+                raise ValueError("CodeQL database path is required") from exc
+            readonly_db_mounts = self._stage_readonly_database_mounts(
+                database_source, scratch, database_arg, native=native, container_uid=container_uid
+            )
+        elif action in {"database", "query"}:
             # CodeQL's pool writes require local Linux filesystem semantics. Keep only the
             # mutable database in a disposable Docker volume; the runner exports its bytes
             # back into the run-owned bind mount for normal hashing and receipts.
@@ -609,7 +705,7 @@ class CodeQLExecutor:
                     (scratch.relative_to(self.run_root) / f".native-codeql-{uuid4().hex}").as_posix())
             else:
                 volume_name = f"appsec-codeql-{uuid4().hex}"
-        mounts = ["--mount", f"type=bind,src={effective},dst=/scratch"]
+        mounts = ["--mount", f"type=bind,src={effective},dst=/scratch", *readonly_db_mounts]
         if runner_mount is not None:
             mounts.extend(("--mount", f"type=bind,src={runner_mount},dst={RUNNER_CONTAINER_PATH},readonly"))
         staged_database = volume_name is not None or native_database is not None
@@ -709,7 +805,8 @@ class CodeQLExecutor:
              "ram_mb": ram_mb, "timeout_seconds": timeout,
              "runner_source": self.image.runner_source, "runner_release_id": self.image.runner_release_id,
              "output_bytes": self.settings.output_bytes, "capture_mode": "head-tail",
-             "database_storage": ("disposable-native-bind" if native_database is not None else
+             "database_storage": ("readonly-clump-bind" if database_source is not None else
+                                  "disposable-native-bind" if native_database is not None else
                                   "disposable-docker-volume" if volume_name else "run-bind"),
              "compile_cache": ("run-private-native-bind" if native and cache_volume else
                                "persistent-docker-volume" if cache_volume else "none"),
@@ -736,29 +833,6 @@ def _close_write_window(root: Path) -> None:
     for current, directories, files in os.walk(root, onerror=lambda _error: None):
         for name in (*directories, *files):
             clear(os.path.join(current, name))
-
-
-def tree_manifest(root: Path, *, file_limit: int, bytes_limit: int) -> Mapping[str, Any]:
-    if not root.is_dir() or root.is_symlink():
-        raise ValueError("CodeQL database directory is unavailable")
-    files: dict[str, str] = {}
-    total = 0
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink():
-            raise ValueError("CodeQL database contains an unsupported symlink")
-        if not path.is_file():
-            continue
-        if len(files) >= file_limit:
-            raise ValueError("CodeQL database file count exceeds configured bound")
-        total += path.stat().st_size
-        if total > bytes_limit:
-            raise ValueError("CodeQL database size exceeds configured bound")
-        files[path.relative_to(root).as_posix()] = file_sha256(path)
-    if not files:
-        raise ValueError("CodeQL database is empty")
-    return {"schema": "appsec-review/codeql-database-manifest/1", "files": files,
-            "file_count": len(files), "size_bytes": total,
-            "tree_sha256": hashlib.sha256(canonical_json(files)).hexdigest()}
 
 
 def load_sarif(path: Path, *, bytes_limit: int, result_limit: int) -> Mapping[str, Any]:

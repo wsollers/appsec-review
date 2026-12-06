@@ -155,6 +155,8 @@ def test_unwired_preflight_names_why_nothing_was_checked(tmp_path):
         "reason": "no model availability check is wired into this job instance",
     }
     assert unit.events == [] and list(unit.unit_root.iterdir()) == []
+    written = json.loads((unit.job.attempt_root / "out" / "model_preflight" / "model-preflight.json").read_text(encoding="utf-8"))
+    assert written == result
 
 
 @pytest.mark.parametrize("mode", ["available", "optional", "required"])
@@ -182,7 +184,7 @@ def test_preflight_writes_evidence_and_events_before_typed_failure_or_success(tm
         assert result["terminal_status"] == ("SUCCEEDED" if mode == "available" else "COMPLETED_WITH_GAPS")
         assert [(gap["code"], gap["scope_id"]) for gap in result["gaps"]] == (
             [] if mode == "available" else [("producer_blocked", "p/m")])
-    document = json.loads((unit.unit_root / "model-preflight.json").read_text())
+    document = json.loads((unit.job.attempt_root / "out" / "model_preflight" / "model-preflight.json").read_text(encoding="utf-8"))
     assert document["unavailable"] == (
         [{"provider": "p", "model": "m", "detail": "probe", "jobs": ["job_a"]}] if mode == "required" else [])
     assert calls == [("p", ["m"], 19)]

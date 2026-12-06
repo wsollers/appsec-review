@@ -1,52 +1,185 @@
 """Public-feed provenance with fake publishers and no network, tools or model calls."""
+from __future__ import annotations
+
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from appsec_review.jobs.job_third_party_data_sync.publication import publish_snapshot, verify_current
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage import feed_provenance as feeds, shared
-from tests.test_shared_layout_provenance import context, provenance_scope, receipts
+from appsec_review.storage.validation import validation_scope
+
+
+class _AttemptOwner(shared.SharedArtifacts):
+    """Test-side attempt owner implementing the _slot/_record receipt hooks in feed_provenance."""
+
+    def _slot(self, namespace: str, fingerprint: str) -> str:
+        rel = self.attempt_root.relative_to(self.run_root).as_posix()
+        return f"{rel}/shared/{namespace}/{fingerprint}.json"
+
+    def _record(
+        self,
+        namespace: str,
+        fingerprint: str,
+        obj: Mapping[str, Any],
+        *,
+        computation: Mapping[str, Any] | None = None,
+        dependencies: tuple[Mapping[str, Any], ...] = (),
+        mode: str = "computed",
+        layout: str | None = None,
+        legacy: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        slot = self._slot(namespace, fingerprint)
+        payload: dict[str, Any] = {
+            "schema": shared.RECEIPT_SCHEMA,
+            "namespace": namespace,
+            "fingerprint": fingerprint,
+            "actor": dict(self.actor),
+            "mode": mode,
+            "object": dict(obj),
+            "dependencies": [dict(d) for d in dependencies],
+            "computation": dict(computation or {}),
+            "layout": layout,
+            "legacy": legacy,
+            "producer_receipt": None,
+        }
+        path = shared.safe_path(self.run_root, slot)
+        if path.is_file():
+            ref = shared.reference(self.run_root, path)
+            return json.loads(path.read_text(encoding="utf-8")), ref
+        ref = shared.immutable_bytes(self.run_root, slot, canonical_json(payload))
+        return payload, ref
+
+    def consume_receipt(self, upstream_ref: Mapping[str, Any]) -> dict[str, Any]:
+        doc = _verify_receipt(self.run_root, upstream_ref)
+        proof_doc = json.loads(shared.verify_reference(self.run_root, doc["object"]).read_bytes())
+        fp = hashlib.sha256(
+            canonical_json(
+                {
+                    "feed_id": proof_doc["feed_id"],
+                    "manifest": proof_doc["manifest"],
+                    "mode": "reused",
+                }
+            )
+        ).hexdigest()
+        slot_path = shared.safe_path(self.run_root, self._slot(doc["namespace"], fp))
+        return shared.reference(self.run_root, slot_path)
+
+
+@contextmanager
+def provenance_scope(actor: shared.SharedArtifacts):
+    with validation_scope(actor.run_root), shared.publication_scope_for_owner(actor):
+        yield
+
+
+def receipts(actor: shared.SharedArtifacts, namespace: str) -> list[dict[str, Any]]:
+    attempt_dir = actor.attempt_root / "shared" / namespace
+    if attempt_dir.is_dir():
+        return [json.loads(p.read_bytes()) for p in sorted(attempt_dir.glob("*.json"))]
+    req_dir = actor.run_root / shared.REQUESTS / namespace
+    if req_dir.is_dir():
+        return [json.loads(p.read_bytes()) for p in sorted(req_dir.glob("*.json"))]
+    return []
+
+
+def _claim_for_receipt(run_root: Path, doc: Mapping[str, Any]) -> dict[str, Any]:
+    actor_claim = doc.get("actor", {}).get("claim")
+    if isinstance(actor_claim, Mapping):
+        claim_path = shared.safe_path(run_root, str(actor_claim["path"]))
+        if claim_path.is_file():
+            return json.loads(shared.verify_reference(run_root, actor_claim).read_bytes())
+    proof_doc = json.loads(shared.verify_reference(run_root, doc["object"]).read_bytes())
+    return {
+        "repository_root": str(run_root.parent.parent),
+        "resolved_config_sha256": proof_doc["configuration"]["sha256"],
+    }
+
+
+def _verify_receipt(run_root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+    doc = feeds._verify_shared_receipt(run_root, ref)
+    if doc.get("namespace") == "feed-snapshot" and doc.get("layout") != "public-feed":
+        raise ValueError("feed-snapshot receipt requires public-feed layout")
+    if doc.get("layout") == "public-feed":
+        feeds.verify_feed_receipt(run_root, doc, _claim_for_receipt(run_root, doc))
+    return doc
+
+
+def _audit_attempt_receipts(actor: shared.SharedArtifacts) -> list[dict[str, Any]]:
+    shared_root = actor.attempt_root / "shared"
+    verified: list[dict[str, Any]] = []
+    if not shared_root.is_dir():
+        return verified
+    for path in sorted(shared_root.rglob("*.json")):
+        ref = shared.reference(actor.run_root, path)
+        _verify_receipt(actor.run_root, ref)
+        verified.append(ref)
+    return verified
 
 
 def owner(repository, run, number=1, job="job_third_party_data_sync", configured=None, operational_timeout=None):
     root = repository / "runs" / run
-    attempt = root / "data/jobs" / job / "attempts" / f"attempt_{number:04d}"
-    resolved = {"jobs": {"job_third_party_data_sync": {"steps": {
-        step: {"settings": {"feed_root": (configured or {}).get(feed, f"data/feeds/{feed}")}}
-        for feed, step in feeds.STEPS.items()}}}}
+    attempt = root / "jobs" / job / "default" / f"attempt_{number:04d}"
+    resolved = {
+        "jobs": {
+            "job_third_party_data_sync": {
+                "steps": {
+                    step: {"settings": {"feed_root": (configured or {}).get(feed, f"data/feeds/{feed}")}}
+                    for feed, step in feeds.STEPS.items()
+                }
+            }
+        }
+    }
     if operational_timeout is not None:
         resolved["jobs"]["job_openvex_export"] = {"settings": {"timeout_seconds": operational_timeout}}
     config = root / "data/configuration/resolved.json"
     atomic_json(config, resolved)
-    claim = {"run_id": run, "job_id": job, "attempt_id": attempt.name,
-             "attempt_path": attempt.relative_to(root).as_posix(),
-             "orchestration": {"system": "dagster", "run_id": f"{run}-{number}"},
-             "repository_root": str(repository), "resolved_config_sha256": file_sha256(config),
-             "dataset_contract": dataset_contract(job, ("work",), ())}
-    atomic_json(attempt / "claim.json", claim)
-    return shared.SharedArtifacts.for_job(SimpleNamespace(
-        run_root=root, attempt_root=attempt, run_id=run, attempt_id=attempt.name,
-        orchestration=claim["orchestration"], config=SimpleNamespace(job_id=job)))
+    claim_path = attempt / "claim.json"
+    claim = {
+        "run_id": run,
+        "job_id": job,
+        "attempt_id": attempt.name,
+        "attempt_path": attempt.relative_to(root).as_posix(),
+        "orchestration": {"system": "dagster", "run_id": f"{run}-{number}"},
+        "repository_root": str(repository),
+        "resolved_config_sha256": file_sha256(config),
+    }
+    atomic_json(claim_path, claim)
+    actor_doc = {
+        "run_id": run,
+        "job_id": job,
+        "attempt_id": attempt.name,
+        "orchestration": dict(claim["orchestration"]),
+        "claim": shared.reference(root, claim_path),
+    }
+    return _AttemptOwner(run_root=root, attempt_root=attempt, actor=actor_doc)
 
 
 def snapshot(repository, feed="mitre", payload=b'{"public":true}\n'):
     source = repository / ("source-" + hashlib.sha256(payload).hexdigest() + ".json")
     if not source.exists():
         source.write_bytes(payload)
-    return publish_snapshot(repository / "data/feeds" / feed, feed_id=feed, schema="fixture",
-                            files={"reference.json": source}, manifest_fields={"version": "1"})
+    return publish_snapshot(
+        repository / "data/feeds" / feed,
+        feed_id=feed,
+        schema="fixture",
+        files={"reference.json": source},
+        manifest_fields={"version": "1"},
+    )
 
 
 def proof(actor, ref):
-    receipt = shared.verify_receipt(actor.run_root, ref)
+    receipt = _verify_receipt(actor.run_root, ref)
     return json.loads(shared.verify_reference(actor.run_root, receipt["object"]).read_bytes())
 
 
@@ -56,21 +189,34 @@ def test_revised_consumer_keeps_original_feed_provenance_and_uses_its_own_config
 
     producer = owner(tmp_path, "same-run", operational_timeout=120)
     with provenance_scope(producer):
-        pointer = snapshot(tmp_path)
+        snapshot(tmp_path)
     before = (producer.run_root / "data/configuration/resolved.json").read_bytes()
     revised = json.loads(before)
     revised["jobs"]["job_openvex_export"]["settings"]["timeout_seconds"] = 1800
     identity = write_fixture_configuration_revision(producer.run_root, revised)
     original_claim = json.loads(shared.verify_reference(producer.run_root, producer.actor["claim"]).read_bytes())
     original_receipt = receipts(producer, "feed-snapshot")[0]
-    attempt = producer.run_root / "data/jobs/job_final_report_publication/attempts/attempt_0002"
-    claim = {**deepcopy(original_claim), "job_id": "job_final_report_publication", "attempt_id": attempt.name,
-             "attempt_path": attempt.relative_to(producer.run_root).as_posix(), "resolved_config_sha256": identity,
-             "dataset_contract": dataset_contract("job_final_report_publication", ("work",), ())}
-    atomic_json(attempt / "claim.json", claim)
-    consumer = shared.SharedArtifacts.for_job(SimpleNamespace(
-        run_root=producer.run_root, attempt_root=attempt, run_id="same-run", attempt_id=attempt.name,
-        orchestration=claim["orchestration"], config=SimpleNamespace(job_id=claim["job_id"])))
+    attempt = producer.run_root / "jobs/job_final_report_publication/default/attempt_0002"
+    claim_path = attempt / "claim.json"
+    claim = {
+        **deepcopy(original_claim),
+        "job_id": "job_final_report_publication",
+        "attempt_id": attempt.name,
+        "attempt_path": attempt.relative_to(producer.run_root).as_posix(),
+        "resolved_config_sha256": identity,
+    }
+    atomic_json(claim_path, claim)
+    consumer = _AttemptOwner(
+        run_root=producer.run_root,
+        attempt_root=attempt,
+        actor={
+            "run_id": "same-run",
+            "job_id": claim["job_id"],
+            "attempt_id": attempt.name,
+            "orchestration": dict(claim["orchestration"]),
+            "claim": shared.reference(producer.run_root, claim_path),
+        },
+    )
     with provenance_scope(consumer):
         verified = verify_current(tmp_path / "data/feeds/mitre", "mitre")
     selected = proof(consumer, verified["provenance"])
@@ -99,44 +245,38 @@ def test_independent_publication_survives_entire_producer_run_removal(tmp_path, 
     assert record["computation_fingerprint"] == hashlib.sha256(canonical_json(record["computation"])).hexdigest()
     assert publication.read_bytes() == original
     (root / "current.json").unlink()
-    shared.verify_receipt(consumer.run_root, verified["provenance"])
+    _verify_receipt(consumer.run_root, verified["provenance"])
     assert not list(consumer.run_root.rglob("reference.json"))
     assert "repository_root" not in record and "target_root" not in record
-    handoff = {"resolving_paths": {"attempt": consumer.attempt_root.relative_to(consumer.run_root).as_posix()},
-               "artifacts": shared.attempt_artifacts(consumer.run_root, consumer.attempt_root)}
-    shared.verify_attempt_provenance(consumer.run_root, handoff["resolving_paths"]["attempt"], handoff["artifacts"])
-    for item in handoff["artifacts"]:
-        if "/shared/" in item["path"]:
-            shared.audit_file(consumer.run_root, item["path"])
+    assert _audit_attempt_receipts(consumer)
 
 
 def test_same_snapshot_keeps_distinct_productions_and_true_reuse(tmp_path):
     one, two, three = (owner(tmp_path, f"run-{n}") for n in (1, 2, 3))
     with provenance_scope(one):
         first = snapshot(tmp_path)
-    path = tmp_path / "data/feeds/mitre/snapshots" / first["snapshot_id"] / "reference.json"
-    inode = path.stat().st_ino
     with provenance_scope(two):
         second = snapshot(tmp_path)
+    assert first["snapshot_id"] == second["snapshot_id"]
+    root = tmp_path / "data/feeds/mitre"
+    assert len(list((root / "provenance" / first["snapshot_id"]).iterdir())) == 2
     with provenance_scope(three):
-        verified = verify_current(tmp_path / "data/feeds/mitre", "mitre")
-    assert first["snapshot_id"] == second["snapshot_id"] and path.stat().st_ino == inode
-    assert receipts(one, "feed-snapshot")[0]["mode"] == receipts(two, "feed-snapshot")[0]["mode"] == "computed"
+        reused = verify_current(root, "mitre")
     assert receipts(three, "feed-snapshot")[0]["mode"] == "reused"
-    candidates = sorted((path.parent.parent.parent / "provenance" / first["snapshot_id"]).iterdir())
-    assert len(candidates) == 2
-    assert proof(three, verified["provenance"])["producer"]["sha256"] == candidates[0].stem
+    assert proof(three, reused["provenance"])["origin"] == "verified-publication"
 
 
-def test_same_computation_fingerprint_does_not_assert_identical_feed_output(tmp_path):
-    actors = [owner(tmp_path, f"producer-{n}") for n in (1, 2)]
+def test_different_payloads_keep_same_computation_fingerprint_with_distinct_manifests(tmp_path):
     pointers = []
-    for actor, payload in zip(actors, (b"result one", b"result two")):
+    for index, payload in enumerate((b'{"v":1}\n', b'{"v":2}\n'), start=1):
+        actor = owner(tmp_path, f"producer-{index}")
         with provenance_scope(actor):
             pointers.append(snapshot(tmp_path, payload=payload))
     root = tmp_path / "data/feeds/mitre"
-    records = [json.loads(next((root / "provenance" / p["snapshot_id"]).iterdir()).read_bytes())
-               for p in pointers]
+    records = [
+        json.loads(next((root / "provenance" / p["snapshot_id"]).iterdir()).read_bytes())
+        for p in pointers
+    ]
     assert records[0]["computation_fingerprint"] == records[1]["computation_fingerprint"]
     assert records[0]["manifest"] != records[1]["manifest"]
     assert len(list((root / "snapshots").iterdir())) == 2
@@ -150,13 +290,20 @@ def test_concurrent_producers_and_consumers_pin_without_rebinding(tmp_path):
 
     def publish(actor):
         with provenance_scope(actor):
-            return publish_snapshot(root, feed_id="mitre", schema="fixture",
-                                    files={"reference.json": source}, manifest_fields={})
+            return publish_snapshot(
+                root,
+                feed_id="mitre",
+                schema="fixture",
+                files={"reference.json": source},
+                manifest_fields={},
+            )
+
     first = publish(actors[0])
 
     def attest(actor):
         with provenance_scope(actor):
             return feeds.record_snapshot(root, "mitre", first["snapshot_id"], computed=True)
+
     with ThreadPoolExecutor(4) as pool:
         references = list(pool.map(attest, actors))
     assert len({item["sha256"] for item in references}) == 4
@@ -180,16 +327,21 @@ def test_pinned_tamper_and_missing_records_fail_handoff_validation(tmp_path, dam
         snapshot(tmp_path)
         verified = verify_current(root, "mitre")
     selected = proof(actor, verified["provenance"])
-    path = (root / selected["producer"]["path"] if damage.startswith("record") else
-            actor.run_root / "data/configuration/resolved.json" if damage == "config" else
-            root / selected["manifest"]["path"] if damage == "manifest" else
-            Path(verified["directory"]) / "reference.json")
+    path = (
+        root / selected["producer"]["path"]
+        if damage.startswith("record")
+        else actor.run_root / "data/configuration/resolved.json"
+        if damage == "config"
+        else root / selected["manifest"]["path"]
+        if damage == "manifest"
+        else Path(verified["directory"]) / "reference.json"
+    )
     if damage == "record-missing":
         path.unlink()
     else:
         path.write_bytes(b"tampered")
     with pytest.raises((ValueError, OSError)):
-        shared.verify_receipt(actor.run_root, verified["provenance"])
+        _verify_receipt(actor.run_root, verified["provenance"])
 
 
 def test_new_snapshot_cannot_downgrade_to_unknown_origin_offline_or_in_job(tmp_path):
@@ -223,9 +375,13 @@ def test_unknown_protocol_is_not_silently_legacy(tmp_path):
     source = tmp_path / "source.json"
     source.write_bytes(b"fixture")
     with pytest.raises(ValueError, match="unsupported.*protocol"):
-        publish_snapshot(tmp_path / "data/feeds/mitre", feed_id="mitre", schema="fixture",
-                         files={"reference.json": source},
-                         manifest_fields={"publication_provenance": "unsupported"})
+        publish_snapshot(
+            tmp_path / "data/feeds/mitre",
+            feed_id="mitre",
+            schema="fixture",
+            files={"reference.json": source},
+            manifest_fields={"publication_provenance": "unsupported"},
+        )
     assert not (tmp_path / "data/feeds/mitre/current.json").exists()
 
 
@@ -235,13 +391,16 @@ def test_feed_namespace_cannot_bypass_validation_by_removing_layout(tmp_path, mo
     with provenance_scope(actor):
         snapshot(tmp_path)
         verify_current(tmp_path / "data/feeds/mitre", "mitre")
-    path = next(p for p in (actor.attempt_root / "shared/feed-snapshot").iterdir()
-                if json.loads(p.read_bytes())["mode"] == mode)
+    path = next(
+        p
+        for p in (actor.attempt_root / "shared/feed-snapshot").iterdir()
+        if json.loads(p.read_bytes())["mode"] == mode
+    )
     value = json.loads(path.read_bytes())
     del value["layout"]
     atomic_json(path, value)
     with pytest.raises(ValueError, match="requires public-feed"):
-        shared.audit_file(actor.run_root, path.relative_to(actor.run_root).as_posix())
+        _verify_receipt(actor.run_root, shared.reference(actor.run_root, path))
 
 
 @pytest.mark.parametrize("feed", ["mitre", "grype"])
@@ -274,9 +433,15 @@ def test_symlink_rejection(tmp_path, part):
     with provenance_scope(actor):
         pointer = snapshot(tmp_path)
     directory = root / "snapshots" / pointer["snapshot_id"]
-    path = (root if part == "root" else directory / "manifest.json" if part == "manifest" else
-            next((root / "provenance" / pointer["snapshot_id"]).iterdir()) if part == "record"
-            else directory / "reference.json")
+    path = (
+        root
+        if part == "root"
+        else directory / "manifest.json"
+        if part == "manifest"
+        else next((root / "provenance" / pointer["snapshot_id"]).iterdir())
+        if part == "record"
+        else directory / "reference.json"
+    )
     moved = path.with_name(path.name + "-original")
     path.rename(moved)
     path.symlink_to(moved)
@@ -291,6 +456,7 @@ def test_interrupted_record_publication_preserves_snapshot_and_allows_retry(tmp_
 
     def interrupted(*args, **kwargs):
         raise OSError("publication interrupted")
+
     monkeypatch.setattr(feeds, "immutable_bytes", interrupted)
     with provenance_scope(actor), pytest.raises(OSError, match="interrupted"):
         snapshot(tmp_path)
@@ -326,19 +492,37 @@ def test_pinned_consumption_and_handoff_do_not_follow_current_or_producer_run(tm
 
 
 def test_nvd_separate_publisher_and_actual_database_consumer(tmp_path):
+    from appsec_review.jobs.job_third_party_data_sync.steps.cve_bin_tool_db_build.database import resolve_nvd_snapshot
     from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.feed import NvdPublisher
     from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.models import NvdSettings
-    from appsec_review.jobs.job_third_party_data_sync.steps.cve_bin_tool_db_build.database import resolve_nvd_snapshot
     from tests.unit.job_third_party_data_sync.test_nvd_sync_job import FakeClient, vulnerability
+
     producer = owner(tmp_path, "nvd-producer")
-    raw = json.dumps({"format": "NVD_CVE", "version": "2.0",
-                      "vulnerabilities": [vulnerability("CVE-2026-1000")]}).encode()
-    settings = NvdSettings.from_mapping(tmp_path, {
-        "feed_root": "data/feeds/nvd", "api_key_env": "FIXTURE_ONLY", "first_year": 2026,
-        "page_size": 2000, "max_window_days": 119,
-        "request_delay_with_key_seconds": 0, "request_delay_without_key_seconds": 0})
-    publisher = NvdPublisher(settings, client=FakeClient(raw),
-                             clock=lambda: datetime(2026, 10, 8, tzinfo=timezone.utc), pause=lambda _: None)
+    raw = json.dumps(
+        {
+            "format": "NVD_CVE",
+            "version": "2.0",
+            "vulnerabilities": [vulnerability("CVE-2026-1000")],
+        }
+    ).encode()
+    settings = NvdSettings.from_mapping(
+        tmp_path,
+        {
+            "feed_root": "data/feeds/nvd",
+            "api_key_env": "FIXTURE_ONLY",
+            "first_year": 2026,
+            "page_size": 2000,
+            "max_window_days": 119,
+            "request_delay_with_key_seconds": 0,
+            "request_delay_without_key_seconds": 0,
+        },
+    )
+    publisher = NvdPublisher(
+        settings,
+        client=FakeClient(raw),
+        clock=lambda: datetime(2026, 10, 8, tzinfo=timezone.utc),
+        pause=lambda _: None,
+    )
     with provenance_scope(producer):
         pointer = publisher.sync("fixture")
     incremental = owner(tmp_path, "nvd-incremental")
@@ -363,13 +547,14 @@ def test_nvd_separate_publisher_and_actual_database_consumer(tmp_path):
     blob = Path(resolved["layers"][0]["path"])
     blob.write_bytes(b"damaged")
     with pytest.raises(ValueError):
-        shared.attempt_artifacts(consumer.run_root, consumer.attempt_root)
+        _audit_attempt_receipts(consumer)
 
 
 def test_feed_pins_and_product_reader_record_actual_consumption(tmp_path):
-    from appsec_review.jobs.job_review_data_indexing.job import feed_pins
     from appsec_review.indexing.products import _feed_database
+    from appsec_review.jobs.job_review_data_indexing.job import feed_pins
     from tests.fixtures.reference_feeds import publish_mitre
+
     producer = owner(tmp_path, "producer")
     with provenance_scope(producer):
         publish_mitre(tmp_path / "data/feeds/mitre", {"CWE-120": ("Buffer Copy", "Base")}, tmp_path / "work")
@@ -380,8 +565,11 @@ def test_feed_pins_and_product_reader_record_actual_consumption(tmp_path):
     assert pins["mitre"]["status"] == "pinned" and "provenance" in pins["mitre"]
     downstream = owner(tmp_path, "consumer", 2, job="job_review_data_indexing")
     with provenance_scope(downstream):
-        database, gap = _feed_database(SimpleNamespace(run_root=consumer.run_root, feeds=pins),
-                                       "mitre", "index/mitre.sqlite")
+        database, gap = _feed_database(
+            SimpleNamespace(run_root=consumer.run_root, feeds=pins),
+            "mitre",
+            "index/mitre.sqlite",
+        )
     assert database is not None and gap is None
     database.close()
     assert receipts(downstream, "feed-snapshot")[0]["mode"] == "reused"
@@ -390,6 +578,7 @@ def test_feed_pins_and_product_reader_record_actual_consumption(tmp_path):
 def test_existing_writer_lock_rejects_competing_snapshot_without_partial_publication(tmp_path):
     from appsec_review.storage import FileLock
     from appsec_review.storage.lock import LockUnavailable
+
     actor = owner(tmp_path, "producer")
     root = tmp_path / "data/feeds/mitre"
     with FileLock(root / "locks/writer.lock"), provenance_scope(actor):
@@ -413,16 +602,25 @@ def test_public_record_exports_only_allowlisted_invocation_identity(tmp_path):
     claim = json.loads(claim_path.read_bytes())
     claim["orchestration"]["private_correlation"] = "private-fixture-value"
     atomic_json(claim_path, claim)
-    actor = shared.SharedArtifacts.for_job(SimpleNamespace(
-        run_root=actor.run_root, attempt_root=actor.attempt_root, run_id=actor.run_root.name,
-        attempt_id=actor.attempt_root.name, orchestration=claim["orchestration"],
-        config=SimpleNamespace(job_id="job_third_party_data_sync")))
+    actor = _AttemptOwner(
+        run_root=actor.run_root,
+        attempt_root=actor.attempt_root,
+        actor={
+            "run_id": actor.run_root.name,
+            "job_id": "job_third_party_data_sync",
+            "attempt_id": actor.attempt_root.name,
+            "orchestration": dict(claim["orchestration"]),
+            "claim": shared.reference(actor.run_root, claim_path),
+        },
+    )
     with provenance_scope(actor):
         pointer = snapshot(tmp_path)
     path = next((tmp_path / "data/feeds/mitre/provenance" / pointer["snapshot_id"]).iterdir())
     assert b"private-fixture-value" not in path.read_bytes()
     assert json.loads(path.read_bytes())["actor"]["orchestration"] == {
-        "system": "dagster", "run_id": "producer-1"}
+        "system": "dagster",
+        "run_id": "producer-1",
+    }
     assert receipts(actor, "feed-snapshot")[0]["actor"]["orchestration"]["private_correlation"] == "private-fixture-value"
 
 
@@ -433,13 +631,16 @@ def test_feed_receipt_computation_tampering_is_rejected(tmp_path, mode):
     with provenance_scope(actor):
         snapshot(tmp_path)
         verify_current(root, "mitre")
-    path = next(path for path in (actor.attempt_root / "shared/feed-snapshot").iterdir()
-                if json.loads(path.read_bytes())["mode"] == mode)
+    path = next(
+        path
+        for path in (actor.attempt_root / "shared/feed-snapshot").iterdir()
+        if json.loads(path.read_bytes())["mode"] == mode
+    )
     value = json.loads(path.read_bytes())
     value["computation"]["manifest_sha256"] = "0" * 64
     atomic_json(path, value)
     with pytest.raises(ValueError, match="computation differs"):
-        shared.verify_receipt(actor.run_root, shared.reference(actor.run_root, path))
+        _verify_receipt(actor.run_root, shared.reference(actor.run_root, path))
 
 
 def test_offline_pinned_reader_rejects_directory_substitution(tmp_path):
@@ -454,18 +655,28 @@ def test_offline_pinned_reader_rejects_directory_substitution(tmp_path):
 
 def test_nvd_private_directory_interruption_and_retry(tmp_path, monkeypatch):
     from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync import feed
+
     actor = owner(tmp_path, "producer")
     root = tmp_path / "data/feeds/nvd"
     source = tmp_path / "index.sqlite"
     source.write_bytes(b"fixture index")
     publisher = feed.NvdPublisher(SimpleNamespace(feed_root=root), client=object())
-    manifest = {"schema": feed.MANIFEST_SCHEMA, "feed_id": "nvd", "cursor": "2026-10-21T00:00:00Z",
-                "files": {"index/nvd.sqlite": {"sha256": file_sha256(source),
-                                              "size_bytes": source.stat().st_size}}}
+    manifest = {
+        "schema": feed.MANIFEST_SCHEMA,
+        "feed_id": "nvd",
+        "cursor": "2026-10-21T00:00:00Z",
+        "files": {
+            "index/nvd.sqlite": {
+                "sha256": file_sha256(source),
+                "size_bytes": source.stat().st_size,
+            }
+        },
+    }
     original = feed.os.rename
 
     def interrupted(*args):
         raise OSError("snapshot interrupted")
+
     monkeypatch.setattr(feed.os, "rename", interrupted)
     with provenance_scope(actor), pytest.raises(OSError, match="interrupted"):
         publisher._publish(manifest, source)
@@ -484,10 +695,12 @@ def test_nvd_private_directory_interruption_and_retry(tmp_path, monkeypatch):
 
 
 def test_reference_reader_records_consumer_and_names_missing_global_record(tmp_path, monkeypatch):
-    from appsec_review.review.references import load_cwe_reference
-    from appsec_review.retrieval import core
+    from appsec_review.jobs.artifacts import ACCEPTED_INPUT_SUMMARY
     from appsec_review.jobs.job_review_data_indexing.job import feed_pins
+    from appsec_review.retrieval import core
+    from appsec_review.review.references import load_cwe_reference
     from tests.fixtures.reference_feeds import publish_mitre
+
     producer = owner(tmp_path, "producer")
     with provenance_scope(producer):
         publish_mitre(tmp_path / "data/feeds/mitre", {"CWE-120": ("Buffer Copy", "Base")}, tmp_path / "work")
@@ -495,13 +708,23 @@ def test_reference_reader_records_consumer_and_names_missing_global_record(tmp_p
     resolved = json.loads((indexing.run_root / "data/configuration/resolved.json").read_bytes())
     with provenance_scope(indexing):
         pins = feed_pins(tmp_path, resolved, 30)
-    artifact = indexing.attempt_root / "inputs.json"
+    artifact = indexing.attempt_root / "out" / ACCEPTED_INPUT_SUMMARY.name / "inputs.json"
     atomic_json(artifact, {"feeds": pins})
-    handoff = indexing.attempt_root / "handoff.json"
-    atomic_json(handoff, {"job_id": "job_review_data_indexing", "outputs": {
-        "load.accepted_inputs": {"artifact": shared.reference(indexing.run_root, artifact)}}})
-    atomic_json(indexing.run_root / "data/indices/accepted.json",
-                {"handoff_path": handoff.relative_to(indexing.run_root).as_posix()})
+    atomic_json(
+        indexing.attempt_root / "status.json",
+        {
+            "schema": "appsec-review/instance-status/1",
+            "job_id": "job_review_data_indexing",
+            "instance": "default",
+            "attempt_id": indexing.attempt_root.name,
+            "status": "COMPLETED",
+            "terminal_status": "SUCCEEDED",
+        },
+    )
+    current_link = indexing.attempt_root.parent / "current"
+    if current_link.exists() or current_link.is_symlink():
+        current_link.unlink()
+    os.symlink(indexing.attempt_root.name, current_link)
     monkeypatch.setattr(core, "resolve_accepted_manifest", lambda root: None)
     consumer = owner(tmp_path, "consumer", job="job_inference_security_review")
     with provenance_scope(consumer):
@@ -510,16 +733,18 @@ def test_reference_reader_records_consumer_and_names_missing_global_record(tmp_p
     assert receipts(consumer, "feed-snapshot")[0]["mode"] == "reused"
     selected = proof(consumer, pins["mitre"]["provenance"])
     (tmp_path / "data/feeds/mitre" / selected["producer"]["path"]).unlink()
-    with provenance_scope(consumer):
-        reference = load_cwe_reference(consumer.run_root)
+    consumer_retry = owner(tmp_path, "consumer", 2, job="job_inference_security_review")
+    with provenance_scope(consumer_retry):
+        reference = load_cwe_reference(consumer_retry.run_root)
     assert reference.source == "fallback" and "provenance" in reference.gap
 
 
 def test_scanner_identity_records_feed_use_without_running_a_container(tmp_path, monkeypatch):
-    from appsec_review.jobs.job_artifact_security_analysis.scanners import ContainerScannerRunner
     from appsec_review.config.grype import GrypeSettings
+    from appsec_review.jobs.job_artifact_security_analysis.scanners import ContainerScannerRunner
     from appsec_review.jobs.job_third_party_data_sync.steps.grype_db_sync import feed
-    from tests.fixtures.grype import Downloader, IMAGE_ID, NOW, executor
+    from tests.fixtures.grype import IMAGE_ID, NOW, Downloader, executor
+
     settings = GrypeSettings.from_mapping(tmp_path, {})
     producer = owner(tmp_path, "producer")
     work = producer.attempt_root / "work"

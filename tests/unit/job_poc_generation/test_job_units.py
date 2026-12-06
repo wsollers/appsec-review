@@ -1,7 +1,8 @@
 """Direct unit-handler tests for src/appsec_review/jobs/job_poc_generation/job.py (zero JobRunner/Docker)."""
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 import hashlib
 from pathlib import Path
 import shutil
@@ -28,6 +29,11 @@ from appsec_review.jobs.job_poc_generation.writer import WriterOutcome
 from appsec_review.observability import EventLog
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.job import JobContext
+
+
+@dataclass(frozen=True)
+class _PinnedJobContext(JobContext):
+    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
 from appsec_review.storage import atomic_json, canonical_json
 from tests.fixtures.poc_generation import relay
 from tests.poc_support import FIXTURES, ROOT, FakeExecutor, ast_document, builds, manifest_of, relay_unit
@@ -51,7 +57,7 @@ def _job_context(tmp_path: Path, *, config=None, upstream: dict[str, str] | None
     metadata_root = run_root / "metadata"
     attempt_root.mkdir(parents=True, exist_ok=True)
     metadata_root.mkdir(parents=True, exist_ok=True)
-    return JobContext(
+    return _PinnedJobContext(
         run_id="run-1",
         attempt_id="att-1",
         trigger="unit-test",
@@ -62,6 +68,8 @@ def _job_context(tmp_path: Path, *, config=None, upstream: dict[str, str] | None
         orchestration={},
         config=cfg,
         events=EventLog(attempt_root / "events.jsonl"),
+        produces=poc_job.PRODUCES,
+        consumes=poc_job.CONSUMES,
         evidence_target_snapshot="snap-1",
         source_fingerprint="fp-1",
         input_manifest_sha256="scope-1",
@@ -136,7 +144,7 @@ def _verified_inputs(
             }
     return VerifiedInputs(
         run_id="run-1",
-        review_job_handoff={"path": "jobs/rev/latest.json", "sha256": "a" * 64},
+        review_job_handoff={"path": "data/jobs/rev/latest.json", "sha256": "a" * 64},
         review_handoff={"path": "jobs/rev/review.json", "sha256": "c" * 64},
         review_status="SUCCEEDED",
         manifest_sha256="5" * 64,
@@ -216,7 +224,7 @@ def test_full_job_handler_happy_path_via_injected_fakes(tmp_path: Path, placehol
         repository_root=ROOT,
     )
 
-    accepted_ptr = SimpleNamespace(path="jobs/rev/latest.json", sha256="a" * 64)
+    accepted_ptr = SimpleNamespace(path="data/jobs/rev/latest.json", sha256="a" * 64)
     with (
         patch("appsec_review.jobs.job_poc_generation.inputs.verify_inputs", return_value=ver),
         patch("appsec_review.jobs.job_poc_generation.job.accepted_handoff", return_value=accepted_ptr),
@@ -274,7 +282,7 @@ def test_compile_check_disabled_publishes_validated_candidates_as_generated(tmp_
 
 
 def accepted_ptr_for(_candidate: dict[str, Any]) -> SimpleNamespace:
-    return SimpleNamespace(path="jobs/rev/latest.json", sha256="a" * 64)
+    return SimpleNamespace(path="data/jobs/rev/latest.json", sha256="a" * 64)
 
 
 @pytest.mark.parametrize(("name", "language"), [
@@ -489,7 +497,7 @@ def test_unit_branches_for_plan_write_validate_compile_and_publish_errors(tmp_pa
         repository_root=ROOT,
     )
 
-    accepted_ptr = SimpleNamespace(path="jobs/rev/latest.json", sha256="a" * 64)
+    accepted_ptr = SimpleNamespace(path="data/jobs/rev/latest.json", sha256="a" * 64)
     with (
         patch("appsec_review.jobs.job_poc_generation.inputs.verify_inputs", return_value=ver),
         patch("appsec_review.jobs.job_poc_generation.job.accepted_handoff", return_value=accepted_ptr),

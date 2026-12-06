@@ -65,7 +65,7 @@ def test_snapshot_reader_ignores_corrupt_live_optional_heads(snapshot):
     accepted, gate = verify.load_accepted_gate(
         snapshot.root, snapshot.schemas, expected_handoff_sha256=snapshot.handoff.sha256)
     assert accepted == snapshot.handoff and gate == snapshot.gate
-    assert snapshot.calls == ["job_final_publication_gate"]
+    assert set(snapshot.calls) == {"job_final_publication_gate"}
 
 
 @pytest.mark.parametrize("mutation", [
@@ -146,5 +146,5 @@ def test_report_load_delegates_to_shared_snapshot_authority_and_remains_gate_onl
     assert calls == [(snapshot.root, snapshot.handoff.sha256)]
     assert result["gate_handoff"] == {"path": snapshot.handoff.path, "sha256": snapshot.handoff.sha256}
     assert result["gate_document"] == snapshot.published["artifact"]
-    assert report.consumes == ("job_final_publication_gate",)
+    assert report.upstream_jobs == ("job_final_publication_gate",)
     assert "openvex" not in result

@@ -10,8 +10,9 @@ from appsec_review.container_runtime.builder_admission import service_contract
 from appsec_review.container_runtime.engine_broker import NativeProof, execution_seccomp
 from tests.test_bounded_image_build_service import forbid_real_execution  # noqa: F401
 from tests.test_native_engine_broker import (
-    create_payload, lease, message, native,  # noqa: F401
+    create_payload, lease, message, native,
 )
+_IMPORTED_FIXTURES = (native,)
 
 
 @pytest.mark.parametrize("value", [1, 0, "true", None, [], {}])
@@ -99,6 +100,8 @@ def capture_proof(native, tmp_path, monkeypatch):
     def read(path, *args, **kwargs):
         if str(path) == "/proc/424242/status":
             return "\n".join(f"{key}:\t{value}" for key, value in values.items())
+        if str(path) == "/proc/424242/mountinfo":
+            return ""
         return original_read(path, *args, **kwargs)
 
     def link(path):

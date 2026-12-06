@@ -189,7 +189,8 @@ class _DerivingDocker:
 def _unit(tmp_path, settings):
     job = SimpleNamespace(
         events=_Events(), repository_root=ROOT, metadata_root=tmp_path / "metadata",
-        run_root=tmp_path / "run", config=SimpleNamespace(typed_settings=settings),
+        run_root=tmp_path / "run", attempt_root=tmp_path / "run" / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001",
+        config=SimpleNamespace(typed_settings=settings),
         review_policy=_shipped().review_policy)
     return SimpleNamespace(unit_id="codeql-database-go", job=job)
 
@@ -231,7 +232,7 @@ def test_go_scope_receipt_derives_runtime_through_the_database_job(tmp_path, mon
     assert resolved[0]["image_identity"] == identity
     assert resolved[0]["image_id"] == DERIVED_RUNTIME_ID
     assert resolved[0]["requested_runtime_user"] == resolved[0]["runtime_user"] == user
-    image = json.loads((tmp_path / "run/data/codeql/scopes" / _go_scope().scope_id / "image.json").read_text())
+    image = json.loads((unit.job.attempt_root / "scopes" / _go_scope().scope_id / "image.json").read_text())
     assert image["schema"] == runtime.IMAGE_SCHEMA and image["preinstalled"] is False
 
 

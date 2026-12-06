@@ -35,7 +35,7 @@ def diagnostic_recording(executor: BuildContainerExecutor, workspace: Path) -> t
     assert result.exit_code != 0 and not result.timed_out
     assert not result.stderr_truncated and result.stdout == b""
     assert not (workspace / "main.o").exists()
-    catalog = tomllib.loads((ROOT / "containers/catalog.toml").read_text())
+    catalog = tomllib.loads((ROOT / "containers/catalog.toml").read_text(encoding="utf-8"))
     image = next(item for item in catalog["images"] if item["id"] == "audit-buildenv-cpp")
     assert executor.profile.tag == image["tag"]
     inputs = canonical_json({"argv": COMMAND, "main.cpp": SOURCE})
@@ -54,7 +54,9 @@ def main() -> None:
     parser.add_argument("--write", action="store_true", required=True)
     parser.parse_args()
     executor = executor_for("native")
-    with tempfile.TemporaryDirectory(prefix="project-build-recording-", dir=ROOT / "test/tmp") as scratch:
+    scratch_base = ROOT / "test/tmp"
+    scratch_base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="project-build-recording-", dir=scratch_base) as scratch:
         run = boundary_run(Path(scratch))
         stderr, provenance = diagnostic_recording(executor, run.workspace)
         atomic_bytes(FIXTURE, stderr)

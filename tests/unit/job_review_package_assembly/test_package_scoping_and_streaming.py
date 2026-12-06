@@ -475,7 +475,7 @@ def _build_run(
             )
         )
 
-    manifest_path = run_root / "data" / "indices" / "manifests" / "review-data-indexing-0001.json"
+    manifest_path = run_root / "jobs" / "job_review_data_indexing" / "default" / "attempt_0001" / "out" / "index_manifest" / "review-data-indexing-0001.json"
     write_manifest(manifest_path, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=shards)
     manifest_sha = file_sha256(manifest_path)
     manifest_ref = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha}
@@ -711,7 +711,7 @@ def test_streaming_verify_review_packages_retains_constant_memory_and_accepts_ge
         nonlocal max_live
         parsed = real_loads(text, *args, **kwargs)
         if isinstance(parsed, dict) and "package_id" in parsed and "retrieval" in parsed:
-            gc.collect()
+            gc.collect(0)
             wrapped = _TrackedDict(parsed)
             refs.append(weakref.ref(wrapped))
             live_now = sum(1 for ref in refs if ref() is not None)

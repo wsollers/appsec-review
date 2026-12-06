@@ -303,7 +303,7 @@ def validate_cell(value: dict, todo_ids: set[str], *, allow_na: bool) -> None:
         if (not isinstance(sequence, list) or any(not isinstance(item, str) or not item for item in sequence)
                 or sequence != sorted(set(sequence))):
             raise ValueError(f"matrix cell {label} must be sorted unique strings")
-    if set(gaps) - todo_ids or any(not re.fullmatch(r"T-\d{3}", gap) for gap in gaps):
+    if set(gaps) - todo_ids or any(not re.fullmatch(r"T-\d{3,4}", gap) for gap in gaps):
         raise ValueError("matrix gap names an unknown TODO id")
     if state == "not_applicable":
         if not allow_na or values or gaps:

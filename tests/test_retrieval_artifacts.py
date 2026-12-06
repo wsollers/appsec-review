@@ -176,6 +176,7 @@ def test_artifact_pagination_cursor_tamper_concurrency_and_late_corruption(tmp_p
     assert all(page["results"][0]["payload"]["producer_family"] == "rust" for page in pages)
     shard = core.run_root / next(item["relative_path"] for item in core.manifest["indexes"]
                                   if item["shard_id"] == "catalog-rust-wasm")
+    shard.chmod(0o644)
     with shard.open("ab") as stream:
         stream.write(b"tampered")
     with pytest.raises(ValueError, match="integrity"):

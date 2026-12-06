@@ -12,6 +12,7 @@ from appsec_review.runtime import UnitContext
 
 
 JOB_ID = "job_model_connectivity"
+ATTEMPT = f"jobs/{JOB_ID}/default/attempt_0001"
 SCHEMA = "appsec-review/model-preflight/1"
 RESOLVE = "connectivity.resolve_models"
 VERIFY = "connectivity.verify_models"
@@ -29,17 +30,23 @@ def configuration(*, timeout=37):
 def context(tmp_path: Path, unit_id: str, outputs=None, *, timeout=37) -> UnitContext:
     step, task = unit_id.split(".")
     run_root = tmp_path / "run"
+    attempt_root = run_root / ATTEMPT
     events = []
     job = SimpleNamespace(
         run_root=run_root,
+        attempt_root=attempt_root,
         config=configuration(timeout=timeout),
         events=SimpleNamespace(write=lambda name, **details: events.append((name, details)), records=events),
     )
     return UnitContext(
         job=job, unit_id=unit_id, step_id=step, task_id=task,
-        unit_root=run_root / "data/jobs" / JOB_ID / "attempts/attempt_0001/steps" / step / "tasks" / task,
+        unit_root=attempt_root / task / step,
         outputs={} if outputs is None else outputs,
     )
+
+
+def artifact_path(unit: UnitContext, name: str) -> Path:
+    return Path(unit.job.attempt_root) / "out" / "model_connectivity" / name
 
 
 def handler(unit_id: str, *, check_models=None):

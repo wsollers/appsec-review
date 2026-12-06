@@ -443,8 +443,8 @@ def test_accounting_failure_is_explicit_and_does_not_hide_cancellation():
 
 
 def test_new_receipts_and_run_budget_have_declared_inventory_owners(tmp_path):
-    from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
-    from appsec_review.jobs.job_inference_security_review.datasets import DATASETS
+    from appsec_review.indexing.inventory import InventoryInputs, build_inventory
+    from appsec_review.jobs.job_inference_security_review.job import PRODUCES
     from appsec_review.review.budget import JobBudget
     from tests.review.test_budget import _limits
 
@@ -452,10 +452,15 @@ def test_new_receipts_and_run_budget_have_declared_inventory_owners(tmp_path):
                        context=CallContext(tmp_path, "run", "job", "attempt"))
     engine.call(lambda *a, **kw: answer(), request(), timeout_seconds=20)
     budget = JobBudget.for_run(tmp_path, _limits())
-    dataset = next(item for item in DATASETS if item.output_kind == "review_cells")
-    claims = FileClaims([*runtime_claims({}),
-                         Claim("job_inference_security_review", dataset.step, dataset.output_kind, dataset)])
-    assert claims.file(budget.state_path.relative_to(tmp_path).as_posix()).declaration.disposition == "protected"
-    tree = scan_run_tree(tmp_path, claims, max_files=100)
-    assert tree.unaccounted == [] and not tree.scan_errors
-    assert any(key[2] == "model_executions" for key in tree.groups)
+    assert budget.state_path.relative_to(tmp_path).as_posix() == "data/jobs/job_inference_security_review/budget/budget.json"
+    receipts = list((tmp_path / "data" / "inference-executions").rglob("*.json"))
+    assert len(receipts) == 1
+    result = build_inventory(InventoryInputs(
+        run_root=tmp_path, run_id="run", target_snapshot="none",
+        job_steps={"job_inference_security_review": ()},
+        handoffs={"job_inference_security_review": None},
+        unit_statuses={"job_inference_security_review": {}},
+        artifacts={"job_inference_security_review": PRODUCES},
+    ))
+    assert result["audit"]["violations"] == []
+    assert any(row["output_kind"] == "review_cells" for row in result["rows"])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import multiprocessing
+import time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
@@ -116,7 +117,7 @@ def test_threads_never_overspend_the_budget(tmp_path: Path) -> None:
 
 
 def _reserve_many(root: str, attempts: int, lane: str, granted) -> None:
-    budget = JobBudget(Path(root), _limits(budget_team_packages=50))
+    budget = JobBudget(Path(root), _limits(budget_team_packages=50), clock=time.monotonic)
     count = 0
     for _ in range(attempts):
         if budget.reserve(lane):
@@ -128,7 +129,7 @@ def _reserve_many(root: str, attempts: int, lane: str, granted) -> None:
 
 def test_processes_never_overspend_the_budget(tmp_path: Path) -> None:
     granted = _CONTEXT.Value("i", 0)
-    JobBudget(tmp_path, _limits(budget_team_packages=50))
+    JobBudget(tmp_path, _limits(budget_team_packages=50), clock=time.monotonic)
     workers = [_CONTEXT.Process(target=_reserve_many, args=(str(tmp_path), 30, ("lead", "hunt")[index % 2], granted))
                for index in range(4)]
     for worker in workers:
@@ -137,7 +138,7 @@ def test_processes_never_overspend_the_budget(tmp_path: Path) -> None:
         worker.join(120)
     assert [worker.exitcode for worker in workers] == [0, 0, 0, 0]
     assert granted.value == 50
-    snapshot = JobBudget(tmp_path, _limits(budget_team_packages=50)).snapshot()
+    snapshot = JobBudget(tmp_path, _limits(budget_team_packages=50), clock=time.monotonic).snapshot()
     assert sum(snapshot.team_packages.values()) == 50
     assert snapshot.model_turns == 120
 

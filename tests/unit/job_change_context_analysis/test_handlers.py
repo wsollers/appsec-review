@@ -20,7 +20,6 @@ from appsec_review.jobs.job_change_context_analysis.sources import (
     identity_hash,
 )
 from appsec_review.jobs.job_source_history_analysis.sources import GitSource
-from appsec_review.runtime.consume import upstream_scope
 from appsec_review.storage import atomic_json, file_sha256
 from .support import (
     DAY,
@@ -367,7 +366,6 @@ def test_attribute_lines_and_fix_on_fix_branches(tmp_path: Path, monkeypatch: py
     bad_ts = artifact(u_mismatch, "ts.json", {"schema": "appsec-review/tree-sitter-ast/1", "target_snapshot": "wrong"})
     ts_handoff = {"outputs": {"acceptance.publish_handoff": {"artifact": bad_ts}}}
     monkeypatch.setattr(job, "_accepted_handoff", lambda *_a, **_kw: (ts_handoff, "ts-sha"))
-    monkeypatch.setattr("appsec_review.runtime.inputs.observe_output", lambda *_a, **_kw: None)
     with pytest.raises(ValueError, match="Tree-sitter snapshot does not match"):
         handler(u_mismatch)(u_mismatch)
 
@@ -813,7 +811,7 @@ def test_analyze_index_publish_and_multi_source_pipeline(tmp_path: Path, monkeyp
             "attribute.line_attribution": {"gaps": []},
             "attribute.fix_on_fix": {"gaps": []},
         }),
-        unit_root=u_cs.job.run_root / "us_no_attr",
+        unit_root=u_cs.job.run_root / "sources" / "us_no_attr",
     )
     assert handler(u_us_no_attr)(u_us_no_attr)["function_count"] == 0
 
@@ -850,13 +848,13 @@ def test_analyze_index_publish_and_multi_source_pipeline(tmp_path: Path, monkeyp
         job=replace(
             u_idx.job,
             attempt_id="attempt_0002",
-            attempt_root=u_idx.job.run_root / f"data/jobs/{job.PRODUCER}/attempts/attempt_0002",
+            attempt_root=u_idx.job.run_root / f"jobs/{job.PRODUCER}/default/attempt_0002",
         ),
     )
     idx_a2 = handler(u_idx_a2)(u_idx_a2)
     assert idx_a2["index_identity"]["sha256"] == idx_out["index_identity"]["sha256"]
-    assert "attempts/job_change_context_analysis/attempt_0001/" in idx_out["index_identity"]["relative_path"]
-    assert "attempts/job_change_context_analysis/attempt_0002/" in idx_a2["index_identity"]["relative_path"]
+    assert "jobs/job_change_context_analysis/default/attempt_0001/out/change_context/" in idx_out["index_identity"]["relative_path"]
+    assert "jobs/job_change_context_analysis/default/attempt_0002/out/change_context/" in idx_a2["index_identity"]["relative_path"]
     assert idx_a2["index_identity"]["relative_path"] != idx_out["index_identity"]["relative_path"]
     monkeypatch.setattr(job, "resolve_context_manifest", lambda _ctx: (upstream_manifest, up_sha))
 
@@ -898,22 +896,28 @@ def test_analyze_index_publish_and_multi_source_pipeline(tmp_path: Path, monkeyp
     pub_unavail = handler(u_pub_unavail)(u_pub_unavail)
     assert pub_unavail["terminal_status"] == "SKIPPED_NA" and "dispositions" not in pub_unavail
 
-    # _accepted_handoff non-None return via upstream_scope
-    ho_path = u_cs.job.run_root / "data/jobs/job_target_catalog/attempts/attempt_0001/handoff.json"
+    # _accepted_handoff non-None return via immutable current/ pointer
+    from appsec_review.indexing.store import accepted_handoff as store_accepted_handoff
     from tests.handoff_fixture import write_fixture_handoff
+    ho_path = u_cs.job.run_root / "jobs/job_target_catalog/default/attempt_0001/handoff.json"
     write_fixture_handoff(u_cs.job.run_root, ho_path, {
         "application_run_id": u_cs.job.run_root.name,
         "job_id": "job_target_catalog", "attempt_id": "attempt_0001", "source_fingerprint": "snapshot",
         "status": "ACCEPTED", "outputs": {},
     })
-    ho_sha = file_sha256(ho_path)
-    atomic_json(u_cs.job.run_root / "data/jobs/job_target_catalog/latest.json", {
-        "handoff_path": ho_path.relative_to(u_cs.job.run_root).as_posix(), "handoff_sha256": ho_sha,
-    })
-    with upstream_scope(u_cs.job.run_root, job.PRODUCER, {"job_target_catalog": ho_sha}, contract=job.CONTRACT):
-        got = job._accepted_handoff(u_cs.job.run_root, "job_target_catalog", required=True)
-        assert got is not None and got[1] == ho_sha
-        assert job._accepted_handoff(u_cs.job.run_root, "job_tree_sitter_ast", required=False) is None
+    found_ho = store_accepted_handoff(u_cs.job.run_root, "job_target_catalog")
+    assert found_ho is not None
+    ho_sha = found_ho.sha256
+    monkeypatch.setattr(
+        job, "accepted_handoff",
+        lambda root, jid: (
+            SimpleNamespace(as_tuple=lambda: (found_ho.handoff, found_ho.sha256))
+            if store_accepted_handoff(root, jid) is not None else None
+        ),
+    )
+    got = job._accepted_handoff(u_cs.job.run_root, "job_target_catalog", required=True)
+    assert got is not None and got[1] == ho_sha
+    assert job._accepted_handoff(u_cs.job.run_root, "job_tree_sitter_ast", required=False) is None
 
 
 
@@ -978,11 +982,15 @@ def test_attribute_lines_streams_verified_shards_without_list_materialization(
         "source": {"root": "."},
     }
 
-    observed: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        "appsec_review.runtime.inputs.observe_output",
-        lambda _root, producer, dataset, entry: observed.append((producer, dataset, str(entry["path"]))),
-    )
+    verified_shards: list[str] = []
+    from appsec_review.storage import shared as storage_shared
+    real_verify_reference = storage_shared.verify_reference
+
+    def record_verify_reference(run_root: Path, entry):
+        verified_shards.append(str(entry["path"]))
+        return real_verify_reference(run_root, entry)
+
+    monkeypatch.setattr(storage_shared, "verify_reference", record_verify_reference)
     real_read_bytes = job._read_bytes
 
     def forbid_shard_slurp(run_root: Path, entry: Any) -> bytes:
@@ -1007,11 +1015,7 @@ def test_attribute_lines_streams_verified_shards_without_list_materialization(
     monkeypatch.setattr(job, "GitRunner", lambda *_a, **_kw: SimpleNamespace(run=lambda *_r: _fake_git_run(0, porcelain)))
     out = handler(u_attr, executor_factory=lambda _u: SimpleNamespace())(u_attr)
     assert len(seen_iterators) == 1
-    assert observed == [
-        ("job_tree_sitter_ast", "tree_sitter_acceptance", str(ts_doc_ref["path"])),
-        ("job_tree_sitter_ast", "tree_sitter_node_shards", str(shard1_ref["path"])),
-        ("job_tree_sitter_ast", "tree_sitter_node_shards", str(shard2_ref["path"])),
-    ]
+    assert verified_shards == [str(shard1_ref["path"]), str(shard2_ref["path"])]
     doc = document(u_attr, out)
     assert doc["files"]["a.c"]["functions"][0]["identity"] == "fn:crc"
     assert doc["files"]["a.c"]["functions"][0]["name"] == "compute_crc"

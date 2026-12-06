@@ -14,7 +14,58 @@ from appsec_review.jobs.job_final_publication_gate import attachments as intake
 from appsec_review.jobs.job_final_publication_gate import job as gate_job
 from appsec_review.review.models import IntegrityError
 from tests.test_completion_publication import CLAIM, Fixture, ROOT
-from tests.unit.review_decision_audit_wiring.helpers import HASH, gate_fixture, put
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from appsec_review.config import JobConfig
+from appsec_review.jobs.accepted_review import REVIEW_JOB
+from appsec_review.runtime import JobContext, UnitContext
+from appsec_review.runtime.artifacts import unit_step_dir
+from tests.unit.review_decision_audit_wiring.helpers import AUDIT_DIR, HASH, ReadReceipt, audit_fixture, events, put, verified_document
+
+
+@dataclass(frozen=True)
+class _PinnedJobContext(JobContext):
+    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
+
+
+def gate_fixture(tmp_path: Path, *, reason: str | None = None) -> SimpleNamespace:
+    root = tmp_path / "run-wiring"
+    doc = verified_document()
+    for name in doc["inputs"]:
+        doc["inputs"][name] = put(root, f"data/{name}.json", {})
+    doc["bindings"] = list(doc["inputs"].values())
+    audit_refs = [
+        put(root, AUDIT_DIR + "/" + name, {"private": "do not publish raw rows"})
+        for name in ("publication.json", "manifest.json", "decision/shard-0001.jsonl", "continuations/refs.jsonl", "source.json")
+    ]
+    doc["bindings"].extend(audit_refs)
+    source_ref = put(root, "data/configuration/appsec-review.toml", b"# synthetic\n")
+    config_ref = put(root, "data/configuration/resolved.json", {"jobs": {}})
+    put(root, "data/configuration/manifest.json", {"schema": "appsec-review/run-configuration/2", "source_sha256": source_ref["sha256"], "resolved_sha256": config_ref["sha256"]})
+    audit_reads = list(audit_refs)
+    if reason != "legacy_unrecorded":
+        doc["bindings"].append(config_ref)
+        audit_reads.append(config_ref)
+    audit = audit_fixture(
+        reason=reason,
+        handoff_sha256=doc["inputs"]["job_handoff"]["sha256"],
+        reads=tuple(ReadReceipt(ref["path"], ref["sha256"], (root / ref["path"]).stat().st_size) for ref in audit_reads),
+    )
+    config = JobConfig("job_final_publication_gate", "final_publication_gate", 1, None, {"enabled": True, "max_packages": 10}, {})
+    attempt = root / "jobs" / "job_final_publication_gate" / "default" / "attempt_0001"
+    attempt.mkdir(parents=True, exist_ok=True)
+    job = _PinnedJobContext(
+        root.name, "attempt_0001", "unit-fixture", ROOT, root, attempt, root / "metadata", {}, config, events(),
+        produces=gate_job.PRODUCES, consumes=gate_job.CONSUMES, upstream_handoffs={REVIEW_JOB: audit.accepted_handoff_sha256},
+    )
+
+    def unit(name: str, outputs=None) -> UnitContext:
+        step, task = name.split(".")
+        step_p = unit_step_dir(attempt, name)
+        step_p.mkdir(parents=True, exist_ok=True)
+        return UnitContext(job, name, step, task, step_p, outputs or {})
+
+    return SimpleNamespace(root=root, document=doc, audit=audit, audit_refs=audit_refs, job=job, unit=unit, config_ref=config_ref, source_ref=source_ref)
 
 
 def test_verify_unit_enforces_review_and_optional_producer_upstream_pins(

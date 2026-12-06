@@ -10,8 +10,8 @@ from dagster import DynamicOut, DynamicOutput, In, Nothing, Out, graph, multipro
 
 from appsec_review.config.run_selection import reject_run_selection
 from appsec_review.observability import write_run_metrics
-from appsec_review.orchestration.topology import launch_upstream_handoffs
 from appsec_review.runtime import UnitContext
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.runtime.launch import begin as launch_begin, configured_target, launch_inputs
 from appsec_review.storage import atomic_json
 
@@ -27,9 +27,13 @@ def build_dagster_job(config, runner_factory):
     def begin(context):
         tags = dict(context.dagster_run.tags)
         reject_run_selection(config, tags, "tree_sitter_ast")
-        inputs = launch_inputs(job, target=configured_target(config.runtime.repository_root, config.target_acquisition.targets_dir),
-                               upstream_handoffs=launch_upstream_handoffs(
-                                   config.runtime.runs_dir, tags, in_graph=False) or {})
+        inputs = launch_inputs(
+            job,
+            target=configured_target(
+                config.runtime.repository_root,
+                config.target_acquisition.targets_dir,
+            ),
+        )
         claim = launch_begin(runner_factory(config), job, inputs,
             run_id=tags.get("appsec/application_run_id"),
             trigger="schedule" if "dagster/schedule_name" in tags else "manual",
@@ -67,8 +71,9 @@ def build_dagster_job(config, runner_factory):
         correlated = {**claim, "orchestration": {**dict(claim.get("orchestration", {})),
                                                    "node": context.op.name}}
         loaded = runner.execute_or_reuse_unit(job, correlated, "load.accepted_inputs")
-        job_context = runner._context_from_claim(job, claim)
-        unit_root = job_context.attempt_root / "steps" / "parse" / "tasks" / "dynamic_scopes"
+        context_builder = getattr(runner, "_context", None) or runner._context_from_claim
+        job_context = context_builder(job, claim)
+        unit_root = unit_step_dir(job_context.attempt_root, "parse.dynamic_scopes")
         unit = UnitContext(job_context, "parse.dynamic_scopes", "parse", "dynamic_scopes", unit_root,
                            MappingProxyType({"load.accepted_inputs": loaded}))
         started = time.monotonic_ns()
@@ -114,9 +119,13 @@ def build_dagster_job(config, runner_factory):
             "appsec/application_run_id": str(outcome["status"]["run_id"]),
             "appsec/job_tree_sitter_ast/status": str(outcome["status"]["status"]),
         })
-        return {"run_id": outcome["status"]["run_id"],
-                "handoffs": {"job_tree_sitter_ast": outcome["handoff_sha256"]},
-                "completion_status": outcome["status"]["status"]}
+        attempt_id = str(outcome.get("attempt_id") or outcome["status"].get("attempt_id", ""))
+        return {
+            "run_id": outcome["status"]["run_id"],
+            "completed_attempts": {"job_tree_sitter_ast": attempt_id},
+            "handoffs": {"job_tree_sitter_ast": outcome.get("handoff_sha256", attempt_id)},
+            "completion_status": outcome["status"]["status"],
+        }
 
     @graph(name="tree_sitter_ast")
     def tree_sitter_graph():

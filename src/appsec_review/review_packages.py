@@ -21,7 +21,7 @@ from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import LogicalIdentity, canonical_json
-from appsec_review.storage.shared import consume_named, publish_named, safe_path
+from appsec_review.storage.shared import consume_named, immutable_bytes, publish_named, safe_path
 
 
 SCHEMA = "appsec-review/review-package/3"
@@ -1806,7 +1806,7 @@ def assemble_review_packages(
     return packages, manifest
 
 
-def _projection_path(
+def _projection_digest(
     core: RetrievalCore,
     max_page_size: int,
     bounds: ReviewPackageBounds | None = None,
@@ -1815,8 +1815,20 @@ def _projection_path(
     payload: list[Any] = [core.run_id, core.manifest_sha256, ASSEMBLY_RULE, max_page_size]
     if resolved_bounds != ReviewPackageBounds():
         payload.append(asdict(resolved_bounds))
-    identity = _digest(payload)
-    return f"review-package-admission/{core.run_id}/{identity}.json"
+    return _digest(payload)
+
+
+def _projection_relative_path(
+    core: RetrievalCore,
+    base_dir: Path,
+    max_page_size: int,
+    bounds: ReviewPackageBounds | None = None,
+) -> str:
+    identity = _projection_digest(core, max_page_size, bounds)
+    rel_base = Path(base_dir).resolve().relative_to(core.run_root.resolve()).as_posix()
+    if rel_base == "data/review-packages":
+        return f"data/shared/projections/review-package-admission/{core.run_id}/{identity}.json"
+    return f"{rel_base}/projections/{identity}.json"
 
 
 def publish_review_packages_with_manifest(
@@ -1824,16 +1836,29 @@ def publish_review_packages_with_manifest(
     *,
     max_page_size: int = 20,
     bounds: ReviewPackageBounds | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
     packages, manifest = assemble_review_packages(
         core, max_page_size=max_page_size, bounds=resolved_bounds
     )
-    from appsec_review.storage.admission import publish_projection
-    publish_projection(core.run_root, _projection_path(core, max_page_size, resolved_bounds), {
-        "schema": "appsec-review/package-projection/1", "run_id": core.run_id,
-        "target_snapshot": core.manifest["target_snapshot"], "manifest": manifest})
-    destination = core.run_root / "data" / "review-packages" / manifest["content_sha256"]
+    base_dir = (
+        safe_path(core.run_root, Path(output_dir).relative_to(core.run_root).as_posix())
+        if output_dir is not None
+        else core.run_root / "data" / "review-packages"
+    )
+    projection_doc = {
+        "schema": "appsec-review/package-projection/1",
+        "run_id": core.run_id,
+        "target_snapshot": core.manifest["target_snapshot"],
+        "manifest": manifest,
+    }
+    immutable_bytes(
+        core.run_root,
+        _projection_relative_path(core, base_dir, max_page_size, resolved_bounds),
+        canonical_json(projection_doc) + b"\n",
+    )
+    destination = base_dir / manifest["content_sha256"]
     safe_path(core.run_root, destination.relative_to(core.run_root).as_posix())
     destination.mkdir(parents=True, exist_ok=True)
     computation = {"assembly_rule": ASSEMBLY_RULE, "manifest_sha256": core.manifest_sha256}
@@ -1851,9 +1876,10 @@ def publish_review_packages(
     *,
     max_page_size: int = 20,
     bounds: ReviewPackageBounds | None = None,
+    output_dir: Path | None = None,
 ) -> Path:
     destination, _manifest = publish_review_packages_with_manifest(
-        core, max_page_size=max_page_size, bounds=bounds
+        core, max_page_size=max_page_size, bounds=bounds, output_dir=output_dir
     )
     return destination
 
@@ -1864,8 +1890,20 @@ def verify_review_packages(
     *,
     bounds: ReviewPackageBounds | None = None,
 ) -> dict[str, Any]:
-    directory = safe_path(core.run_root, Path(directory).relative_to(core.run_root).as_posix())
-    if directory.parent != (core.run_root / "data" / "review-packages").resolve():
+    run_root_abs = core.run_root.resolve()
+    try:
+        rel_dir = Path(directory).relative_to(core.run_root).as_posix()
+    except ValueError:
+        rel_dir = Path(directory).resolve().relative_to(run_root_abs).as_posix()
+    directory = safe_path(core.run_root, rel_dir)
+    resolved_parent = directory.resolve().parent
+    legacy_parent = (core.run_root / "data" / "review-packages").resolve()
+    parent_rel = resolved_parent.relative_to(run_root_abs).as_posix() if run_root_abs in (resolved_parent, *resolved_parent.parents) else ""
+    valid_immutable_parent = (
+        parent_rel.startswith("jobs/job_review_package_assembly/")
+        and parent_rel.endswith("/out/review_packages")
+    )
+    if resolved_parent != legacy_parent and not valid_immutable_parent:
         raise ValueError("review package directory escapes its run")
     manifest_path = directory / "manifest.json"
     manifest_raw = manifest_path.read_bytes()
@@ -1890,10 +1928,13 @@ def verify_review_packages(
     if bounds is not None and bounds != manifest_bounds:
         raise ValueError("review package bounds mismatch")
     resolved_bounds = bounds if bounds is not None else manifest_bounds
-    from appsec_review.storage.admission import read_projection
-    projection = read_projection(
-        core.run_root, _projection_path(core, manifest["max_page_size"], resolved_bounds)
+    projection_rel = _projection_relative_path(
+        core, resolved_parent, manifest["max_page_size"], resolved_bounds
     )
+    projection_file = safe_path(core.run_root, projection_rel)
+    if not projection_file.is_file():
+        raise ValueError("review packages lack their validated assembly projection")
+    projection = json.loads(projection_file.read_text(encoding="utf-8"))
     if projection != {"schema": "appsec-review/package-projection/1", "run_id": core.run_id,
                        "target_snapshot": core.manifest["target_snapshot"], "manifest": manifest}:
         raise ValueError("review packages differ from their validated assembly projection")

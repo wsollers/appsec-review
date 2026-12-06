@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review", "job_owasp_control_assessment", "job_review_data_indexing", "job_security_tagging"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # OWASP control-assessment value review (2026-11-14)
 

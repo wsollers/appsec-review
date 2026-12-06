@@ -5,20 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import tomllib
 from types import SimpleNamespace
 
 from appsec_review.jobs.job_target_acquisition import build_job
 from appsec_review.runtime import UnitContext
+from appsec_review.storage import canonical_json
 
 
 JOB_ID = "job_target_acquisition"
 SCHEMA = "appsec-review/target-acquisition-job/2"
 SYSTEM_SCHEMA = "appsec-review/target-system-acquisition/1"
-ATTEMPT = f"data/jobs/{JOB_ID}/attempts/attempt_0001"
+ATTEMPT = f"jobs/{JOB_ID}/default/attempt_0001"
 SELECTION = "selection.resolve_system"
 ACQUISITION = "acquisition.acquire_components"
 PUBLICATION = "publication.publish_handoff"
-CONFIGURATION = "data/configuration/appsec-review.toml"
+CONFIGURATION = "data/configuration/resolved.json"
+SOURCE_CONFIGURATION = "data/configuration/appsec-review.toml"
+MANIFEST_CONFIGURATION = "data/configuration/manifest.json"
 COMPONENTS = ("service", "library")
 
 
@@ -40,17 +44,35 @@ def frozen_text(*, parallel: int = 4, components=COMPONENTS) -> str:
     )
 
 
+def write_frozen_configuration(run_root: Path, text: str) -> str:
+    config_dir = run_root / "data" / "configuration"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    source_bytes = text.encode("utf-8")
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    (config_dir / "appsec-review.toml").write_bytes(source_bytes)
+    document = tomllib.loads(text)
+    resolved_bytes = canonical_json(document)
+    resolved_sha = hashlib.sha256(resolved_bytes).hexdigest()
+    (config_dir / "resolved.json").write_bytes(resolved_bytes)
+    manifest = {
+        "schema": "appsec-review/run-configuration/2",
+        "source_sha256": source_sha,
+        "resolved_sha256": resolved_sha,
+    }
+    (config_dir / "manifest.json").write_bytes(canonical_json(manifest))
+    return resolved_sha
+
+
 def unit_context(tmp_path: Path, unit_id: str, *, outputs=None, target_root=None, frozen=None):
     run_root = tmp_path / "run"
-    configuration = run_root / CONFIGURATION
-    configuration.parent.mkdir(parents=True, exist_ok=True)
-    configuration.write_text(frozen_text() if frozen is None else frozen, encoding="utf-8")
+    write_frozen_configuration(run_root, frozen_text() if frozen is None else frozen)
     step_id, task_id = unit_id.split(".")
-    unit_root = run_root / ATTEMPT / "steps" / step_id / "tasks" / task_id
+    attempt_root = run_root / ATTEMPT
+    unit_root = attempt_root / task_id / step_id
     unit_root.mkdir(parents=True, exist_ok=True)
     events = []
     job = SimpleNamespace(
-        repository_root=tmp_path, run_root=run_root, attempt_root=run_root / ATTEMPT,
+        repository_root=tmp_path, run_root=run_root, attempt_root=attempt_root,
         target_root=target_root,
         events=SimpleNamespace(write=lambda event, **fields: events.append((event, fields))),
     )
@@ -74,7 +96,7 @@ def plan(*, requested=True, system_id="sys"):
     return {
         "schema": SCHEMA, "requested": requested, "system_id": system_id,
         "artifact": {
-            "path": f"{ATTEMPT}/steps/selection/tasks/resolve_system/target-acquisition-plan.json",
+            "path": f"{ATTEMPT}/out/target_acquisition_plan/target-acquisition-plan.json",
             "sha256": "1" * 64, "size_bytes": 17,
         },
     }

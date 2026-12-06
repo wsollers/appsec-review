@@ -186,8 +186,11 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         original = before["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             settings, original = settings[key], original[key]
-        assert settings["max_input_tokens"] == 800000
-        assert settings["max_output_tokens"] == 256000
+        expected_in, expected_out = (
+            (200000, 64000) if item["job_id"] == "job_independent_review_club" else (800000, 256000)
+        )
+        assert settings["max_input_tokens"] == expected_in
+        assert settings["max_output_tokens"] == expected_out
         assert settings["timeout_seconds"] >= 600
         if item["provider"] == "claude-cli":
             inherited.append((item["job_id"], item["setting"]))
@@ -209,8 +212,8 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
         "budget_team_packages": "all", "timeout_seconds": 86400,
-        "min_requests_per_turn": 1, "max_requests_per_turn": 16,
-        "max_window_lines": 120,
+        "min_requests_per_turn": 1, "max_requests_per_turn": 32,
+        "max_window_lines": 240,
     }
     assert copilot.profile_sha256 and copilot.profile_sha256 != dev.profile_sha256
     assert PROVIDERS["copilot-sdk"] is copilot_sdk.send
@@ -266,8 +269,8 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
         "budget_team_packages": "all", "timeout_seconds": 86400,
-        "min_requests_per_turn": 1, "max_requests_per_turn": 16,
-        "max_window_lines": 120,
+        "min_requests_per_turn": 1, "max_requests_per_turn": 32,
+        "max_window_lines": 240,
     }
     for role in ("independent_verifier", "adjudication_judge"):
         assert review.roles[role].model_profile == "strong"
@@ -280,6 +283,14 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
 
 
 def test_production_verification_requires_both_models_without_inference(sdk, monkeypatch):
+    import appsec_review.jobs.job_review_intake.job as intake_job
+
+    orig_configured = intake_job.configured_models
+    monkeypatch.setattr(
+        intake_job,
+        "configured_models",
+        lambda doc: [m for m in orig_configured(doc) if m["provider"] == "copilot-sdk"],
+    )
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-prod")
     sdk.models = ["claude-sonnet-5.5", "claude-opus-5.5"]
     assert copilot_sdk.verify()["models"] == ["claude-opus-5.5", "claude-sonnet-5.5"]

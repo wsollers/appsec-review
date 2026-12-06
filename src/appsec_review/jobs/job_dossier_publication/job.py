@@ -6,6 +6,35 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Mapping
 
+from appsec_review.jobs.accepted_review import (
+    AUDIT_SOURCE_ARTIFACTS,
+    SOURCE_CONTEXT_ARTIFACTS,
+    dedup_artifacts,
+    open_source_context_core,
+)
+from appsec_review.jobs.artifacts import (
+    ATTACK_CHAINS,
+    CLAIM_LEDGER,
+    DOSSIER_PUBLICATIONS,
+    INFERENCE_REVIEW_PACKAGES,
+    LEAD_TRIAGE,
+    POC_GENERATION_SUMMARY,
+    POC_REPRODUCERS,
+    POC_WRITER_CELLS,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+    REMEDIATION_VALIDATION_RECEIPTS,
+    REMEDIATION_VALIDATION_SUMMARY,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_AUDIT_CONTINUATIONS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_CELLS,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISION_BASES,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    SCORES_AND_FINDINGS,
+)
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import (
     DOSSIER_PUBLICATION_HANDOFF_SCHEMA, DOSSIER_PUBLICATION_JOB, DOSSIER_PUBLICATION_SCHEMA, DossierKind,
@@ -16,12 +45,37 @@ from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossier_receipts import verify_additional_formats
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
-from .datasets import CONTRACT, DATASETS
 from .inputs import bound_json, exact_patch, finding_binding, load_inputs, verify_snapshot
 from .settings import DossierPublicationSettings
 
 JOB_ID = DOSSIER_PUBLICATION_JOB
+PRODUCES = (DOSSIER_PUBLICATIONS,)
+CONSUMES = dedup_artifacts(
+    *SOURCE_CONTEXT_ARTIFACTS,
+    *AUDIT_SOURCE_ARTIFACTS,
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    SCORES_AND_FINDINGS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    REVIEW_DECISION_BASES,
+    REVIEW_AUDIT_CONTINUATIONS,
+    POC_GENERATION_SUMMARY,
+    POC_WRITER_CELLS,
+    POC_REPRODUCERS,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+    REMEDIATION_VALIDATION_SUMMARY,
+    REMEDIATION_VALIDATION_RECEIPTS,
+)
 TOPOLOGY = {"load": ("verify_inputs",), "dossiers": ("create",), "acceptance": ("publish_handoff",)}
 
 
@@ -38,8 +92,9 @@ def _validate(context: Any, _result: Any) -> None:
     DossierPublicationSettings.from_mapping(context.config.settings)
 
 
-def _write(unit: UnitContext, name: str, document: Any) -> dict[str, str]:
-    path = unit.unit_root / name
+def _write(unit: UnitContext, name: str, document: Any, *, root: Path | None = None) -> dict[str, str]:
+    path = (root if root is not None else unit.unit_root) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(path, document)
     return artifact_ref(unit.job.run_root, path)
 
@@ -50,8 +105,7 @@ def _accepted_review(root: Path, schemas: SchemaSet, *, max_packages: int):
 
 
 def _core(root: Path, manifest: Mapping[str, str]):
-    from appsec_review.jobs.bound_artifacts import source_context_core
-    return source_context_core(root, manifest)
+    return open_source_context_core(root, manifest)
 
 
 def _poc(document: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -151,10 +205,18 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
             review_handoff_sha256=document["upstream"]["review_handoff"]["sha256"])
         return {"artifact": _write(unit, "inputs.json", document), "gaps": [], "terminal_status": "SUCCEEDED"}
 
+    def _dossier_output_dir(unit: UnitContext) -> Path:
+        if hasattr(unit.job.config, "job_id"):
+            return unit.job.output_dir(DOSSIER_PUBLICATIONS)
+        out = unit.job.attempt_root / "out" / DOSSIER_PUBLICATIONS.name
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+
     def _create_inner(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
         started = time.monotonic()
         root = unit.job.run_root
+        dossier_dir = _dossier_output_dir(unit)
         document = read_bound_json(root, unit.output("load.verify_inputs")["artifact"])
         verify_snapshot(root, document, settings)
         audit = None
@@ -245,7 +307,7 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                   finding_package_id=key, pdf_requested=settings.render_pdf)
             render_started = time.monotonic()
             try:
-                item = renderer(root, unit.unit_root / "items" / name, model, settings=settings,
+                item = renderer(root, dossier_dir / "items" / name, model, settings=settings,
                                 repository_root=repo(unit))
             except (OSError, RuntimeError, ValueError) as exc:
                 unit.job.events.write("DOSSIER_RENDER_FAILED", dossier_id=model["dossier_id"], kind=kind,
@@ -282,7 +344,7 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                               poc_count=summary["counts"]["by_kind"]["poc"], gap_count=len(gaps),
                               duration_ms=max(0, round((time.monotonic() - started) * 1000)),
                               **{status + "_count": count for status, count in summary["counts"]["by_status"].items()})
-        return {"artifact": _write(unit, "dossiers.json", summary), "item_count": len(items), "gaps": [],
+        return {"artifact": _write(unit, "dossiers.json", summary, root=dossier_dir), "item_count": len(items), "gaps": [],
                 "terminal_status": "SUCCEEDED"}
 
     def create(unit: UnitContext) -> Mapping[str, Any]:
@@ -319,8 +381,24 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
 
     units = (Unit("load.verify_inputs", load), Unit("dossiers.create", create, ("load.verify_inputs",)),
              Unit("acceptance.publish_handoff", publish, ("load.verify_inputs", "dossiers.create")))
-    return Job(JOB_ID, "dossier_publication", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=DOSSIER_PUBLICATION_HANDOFF_SCHEMA, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "dossier_publication",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=(
+            "job_inference_security_review",
+            "job_poc_generation",
+            "job_remediation_planning",
+            "job_remediation_validation",
+        ),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        input_validators=(_validate,),
+        schema_identity=DOSSIER_PUBLICATION_HANDOFF_SCHEMA,
+        units=units,
+    )
 
 
 def verify_publication(root: Path, summary: Mapping[str, Any]) -> None:

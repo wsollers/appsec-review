@@ -90,20 +90,16 @@ def test_sql_reader_limits_kinds_and_preserves_exact_graph_location(tmp_path, mo
     database.close()
 
 
-def test_open_observes_admitted_shard_and_refuses_tampering(tmp_path, monkeypatch):
-    from appsec_review.runtime import inputs
+def test_open_verifies_admitted_shard_and_refuses_tampering(tmp_path):
     value = reader(tmp_path)
     value.run_root.mkdir()
     path = value.run_root / "one.sqlite"
     with sqlite3.connect(path) as database:
         database.execute("CREATE TABLE sample(id INTEGER)")
     identity = {**shard(), "relative_path": path.name, "sha256": file_sha256(path)}
-    observed = []
-    monkeypatch.setattr(inputs, "observe_shard", lambda root, item: observed.append((root, item)))
     connection = value._open(identity)
     assert connection.execute("PRAGMA query_only").fetchone()[0] == 1
     connection.close()
-    assert observed == [(value.run_root, identity)]
     with pytest.raises(ValueError, match="integrity mismatch"):
         value._open({**identity, "sha256": "0" * 64})
     with pytest.raises(ValueError, match="unavailable"):
@@ -111,9 +107,6 @@ def test_open_observes_admitted_shard_and_refuses_tampering(tmp_path, monkeypatc
 
 
 def _alternate_coverage(tmp_path, status):
-    from appsec_review.jobs.job_code_graph_index.datasets import DATASETS
-    from appsec_review.jobs.job_security_tagging.datasets import CONTRACT
-
     indexes = reader(tmp_path)
     indexes.run_root.mkdir()
     indexes.manifest_sha256 = "b" * 64
@@ -124,49 +117,24 @@ def _alternate_coverage(tmp_path, status):
                          ("alternate-cpg", status, "fixture alternate gap" if status != "complete" else None))
     identity = {**shard("analysis", "alternate-cpg"), "relative_path": path.name, "sha256": file_sha256(path)}
     indexes.identities = [identity]
-    context = SimpleNamespace(
-        run_root=indexes.run_root, config=SimpleNamespace(job_id="job_security_tagging"),
-        contract=CONTRACT, upstream_handoffs={"job_code_graph_index": "c" * 64})
-    handoff = {"job_id": "job_code_graph_index", "attempt_id": "attempt_0001", "target_snapshot": SNAPSHOT,
-               "artifacts": [{"path": path.name, "sha256": identity["sha256"], "size_bytes": path.stat().st_size}]}
-    return indexes, context, (handoff, DATASETS)
+    return indexes
 
 
 @pytest.mark.parametrize("status", ["partial", "complete"])
-def test_alternate_cpg_coverage_uses_the_typed_input_and_records_the_real_read(tmp_path, status):
-    from appsec_review.runtime.inputs import input_read_scope
+def test_alternate_cpg_coverage_reads_typed_artifact_coverage(tmp_path, status):
+    from appsec_review.jobs.artifacts import ALTERNATE_CPG_INDEX
+    from appsec_review.jobs.job_security_tagging import build_job
 
-    indexes, context, producer = _alternate_coverage(tmp_path, status)
+    assert ALTERNATE_CPG_INDEX in build_job().consumes
+    indexes = _alternate_coverage(tmp_path, status)
     vocabulary, rules, _ = taxonomy()
-    with input_read_scope(context) as reads:
-        # Only the accepted-producer lookup is canned; ownership, authority and SQLite reads are real.
-        reads.producers["job_code_graph_index"] = producer
-        records, _notes = collect_coverage_gaps(indexes, scope(), vocabulary, rules)
-        observed = reads.document()["reads"]
+    records, _notes = collect_coverage_gaps(indexes, scope(), vocabulary, rules)
     gaps = [record for record in records if record["tag"].startswith("gap:no-ast")]
     assert len(gaps) == (1 if status == "partial" else 0)
     if gaps:
         assert gaps[0]["basis"] == "reported"
         assert gaps[0]["evidence"][0]["coverage"] == [
             {"area": "alternate-cpg", "status": "partial", "gap": "fixture alternate gap"}]
-    assert len(observed) == 1
-    assert observed[0]["producer"] == "job_code_graph_index"
-    assert observed[0]["output_kind"] == "alternate_cpg_index"
-    assert observed[0]["schema"] == "appsec-review/alternate-cpg/1"
-    assert observed[0]["read"] is True and observed[0]["cited"] is None
-
-
-def test_alternate_cpg_coverage_does_not_bypass_a_missing_input_grant(tmp_path):
-    from appsec_review.runtime.inputs import input_read_scope
-
-    indexes, context, producer = _alternate_coverage(tmp_path, "partial")
-    context.contract = replace(context.contract, inputs=tuple(
-        item for item in context.contract.inputs if item.output_kind != "alternate_cpg_index"))
-    vocabulary, rules, _ = taxonomy()
-    with pytest.raises(ValueError, match="undeclared consumption.*job_code_graph_index/alternate_cpg_index"):
-        with input_read_scope(context) as reads:
-            reads.producers["job_code_graph_index"] = producer
-            collect_coverage_gaps(indexes, scope(), vocabulary, rules)
 
 
 def test_generated_source_provenance_survives_tag_location_projection():

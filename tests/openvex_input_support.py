@@ -19,7 +19,8 @@ from appsec_review.config.inference_review import (
     DecisionAuditSettings, parse_inference_review_settings, semantic_settings_sha256,
 )
 from appsec_review.interchange import HANDOFF_SCHEMA
-from appsec_review.jobs.accepted_review import VerifiedReview
+from appsec_review.jobs.accepted_review import VerifiedReview, accepted_handoff_binding
+from appsec_review.runtime.artifacts import ATTEMPT_DIR_RE
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.jobs.engineering_contracts import FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA
 from appsec_review.jobs.job_final_publication_gate import classify as classifier
@@ -229,31 +230,38 @@ class AcceptedInputDisk:
 
     def publish(self, job: str, handoff: dict[str, Any], *,
                 configuration_sha256: str | None = None) -> dict[str, str]:
-        name = f"data/jobs/{job}/attempts/{handoff.get('attempt_id', 'one')}/handoff.json"
-        attempt = self.root / name
-        self.put((attempt.parent / "result.json").relative_to(self.root).as_posix(), {
-            "status": handoff.get("completion_status", "SUCCEEDED"), "outputs": handoff["outputs"],
-        })
+        raw_attempt = str(handoff.get("attempt_id", "one"))
+        imm_candidate = self.root / "jobs" / job / "default" / raw_attempt
+        if (
+            ATTEMPT_DIR_RE.fullmatch(raw_attempt)
+            and imm_candidate.is_dir()
+            and not (imm_candidate / "status.json").exists()
+        ):
+            attempt = imm_candidate / "status.json"
+        else:
+            name = f"data/jobs/{job}/attempts/{raw_attempt}/handoff.json"
+            attempt = self.root / name
+            self.put((attempt.parent / "result.json").relative_to(self.root).as_posix(), {
+                "status": handoff.get("completion_status", "SUCCEEDED"), "outputs": handoff["outputs"],
+            })
         # Refresh only accounting owned by this publisher; retain explicit runtime artifacts.
         outputs = {ref.path: ref for ref in inputs._references(handoff["outputs"], accounting=True)}
         artifacts = []
+        prefix = attempt.parent.relative_to(self.root).as_posix() + "/"
         for raw in handoff.get("artifacts", ()):
-            relative = raw["path"].removeprefix(attempt.parent.relative_to(self.root).as_posix() + "/")
-            if relative in {"claim.json", "result.json", "outcomes.json"} or (
+            relative = raw["path"].removeprefix(prefix)
+            if relative in {"claim.json", "result.json", "outcomes.json", "status.json"} or (
                     relative.startswith("steps/") and relative.endswith(("/result.json", "/status.json"))):
                 continue
             artifacts.append(outputs[raw["path"]].to_json() if raw["path"] in outputs else raw)
         value = {**handoff, "artifacts": artifacts}
-        completed_at = value["completed_at"]
         write_fixture_handoff(self.root, attempt, value, target_snapshot=self.snapshot,
                               configuration_sha256=configuration_sha256)
-        document = json.loads(attempt.read_bytes())
-        document["completed_at"] = completed_at
-        reference = self.put(name, document)
+        bound = accepted_handoff_binding(self.root, job)
+        assert bound is not None
+        aligned, reference = bound
         handoff.clear()
-        handoff.update(document)
-        self.put(f"data/jobs/{job}/latest.json",
-                 {"handoff_path": reference["path"], "handoff_sha256": reference["sha256"]})
+        handoff.update(aligned.handoff)
         return reference
 
     def publish_gate(self, gate: dict[str, Any] | None = None) -> None:
