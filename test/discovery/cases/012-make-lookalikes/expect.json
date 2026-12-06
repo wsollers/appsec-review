@@ -1,0 +1,81 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "012-make-lookalikes",
+  "matrix": "A2",
+  "polarity": "negative",
+  "mirrors": "Makefiles that are not compile build points: a root Makefile that only runs $(MAKE) -C into core/ (it drives, it does not build), a docs/ Makefile whose only recipe converts a document, and an automake Makefile.am/Makefile.in pair whose configure.ac is gone",
+  "units": [
+    {
+      "root": ".",
+      "build_system": "make",
+      "family": "native",
+      "profile": "native",
+      "markers": [
+        "Makefile"
+      ],
+      "facts": {
+        "drives": [
+          {
+            "path": "core",
+            "via": "recursive_make",
+            "evidence": "Makefile:3"
+          }
+        ]
+      },
+      "build_points": [
+        {
+          "name": "all",
+          "kind": "delegating",
+          "evidence": "Makefile:3"
+        },
+        {
+          "name": "core",
+          "kind": "rule",
+          "evidence": "core/Makefile:1"
+        }
+      ]
+    }
+  ],
+  "not_units": [
+    {
+      "root": "core",
+      "build_system": "make",
+      "marker": "core/Makefile",
+      "role": "evidence_of:.|make",
+      "reason": "the root Makefile's for-loop runs $(MAKE) -C core: core is driven, its Makefile is the root unit's descriptor and its rule the root unit's build point (plan §2.1 decision 1)"
+    },
+    {
+      "root": "docs",
+      "build_system": "make",
+      "marker": "docs/Makefile",
+      "role": "inert",
+      "reason": "the only rule runs a document converter; no compiled product, so no build point for the review"
+    },
+    {
+      "root": "legacy",
+      "build_system": "autotools",
+      "marker": "legacy/Makefile.am",
+      "role": "inert",
+      "reason": "Makefile.am and Makefile.in without configure.ac cannot be configured; automake input with nothing to generate from is not a root"
+    }
+  ],
+  "assignment": {
+    "Makefile": "evidence_of:.|make",
+    "core/Makefile": "evidence_of:.|make",
+    "core/core.c": "evidence_of:.|make#core",
+    "docs/Makefile": "inert",
+    "docs/manual.md": "inert",
+    "legacy/Makefile.am": "inert",
+    "legacy/Makefile.in": "inert",
+    "legacy/legacy.c": "orphaned:no_build_point"
+  },
+  "orphaned_sources": [
+    {
+      "path": "legacy/legacy.c",
+      "language": "c",
+      "reason": "no_build_point",
+      "nearest_unit": "."
+    }
+  ],
+  "pending": []
+}

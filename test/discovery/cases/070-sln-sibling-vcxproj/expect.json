@@ -1,0 +1,72 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "070-sln-sibling-vcxproj",
+  "matrix": "B6",
+  "polarity": "positive",
+  "mirrors": "a Visual Studio solution under build/ whose projects live in sibling trees (..\\engine\\engine.vcxproj, ..\\game\\game.vcxproj): the solution is the unit, the listed projects are its build points and their directories are not roots; a solution of C++ projects is a native MSBuild build, and its materialization root is the common parent",
+  "units": [
+    {
+      "root": "build",
+      "build_system": "msbuild",
+      "family": "native",
+      "profile": "native",
+      "markers": [
+        "build/game.sln"
+      ],
+      "build_points": [
+        {
+          "name": "engine",
+          "kind": "project",
+          "evidence": "build/game.sln:5"
+        },
+        {
+          "name": "game",
+          "kind": "project",
+          "evidence": "build/game.sln:7"
+        }
+      ],
+      "facts": {
+        "materialization_root": "."
+      }
+    }
+  ],
+  "not_units": [
+    {
+      "root": "build",
+      "build_system": "dotnet",
+      "marker": "build/game.sln",
+      "reason": "every project the solution lists is a .vcxproj: this is a native MSBuild solution, not a .NET one"
+    },
+    {
+      "root": "engine",
+      "build_system": "msbuild",
+      "marker": "engine/engine.vcxproj",
+      "role": "evidence_of:build|msbuild#engine",
+      "reason": "listed by build/game.sln; a .vcxproj a solution elsewhere lists is that solution's build point"
+    },
+    {
+      "root": "game",
+      "build_system": "msbuild",
+      "marker": "game/game.vcxproj",
+      "role": "evidence_of:build|msbuild#game",
+      "reason": "listed by build/game.sln"
+    }
+  ],
+  "assignment": {
+    "README.md": "inert",
+    "build/game.sln": "evidence_of:build|msbuild",
+    "engine/engine.vcxproj": "evidence_of:build|msbuild#engine",
+    "engine/include/engine.h": "evidence_of:build|msbuild#engine",
+    "engine/src/engine.cpp": "evidence_of:build|msbuild#engine",
+    "game/game.vcxproj": "evidence_of:build|msbuild#game",
+    "game/src/main.cpp": "evidence_of:build|msbuild#game"
+  },
+  "orphaned_sources": [],
+  "pending": [
+    {
+      "check": "unit:build|msbuild.facts",
+      "ref": "T-056.4",
+      "note": "sub-check of a unit not discovered yet; lands with it"
+    }
+  ]
+}

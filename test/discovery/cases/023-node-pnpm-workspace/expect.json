@@ -1,0 +1,84 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "023-node-pnpm-workspace",
+  "matrix": "A7",
+  "polarity": "positive",
+  "mirrors": "a pnpm workspace: the root package.json plus pnpm-workspace.yaml declare the workspace, pnpm-lock.yaml is its one lockfile, and the two packages under packages/ are members, which are build points of the workspace root rather than roots of their own",
+  "units": [
+    {
+      "root": ".",
+      "build_system": "node",
+      "family": "node",
+      "profile": "node",
+      "markers": [
+        "package.json"
+      ],
+      "build_points": [
+        {
+          "name": "mono",
+          "kind": "package",
+          "evidence": "package.json:2"
+        },
+        {
+          "name": "build",
+          "kind": "script",
+          "evidence": "package.json:5"
+        },
+        {
+          "name": "@mono/core",
+          "kind": "workspace_member",
+          "evidence": "packages/core/package.json:2"
+        },
+        {
+          "name": "@mono/ui",
+          "kind": "workspace_member",
+          "evidence": "packages/ui/package.json:2"
+        }
+      ],
+      "facts": {
+        "drives": [
+          {
+            "path": "packages/core",
+            "via": "workspace_member",
+            "evidence": "pnpm-workspace.yaml:2"
+          },
+          {
+            "path": "packages/ui",
+            "via": "workspace_member",
+            "evidence": "pnpm-workspace.yaml:2"
+          }
+        ]
+      }
+    }
+  ],
+  "not_units": [
+    {
+      "root": "packages/core",
+      "build_system": "node",
+      "marker": "packages/core/package.json",
+      "role": "evidence_of:.|node#@mono/core",
+      "reason": "a workspace member installs and builds as part of the workspace root; it is a build point of the root, not a unit"
+    },
+    {
+      "root": "packages/ui",
+      "build_system": "node",
+      "marker": "packages/ui/package.json",
+      "role": "evidence_of:.|node#@mono/ui",
+      "reason": "workspace member"
+    }
+  ],
+  "assignment": {
+    "package.json": "evidence_of:.|node",
+    "pnpm-workspace.yaml": "evidence_of:.|node",
+    "pnpm-lock.yaml": "context:.|node",
+    ".npmrc": "context:.|node",
+    "packages/core/package.json": "evidence_of:.|node#@mono/core",
+    "packages/core/tsconfig.json": "context:.|node",
+    "packages/core/src/index.ts": "evidence_of:.|node#@mono/core",
+    "packages/ui/package.json": "evidence_of:.|node#@mono/ui",
+    "packages/ui/tsconfig.json": "context:.|node",
+    "packages/ui/src/index.ts": "evidence_of:.|node#@mono/ui",
+    "README.md": "inert"
+  },
+  "pending": []
+}

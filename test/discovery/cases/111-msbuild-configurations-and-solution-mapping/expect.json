@@ -1,0 +1,76 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "111-msbuild-configurations-and-solution-mapping",
+  "matrix": "E3",
+  "polarity": "positive",
+  "mirrors": "a solution with Debug|x64, Release|x64 and Release|ARM64 mapping onto one C++ project in a subdirectory; the project has a source compiled only for ARM64 (ExcludedFromBuild otherwise); the unit is the solution root, the project its build point, configurations and the per-source platform condition are facts",
+  "units": [
+    {
+      "root": "win",
+      "build_system": "msbuild",
+      "family": "native",
+      "profile": "native",
+      "markers": [
+        "win/win.sln"
+      ],
+      "build_points": [
+        {
+          "name": "app",
+          "kind": "project",
+          "evidence": "win/win.sln:3"
+        }
+      ],
+      "facts": {
+        "configurations": [
+          "Debug|x64",
+          "Release|ARM64",
+          "Release|x64"
+        ],
+        "configuration_mapping": {
+          "app": {
+            "Debug|x64": "Debug|x64",
+            "Release|ARM64": "Release|ARM64",
+            "Release|x64": "Release|x64"
+          }
+        },
+        "conditions": {},
+        "source_conditions": {
+          "win/app/src/neon_path.cpp": "$(Platform) == ARM64"
+        }
+      }
+    }
+  ],
+  "not_units": [
+    {
+      "root": "win",
+      "build_system": "dotnet",
+      "marker": "win/win.sln",
+      "role": "evidence_of:win|msbuild",
+      "reason": "the solution lists only a C++ project: it is the MSBuild unit's solution file, not a .NET build"
+    },
+    {
+      "root": "win/app",
+      "build_system": "msbuild",
+      "marker": "win/app/app.vcxproj",
+      "role": "evidence_of:win|msbuild#app",
+      "reason": "listed by the solution one directory up: a project of that unit, not a root of its own"
+    }
+  ],
+  "assignment": {
+    "win/win.sln": "evidence_of:win|msbuild",
+    "win/Directory.Build.props": "context:win|msbuild",
+    "win/app/app.vcxproj": "evidence_of:win|msbuild#app",
+    "win/app/app.vcxproj.filters": "inert",
+    "win/app/src/main.cpp": "evidence_of:win|msbuild#app",
+    "win/app/src/neon_path.cpp": "evidence_of:win|msbuild#app",
+    "win/README.md": "inert"
+  },
+  "orphaned_sources": [],
+  "pending": [
+    {
+      "check": "unit:win|msbuild.facts",
+      "ref": "T-056.4",
+      "note": "sub-check of a unit not discovered yet; lands with it"
+    }
+  ]
+}

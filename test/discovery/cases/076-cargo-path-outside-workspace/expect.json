@@ -1,0 +1,91 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "076-cargo-path-outside-workspace",
+  "matrix": "D2",
+  "polarity": "mixed",
+  "mirrors": "a Cargo workspace whose member depends by path on a crate outside the workspace: the workspace is the unit, its member is a build point, the path dependency is a cross-tree reference that widens the materialization root to the common parent; a commented-out path dependency is not a reference",
+  "units": [
+    {
+      "root": "rust/ws",
+      "build_system": "cargo",
+      "family": "rust",
+      "profile": "rust",
+      "markers": [
+        "rust/ws/Cargo.toml"
+      ],
+      "build_points": [
+        {
+          "name": "app",
+          "kind": "package",
+          "evidence": "rust/ws/app/Cargo.toml:2"
+        }
+      ],
+      "facts": {
+        "path_dependencies": [
+          {
+            "name": "shared",
+            "path": "rust/shared",
+            "evidence": "rust/ws/app/Cargo.toml:8"
+          }
+        ],
+        "materialization_root": "rust",
+        "drives": [
+          {
+            "path": "rust/ws/app",
+            "via": "workspace_member",
+            "evidence": "rust/ws/Cargo.toml:1"
+          }
+        ]
+      }
+    },
+    {
+      "root": "rust/shared",
+      "build_system": "cargo",
+      "family": "rust",
+      "profile": "rust",
+      "markers": [
+        "rust/shared/Cargo.toml"
+      ],
+      "build_points": [
+        {
+          "name": "shared",
+          "kind": "package",
+          "evidence": "rust/shared/Cargo.toml:2"
+        }
+      ],
+      "facts": {
+        "materialization_root": "rust/shared"
+      }
+    }
+  ],
+  "not_units": [
+    {
+      "root": "rust/ws/app",
+      "build_system": "cargo",
+      "marker": "rust/ws/app/Cargo.toml",
+      "role": "evidence_of:rust/ws|cargo#app",
+      "reason": "a workspace member: cargo builds it from the workspace root, so it is the root unit's build point, not a unit"
+    }
+  ],
+  "assignment": {
+    "README.md": "inert",
+    "rust/ws/Cargo.toml": "evidence_of:rust/ws|cargo",
+    "rust/ws/Cargo.lock": "context:rust/ws|cargo",
+    "rust/ws/app/Cargo.toml": "evidence_of:rust/ws|cargo#app",
+    "rust/ws/app/src/main.rs": "evidence_of:rust/ws|cargo#app",
+    "rust/shared/Cargo.toml": "evidence_of:rust/shared|cargo",
+    "rust/shared/src/lib.rs": "evidence_of:rust/shared|cargo#shared"
+  },
+  "orphaned_sources": [],
+  "pending": [
+    {
+      "check": "unit:rust/ws|cargo.facts",
+      "ref": "T-056.5",
+      "note": "the workspace fact is stated today; the path dependency (one, not the commented one) and the materialization root are not"
+    },
+    {
+      "check": "unit:rust/shared|cargo.facts",
+      "ref": "T-056.5"
+    }
+  ]
+}

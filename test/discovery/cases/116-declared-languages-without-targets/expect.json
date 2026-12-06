@@ -1,0 +1,77 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "116-declared-languages-without-targets",
+  "matrix": "F1",
+  "polarity": "negative",
+  "mirrors": "project() declares C CXX CUDA OBJC but only the C and C++ targets exist; a .cu and a .m under experimental/ are named by no target and are orphaned findings, not CUDA or Objective-C build points, and the profile has no gap",
+  "units": [
+    {
+      "root": "sim",
+      "build_system": "cmake",
+      "family": "native",
+      "profile": "native",
+      "markers": [
+        "sim/CMakeLists.txt"
+      ],
+      "build_points": [
+        {
+          "name": "sim_core",
+          "kind": "static_library",
+          "evidence": "sim/CMakeLists.txt:3"
+        },
+        {
+          "name": "sim",
+          "kind": "executable",
+          "evidence": "sim/CMakeLists.txt:4"
+        }
+      ],
+      "facts": {
+        "languages": {
+          "sim_core": [
+            "c"
+          ],
+          "sim": [
+            "c++"
+          ]
+        },
+        "conditions": {},
+        "profile_gaps": {}
+      }
+    }
+  ],
+  "not_units": [
+    {
+      "root": "sim/experimental",
+      "reason": "loose .cu and .m sources with no descriptor: orphaned, never a manufactured unit"
+    }
+  ],
+  "assignment": {
+    "sim/CMakeLists.txt": "evidence_of:sim|cmake",
+    "sim/src/core.c": "evidence_of:sim|cmake#sim_core",
+    "sim/src/main.cpp": "evidence_of:sim|cmake#sim",
+    "sim/experimental/kernels.cu": "orphaned:no_build_point",
+    "sim/experimental/bridge.m": "orphaned:no_build_point",
+    "sim/experimental/NOTES.txt": "inert"
+  },
+  "orphaned_sources": [
+    {
+      "path": "sim/experimental/kernels.cu",
+      "language": "cuda",
+      "reason": "no_build_point",
+      "nearest_unit": "sim"
+    },
+    {
+      "path": "sim/experimental/bridge.m",
+      "language": "objective-c",
+      "reason": "no_build_point",
+      "nearest_unit": "sim"
+    }
+  ],
+  "pending": [
+    {
+      "check": "unit:sim|cmake.facts",
+      "ref": "T-056.6",
+      "note": "languages come from targets, not from project(); no CUDA target means no profile gap"
+    }
+  ]
+}

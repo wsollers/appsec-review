@@ -1,0 +1,69 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "068-npm-build-drives-cargo",
+  "matrix": "B5",
+  "polarity": "positive",
+  "mirrors": "an npm package whose build script runs wasm-pack on a sibling Rust crate before bundling: the script line is the literal driving evidence; both are units with their own image demand, and the crate records what drives it",
+  "units": [
+    {
+      "root": "web",
+      "build_system": "node",
+      "family": "node",
+      "profile": "node",
+      "markers": [
+        "web/package.json"
+      ],
+      "build_points": [
+        {
+          "name": "build",
+          "kind": "script",
+          "evidence": "web/package.json:6"
+        }
+      ],
+      "facts": {
+        "drives": [
+          {
+            "path": "wasm-core",
+            "via": "invokes:wasm-pack",
+            "evidence": "web/package.json:6"
+          }
+        ]
+      }
+    },
+    {
+      "root": "wasm-core",
+      "build_system": "cargo",
+      "family": "rust",
+      "profile": "rust",
+      "markers": [
+        "wasm-core/Cargo.toml"
+      ],
+      "build_points": [
+        {
+          "name": "wasm-core",
+          "kind": "package",
+          "evidence": "wasm-core/Cargo.toml:2"
+        }
+      ],
+      "facts": {
+        "driven_by": {
+          "unit": "web|node",
+          "via": "invokes:wasm-pack",
+          "evidence": "web/package.json:6"
+        }
+      }
+    }
+  ],
+  "not_units": [],
+  "assignment": {
+    "README.md": "inert",
+    "web/package.json": "evidence_of:web|node",
+    "web/package-lock.json": "context:web|node",
+    "web/src/index.js": "evidence_of:web|node",
+    "wasm-core/Cargo.toml": "evidence_of:wasm-core|cargo",
+    "wasm-core/Cargo.lock": "context:wasm-core|cargo",
+    "wasm-core/src/lib.rs": "evidence_of:wasm-core|cargo#wasm-core"
+  },
+  "orphaned_sources": [],
+  "pending": []
+}

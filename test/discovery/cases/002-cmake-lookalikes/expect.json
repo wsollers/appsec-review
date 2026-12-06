@@ -1,0 +1,53 @@
+{
+  "schema": "appsec-review/discovery-case/1",
+  "case": "002-cmake-lookalikes",
+  "matrix": "A1",
+  "polarity": "negative",
+  "mirrors": "CMake files that are not projects: an include-only CMakeLists under docs/, a helper module nothing includes; a root Makefile that only delegates to a vendored CMake project",
+  "units": [
+    {
+      "root": ".",
+      "build_system": "make",
+      "family": "native",
+      "profile": "native",
+      "facts": {
+        "drives": [
+          {
+            "path": "vendor/lib",
+            "via": "recursive_make"
+          }
+        ]
+      }
+    },
+    {
+      "root": "vendor/lib",
+      "build_system": "cmake",
+      "family": "native",
+      "profile": "native",
+      "build_points": [
+        {
+          "name": "lib",
+          "kind": "static_library",
+          "evidence": "vendor/lib/CMakeLists.txt:3"
+        }
+      ]
+    }
+  ],
+  "not_units": [
+    {
+      "root": "docs",
+      "build_system": "cmake",
+      "marker": "docs/CMakeLists.txt",
+      "role": "inert",
+      "reason": "no project(), no target: an include-only CMakeLists.txt is not a build point and nothing adds this directory"
+    }
+  ],
+  "assignment": {
+    "Makefile": "evidence_of:.|make",
+    "docs/CMakeLists.txt": "inert",
+    "scripts/Helpers.cmake": "inert",
+    "vendor/lib/CMakeLists.txt": "evidence_of:vendor/lib|cmake",
+    "vendor/lib/src/lib.c": "evidence_of:vendor/lib|cmake#lib"
+  },
+  "pending": []
+}
