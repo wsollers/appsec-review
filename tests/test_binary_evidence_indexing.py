@@ -190,3 +190,94 @@ def test_binary_shards_attach_the_runtime_skill_and_grant_binary_kinds() -> None
         kind.value for kind in (EntityKind.BINARY_FUNCTION, EntityKind.BINARY_CALL_SITE,
                                 EntityKind.BINARY_IMPORT, EntityKind.BINARY_STRING)}
     assert review_index_names([{"name": "binary", "producer": {"job": "x"}}, {"name": "analysis"}]) == ("analysis",)
+
+
+def test_empty_binary_scope_publishes_unavailable_coverage_shard(tmp_path: Path) -> None:
+    from contextlib import closing
+    import sqlite3
+    from types import SimpleNamespace
+    from appsec_review.jobs.job_binary_evidence_indexing.job import (
+        JOB_ID,
+        _publish_binary_indexes,
+        build_job,
+    )
+    from appsec_review.observability import EventLog
+    from appsec_review.retrieval.index import load_verified_manifest
+    from appsec_review.runtime import UnitContext
+
+    def _publish_unit(run_root: Path, outputs: dict[str, object] | None = None) -> UnitContext:
+        attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
+        unit_root = attempt_root / "steps" / "acceptance" / "tasks" / "publish_handoff"
+        unit_root.mkdir(parents=True, exist_ok=True)
+        target_root = run_root.parent / "target"
+        target_root.mkdir(parents=True, exist_ok=True)
+        job_ctx = SimpleNamespace(
+            run_id=run_root.name,
+            attempt_id="attempt_0001",
+            repository_root=ROOT,
+            run_root=run_root,
+            attempt_root=attempt_root,
+            target_root=target_root,
+            source_fingerprint="b" * 64,
+            events=EventLog(run_root / "metadata" / "events.jsonl"),
+        )
+        return UnitContext(
+            job=job_ctx,
+            unit_id="acceptance.publish_handoff",
+            step_id="acceptance",
+            task_id="publish_handoff",
+            unit_root=unit_root,
+            outputs=outputs or {},
+        )
+
+    direct_run = tmp_path / "runs" / "direct"
+    direct_ref = _publish_binary_indexes(
+        _publish_unit(direct_run),
+        results=[],
+        unavailable={},
+        gaps=[],
+        empty_reason="custom empty binary scope",
+    )
+    direct_manifest_path = direct_run / direct_ref["path"]
+    assert direct_manifest_path.name == "index-manifest.json"
+    direct_manifest, _ = load_verified_manifest(direct_run, direct_manifest_path, direct_ref["sha256"])
+    (direct_index,) = direct_manifest["indexes"]
+    assert direct_index["name"] == "binary" and direct_index["shard_id"] == "binary-coverage"
+    assert direct_index["producer"]["coverage_only"] is True
+    with closing(sqlite3.connect(direct_run / direct_index["relative_path"])) as conn:
+        assert conn.execute("SELECT area, status, gap FROM coverage").fetchall() == [
+            ("binary", "unavailable", "custom empty binary scope")
+        ]
+        assert conn.execute("SELECT COUNT(*) FROM entities").fetchone() == (0,)
+
+    handoff_run = tmp_path / "runs" / "handoff"
+    units = {u.unit_id: u.handler for u in build_job().units}
+    published = dict(
+        units["acceptance.publish_handoff"](
+            _publish_unit(
+                handoff_run,
+                outputs={
+                    "load.accepted_publications": {
+                        "upstream": {"intake_handoff_sha256": "a" * 64},
+                        "binaries": [],
+                        "unavailable": {},
+                    },
+                    "index.binaries": {
+                        "binaries": [],
+                        "gaps": [],
+                        "terminal_status": "NOT_APPLICABLE",
+                    },
+                },
+            )
+        )
+    )
+    assert published["terminal_status"] == "NOT_APPLICABLE" and published["item_count"] == 0
+    manifest_ref = published["index_manifest"]
+    manifest_path = handoff_run / manifest_ref["path"]
+    assert manifest_path.name == "index-manifest.json"
+    manifest, _ = load_verified_manifest(handoff_run, manifest_path, manifest_ref["sha256"])
+    (index_entry,) = manifest["indexes"]
+    with closing(sqlite3.connect(handoff_run / index_entry["relative_path"])) as conn:
+        assert conn.execute("SELECT area, status, gap FROM coverage").fetchall() == [
+            ("binary", "unavailable", "no binaries are configured for review")
+        ]
