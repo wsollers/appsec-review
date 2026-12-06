@@ -309,7 +309,8 @@ The publisher incrementally decompresses one complete zstd frame with a bounded 
 total expanded bytes. Tar headers (including bounded PAX metadata) count toward the member limit;
 only one regular `vulnerability.db` is extracted. Links, sparse files, devices, duplicate files,
 unexpected paths, oversized members, truncated frames and trailing compressed data are refused.
-The pinned Grype image then runs its supported `db import /target/vulnerability.db` to hydrate
+The pinned Grype image then runs its supported `db import /target/vulnerability.db` (with `TMPDIR`
+and `SQLITE_TMPDIR` on the run-owned `/scratch`, because migration spills past the `/tmp` tmpfs) to hydrate
 the raw database, followed by `db status -o json` against a read-only cache mount. All Grype
 invocations use `network = "none"`, a read-only root, CPU/memory/time/output bounds, and a kernel
 file-size limit. No missing image is built or pulled. The observed image ID is pinned across

@@ -53,6 +53,7 @@ def test_supported_import_publishes_bounded_fresh_cache_and_pinned_provenance(tm
     runs = [argv for argv, _ in docker.calls if argv[:2] == ("docker", "run")]
     assert len(runs) == 3
     assert all("--env" in argv and "GRYPE_DB_AUTO_UPDATE=false" in argv for argv in runs)
+    assert all("TMPDIR=/scratch" in argv and "SQLITE_TMPDIR=/scratch" in argv for argv in runs)
     assert all("GRYPE_DB_VALIDATE_AGE=true" in argv and "GRYPE_DB_VALIDATE_BY_HASH_ON_START=true" in argv
                for argv in runs)
     assert all(argv[argv.index("--ulimit") + 1] == f"fsize={config.max_database_bytes}:{config.max_database_bytes}"

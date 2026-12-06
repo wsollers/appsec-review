@@ -211,6 +211,8 @@ def _command(executor: ContainerExecutor, settings: GrypeSettings, argv: tuple[s
         "GRYPE_DB_VALIDATE_AGE": "true", "GRYPE_DB_VALIDATE_BY_HASH_ON_START": "true",
         "GRYPE_DB_MAX_ALLOWED_BUILT_AGE": f"{settings.max_age_seconds}s",
         "GRYPE_DB_CACHE_DIR": "/database" if cache is not None else "/scratch/cache",
+        # Hydrating the multi-GB database spills SQLite temp files beyond the small /tmp tmpfs.
+        "TMPDIR": "/scratch", "SQLITE_TMPDIR": "/scratch",
     }
     result = executor.execute(ExecutionRequest(
         "tool-grype", (tool.executable, *argv), source, scratch,
