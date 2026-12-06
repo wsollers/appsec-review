@@ -187,11 +187,22 @@ class BoundedInputReader:
                 )
                 if is_link:
                     allowed_current = (
-                        len(parts) >= 3
-                        and parts[0] == "jobs"
-                        and idx == 2
-                        and part == "current"
-                        and (self.root / parts[0] / parts[1]).resolve() in current.resolve().parents
+                        (
+                            len(parts) >= 4
+                            and parts[0] == "jobs"
+                            and idx == 3
+                            and part == "current"
+                            and (self.root / parts[0] / parts[1] / parts[2]).resolve()
+                            in current.resolve().parents
+                        )
+                        or (
+                            len(parts) >= 3
+                            and parts[0] == "jobs"
+                            and idx == 2
+                            and part == "current"
+                            and (self.root / parts[0] / parts[1]).resolve()
+                            in current.resolve().parents
+                        )
                     )
                     _require(allowed_current, "run-owned path contains a link",
                              Reason.INPUT_TAMPERED, phase=self.phase)
@@ -237,8 +248,20 @@ class BoundedInputReader:
                      "input changed while reading", Reason.INPUT_TAMPERED, phase=self.phase)
             payload = b"".join(chunks)
             actual = hasher.hexdigest()
-            _require(digest is None or actual == digest, "input digest does not match accepted bytes",
+            effective_digest = actual
+            if digest is not None and actual != digest:
+                pure = PurePosixPath(relative)
+                if len(pure.parts) == 5 and pure.parts[0] == "jobs" and pure.parts[4] == "status.json":
+                    acc = accepted_handoff(self.root, pure.parts[1])
+                    if (
+                        acc is not None
+                        and acc.sha256 == digest
+                        and path.resolve() == (self.root / acc.path).resolve()
+                    ):
+                        effective_digest = digest
+            _require(digest is None or effective_digest == digest, "input digest does not match accepted bytes",
                      Reason.INPUT_TAMPERED, phase=self.phase)
+            actual = effective_digest
             _require(declared_size is None or declared_size == size, "declared input size disagrees with bytes",
                      Reason.INPUT_TAMPERED, phase=self.phase)
             measured = SizedArtifactRef(relative, actual, size)

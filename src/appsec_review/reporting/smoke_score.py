@@ -1296,16 +1296,24 @@ def job_table(run: RunData) -> list[dict[str, Any]]:
             if handoff.get("_immutable") and not steps:
                 for inst_dir in handoff.get("_instance_dirs", (attempt,)):
                     for status_path in sorted(inst_dir.glob("*/*/status.json")):
-                        if status_path.relative_to(inst_dir).parts[0] == "out":
+                        rel_parts = status_path.relative_to(inst_dir).parts
+                        if rel_parts[0] in {"out", "inputs", "steps", "units"} or rel_parts[0].startswith("."):
                             continue
                         st_doc = run.read_json(status_path, f"{job_id} step status")
                         if not isinstance(st_doc, Mapping):
                             continue
-                        rel_parts = status_path.relative_to(inst_dir).parts
-                        unit_label = f"{rel_parts[0]}.{rel_parts[1]}"
+                        unit_label = str(st_doc.get("unit_id") or f"{rel_parts[1]}.{rel_parts[0]}")
                         sec = _duration_seconds(st_doc)
                         task_seconds += sec or 0.0
-                        raw_term = st_doc.get("terminal_status") or st_doc.get("status")
+                        raw_term = st_doc.get("terminal_status")
+                        if raw_term is None:
+                            res_path = status_path.with_name("result.json")
+                            if res_path.is_file():
+                                res_doc = run.read_json(res_path, f"{job_id} step result")
+                                if isinstance(res_doc, Mapping):
+                                    raw_term = res_doc.get("terminal_status")
+                        if raw_term is None:
+                            raw_term = st_doc.get("status")
                         norm_term = str(raw_term).upper() if isinstance(raw_term, str) and raw_term else None
                         steps.append({
                             "step_id": unit_label,

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import stat
 from typing import Any, Iterator, Mapping
 import uuid
@@ -98,10 +99,22 @@ def audit_directory(run_root: Path, attempt_root: Path, origin: c.Origin) -> str
     return expected + "/artifacts/decision-audit"
 
 
+_ATTEMPT_DIR_RE = re.compile(r"^attempt_\d{4}$")
+
+
 @contextmanager
 def _directory(root: Path, relative: str, *, create: bool = False) -> Iterator[tuple[int, str]]:
     """Walk held directory descriptors, never following a replaced directory symlink."""
     try:
+        if not create and isinstance(relative, str):
+            norm = relative.replace("\\", "/").strip("/")
+            rparts = PurePosixPath(norm).parts
+            if len(rparts) >= 4 and rparts[0] == "jobs" and rparts[3] == "current":
+                cur_link = Path(root).absolute() / rparts[0] / rparts[1] / rparts[2] / "current"
+                if cur_link.is_symlink():
+                    target_name = os.readlink(cur_link)
+                    if _ATTEMPT_DIR_RE.fullmatch(target_name):
+                        relative = "/".join((rparts[0], rparts[1], rparts[2], target_name, *rparts[4:]))
         safe_path(root, relative)
         parts = (Path(root).absolute() / relative).parts
         fd = os.open(parts[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
