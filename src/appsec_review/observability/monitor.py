@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
@@ -25,6 +26,9 @@ _STATE_DIR = "data/telemetry/monitor"
 
 class MonitorFollower(OperatorFollower):
     """Reuse the validated incremental cursor; retain lifecycle, coalesce incidental log samples."""
+
+    def __init__(self, run_root: Path, *, capacity: int = 10000) -> None:
+        super().__init__(Path(os.path.abspath(run_root)), capacity=capacity)
 
     @staticmethod
     def _key(record: Mapping[str, Any]) -> str:
@@ -115,6 +119,7 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
         resolve_current_attempt,
     )
 
+    run_root = Path(run_root)
     jobs_root = run_root / "jobs"
     if not jobs_root.is_dir() or jobs_root.is_symlink():
         return {
@@ -125,6 +130,7 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
             "retryable_gap_count": 0,
             "by_status": {},
         }
+    resolved_run_root = run_root.resolve()
 
     by_status: Counter[str] = Counter()
     active_attempts: list[dict[str, Any]] = []
@@ -142,14 +148,14 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
                 continue
             instance = inst_dir.name
             try:
-                current_attempt = resolve_current_attempt(run_root, job_id, instance)
+                current_attempt = resolve_current_attempt(resolved_run_root, job_id, instance)
             except ValueError:
                 current_attempt = None
             if current_attempt is not None:
                 completed_count += 1
-                rel_status = current_attempt.relative_to(run_root).as_posix() + "/status.json"
+                rel_status = current_attempt.relative_to(resolved_run_root).as_posix() + "/status.json"
                 try:
-                    status_doc, _ = read_json(run_root, rel_status, limit=65536)
+                    status_doc, _ = read_json(resolved_run_root, rel_status, limit=65536)
                 except (OSError, ValueError):
                     status_doc = {}
                 if status_doc.get("schema") == INSTANCE_STATUS_SCHEMA:
@@ -174,12 +180,14 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
             )
             if not attempt_dirs:
                 continue
-            latest_attempt = attempt_dirs[-1]
-            rel_base = latest_attempt.relative_to(run_root).as_posix()
+            latest_attempt = attempt_dirs[-1].resolve()
+            if resolved_run_root not in latest_attempt.parents:
+                continue
+            rel_base = latest_attempt.relative_to(resolved_run_root).as_posix()
             status_doc = None
             if (latest_attempt / "status.json").is_file():
                 try:
-                    status_doc, _ = read_json(run_root, f"{rel_base}/status.json", limit=65536)
+                    status_doc, _ = read_json(resolved_run_root, f"{rel_base}/status.json", limit=65536)
                 except (OSError, ValueError):
                     status_doc = None
             if status_doc and status_doc.get("schema") == INSTANCE_STATUS_SCHEMA:
@@ -190,7 +198,7 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
             started_at = None
             if (latest_attempt / "claim.json").is_file():
                 try:
-                    claim_doc, _ = read_json(run_root, f"{rel_base}/claim.json", limit=65536)
+                    claim_doc, _ = read_json(resolved_run_root, f"{rel_base}/claim.json", limit=65536)
                     started_at = claim_doc.get("started_at") if isinstance(claim_doc.get("started_at"), str) else None
                 except (OSError, ValueError):
                     started_at = None
@@ -218,8 +226,8 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
                     if step_status_path.is_file():
                         try:
                             sdoc, _ = read_json(
-                                run_root,
-                                step_status_path.relative_to(run_root).as_posix(),
+                                resolved_run_root,
+                                step_status_path.relative_to(resolved_run_root).as_posix(),
                                 limit=65536,
                             )
                         except (OSError, ValueError):
@@ -524,6 +532,7 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
              pages: int = 16, max_rows: int = 8, now: datetime | None = None) -> dict[str, Any]:
     if not 1 <= pages <= 100 or not 1 <= max_rows <= 30:
         raise ValueError("monitor bounds: pages 1..100, rows 1..30")
+    run_root = Path(os.path.abspath(run_root))
     if not run_root.is_dir():
         raise ValueError("explicit application run directory does not exist")
     now = now or datetime.now(timezone.utc)

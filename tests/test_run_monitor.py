@@ -9,7 +9,14 @@ import pytest
 
 from appsec_review.observability.events import PipelineLog
 from appsec_review.observability.model_metrics import aggregate_model_calls
-from appsec_review.observability.monitor import MonitorFollower, main, poll_run, render_report, snapshot_delta
+from appsec_review.observability.monitor import (
+    MonitorFollower,
+    inspect_job_instances,
+    main,
+    poll_run,
+    render_report,
+    snapshot_delta,
+)
 from appsec_review.observability.monitor_inputs import freeze_run_graph, validate_graph
 from appsec_review.runtime.release import digest
 from appsec_review.storage import atomic_json, canonical_json
@@ -364,3 +371,84 @@ def test_standalone_monitor_prompt_runs_documented_command_without_current_profi
     assert "get_session_automation" in prompt and "save_session_automation(clear=true)" in prompt
     assert "every 5 minutes" in prompt and "automatic five-minute polling is unavailable" in prompt
     assert "<SOURCE_SHA256>" in prompt and "<FREEZE_OWNER_AND_TERMS>" in prompt
+
+
+def test_relative_runs_root_inspects_completed_symlink_and_active_job_instances(tmp_path, monkeypatch, capsys):
+    from appsec_review.runtime.artifacts import (
+        GapStreamWriter,
+        flip_current_symlink,
+        instance_root,
+        next_attempt_dir,
+        write_instance_status,
+    )
+
+    run_id = "2026-12-06-0001"
+    abs_run_root = tmp_path / "runs" / run_id
+    abs_run_root.parent.mkdir(parents=True)
+    configured(abs_run_root, jobs=("job_a", "job_b"))
+
+    inst_a = instance_root(abs_run_root, "job_a", "default")
+    attempt_a, attempt_dir_a = next_attempt_dir(inst_a)
+    gap_writer = GapStreamWriter(attempt_dir_a / "gaps.jsonl", job_id="job_a")
+    gap_writer.write("transient worker failure", unit_id="verify.pins", code="producer_reported_gap", retryable=True)
+    gap_writer.close()
+    write_instance_status(
+        attempt_dir_a,
+        run_id=run_id,
+        job_id="job_a",
+        instance="default",
+        attempt_id=attempt_a,
+        terminal_status="COMPLETED_WITH_GAPS",
+        started_at=(NOW + timedelta(seconds=1)).isoformat(),
+        completed_at=(NOW + timedelta(seconds=4)).isoformat(),
+        duration_ms=3000,
+        gap_count=1,
+        retryable_gap_count=1,
+    )
+    flip_current_symlink(inst_a, attempt_a)
+    emit(abs_run_root, "JOB_STARTED", "job_a", attempt_a)
+    emit(abs_run_root, "JOB_COMPLETED_WITH_GAPS", "job_a", attempt_a)
+
+    inst_b = instance_root(abs_run_root, "job_b", "default")
+    attempt_b, attempt_dir_b = next_attempt_dir(inst_b)
+    atomic_json(attempt_dir_b / "claim.json", {"started_at": (NOW + timedelta(seconds=5)).isoformat()})
+    step_dir_b = attempt_dir_b / "scan" / "only"
+    step_dir_b.mkdir(parents=True)
+    atomic_json(
+        step_dir_b / "status.json",
+        {"status": "RUNNING", "started_at": (NOW + timedelta(seconds=6)).isoformat()},
+    )
+    emit(abs_run_root, "JOB_STARTED", "job_b", attempt_b)
+    timestamps(abs_run_root, [0, 0, 1, 4, 5])
+
+    monkeypatch.chdir(tmp_path)
+    rel_run_root = Path("runs") / run_id
+    assert not rel_run_root.is_absolute()
+
+    observed = NOW + timedelta(seconds=10)
+    rel_instances = inspect_job_instances(rel_run_root, now=observed)
+    abs_instances = inspect_job_instances(abs_run_root, now=observed)
+    assert rel_instances == abs_instances
+    assert rel_instances["completed_instances"] == 1
+    assert rel_instances["gap_count"] == 1
+    assert rel_instances["retryable_gap_count"] == 1
+    assert rel_instances["by_status"] == {"COMPLETED_WITH_GAPS": 1, "RUNNING": 1}
+    assert rel_instances["active_attempts"][0]["job"] == "job_b"
+    assert rel_instances["active_steps"][0]["step"] == "only"
+
+    exit_code = main(
+        ["--runs-root", "runs", "--run-id", run_id, "--dagster-run-id", DAGSTER, "--json", "--save"]
+    )
+    cli_report = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert cli_report["run_id"] == run_id
+    assert cli_report["state"]["instances"]["completed_instances"] == 1
+    assert cli_report["state"]["instances"]["by_status"] == {"COMPLETED_WITH_GAPS": 1, "RUNNING": 1}
+    assert (abs_run_root / "data/telemetry/monitor/snapshot.json").is_file()
+    assert (abs_run_root / "data/telemetry/monitor/checkpoint.json").is_file()
+
+    follow_up_now = datetime.now(timezone.utc) + timedelta(seconds=5)
+    rel_poll = poll_run(rel_run_root, dagster_run_id=DAGSTER, now=follow_up_now)
+    abs_poll = poll_run(abs_run_root, dagster_run_id=DAGSTER, now=follow_up_now)
+    assert rel_poll == abs_poll
+    assert rel_poll["delta"]["available"] is True
