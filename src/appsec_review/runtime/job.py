@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import tempfile
 import threading
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
 from appsec_review.config import JobConfig, ToolCapabilityConfig
@@ -85,7 +86,32 @@ class JobContext:
                 f"{self.config.job_id} cannot write artifact owned by {artifact.job!r} ({artifact.name})"
             )
 
-    def instance_attempt_dir(self, instance: str = "default") -> Path:
+    @property
+    def upstream_handoffs(self) -> Mapping[str, str]:
+        from appsec_review.indexing.store import accepted_handoff
+
+        claim_file = Path(self.attempt_root) / "claim.json"
+        if claim_file.is_file():
+            try:
+                c_doc = json.loads(claim_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                c_doc = {}
+            if isinstance(c_doc, Mapping):
+                explicit = c_doc.get("upstream_handoffs")
+                if isinstance(explicit, Mapping):
+                    return MappingProxyType({str(k): str(v) for k, v in explicit.items()})
+                result: dict[str, str] = {}
+                for up_job, inst_map in dict(c_doc.get("upstream_attempts") or {}).items():
+                    if inst_map:
+                        acc = accepted_handoff(Path(self.run_root), str(up_job))
+                        if acc is not None:
+                            result[str(up_job)] = acc.sha256
+                return MappingProxyType(result)
+        return MappingProxyType({})
+
+    def instance_attempt_dir(self, instance: str | None = "default") -> Path:
+        if instance is None:
+            instance = "default"
         validate_instance_name(instance)
         if instance == "default":
             self.attempt_root.mkdir(parents=True, exist_ok=True)

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 CONFIGURATION_SCHEMA = "appsec-review/run-configuration/2"
+CONFIGURATION_SCHEMA_V3 = "appsec-review/run-configuration/3"
 REVISION_SCHEMA = "appsec-review/operational-configuration/1"
 _HASH = re.compile(r"[0-9a-f]{64}")
 
@@ -103,8 +104,10 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
     resolved_path = safe_path(run_root, relative + "/resolved.json")
     source_path = safe_path(run_root, relative + "/appsec-review.toml")
     manifest = _document(manifest_path)
-    required_schema = CONFIGURATION_SCHEMA if expected == base_sha else REVISION_SCHEMA
-    if manifest.get("schema") != required_schema:
+    if expected == base_sha:
+        if manifest.get("schema") not in {CONFIGURATION_SCHEMA, CONFIGURATION_SCHEMA_V3}:
+            raise ValueError("unsupported configuration snapshot")
+    elif manifest.get("schema") != REVISION_SCHEMA:
         raise ValueError("unsupported configuration snapshot")
     if (manifest.get("resolved_sha256") != expected
             or file_sha256(_regular_file(resolved_path)) != expected
@@ -126,6 +129,36 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
     if host_pins is not None and file_sha256(
             _regular_file(safe_path(run_root, relative + "/host-pins.toml"))) != host_pins["sha256"]:
         raise ValueError("configuration host-pins hash mismatch")
+    if "sources" not in manifest:
+        from appsec_review.config.loader import HOST_PINS_LAYER
+
+        raw_sources = document.get("configuration_sources")
+        src_path: str | None = None
+        if isinstance(raw_sources, list) and raw_sources and isinstance(raw_sources[0], Mapping):
+            cand_src = raw_sources[0].get("path")
+            if isinstance(cand_src, str) and cand_src:
+                src_path = cand_src
+        if not src_path:
+            repo_cand = Path(run_root).resolve().parent.parent / "appsec-review.toml"
+            src_path = str(repo_cand) if repo_cand.is_file() else str(source_path)
+        sources_list: list[dict[str, Any]] = [
+            {"path": src_path, "sha256": str(manifest.get("source_sha256") or "")}
+        ]
+        hp_file = directory / "host-pins.toml"
+        if hp_file.is_file():
+            hp_path = (
+                str(host_pins["path"])
+                if isinstance(host_pins, Mapping) and isinstance(host_pins.get("path"), str)
+                else str(hp_file)
+            )
+            sources_list.append(
+                {
+                    "layer": HOST_PINS_LAYER,
+                    "path": hp_path,
+                    "sha256": file_sha256(hp_file),
+                }
+            )
+        manifest = {**manifest, "sources": sources_list}
     snapshot = ConfigurationSnapshot(directory, manifest, document)
     if expected != base_sha:
         if (manifest.get("schema") != REVISION_SCHEMA
