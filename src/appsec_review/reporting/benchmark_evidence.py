@@ -139,10 +139,17 @@ class Attempt:
         rel = self.prefix + name
         if rel in self.pins or not self._immutable:
             return rel
-        stripped = re.sub(r"^steps/([^/]+)/tasks/([^/]+)/", r"\1/\2/", name)
-        if self.prefix + stripped in self.pins:
-            return self.prefix + stripped
-        suffix_matches = [p for p in sorted(self.pins) if p.endswith("/" + name.lstrip("/")) or p.endswith("/" + stripped.lstrip("/"))]
+        task_first = re.sub(r"^steps/([^/]+)/tasks/([^/]+)/", r"\2/\1/", name)
+        if self.prefix + task_first in self.pins:
+            return self.prefix + task_first
+        step_first = re.sub(r"^steps/([^/]+)/tasks/([^/]+)/", r"\1/\2/", name)
+        if self.prefix + step_first in self.pins:
+            return self.prefix + step_first
+        candidates = {name.lstrip("/"), task_first.lstrip("/"), step_first.lstrip("/")}
+        suffix_matches = [
+            p for p in sorted(self.pins)
+            if any(p.endswith("/" + cand) for cand in candidates)
+        ]
         if len(suffix_matches) == 1:
             return suffix_matches[0]
         base = Path(name).name

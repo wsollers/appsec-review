@@ -108,7 +108,18 @@ def write_candidate(run_root: Path, *, output_root: Path, candidate: PocCandidat
                     facts: Mapping[str, Any] | None) -> dict[str, Any]:
     """Write the four files; the returned references are run-relative, hashed and ready for the handoff."""
     root = Path(output_root).resolve() / candidate.claim_id
-    if not root.is_relative_to(Path(run_root).resolve() / "data" / "jobs" / "job_poc_generation" / "attempts"):
+    resolved_run_root = Path(run_root).resolve()
+    legacy_attempts = resolved_run_root / "data" / "jobs" / "job_poc_generation" / "attempts"
+    modern_jobs_root = resolved_run_root / "jobs" / "job_poc_generation"
+    owned_by_attempt = root.is_relative_to(legacy_attempts)
+    if not owned_by_attempt and root.is_relative_to(modern_jobs_root):
+        rel_parts = root.relative_to(modern_jobs_root).parts
+        owned_by_attempt = (
+            len(rel_parts) >= 3
+            and rel_parts[0] not in ("", ".", "..")
+            and bool(re.fullmatch(r"attempt_\d{4}", rel_parts[1]))
+        )
+    if not owned_by_attempt:
         raise IntegrityError("PoC files must be owned by a producer attempt")
     if root.exists():
         raise IntegrityError("PoC candidate artifacts are immutable; use a new attempt")
