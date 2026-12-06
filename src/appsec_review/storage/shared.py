@@ -126,6 +126,8 @@ def reference(root: Path, path: Path, *, expected_sha256: str | None = None) -> 
 
 
 def verify_reference(root: Path, ref: Mapping[str, Any]) -> Path:
+    if not isinstance(ref, Mapping) or "path" not in ref or "sha256" not in ref:
+        raise ValueError("shared artifact reference is malformed")
     path = safe_path(root, str(ref["path"]))
     expected = _hash(str(ref["sha256"]))
     if (
@@ -135,6 +137,38 @@ def verify_reference(root: Path, ref: Mapping[str, Any]) -> Path:
     ):
         raise ValueError(f"shared artifact integrity mismatch: {ref['path']}")
     return path
+
+
+def verify_receipt(run_root: Path, receipt: Mapping[str, Any]) -> dict[str, Any]:
+    """Verify a shared retention/request receipt reference and its referenced artifacts."""
+    path = verify_reference(run_root, receipt)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("shared artifact receipt is not valid JSON") from exc
+    if not isinstance(value, dict) or value.get("schema") != RECEIPT_SCHEMA:
+        raise ValueError("invalid shared receipt schema")
+    obj = value.get("object")
+    if not isinstance(obj, Mapping):
+        raise ValueError("shared receipt missing object reference")
+    verify_reference(run_root, obj)
+    dependencies = value.get("dependencies", [])
+    if not isinstance(dependencies, (list, tuple)):
+        raise ValueError("shared receipt dependencies must be a sequence")
+    verified_deps: list[dict[str, Any]] = []
+    for dep in dependencies:
+        if not isinstance(dep, Mapping):
+            raise ValueError("shared receipt dependency must be a mapping")
+        verify_reference(run_root, dep)
+        verified_deps.append(dict(dep))
+    computation = value.get("computation", {})
+    if not isinstance(computation, Mapping):
+        raise ValueError("shared receipt computation must be a mapping")
+    out = dict(value)
+    out["object"] = dict(obj)
+    out["dependencies"] = verified_deps
+    out["computation"] = dict(computation)
+    return out
 
 
 def immutable_bytes(root: Path, relative: str, payload: bytes) -> dict[str, Any]:
@@ -277,8 +311,17 @@ class SharedArtifacts:
         except (OSError, ValueError, KeyError):
             return None
         out_val = dict(value)
-        out_val.setdefault("legacy", None)
+        out_val.setdefault("legacy", False)
         return out_val, reference(self.run_root, path)
+
+    def consume_receipt(self, receipt_ref: Mapping[str, Any]) -> dict[str, Any]:
+        ref_dict = receipt_ref.as_dict() if hasattr(receipt_ref, "as_dict") else dict(receipt_ref)  # type: ignore[union-attr]
+        verify_receipt(self.run_root, ref_dict)
+        return reference(
+            self.run_root,
+            safe_path(self.run_root, str(ref_dict["path"])),
+            expected_sha256=str(ref_dict["sha256"]),
+        )
 
     def computed(
         self,
