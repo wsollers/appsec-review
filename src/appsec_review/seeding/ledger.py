@@ -249,9 +249,36 @@ def observation_shards(run_root: Path, manifests: Iterable[Mapping[str, Any]]) -
     return [found[key] for key in sorted(found)]
 
 
+def _same_shard_identity(existing: Mapping[str, Any], shard: Mapping[str, Any]) -> bool:
+    ex_sha = existing.get("sha256")
+    sh_sha = shard.get("sha256")
+    ex_producer = existing.get("producer")
+    sh_producer = shard.get("producer")
+    ex_job = ex_producer.get("job") if isinstance(ex_producer, Mapping) else None
+    sh_job = sh_producer.get("job") if isinstance(sh_producer, Mapping) else None
+    return (
+        isinstance(ex_sha, str)
+        and bool(ex_sha)
+        and ex_sha == sh_sha
+        and existing.get("name") == shard.get("name")
+        and str(existing.get("shard_id", "default")) == str(shard.get("shard_id", "default"))
+        and existing.get("schema") == shard.get("schema")
+        and existing.get("fingerprint") == shard.get("fingerprint")
+        and ex_job == sh_job
+    )
+
+
 def _add_shard(found: dict, key: tuple[str, str], shard: Mapping[str, Any]) -> None:
-    if key in found and canonical_json(found[key]) != canonical_json(shard):
-        raise SeedIntegrityError("seed shard identity conflicts across supplied inputs")
+    if key in found:
+        existing = found[key]
+        if isinstance(existing, Mapping) and isinstance(shard, Mapping) and _same_shard_identity(existing, shard):
+            ex_rel = str(existing.get("relative_path") or existing.get("path") or "")
+            sh_rel = str(shard.get("relative_path") or shard.get("path") or "")
+            if "/current/" in ex_rel and "/current/" not in sh_rel and sh_rel:
+                found[key] = shard
+            return
+        if canonical_json(existing) != canonical_json(shard):
+            raise SeedIntegrityError("seed shard identity conflicts across supplied inputs")
     found[key] = shard
 
 

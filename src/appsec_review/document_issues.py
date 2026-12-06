@@ -303,15 +303,23 @@ def verify_document_issue_ledger(core: RetrievalCore, path: Path) -> dict[str, A
     from appsec_review.storage.shared import OBJECTS, safe_path
     path = safe_path(core.run_root, Path(path).relative_to(core.run_root).as_posix())
     content_addressed = path.parent == core.run_root / OBJECTS
-    if not content_addressed and path.parent.parent != core.run_root / "data" / "document-issues":
+    jobs_dir = (core.run_root / "jobs" / "job_document_issue_analysis").resolve()
+    in_job_output = jobs_dir in path.resolve().parents
+    if (
+        not content_addressed
+        and not in_job_output
+        and path.parent.parent != core.run_root / "data" / "document-issues"
+    ):
         raise ValueError("document issue ledger escapes its run")
     if content_addressed and file_sha256(path) != path.name:
         raise ValueError("document issue ledger object hash mismatch")
     ledger = json.loads(path.read_text(encoding="utf-8"))
-    if path.read_bytes() != canonical_json(ledger) + b"\n":
+    raw = path.read_bytes()
+    expected = canonical_json(ledger)
+    if (raw not in (expected, expected + b"\n")) if in_job_output else (raw != expected + b"\n"):
         raise ValueError("document issue ledger byte integrity mismatch")
     digest = ledger.pop("content_sha256", None)
-    if (digest != _hash(ledger) or (not content_addressed and path.parent.name != digest) or
+    if (digest != _hash(ledger) or (not content_addressed and not in_job_output and path.parent.name != digest) or
             ledger.get("run_id") != core.run_id or
             ledger.get("accepted_manifest_sha256") != core.manifest_sha256 or
             ledger.get("target_snapshot") != core.manifest["target_snapshot"]):

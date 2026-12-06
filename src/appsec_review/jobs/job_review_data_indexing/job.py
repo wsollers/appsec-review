@@ -426,21 +426,79 @@ def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -
             "summary": summary}
 
 
+_EXCLUDED_UNIT_DIRS = frozenset({"out", "inputs", "steps", "units"})
+
+
+def _read_unit_status(status_path: Path, default_unit_id: str, *, prefer_unit_id: bool) -> tuple[str, str] | None:
+    try:
+        status_doc = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(status_doc, Mapping):
+        return None
+    unit_id = (
+        str(status_doc.get("unit_id") or default_unit_id)
+        if prefer_unit_id
+        else default_unit_id
+    )
+    status = str(status_doc.get("status", "UNKNOWN"))
+    result_path = status_path.with_name("result.json")
+    if result_path.is_file():
+        try:
+            result_doc = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result_doc = None
+        terminal = result_doc.get("terminal_status") if isinstance(result_doc, Mapping) else None
+        if isinstance(terminal, str) and terminal:
+            status = terminal
+    return unit_id, status
+
+
 def _unit_statuses(run_root: Path, handoff: AcceptedHandoff) -> dict[str, str]:
-    attempt = (run_root / handoff.path).parent
+    primary_attempt = (run_root / handoff.path).parent
+    attempts: list[tuple[str | None, Path]] = [(None, primary_attempt)]
+    payload = handoff.handoff if isinstance(handoff.handoff, Mapping) else {}
+    instances = payload.get("instances")
+    job_id = payload.get("job_id") or handoff.job_id
+    if isinstance(instances, list) and isinstance(job_id, str) and job_id:
+        for inst in instances:
+            inst_dir = run_root / "jobs" / job_id / str(inst) / "current"
+            if inst_dir.is_dir() and all(
+                not p.exists() or p.resolve() != inst_dir.resolve() for _, p in attempts
+            ):
+                attempts.append((str(inst), inst_dir))
+
     statuses: dict[str, str] = {}
-    for status_path in sorted(attempt.glob("steps/*/tasks/*/status.json")):
-        task, step = status_path.parent.name, status_path.parent.parent.parent.name
-        status = str(json.loads(status_path.read_text(encoding="utf-8")).get("status", "UNKNOWN"))
-        result_path = status_path.with_name("result.json")
-        if result_path.is_file():
-            try:
-                terminal = json.loads(result_path.read_text(encoding="utf-8")).get("terminal_status")
-            except ValueError:
-                terminal = None
-            if isinstance(terminal, str):
-                status = terminal
-        statuses[f"{step}.{task}"] = status
+
+    def _record(unit_id: str, status: str, inst: str | None) -> None:
+        if unit_id not in statuses or inst is None:
+            statuses[unit_id] = status
+        elif statuses[unit_id] != status:
+            statuses[f"{unit_id}@{inst}"] = status
+
+    for inst, attempt in attempts:
+        if not attempt.is_dir():
+            continue
+        for status_path in sorted(attempt.glob("steps/*/tasks/*/status.json")):
+            task, step = status_path.parent.name, status_path.parent.parent.parent.name
+            parsed = _read_unit_status(status_path, f"{step}.{task}", prefer_unit_id=False)
+            if parsed is not None:
+                _record(parsed[0], parsed[1], inst)
+        for status_path in sorted(attempt.glob("*/*/status.json")):
+            task, step = status_path.parent.parent.name, status_path.parent.name
+            if task in _EXCLUDED_UNIT_DIRS or task.startswith(".") or step.startswith("."):
+                continue
+            parsed = _read_unit_status(status_path, f"{step}.{task}", prefer_unit_id=True)
+            if parsed is not None:
+                _record(parsed[0], parsed[1], inst)
+
+    raw_outputs = payload.get("outputs")
+    if isinstance(raw_outputs, Mapping):
+        for uid, out_doc in sorted(raw_outputs.items()):
+            if isinstance(out_doc, Mapping):
+                terminal = out_doc.get("terminal_status")
+                if isinstance(terminal, str) and terminal:
+                    statuses.setdefault(str(uid), terminal)
     return statuses
 
 
@@ -694,10 +752,12 @@ def build_job(*, providers: Providers = registry_providers,
                 inputs["source_dispositions"] = source_dispositions.record()
             if query_set == "ci_trust":
                 ci_units = dict(unit_statuses.get("job_ci_configuration_analysis") or {})
-                if ci_units and all(
+                ci_analysis_statuses = [
+                    s for uid, s in ci_units.items() if str(uid).startswith("ci_analysis.")
+                ]
+                if ci_analysis_statuses and all(
                     s in {"NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED"}
-                    for uid, s in ci_units.items()
-                    if str(uid).startswith("ci_analysis.")
+                    for s in ci_analysis_statuses
                 ):
                     inputs["ci_not_applicable"] = True
             build: Callable[[], Derived]
