@@ -549,7 +549,7 @@ def _publish_binary_indexes(
             for scope_id, reason in sorted(unavailable.items()):
                 builder.add_coverage(f"binary:{scope_id}"[:256], "unavailable", reason)
         else:
-            builder.add_coverage("binary", "not_applicable", empty_reason)
+            builder.add_coverage("binary", "unavailable", empty_reason)
         sha = builder.build()
         indexes.append(IndexIdentity(
             "binary", INDEX_SCHEMA, sha, fingerprint,
