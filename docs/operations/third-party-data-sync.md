@@ -85,7 +85,9 @@ step, dependency, timing, status, error, and output identities suitable for late
 
 The cve-bin-tool builder resolves and re-hashes the exact NVD snapshot published by this execution,
 replays those already-downloaded NVD layers in order, and runs cve-bin-tool 3.4 in a pinned-base
-container with networking disabled. It never invokes an NVD downloader. The image is built from
+container with networking disabled. It never invokes an NVD downloader. NVD configuration objects
+without a `nodes` list carry no CPE criteria and crash cve-bin-tool 3.4's formatter, so the builder
+drops them first and records their count as `skipped_configurations` in `build.json`. The image is built from
 `tools/cve-bin-tool/`; its resulting image id and tool version are recorded in the database
 manifest. When the configured `image` tag is missing locally, the step runs `docker build` on
 `build_context` first; that build installs cve-bin-tool from PyPI and needs network access.
@@ -298,7 +300,8 @@ than assuming every pointer stayed unchanged. The
 
 `grype_db_sync` replaces `tools/publish_grype_snapshot.py`. Only the maintenance job downloads
 database bytes. It fetches the official v6 `latest.json` and the relative `.tar.zst` archive over
-verified HTTPS, refuses redirects, and checks the archive against the listing's SHA-256. An
+verified HTTPS, refuses redirects, and checks the archive against the listing's SHA-256. Schema
+versions are accepted as `6.x.y` or the upstream `v6.x.y` form and compared without the `v`. An
 inactive listing, unsupported schema, missing timestamp, stale build, or excessive future build
 fails the branch without advancing `current.json`.
 

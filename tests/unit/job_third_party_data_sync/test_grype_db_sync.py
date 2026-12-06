@@ -63,6 +63,14 @@ def test_supported_import_publishes_bounded_fresh_cache_and_pinned_provenance(tm
         feed.require_consumer_tool(config, directory, "0.118.0", IMAGE_ID)
 
 
+def test_upstream_v_prefixed_schema_versions_publish_and_verify(tmp_path):
+    config = settings(tmp_path)
+    fetched = feed.fetch(config, tmp_path / "fetch", Downloader(schemaVersion="v6.1.3"), now=NOW)
+    imported = feed.import_database(config, fetched, tmp_path / "import", executor(tmp_path, Docker()), now=NOW)
+    feed.publish(config, fetched, imported, now=NOW)
+    assert feed.verify(config, now=NOW, expected_image_id=IMAGE_ID)["schema_version"] == "v6.1.3"
+
+
 @pytest.mark.parametrize("values", [
     {"unknown": 1}, {"max_archive_bytes": True}, {"max_age_seconds": 0},
     {"max_archive_members": "8"}, {"schema_major": 5}, {"schema_major": True},

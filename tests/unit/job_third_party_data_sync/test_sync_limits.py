@@ -193,6 +193,15 @@ def test_builder_reads_only_remaining_plus_one_expanded_bytes(tmp_path, monkeypa
     assert sum(size for _, size in reads) <= 129
 
 
+def test_builder_drops_only_nodeless_nvd_configurations():
+    node = {"nodes": [{"cpeMatch": []}]}
+    entries = [{"cve": {"id": "CVE-2026-118335", "configurations": [{}, node, {"operator": "AND"}]}},
+               {"cve": {"id": "CVE-2026-0001"}}]
+    assert _builder().drop_nodeless_configurations(entries) == 2
+    assert entries[0]["cve"]["configurations"] == [node]
+    assert "configurations" not in entries[1]["cve"]
+
+
 def test_builder_valid_layers_and_limits_use_real_json_and_gzip(tmp_path):
     documents = [_document(16), _document(32)]
     resolved = _layers(tmp_path, documents)

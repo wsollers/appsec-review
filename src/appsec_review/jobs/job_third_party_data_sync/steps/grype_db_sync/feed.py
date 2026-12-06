@@ -22,7 +22,8 @@ from appsec_review.storage.atomic import canonical_json
 
 SNAPSHOT_SCHEMA = "appsec-review/grype-snapshot/2"
 _HASH = re.compile(r"sha256:[0-9a-f]{64}")
-_VERSION = re.compile(r"6\.\d+\.\d+")
+# Anchore listings and grype report schema versions as "v6.x.y"; older fixtures omit the "v".
+_VERSION = re.compile(r"v?6\.\d+\.\d+")
 _FILES = frozenset({
     "6/vulnerability.db", "6/import.json", "source/latest.json",
     "validation/version.json", "validation/status.json",
@@ -55,6 +56,10 @@ def _json(path: Path, limit: int) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("Grype metadata must be a JSON object")
     return value
+
+
+def _schema(value: Any) -> str | None:
+    return value.removeprefix("v") if isinstance(value, str) and _VERSION.fullmatch(value) else None
 
 
 def _listing(settings: GrypeSettings, value: Mapping[str, Any], now: datetime) -> str:
@@ -276,7 +281,7 @@ def _validated(settings: GrypeSettings, listing: Mapping[str, Any], status: Mapp
                version: Mapping[str, Any], imported: Mapping[str, Any], now: datetime) -> None:
     _listing(settings, listing, now)
     if (status.get("valid") is not True or status.get("error") not in (None, "")
-            or status.get("schemaVersion") != listing["schemaVersion"]
+            or _schema(status.get("schemaVersion")) != _schema(listing["schemaVersion"])
             or _time(status.get("built")) != _time(listing["built"])
             or status.get("path") != "/database/6/vulnerability.db"
             or version.get("version") != settings.tool_version
